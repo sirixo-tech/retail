@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRAND_CONFIG, ErrorStateBanner, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   Building2,
@@ -8,11 +9,11 @@ import {
   FileCheck,
   FileText,
   Landmark,
-  Save,
   ShieldCheck,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
-import { api, warmCsrf } from "../../lib/api";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { api, extractApiError, warmCsrf } from "../../lib/api";
+import { AdminPageHeader, AdminSaveBar } from "../admin-ui";
 
 type LegalEntityData = {
   legal_name: string | null;
@@ -38,7 +39,7 @@ export default function LegalEntityPage() {
   const [entity, setEntity] = useState<LegalEntityData | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Form states
@@ -59,42 +60,44 @@ export default function LegalEntityPage() {
   const [signatoryDesignation, setSignatoryDesignation] = useState("");
   const [invoicePrefix, setInvoicePrefix] = useState("SFX-");
 
-  useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      await warmCsrf();
-      try {
-        const body = await api<{ data: LegalEntityData }>("/api/v1/platform/legal-entity");
-        const data = body.data;
-        setEntity(data);
-        setLegalName(data.legal_name ?? "SelfX Retail Technologies Private Limited");
-        setTradeName(data.trade_name ?? "SelfX Retail");
-        setCin(data.cin ?? "U72900TG2026PTC198765");
-        setPan(data.pan ?? "AABCU9603R");
-        setGstin(data.gstin ?? "");
-        setSac(data.sac ?? "998313");
-        setAddress(data.address ?? "Level 4, Cyber Gateway, HITEC City, Hyderabad, Telangana 500081, India");
-        setBankName(data.bank_name ?? "HDFC Bank Ltd");
-        setBankAccountName(data.bank_account_name ?? "SelfX Retail Technologies Pvt Ltd");
-        setBankAccountNumber(data.bank_account_number ?? "50200087654321");
-        setBankIfsc(data.bank_ifsc ?? "HDFC0000240");
-        setBankBranch(data.bank_branch ?? "Madhapur Branch, Hyderabad");
-        setBankUpiId(data.bank_upi_id ?? "selfxretail@hdfcbank");
-        setSignatoryName(data.signatory_name ?? "");
-        setSignatoryDesignation(data.signatory_designation ?? "Director & Head of Finance");
-        setInvoicePrefix(data.invoice_prefix ?? "SFX-");
-      } catch (err) {
-        console.error("Failed to load legal entity:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    await warmCsrf();
+    try {
+      const body = await api<{ data: LegalEntityData }>("/api/v1/platform/legal-entity");
+      const data = body.data;
+      setEntity(data);
+      setLegalName(data.legal_name ?? DEFAULT_BRAND_CONFIG.legal_name);
+      setTradeName(data.trade_name ?? DEFAULT_BRAND_CONFIG.app_name);
+      setCin(data.cin ?? "");
+      setPan(data.pan ?? "");
+      setGstin(data.gstin ?? "");
+      setSac(data.sac ?? "998313");
+      setAddress(data.address ?? "");
+      setBankName(data.bank_name ?? "");
+      setBankAccountName(data.bank_account_name ?? DEFAULT_BRAND_CONFIG.legal_name);
+      setBankAccountNumber(data.bank_account_number ?? "");
+      setBankIfsc(data.bank_ifsc ?? "");
+      setBankBranch(data.bank_branch ?? "");
+      setBankUpiId(data.bank_upi_id ?? "");
+      setSignatoryName(data.signatory_name ?? "");
+      setSignatoryDesignation(data.signatory_designation ?? "Director & Head of Finance");
+      setInvoicePrefix(data.invoice_prefix ?? "SFX-");
+    } catch (err) {
+      setLoadError(extractApiError(err, "Failed to load corporate legal entity details."));
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
-    setMessage(null);
     try {
       await warmCsrf();
       const body = await api<{ data: LegalEntityData }>("/api/v1/platform/legal-entity", {
@@ -119,17 +122,13 @@ export default function LegalEntityPage() {
         }),
       });
       setEntity(body.data);
-      setMessage({
-        type: "success",
-        text: body.data.specimen
+      notify.success(
+        body.data.specimen
           ? "Legal entity updated. Tax invoices will remain marked SPECIMEN until a valid 15-digit GSTIN is stored."
           : "Legal entity updated. All newly issued tenant subscription invoices will feature this corporate GSTIN and banking details.",
-      });
+      );
     } catch (err: any) {
-      setMessage({
-        type: "error",
-        text: err?.error?.message ?? err?.message ?? "Failed to save corporate legal entity details.",
-      });
+      notify.error(err?.error?.message ?? err?.message ?? "Failed to save corporate legal entity details.");
     } finally {
       setSaving(false);
     }
@@ -142,53 +141,37 @@ export default function LegalEntityPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-12">
       {/* Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-            Legal Entity &amp; Corporate Compliance
-          </h1>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Configure corporate statutory identifiers, GSTIN, PAN, bank remittance accounts, and authorized signatory for platform tax invoices.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {entity?.specimen === false ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              GST Compliant Invoicing
+      <AdminPageHeader
+        icon={Landmark}
+        iconClass="bg-indigo-600 text-white"
+        title="Legal entity & compliance"
+        subtitle="Configure corporate statutory identifiers, GSTIN, PAN, bank remittance accounts, and authorized signatory for platform tax invoices."
+        pills={
+          entity?.specimen === false ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              GST compliant invoicing
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 border border-amber-200">
-              <AlertTriangle className="h-4 w-4 text-amber-600" />
-              Specimen Watermark Active
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+              Specimen watermark active
             </span>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
 
-      {/* Alerts */}
-      {message ? (
-        <div
-          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-semibold ${
-            message.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {message.type === "success" ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
-            )}
-            <span>{message.text}</span>
-          </div>
-          <button type="button" onClick={() => setMessage(null)} className="text-slate-400 hover:text-slate-600">
-            &times;
-          </button>
-        </div>
+      {loadError ? (
+        <ErrorStateBanner
+          title="Could not load legal entity settings"
+          message={loadError.message}
+          code={loadError.code}
+          requestId={loadError.requestId}
+          onRetry={() => void load()}
+          retrying={loading}
+        />
       ) : null}
 
       <form onSubmit={handleSave} className="space-y-6">
@@ -196,14 +179,14 @@ export default function LegalEntityPage() {
           {/* Main Form: 2 cols */}
           <div className="space-y-6 lg:col-span-2">
             {/* 1. Corporate Identity */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
               <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
                   <Building2 className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Corporate Identity</h2>
-                  <p className="text-[11px] text-slate-500">
+                  <h2 className="text-[15.5px] font-semibold text-slate-900">Corporate identity</h2>
+                  <p className="text-[12.5px] text-slate-500">
                     Official registered company name, brand name, and corporate registration certificates.
                   </p>
                 </div>
@@ -211,37 +194,37 @@ export default function LegalEntityPage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Registered Company Legal Name <span className="text-rose-500">*</span>
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Registered company legal name <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
                     value={legalName}
                     onChange={(e) => setLegalName(e.target.value)}
-                    placeholder="e.g. SelfX Retail Technologies Private Limited"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    placeholder="e.g. Acme Retail Technologies Private Limited"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
-                  <span className="mt-1 block text-[11px] text-slate-400">
+                  <span className="mt-1 block text-[12px] text-slate-400">
                     Must match Certificate of Incorporation (MCA) verbatim.
                   </span>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Trade / Operating Name
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Trade / Operating name
                   </label>
                   <input
                     type="text"
                     value={tradeName}
                     onChange={(e) => setTradeName(e.target.value)}
-                    placeholder="e.g. SelfX Retail"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    placeholder="e.g. Acme Retail"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-[13px] font-medium text-slate-700">
                     Corporate Identification Number (CIN)
                   </label>
                   <input
@@ -249,13 +232,13 @@ export default function LegalEntityPage() {
                     value={cin}
                     onChange={(e) => setCin(e.target.value.toUpperCase())}
                     placeholder="e.g. U72900TG2026PTC198765"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs uppercase text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] uppercase text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Company PAN (10 Digits)
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Company PAN (10 digits)
                   </label>
                   <input
                     type="text"
@@ -263,12 +246,12 @@ export default function LegalEntityPage() {
                     value={pan}
                     onChange={(e) => setPan(e.target.value.toUpperCase())}
                     placeholder="e.g. AABCU9603R"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs uppercase text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] uppercase text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-[13px] font-medium text-slate-700">
                     Services Accounting Code (SAC)
                   </label>
                   <input
@@ -277,9 +260,9 @@ export default function LegalEntityPage() {
                     value={sac}
                     onChange={(e) => setSac(e.target.value)}
                     placeholder="e.g. 998313"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
-                  <span className="mt-1 block text-[11px] text-slate-400">
+                  <span className="mt-1 block text-[12px] text-slate-400">
                     Standard SaaS code is 998313 (IT Software Hosting).
                   </span>
                 </div>
@@ -287,14 +270,14 @@ export default function LegalEntityPage() {
             </div>
 
             {/* 2. Tax & Statutory Registration */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                  <ShieldCheck className="h-4 w-4" />
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+              <div className="flex items-center gap-3 border-b border-slate-100 pb-3.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                  <ShieldCheck className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Tax &amp; Statutory GSTIN</h2>
-                  <p className="text-[11px] text-slate-500">
+                  <h2 className="text-[15.5px] font-semibold text-slate-900">Tax &amp; statutory GSTIN</h2>
+                  <p className="text-[12.5px] text-slate-500">
                     Goods &amp; Services Tax Identification Number and registered office location.
                   </p>
                 </div>
@@ -302,8 +285,8 @@ export default function LegalEntityPage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Principal GSTIN (15 Digits)
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Principal GSTIN (15 digits)
                   </label>
                   <input
                     type="text"
@@ -311,37 +294,37 @@ export default function LegalEntityPage() {
                     value={gstin}
                     onChange={(e) => setGstin(e.target.value.toUpperCase())}
                     placeholder="e.g. 36AABCU9603R1ZM"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs font-mono uppercase text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] font-mono uppercase text-slate-900 focus:border-accent focus:outline-none"
                   />
-                  <span className="mt-1 block text-[11px] text-slate-400">
-                    An empty GSTIN will keep generated subscription invoice PDFs marked with the &quot;SPECIMEN&quot; watermark.
+                  <span className="mt-1 block text-[12px] text-slate-400">
+                    An empty GSTIN keeps generated subscription invoice PDFs marked with the &quot;SPECIMEN&quot; watermark.
                   </span>
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Registered Corporate Address
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Registered corporate address
                   </label>
                   <textarea
                     rows={3}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Registered office address, Building, Street, City, State, PIN..."
-                    className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 p-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
             {/* 3. Bank Remittance & Wire Accounts */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                  <Landmark className="h-4 w-4" />
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+              <div className="flex items-center gap-3 border-b border-slate-100 pb-3.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <Landmark className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Bank Remittance Accounts</h2>
-                  <p className="text-[11px] text-slate-500">
+                  <h2 className="text-[15.5px] font-semibold text-slate-900">Bank remittance accounts</h2>
+                  <p className="text-[12.5px] text-slate-500">
                     Direct wire transfer details printed on tenant invoices for NEFT / RTGS / IMPS settlements.
                   </p>
                 </div>
@@ -349,47 +332,47 @@ export default function LegalEntityPage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Bank Name
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Bank name
                   </label>
                   <input
                     type="text"
                     value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
                     placeholder="e.g. HDFC Bank Ltd"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Beneficiary Account Name
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Beneficiary account name
                   </label>
                   <input
                     type="text"
                     value={bankAccountName}
                     onChange={(e) => setBankAccountName(e.target.value)}
-                    placeholder="e.g. SelfX Retail Technologies Pvt Ltd"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    placeholder="e.g. Acme Retail Technologies Pvt Ltd"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Account Number
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Account number
                   </label>
                   <input
                     type="text"
                     value={bankAccountNumber}
                     onChange={(e) => setBankAccountNumber(e.target.value)}
                     placeholder="e.g. 50200087654321"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] font-mono text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    IFSC Code
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    IFSC code
                   </label>
                   <input
                     type="text"
@@ -397,47 +380,47 @@ export default function LegalEntityPage() {
                     value={bankIfsc}
                     onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
                     placeholder="e.g. HDFC0000240"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs font-mono uppercase text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] font-mono uppercase text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Branch Name &amp; City
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Branch name &amp; city
                   </label>
                   <input
                     type="text"
                     value={bankBranch}
                     onChange={(e) => setBankBranch(e.target.value)}
                     placeholder="e.g. Madhapur Branch, Hyderabad"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-[13px] font-medium text-slate-700">
                     Primary UPI VPA
                   </label>
                   <input
                     type="text"
                     value={bankUpiId}
                     onChange={(e) => setBankUpiId(e.target.value)}
-                    placeholder="e.g. selfxretail@hdfcbank"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    placeholder="e.g. billing@yourbank"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
             {/* 4. Invoice Authorization & Compliance */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-                  <FileText className="h-4 w-4" />
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+              <div className="flex items-center gap-3 border-b border-slate-100 pb-3.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                  <FileText className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Invoice Compliance &amp; Signatory</h2>
-                  <p className="text-[11px] text-slate-500">
+                  <h2 className="text-[15.5px] font-semibold text-slate-900">Invoice compliance &amp; signatory</h2>
+                  <p className="text-[12.5px] text-slate-500">
                     Authorized signatory details and prefix configuration for official SaaS invoices.
                   </p>
                 </div>
@@ -445,20 +428,20 @@ export default function LegalEntityPage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Authorized Signatory
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Authorized signatory
                   </label>
                   <input
                     type="text"
                     value={signatoryName}
                     onChange={(e) => setSignatoryName(e.target.value)}
                     placeholder="e.g. Surya Varma"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-[13px] font-medium text-slate-700">
                     Designation
                   </label>
                   <input
@@ -466,53 +449,54 @@ export default function LegalEntityPage() {
                     value={signatoryDesignation}
                     onChange={(e) => setSignatoryDesignation(e.target.value)}
                     placeholder="e.g. Director & Head of Finance"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Invoice Series Prefix
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Invoice series prefix
                   </label>
                   <input
                     type="text"
                     value={invoicePrefix}
                     onChange={(e) => setInvoicePrefix(e.target.value)}
                     placeholder="e.g. SFX-"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] font-mono text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="submit"
-                disabled={saving || loading}
-                className="inline-flex h-10 items-center gap-2 rounded-lg bg-blue-600 px-5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
-              >
-                <Save className="h-4 w-4" />
-                <span>{saving ? "Saving Changes..." : "Save Legal Entity"}</span>
-              </button>
+            <div className="pt-2">
+              <AdminSaveBar
+                icon={Landmark}
+                title="Legal entity & GST configuration"
+                subtitle="Applies to newly generated platform subscription invoices"
+                saving={saving}
+                disabled={loading}
+                label="Save legal entity"
+                submit
+              />
             </div>
           </div>
 
           {/* Right Column: Live Tax Invoice Preview & Quick Summary */}
           <div className="space-y-6">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
                 <div className="flex items-center gap-2">
-                  <FileCheck className="h-4 w-4 text-blue-600" />
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900">
-                    Tax Invoice Preview
+                  <FileCheck className="h-4.5 w-4.5 text-accent" />
+                  <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-900">
+                    Tax invoice preview
                   </h3>
                 </div>
                 {gstin ? (
-                  <span className="rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
                     Official
                   </span>
                 ) : (
-                  <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 border border-amber-200">
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
                     Specimen
                   </span>
                 )}
@@ -529,7 +513,7 @@ export default function LegalEntityPage() {
                 ) : null}
 
                 <div className="border-b border-slate-200 pb-2">
-                  <p className="font-semibold text-slate-900 text-xs">{legalName || "SelfX Retail"}</p>
+                  <p className="font-semibold text-slate-900 text-xs">{legalName || DEFAULT_BRAND_CONFIG.app_name}</p>
                   {tradeName ? <p className="text-[10px] text-slate-500 font-sans">Trading as: {tradeName}</p> : null}
                   <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-2">{address || "Address not configured"}</p>
                 </div>

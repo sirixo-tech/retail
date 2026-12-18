@@ -1,0 +1,17 @@
+[Unit]
+Description=SelfX Retail Print Agent v2.2
+Documentation=https://retail.sirixo.com
+After=network-online.target cups.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=__BIN_PATH__
+WorkingDirectory=__WORK_DIR__
+Environment=PORT=27182
+Restart=always
+RestartSec=2
+LimitNOFILE=4096
+
+[Install]
+WantedBy=__WANTED_BY__

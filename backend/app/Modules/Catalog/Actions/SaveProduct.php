@@ -25,7 +25,7 @@ class SaveProduct
             throw new InvalidArgumentException('That barcode is already on a master product.');
         }
 
-        return DB::transaction(function () use ($input, $normalised, $actorId) {
+        return DB::transaction(function () use ($input, $normalised) {
             $product = Product::query()->create([
                 'name' => $input['name'],
                 'brand_id' => $input['brand_id'] ?? null,
@@ -46,7 +46,57 @@ class SaveProduct
             ]);
             $product->update(['quality_score' => $this->score($product)]);
 
-            return $product->fresh('identifiers');
+            return $product->fresh(['identifiers', 'category', 'brand', 'taxClass']);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     */
+    public function update(Product $product, array $input): Product
+    {
+        return DB::transaction(function () use ($product, $input) {
+            if (! empty($input['gtin'])) {
+                $normalised = Gtin::normalise((string) $input['gtin']);
+                $conflict = Identifier::query()
+                    ->where('value_normalised', $normalised)
+                    ->where('product_id', '!=', $product->id)
+                    ->exists();
+                if ($conflict) {
+                    throw new InvalidArgumentException('That barcode is already on another master product.');
+                }
+
+                $primary = Identifier::query()
+                    ->where('product_id', $product->id)
+                    ->where('is_primary', true)
+                    ->first();
+
+                if ($primary) {
+                    $primary->update([
+                        'value_raw' => (string) $input['gtin'],
+                        'value_normalised' => $normalised,
+                    ]);
+                } else {
+                    Identifier::query()->create([
+                        'product_id' => $product->id,
+                        'type' => 'gtin',
+                        'value_raw' => (string) $input['gtin'],
+                        'value_normalised' => $normalised,
+                        'is_primary' => true,
+                    ]);
+                }
+            }
+
+            $fields = ['name', 'brand_id', 'category_id', 'tax_class_id', 'description', 'reference_mrp_paise', 'image_url', 'thumbnail_url'];
+            foreach ($fields as $field) {
+                if (array_key_exists($field, $input)) {
+                    $product->{$field} = $input[$field];
+                }
+            }
+            $product->save();
+            $product->update(['quality_score' => $this->score($product->fresh('identifiers'))]);
+
+            return $product->fresh(['identifiers', 'category', 'brand', 'taxClass']);
         });
     }
 
@@ -123,13 +173,66 @@ class SaveProduct
         return Product::query()->where('status', 'published')->find($productId);
     }
 
-    public function categoryId(string $name): ?string
+    public function categoryId(string $name, bool $createIfMissing = false): ?string
     {
-        return Category::query()->where('slug', Str::slug($name))->orWhere('name', $name)->value('id');
+        $trimmed = trim($name);
+        if ($trimmed === '') {
+            return null;
+        }
+        $slug = Str::slug($trimmed);
+        $id = Category::query()->where('slug', $slug)->orWhere('name', $trimmed)->value('id');
+        if (! $id && $createIfMissing) {
+            $cat = Category::query()->create([
+                'name' => $trimmed,
+                'slug' => $slug ?: Str::lower(Str::random(6)),
+                'path' => $slug ?: Str::lower(Str::random(6)),
+            ]);
+
+            return $cat->id;
+        }
+
+        return $id;
     }
 
-    public function brandId(string $name): ?string
+    public function brandId(string $name, bool $createIfMissing = false): ?string
     {
-        return Brand::query()->where('slug', Str::slug($name))->orWhere('name', $name)->value('id');
+        $trimmed = trim($name);
+        if ($trimmed === '') {
+            return null;
+        }
+        $slug = Str::slug($trimmed);
+        $id = Brand::query()->where('slug', $slug)->orWhere('name', $trimmed)->value('id');
+        if (! $id && $createIfMissing) {
+            $brand = Brand::query()->create([
+                'name' => $trimmed,
+                'slug' => $slug ?: Str::lower(Str::random(6)),
+            ]);
+
+            return $brand->id;
+        }
+
+        return $id;
+    }
+
+    public function taxClassId(?string $hsnOrName = null, ?int $gstBps = null): ?string
+    {
+        $trimmed = trim((string) $hsnOrName);
+        if ($trimmed !== '') {
+            $found = TaxClass::query()
+                ->where('hsn', $trimmed)
+                ->orWhere('name', $trimmed)
+                ->value('id');
+            if ($found) {
+                return $found;
+            }
+        }
+        if ($gstBps !== null) {
+            $found = TaxClass::query()->where('gst_bps', $gstBps)->value('id');
+            if ($found) {
+                return $found;
+            }
+        }
+
+        return null;
     }
 }

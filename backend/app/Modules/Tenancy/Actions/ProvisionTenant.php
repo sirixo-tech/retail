@@ -7,9 +7,13 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Tenancy\Models\ProvisionStep;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
+use App\Support\BrandConfig;
+use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class ProvisionTenant
@@ -29,6 +33,13 @@ class ProvisionTenant
     ];
 
     public function run(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password = null): void
+    {
+        app(TenantContext::class)->actingAsTenant((string) $tenant->id, function () use ($tenant, $ownerName, $ownerEmail, $password): void {
+            $this->runSteps($tenant, $ownerName, $ownerEmail, $password);
+        });
+    }
+
+    private function runSteps(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password = null): void
     {
         foreach (self::STEPS as $step) {
             if ($this->done($tenant, $step)) {
@@ -74,44 +85,81 @@ class ProvisionTenant
 
     private function ownerUser(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
     {
-        if (StaffProfile::query()->where('tenant_id', $tenant->id)->exists()) {
+        if (StaffProfile::query()->withoutTenancy()->where('tenant_id', $tenant->id)->exists()) {
             return;
         }
 
-        if (User::query()->where('email', $ownerEmail)->exists()) {
-            throw new \RuntimeException('That email is already used.');
+        $email = strtolower(trim($ownerEmail));
+        $user = User::query()->whereRaw('lower(email) = ?', [$email])->first();
+
+        if ($user) {
+            if ($user->isPlatform()) {
+                throw ValidationException::withMessages([
+                    'email' => 'That email belongs to a platform admin. Use the store owner’s email.',
+                ]);
+            }
+            $live = Tenant::query()
+                ->whereIn('id', StaffProfile::query()->withoutTenancy()->where('user_id', $user->id)->pluck('tenant_id'))
+                ->where('provision_status', 'completed')
+                ->where('status', 'active')
+                ->where('id', '!=', $tenant->id)
+                ->first();
+            if ($live) {
+                throw ValidationException::withMessages([
+                    'email' => "This owner email already runs {$live->name}. Use a different email for the new store.",
+                ]);
+            }
+            $user->fill([
+                'name' => $ownerName,
+                'kind' => 'staff',
+                'status' => 'active',
+                'must_change_password' => true,
+                'phone_e164' => $tenant->phone_e164 ?: $user->phone_e164,
+            ]);
+            if ($password) {
+                $user->password = $password;
+            }
+            $user->save();
+        } else {
+            $user = User::query()->create([
+                'kind' => 'staff',
+                'name' => $ownerName,
+                'email' => $email,
+                'phone_e164' => $tenant->phone_e164,
+                'password' => $password ?? Str::password(20),
+                'must_change_password' => true,
+                'status' => 'active',
+            ]);
         }
 
-        $user = User::query()->create([
-            'kind' => 'staff',
-            'name' => $ownerName,
-            'email' => $ownerEmail,
-            'phone_e164' => $tenant->phone_e164,
-            'password' => $password ?? Str::password(20),
-            'must_change_password' => true,
-            'status' => 'active',
-        ]);
-
-        StaffProfile::query()->create([
-            'user_id' => $user->id,
-            'tenant_id' => $tenant->id,
-            'display_name' => $ownerName,
-            'status' => 'active',
-        ]);
+        StaffProfile::query()->withoutTenancy()->firstOrCreate(
+            ['tenant_id' => $tenant->id, 'user_id' => $user->id],
+            ['display_name' => $ownerName, 'status' => 'active'],
+        );
     }
 
     private function defaultStore(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
     {
+        $slug = $tenant->slug;
+        $suffix = 1;
+        $slugTaken = static fn (string $candidate): bool => (bool) app(TenantContext::class)->withoutTenantScope(
+            static fn () => Store::query()->withoutTenancy()->where('public_slug', $candidate)->where('tenant_id', '!=', $tenant->id)->exists()
+        );
+        while ($slugTaken($slug)) {
+            $slug = $tenant->slug.'-'.$suffix;
+            $suffix++;
+        }
+
         Store::query()->firstOrCreate(
             ['tenant_id' => $tenant->id, 'code' => 'MAIN'],
             [
                 'name' => $tenant->name,
-                'public_slug' => $tenant->slug,
+                'public_slug' => $slug,
                 'gstin' => $tenant->gstin,
                 'timezone' => $tenant->timezone,
                 'status' => 'active',
                 'is_default' => true,
-                'settings' => ['reservation_hours' => 24],
+                'settings' => ['reservation_hours' => 24, 'global_marketplace' => ['listed' => true]],
             ],
         );
     }
@@ -129,6 +177,24 @@ class ProvisionTenant
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
+        if (! DB::table('warehouse_departments')->where('store_id', $store->id)->whereNull('deleted_at')->exists()) {
+            DB::table('warehouse_departments')->insert([
+                'id' => (string) Str::uuid7(),
+                'tenant_id' => $tenant->id,
+                'store_id' => $store->id,
+                'name' => 'Main Warehouse',
+                'counter_name' => 'Main Dispatch',
+                'code' => 'WH1',
+                'sort_order' => 0,
+                'is_active' => true,
+                'is_default' => true,
+                'accepts_pos' => true,
+                'accepts_online' => true,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
     }
 
     private function invoiceSeries(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
@@ -152,7 +218,7 @@ class ProvisionTenant
 
     private function roles(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
     {
-        foreach (['owner', 'manager', 'cashier', 'inventory', 'delivery'] as $name) {
+        foreach (['owner', 'manager', 'cashier', 'inventory', 'warehouse_manager', 'delivery'] as $name) {
             $exists = DB::table('roles')
                 ->where('tenant_id', $tenant->id)
                 ->where('name', $name)
@@ -217,10 +283,19 @@ class ProvisionTenant
     private function settings(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
     {
         $store = $this->store($tenant);
+        $tenantSettings = is_array($tenant->settings) ? $tenant->settings : [];
+        $profile = is_array($tenantSettings['profile'] ?? null) ? $tenantSettings['profile'] : [];
+        if (! array_key_exists('ecommerce_enabled', $profile)) {
+            $tenantSettings['profile'] = array_merge(TenantSettings::defaults(false), $profile);
+            $tenant->update([
+                'operating_profile' => $tenant->operating_profile ?: 'supermarket',
+                'settings' => $tenantSettings,
+            ]);
+        }
         $settings = $store->settings ?? [];
         $settings['reservation_hours'] = $settings['reservation_hours'] ?? 24;
         $store->update(['settings' => $settings]);
-        foreach (['cod', 'pay_at_store'] as $provider) {
+        foreach (['cod'] as $provider) {
             $exists = DB::table('payment_gateways')
                 ->where('store_id', $store->id)
                 ->where('provider', $provider)
@@ -236,7 +311,7 @@ class ProvisionTenant
                 'provider' => $provider,
                 'mode' => 'live',
                 'status' => 'active',
-                'is_default' => $provider === 'pay_at_store',
+                'is_default' => true,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -245,12 +320,19 @@ class ProvisionTenant
 
     private function welcomeEmail(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void
     {
-        Mail::raw(
-            "Your SelfX store {$tenant->name} is ready. Sign in at {$tenant->slug}.retail.selfx.in and set a new password.",
-            function ($message) use ($ownerEmail, $tenant): void {
-                $message->to($ownerEmail)->subject("{$tenant->name} is ready on SelfX");
-            },
-        );
+        try {
+            $brand = app(BrandConfig::class);
+            $resolved = $brand->resolve();
+            $url = $brand->storefrontUrl((string) $tenant->slug, $tenant);
+            Mail::raw(
+                "Your store {$tenant->name} is ready. Sign in at {$url} and set a new password.",
+                function ($message) use ($ownerEmail, $tenant, $resolved): void {
+                    $message->to($ownerEmail)->subject("{$tenant->name} is ready on {$resolved['short_name']}");
+                },
+            );
+        } catch (Throwable) {
+            // A mail outage must not leave the new store half-created.
+        }
     }
 
     private function markActive(Tenant $tenant, string $ownerName, string $ownerEmail, ?string $password): void

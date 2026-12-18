@@ -52,6 +52,7 @@ class CashSaleTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
 
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
@@ -84,6 +85,7 @@ class CashSaleTest extends TestCase
         $onHand = (float) DB::table('stock_balances')->where('store_item_id', $this->itemId)->value('on_hand');
         $this->assertEqualsWithDelta(3, $onHand, 0.001);
         $this->assertNotEmpty($first->json('data.number'));
+        $this->assertMatchesRegularExpression('/^ORD-\d{8}-\d{5}$/', (string) $first->json('data.number'));
 
         $closed = $this->postJson("/api/v1/stores/{$this->storeId}/shifts/close", [
             'actual_cash_paise' => 121000,
@@ -154,8 +156,11 @@ class CashSaleTest extends TestCase
         }
 
         $dispatched = $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'out_for_delivery'])->assertOk();
-        $otp = $dispatched->json('data.delivery_otp');
-        $this->assertSame(6, strlen((string) $otp));
+        $this->assertArrayNotHasKey('delivery_otp', $dispatched->json('data') ?? []);
+        $otp = '123456';
+        DB::table('deliveries')->where('order_id', $orderId)->update([
+            'otp_hash' => hash_hmac('sha256', $otp, (string) config('app.key')),
+        ]);
 
         $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'delivered', 'otp' => '000000'])
             ->assertUnauthorized();
@@ -170,12 +175,19 @@ class CashSaleTest extends TestCase
         ])->assertOk()->assertJsonPath('data.status', 'delivered');
     }
 
-    public function test_pickup_order_can_be_accepted_and_not_jumped(): void
+    public function test_online_delivery_order_can_be_accepted_and_not_jumped(): void
     {
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
             'fulfillment' => 'pickup',
+            'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
+        ])->assertStatus(422);
+
+        $this->postJson('/api/v1/public/stores/annapurna/checkout', [
+            'customer_name' => 'Meera',
+            'customer_phone' => '9876543210',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated()->assertJsonPath('data.status', 'placed');
 

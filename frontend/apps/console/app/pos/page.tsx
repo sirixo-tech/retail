@@ -1,6 +1,8 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
+import { promptAction, useBrandConfig } from "@selfx/ui";
+import { PosReportsModal } from "./components/pos-reports-modal";
 import {
   AlertCircle,
   Banknote,
@@ -18,6 +20,7 @@ import {
   ExternalLink,
   FileText,
   Filter,
+  Flame,
   Folder,
   Gift,
   Globe,
@@ -26,9 +29,11 @@ import {
   Maximize2,
   Minus,
   Monitor,
+  Moon,
   Package,
   Pause,
   Phone,
+  Plug,
   Plus,
   Printer,
   QrCode,
@@ -41,206 +46,267 @@ import {
   Settings,
   ShoppingBag,
   ShoppingCart,
+  SlidersHorizontal,
   Smartphone,
   Store,
+  Sun,
   Tag,
+  Ticket,
   Trash2,
+  TrendingUp,
   Truck,
   Undo2,
   UserPlus,
-  UserRound,
+  Users,
   Volume2,
   Wallet,
   X,
+  XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { ReceiptData, ReceiptModal } from "../../components/receipt-modal";
-import { claimOrderAnnouncement, ToastContainer, useToast } from "../../components/pos-toast";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { escHtml, printThermalReceipt, ReceiptData, ReceiptModal } from "../../components/receipt-modal";
+import { PinVerificationModal } from "./components/pin-verification-modal";
+import { PosPickerDrawer } from "./components/picker-drawer";
+import { PosSyncStatusPopover } from "./components/sync-status-popover";
+import { CancelOrderModal, type CancelOrderTarget } from "../../components/cancel-order-modal";
+import { claimOrderAnnouncement, useToast } from "../../components/pos-toast";
 import QRCode from "qrcode";
 import { PasswordGate } from "../password-gate";
-import { usePrintJobPoller } from "../lib/print-transport";
+import {
+  checkAgentStatus,
+  pushOfflineEscPosToLocalAgent,
+  pushPrintJobsDirect,
+  usePrintJobPoller,
+  type PrintJobItem,
+} from "../lib/print-transport";
+import {
+  normalizePaperWidthMm,
+  paperWidthToPrintCss,
+  type PaperWidthMm,
+} from "../lib/shared-receipt-renderer";
+import { useSmartPoll } from "../lib/use-smart-poll";
+import {
+  type ScaleSerialConfig,
+  type WeighingScaleConfig,
+  loadScaleSerialConfig,
+  loadWeighingScaleConfig,
+  normalizeWeighingScaleConfig,
+  parseScaleBarcode as parseScaleBarcodeWithConfig,
+  parseWeightFromSerialLine,
+  saveScaleSerialConfig,
+  saveWeighingScaleConfig,
+  unescapeSerialCommand,
+} from "../lib/weighing-scale";
+import {
+  cacheCatalogLocally,
+  clearOutbox,
+  loadCachedCatalog,
+  loadPosSettings,
+  playPosSound,
+  printCreditNoteSlipWindow,
+  printHeldEstimateWindow,
+  printKioskHandoverReceiptWindow,
+  printOrderReceiptWindow,
+  printPackingSlipWindow,
+  printScaleLabelWindow,
+  printShiftReportWindow,
+  printVoidSlipWindow,
+  readOutbox,
+  saveOutbox,
+} from "./pos-helpers";
+import {
+  PosKioskHandoverModal,
+  PosPrintStatusOverlays,
+  PosUpiQrModal,
+  PosVariantPickerModal,
+} from "./pos-receipt-modal";
+import { PosReturnPanel, PosSettingsPanel } from "./pos-settings-return-panels";
+import {
+  PosScaleModal,
+  PosShiftPanel,
+  PosWeightPadModal,
+} from "./pos-shift-modals";
+import {
+  defaultPosSettings,
+  POS_SETTINGS_KEY,
+  type GroupedCatalogItem,
+  type HeldDraft,
+  type Item,
+  type KioskQrReceipt,
+  type KioskQrResult,
+  type LastCreditNote,
+  type LastVoidSlip,
+  type ParkedSale,
+  type PosSettings,
+  type PrinterLifecycleState,
+  type PrintStatusBanner,
+  type ReturnSale,
+  type ShiftSummary,
+  type SoundTone,
+  type VariantModalGroup,
+} from "./pos-types";
+import { PosVirtualCatalogGrid } from "./pos-virtual-catalog";
 
-export type SoundTone = "beep" | "click" | "chime" | "pop";
-
-export type PosTheme = "slate" | "charcoal" | "emerald" | "violet" | "amber" | "light";
-
-export type PosSettings = {
-  quickAdd: boolean;
-  tapSound: boolean;
-  soundTone: SoundTone;
-  soundVolume: number;
-  tapCardToAdd: boolean;
-  holdSales: boolean;
-  points: boolean;
-  enableDiscount: boolean;
-  enableKhata: boolean;
-  allowOversell: boolean;
-  autoPrint: boolean;
-  paperSize: "80mm" | "58mm" | "A4";
-  showTaxBreakdown: boolean;
-  showCustomerOnReceipt: boolean;
-  showImages: boolean;
-  showStock: boolean;
-  showSku: boolean;
-  showCategories: boolean;
-  showBrands: boolean;
-  defaultPayMethod: "cash" | "upi" | "card" | "khata";
-  gridColumns: 3 | 4 | 5;
-  pageSize: number;
-  keyboardShortcuts: boolean;
-  cartPosition: "right" | "left";
-  posTheme: PosTheme;
-};
-
-export const defaultPosSettings: PosSettings = {
-  quickAdd: true,
-  tapSound: true,
-  soundTone: "beep",
-  soundVolume: 0.7,
-  tapCardToAdd: true,
-  holdSales: true,
-  points: true,
-  enableDiscount: true,
-  enableKhata: true,
-  allowOversell: true,
-  autoPrint: false,
-  paperSize: "80mm",
-  showTaxBreakdown: true,
-  showCustomerOnReceipt: true,
-  showImages: true,
-  showStock: true,
-  showSku: true,
-  showCategories: true,
-  showBrands: true,
-  defaultPayMethod: "cash",
-  gridColumns: 4,
-  pageSize: 12,
-  keyboardShortcuts: true,
-  cartPosition: "right",
-  posTheme: "slate",
-};
-
-const POS_SETTINGS_KEY = "selfx-pos-settings-v2";
-
-function loadPosSettings(): PosSettings {
-  if (typeof window === "undefined") return defaultPosSettings;
-  try {
-    const raw = localStorage.getItem(POS_SETTINGS_KEY);
-    if (!raw) return defaultPosSettings;
-    const parsed = JSON.parse(raw) as Partial<PosSettings>;
-    return {
-      ...defaultPosSettings,
-      ...parsed,
-      allowOversell: parsed.allowOversell ?? true,
-      tapSound: parsed.tapSound ?? true,
-      cartPosition: parsed.cartPosition ?? "right",
-      posTheme: parsed.posTheme ?? "slate",
-    };
-  } catch {
-    return defaultPosSettings;
-  }
-}
-
-let sharedAudioCtx: AudioContext | null = null;
-
-export function playPosSound(toneType: SoundTone = "beep", volume = 0.7) {
-  if (typeof window === "undefined") return;
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-      sharedAudioCtx = new AudioCtx();
-    }
-    if (sharedAudioCtx.state === "suspended") {
-      void sharedAudioCtx.resume();
-    }
-    const ctx = sharedAudioCtx;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const peakGain = Math.max(0.01, Math.min(0.25, volume * 0.14));
-
-    if (toneType === "click") {
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(1200, now);
-      osc.frequency.exponentialRampToValueAtTime(320, now + 0.035);
-      gain.gain.setValueAtTime(peakGain, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.04);
-    } else if (toneType === "chime") {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(784, now);
-      osc.frequency.setValueAtTime(1046.5, now + 0.055);
-      gain.gain.setValueAtTime(peakGain, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.15);
-    } else if (toneType === "pop") {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(420, now);
-      osc.frequency.exponentialRampToValueAtTime(860, now + 0.05);
-      gain.gain.setValueAtTime(peakGain, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.06);
-    } else {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(880, now);
-      gain.gain.setValueAtTime(peakGain, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.07);
-    }
-  } catch {
-    // Ignore audio context restrictions if not yet interacted
-  }
-}
-
-type Item = {
+type PosRecommendationRule = {
   id: string;
-  name: string;
-  sku: string;
-  paise: number;
-  image?: string | null;
-  category?: string | null;
-  brand?: string | null;
-  onHand?: number;
-  trackStock?: boolean;
-  batchNumber?: string | null;
-  expiresOn?: string | null;
+  trigger_type: "item" | "category" | "cart_value" | "always";
+  trigger_item_id: string | null;
+  trigger_category_id: string | null;
+  trigger_category_name?: string | null;
+  trigger_category?: { id: string; name?: string | null } | null;
+  min_cart_paise?: number | null;
+  headline?: string | null;
+  hide_out_of_stock?: boolean | null;
+  rule_kind?: "upsell" | "recommended" | "popular" | null;
+  channels?: string[] | Record<string, boolean> | null;
+  show_pos?: boolean;
+  show_in_pos?: boolean;
+  suggested_item_ids?: string[];
+  suggested_items?: Array<{ id: string }>;
+  is_active?: boolean;
+  priority?: number;
 };
+
+function isPosRuleActive(rule: PosRecommendationRule): boolean {
+  if (rule.is_active === false) return false;
+  if (Array.isArray(rule.channels)) {
+    return rule.channels.some((c) => String(c).toLowerCase() === "pos");
+  }
+  if (rule.channels && typeof rule.channels === "object") {
+    return (rule.channels as Record<string, boolean>).pos !== false;
+  }
+  if (typeof rule.show_pos === "boolean") return rule.show_pos;
+  if (typeof rule.show_in_pos === "boolean") return rule.show_in_pos;
+  return true;
+}
 
 function PosScreen() {
+  const brandConfig = useBrandConfig();
   const [query, setQuery] = useState("");
   const [lines, setLines] = useState<Record<string, number>>({});
+  const [linePrices, setLinePrices] = useState<Record<string, { paise: number; label: string }>>({});
+  const effectivePricePaise = (item: Item) => linePrices[item.id]?.paise ?? item.paise;
   const [catalog, setCatalog] = useState<Item[]>([]);
+  const [posRecommendationRules, setPosRecommendationRules] = useState<PosRecommendationRule[]>([]);
+  const [activeTerminalId, setActiveTerminalId] = useState("");
   const [storeId, setStoreId] = useState<string | null>(null);
   const [storeName, setStoreName] = useState("Counter");
+  const [storeLogoUrl, setStoreLogoUrl] = useState<string>("");
+  const [storeDarkLogoUrl, setStoreDarkLogoUrl] = useState<string>("");
+  const [logoWidthPx, setLogoWidthPx] = useState<number>(40);
+  const [showStoreNameWithLogo, setShowStoreNameWithLogo] = useState<boolean>(true);
   const [stores, setStores] = useState<{ id: string; name: string; code: string }[]>([]);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
+  const [shiftSummary, setShiftSummary] = useState<ShiftSummary | null>(null);
+  const [shiftLoading, setShiftLoading] = useState(false);
+  const [variantModalGroup, setVariantModalGroup] = useState<{
+    parentName: string;
+    image?: string | null;
+    category?: string | null;
+    variants: Item[];
+  } | null>(null);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>("");
+  const [variantQty, setVariantQty] = useState<number>(1);
+  const [selectedScaleItemId, setSelectedScaleItemId] = useState<string>("");
+  const [scaleQuery, setScaleQuery] = useState("");
+  const [scaleManual, setScaleManual] = useState("");
+  const [scaleConfig, setScaleConfig] = useState<WeighingScaleConfig>(() => loadWeighingScaleConfig());
+  const [serialConfig, setSerialConfig] = useState<ScaleSerialConfig>(() => loadScaleSerialConfig());
+  const [scaleSettingsOpen, setScaleSettingsOpen] = useState(false);
   const [cashRupees, setCashRupees] = useState("");
   const [cashReason, setCashReason] = useState("");
   const [receipt, setReceipt] = useState<string | null>(null);
   const [receiptTone, setReceiptTone] = useState<"ok" | "error">("ok");
   const [lastSaleId, setLastSaleId] = useState<string | null>(null);
+  const [lastSaleNumber, setLastSaleNumber] = useState<string | null>(null);
+  const [lastVoidSlip, setLastVoidSlip] = useState<{
+    saleId: string;
+    saleNumber: string;
+    reason: string;
+    voidedAt: string;
+  } | null>(null);
+  const [lastCreditNote, setLastCreditNote] = useState<{
+    creditNoteNumber: string;
+    originalInvoice: string;
+    itemName: string;
+    qty: number;
+    amountPaise: number;
+    reason: string;
+    createdAt: string;
+  } | null>(null);
+  const [printerLifecycle, setPrinterLifecycle] = useState<{
+    autoPrintReturn: boolean;
+    autoPrintShiftZ: boolean;
+    autoPrintVoid: boolean;
+    paperWidth: "80mm" | "58mm";
+    posPaperMm: PaperWidthMm;
+    packingSlipPaperMm: PaperWidthMm;
+    onlinePaperMm: PaperWidthMm;
+  }>({
+    autoPrintReturn: true,
+    autoPrintShiftZ: true,
+    autoPrintVoid: false,
+    paperWidth: "80mm",
+    posPaperMm: 80,
+    packingSlipPaperMm: 80,
+    onlinePaperMm: 80,
+  });
+  const [kioskQrModalOpen, setKioskQrModalOpen] = useState(false);
+  const [kioskQrInput, setKioskQrInput] = useState("");
+  const [kioskQrBusy, setKioskQrBusy] = useState(false);
+  const [kioskQrResult, setKioskQrResult] = useState<{
+    status: "verified" | "already_redeemed" | "payment_required" | "error";
+    qrCode: string;
+    message: string;
+    validatedAt?: string;
+    validatedBy?: string;
+    agentOnline?: boolean;
+    receipt?: {
+      order_id?: string;
+      order_number: string;
+      token_number?: string | number | null;
+      display_token?: string | null;
+      store_name?: string;
+      store_address?: string;
+      store_phone?: string;
+      customer_name?: string | null;
+      customer_phone?: string | null;
+      date?: string;
+      validated_at?: string;
+      validated_by?: string;
+      lines: Array<{ name: string; qty: number; price: number; total: number; checked?: boolean }>;
+      subtotal_paise: number;
+      discount_paise?: number;
+      total_paise: number;
+      payment_method?: string;
+      payment_status?: string;
+      auto_print?: boolean;
+      open_drawer?: boolean;
+      print_serving_checklist?: boolean;
+      stamp_text?: string;
+      qr_code?: string;
+    };
+  } | null>(null);
   const [printStatus, setPrintStatus] = useState<{ type: "queued" | "success" | "error"; message: string } | null>(null);
   const [printFallbackPrompt, setPrintFallbackPrompt] = useState<string | null>(null);
+  const [printFallbackSaleId, setPrintFallbackSaleId] = useState<string | null>(null);
   const [returnNumber, setReturnNumber] = useState("");
-  const [returnSale, setReturnSale] = useState<{ id: string; lines: { id: string; name: string; qty: string; line_total_paise?: number }[] } | null>(null);
-  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
-  const [onKhata, setOnKhata] = useState(false);
+  const [returnSale, setReturnSale] = useState<{
+    id: string;
+    lines: { id: string; name: string; qty: string; unit_price_paise?: number; line_total_paise?: number }[];
+  } | null>(null);
+  const [exchangeReturnQtys, setExchangeReturnQtys] = useState<Record<string, number>>({});
+  const [customer, setCustomer] = useState<{ id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number } | null>(null);
   const [quickIds, setQuickIds] = useState<string[]>([]);
   const [customerQuery, setCustomerQuery] = useState("");
+  const [customerQuickAddMode, setCustomerQuickAddMode] = useState(false);
+  const [quickCustName, setQuickCustName] = useState("");
+  const [quickCustPhone, setQuickCustPhone] = useState("");
+  const [quickCustEmail, setQuickCustEmail] = useState("");
+  const [quickCustGstin, setQuickCustGstin] = useState("");
+  const [quickCustSaving, setQuickCustSaving] = useState(false);
+  const [quickCustError, setQuickCustError] = useState<string | null>(null);
   const [loyaltyPoints, setLoyaltyPoints] = useState("");
   const [discountRupees, setDiscountRupees] = useState("");
   const [discountMode, setDiscountMode] = useState<"rupees" | "percent">("rupees");
@@ -248,23 +314,27 @@ function PosScreen() {
   const [clientUuid, setClientUuid] = useState(() => crypto.randomUUID());
   const [holds, setHolds] = useState<{ id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[]>([]);
   const [panel, setPanel] = useState<null | "shift" | "customer" | "pay" | "return" | "today" | "holds" | "settings" | "pos-orders">(null);
+  const [mobilePane, setMobilePane] = useState<"catalog" | "cart">("catalog");
   const [posOrders, setPosOrders] = useState<any[]>([]);
   const [posOrdersLoading, setPosOrdersLoading] = useState(false);
-  const [posOrdersTab, setPosOrdersTab] = useState<"all" | "online" | "counter" | "held">("all");
-  const [posOrdersFilter, setPosOrdersFilter] = useState<"all" | "today" | "pending" | "ready" | "completed" | "unpaid">("all");
-  const [posOrdersSearch, setPosOrdersSearch] = useState("");
+  const [posOrdersTab, setPosOrdersTab] = useState<"orders" | "held" | "cancelled">("orders");
+  const [cancelTarget, setCancelTarget] = useState<CancelOrderTarget | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [settings, setSettings] = useState<PosSettings>(defaultPosSettings);
+  const khataEnabled = settings.enableKhata !== false;
   const [receiptFooter, setReceiptFooter] = useState("");
   const [category, setCategory] = useState("all");
+  const [popularOnly, setPopularOnly] = useState(false);
+  const [showPopularInPos, setShowPopularInPos] = useState(true);
   const [brand, setBrand] = useState("all");
   const [categories, setCategories] = useState<string[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
-  const [customers, setCustomers] = useState<{ id: string; name: string; phone_e164: string | null }[]>([]);
+  const [customers, setCustomers] = useState<{ id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number }[]>([]);
   const [todayPaise, setTodayPaise] = useState(0);
   const [tenderRupees, setTenderRupees] = useState("");
-  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "wallet" | "other" | "khata" | "upi_qr">("cash");
-  const [tipPercent, setTipPercent] = useState<number | null>(0);
-  const [customTipRupees, setCustomTipRupees] = useState("");
+  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "wallet" | "other" | "khata" | "upi_qr" | "gift_voucher">("cash");
+  const [giftVoucherEnabled, setGiftVoucherEnabled] = useState(false);
+  const [walletTenderEnabled, setWalletTenderEnabled] = useState(false);
   const [upiQrModalOpen, setUpiQrModalOpen] = useState(false);
   const [upiQrError, setUpiQrError] = useState<string | null>(null);
   const [posQrProvider, setPosQrProvider] = useState("phonepe");
@@ -277,6 +347,9 @@ function PosScreen() {
   ]);
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [rejectedSyncCount, setRejectedSyncCount] = useState<number>(0);
+  const [syncingOutbox, setSyncingOutbox] = useState<boolean>(false);
+  const [pickerDrawer, setPickerDrawer] = useState<null | "category" | "brand" | "branch">(null);
   const [openingRupees, setOpeningRupees] = useState("0");
   const [countedRupees, setCountedRupees] = useState("");
   const [noteCounts, setNoteCounts] = useState<Record<number, string>>({});
@@ -289,10 +362,47 @@ function PosScreen() {
   const [autoCaptureSuccess, setAutoCaptureSuccess] = useState(false);
 
   useEffect(() => {
+    void fetch("/api/v1/tenant/operating-profile", { credentials: "include", headers: { Accept: "application/json" } })
+      .then((res) => res.json())
+      .then((body) => {
+        setGiftVoucherEnabled(body?.data?.gift_voucher_enabled === true);
+        setWalletTenderEnabled(body?.data?.wallet_tender_enabled === true);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     const loaded = loadPosSettings();
     setSettings(loaded);
-    setPayMethod(loaded.defaultPayMethod);
+    setPayMethod(loaded.enableKhata === false && loaded.defaultPayMethod === "khata" ? "cash" : loaded.defaultPayMethod);
+    const loadedScale = normalizeWeighingScaleConfig(loaded.weighingScale ?? loadWeighingScaleConfig());
+    setScaleConfig(loadedScale);
+    setSerialConfig(loadScaleSerialConfig());
+
+    const onScaleChanged = (event: Event) => {
+      const detail = (event as CustomEvent<WeighingScaleConfig>).detail;
+      if (detail) {
+        setScaleConfig(normalizeWeighingScaleConfig(detail));
+      } else {
+        setScaleConfig(loadWeighingScaleConfig());
+      }
+    };
+    window.addEventListener("selfx-scale-config-changed", onScaleChanged);
+    return () => window.removeEventListener("selfx-scale-config-changed", onScaleChanged);
   }, []);
+
+  useEffect(() => {
+    if (!khataEnabled) {
+      if (payMethod === "khata") {
+        setPayMethod("cash");
+      }
+      setSplitPayments((prev) =>
+        prev.some((row) => row.method === "khata")
+          ? prev.map((row) => (row.method === "khata" ? { ...row, method: "cash" } : row))
+          : prev,
+      );
+    }
+  }, [khataEnabled, payMethod]);
 
   async function switchBranch(newStoreId: string) {
     if (newStoreId === storeId) return;
@@ -334,9 +444,10 @@ function PosScreen() {
     }
   }
 
-  const { toasts, showToast, dismissToast } = useToast();
+  const { showToast } = useToast();
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [reportsModalOpen, setReportsModalOpen] = useState(false);
   const [loadingReceiptModal, setLoadingReceiptModal] = useState(false);
 
   async function openPosReceipt(saleId: string) {
@@ -351,7 +462,7 @@ function PosScreen() {
         const body = (await response.json()) as { data: ReceiptData };
         setActiveReceipt({
           ...body.data,
-          order_type: "Dine in",
+          order_type: "In-Store",
         });
       }
     } finally {
@@ -359,56 +470,222 @@ function PosScreen() {
     }
   }
 
+  async function printSaleInBrowser(saleId: string) {
+    try {
+      const receiptRes = await fetch(`/api/v1/sales/${saleId}/receipt`, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (receiptRes.ok) {
+        const receiptBody = (await receiptRes.json()) as { data: ReceiptData };
+        const fullReceipt: ReceiptData = { ...receiptBody.data, order_type: "In-Store" };
+        setActiveReceipt(fullReceipt);
+        printThermalReceipt(fullReceipt, printerLifecycle.paperWidth);
+      } else {
+        await openPosReceipt(saleId);
+      }
+    } catch {
+      await openPosReceipt(saleId);
+    }
+  }
+
   useEffect(() => {
+    const syncBrand = () => {
+      try {
+        const l = window.localStorage.getItem("selfx.logo") ?? "";
+        const d = window.localStorage.getItem("selfx.logo_dark") ?? "";
+        const w = Number(window.localStorage.getItem("selfx.logo_width_px") || "40");
+        const sn = window.localStorage.getItem("selfx.logo_show_name");
+        if (l) setStoreLogoUrl(l);
+        if (d) setStoreDarkLogoUrl(d);
+        if (Number.isFinite(w) && w >= 24) setLogoWidthPx(w);
+        if (sn !== null) setShowStoreNameWithLogo(sn !== "0");
+      } catch {}
+    };
+    syncBrand();
+    const onLogoEvt = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail && typeof detail === "object") {
+        if ("logoUrl" in detail) setStoreLogoUrl(detail.logoUrl || "");
+        if ("darkLogoUrl" in detail) setStoreDarkLogoUrl(detail.darkLogoUrl || "");
+        if ("logoWidthPx" in detail) setLogoWidthPx(Number(detail.logoWidthPx) || 40);
+        if ("showStoreNameWithLogo" in detail) setShowStoreNameWithLogo(detail.showStoreNameWithLogo !== false);
+      } else {
+        syncBrand();
+      }
+    };
+    window.addEventListener("selfx-logo-changed", onLogoEvt);
+    window.addEventListener("storage", syncBrand);
+
     void (async () => {
       const me = await fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } });
       if (!me.ok) return;
       const body = (await me.json()) as {
         data?: {
+          logo_url?: string | null;
+          logo_dark_url?: string | null;
+          logo_width_px?: number | null;
+          show_store_name_with_logo?: boolean | null;
           store?: { id: string; name: string };
           stores?: { id: string; name: string; code: string }[];
+          current_terminal?: { id: string } | null;
         };
       };
       const id = body.data?.store?.id;
       if (!id) return;
       setStoreId(id);
       setStoreName(body.data?.store?.name ?? "Store");
+      const sessionTerminal = typeof window !== "undefined" ? window.sessionStorage.getItem("selfx-pos-terminal") : null;
+      const resolvedTerminalId = body.data?.current_terminal?.id || sessionTerminal || "";
+      if (resolvedTerminalId) setActiveTerminalId(resolvedTerminalId);
+      if (body.data?.logo_url) setStoreLogoUrl(body.data.logo_url);
+      if (body.data?.logo_dark_url) setStoreDarkLogoUrl(body.data.logo_dark_url);
+      if (typeof body.data?.logo_width_px === "number") setLogoWidthPx(body.data.logo_width_px);
+      if (typeof body.data?.show_store_name_with_logo === "boolean") setShowStoreNameWithLogo(body.data.show_store_name_with_logo);
 
       if (body.data?.stores && body.data.stores.length > 0) {
-        setStores(body.data.stores);
+        const retailOnly = (body.data.stores as Array<{ id: string; name: string; code: string; location_role?: string }>).filter(
+          (s) => s.location_role !== "warehouse",
+        );
+        setStores(retailOnly.length > 0 ? retailOnly : body.data.stores);
       } else {
         void fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } })
           .then((r) => r.json())
           .then((stBody) => {
-            if (stBody.data?.stores) setStores(stBody.data.stores);
+            if (stBody.data?.stores) {
+              const retailOnly = (stBody.data.stores as Array<{ id: string; name: string; code: string; location_role?: string }>).filter(
+                (s) => s.location_role !== "warehouse",
+              );
+              setStores(retailOnly.length > 0 ? retailOnly : stBody.data.stores);
+            }
           })
           .catch(() => {});
       }
 
-      const [parked, current, items, keys, receiptRes] = await Promise.all([
+      const [parked, current, items, keys, receiptRes, recRulesRes] = await Promise.all([
         fetch(`/api/v1/stores/${id}/holds`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/shifts/current`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/items`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/quick-keys`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/receipt`, { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch(`/api/v1/stores/${id}/recommendation-rules`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).catch(() => null),
       ]);
+
+      if (recRulesRes?.ok) {
+        const rb = await recRulesRes.json().catch(() => null);
+        const rawData = rb?.data;
+        if (Array.isArray(rawData)) {
+          setPosRecommendationRules(rawData as PosRecommendationRule[]);
+        } else if (rawData && Array.isArray(rawData.rules)) {
+          setPosRecommendationRules(rawData.rules as PosRecommendationRule[]);
+        }
+      }
 
       if (parked.ok) {
         setHolds(((await parked.json()) as { data: { id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[] }).data);
       }
       if (current.ok) {
-        const shift = (await current.json()) as { data: { status?: string } | null };
+        const shift = (await current.json()) as { data: ShiftSummary | null };
+        setShiftSummary(shift.data);
         setShiftOpen(shift.data?.status === "open");
       }
       if (receiptRes.ok) {
-        const rData = ((await receiptRes.json()) as { data?: { receipt_footer?: string; pos_settings?: Partial<PosSettings> | null; upi_vpa?: string; payee_name?: string; active_payment_gateways?: string[] } }).data;
+        const rData = ((await receiptRes.json()) as {
+          data?: {
+            receipt_footer?: string;
+            pos_settings?: (Partial<PosSettings> & {
+              requireOpenShift?: boolean;
+              receiptPrintMode?: "browser_direct" | "preview" | "silent_thermal";
+            }) | null;
+            printer_settings?: {
+              activeTemplateTab?: string;
+              default_paper_width_mm?: number | string;
+              auto_print_return?: boolean;
+              auto_print_shift_z?: boolean;
+              auto_print_void?: boolean;
+              channels?: {
+                pos?: {
+                  paper_width?: string | number;
+                  auto_print_return?: boolean;
+                  auto_print_shift_z?: boolean;
+                  auto_print_void?: boolean;
+                };
+                online?: {
+                  paper_width?: string | number;
+                };
+                kiosk?: {
+                  paper_width?: string | number;
+                };
+                packing_slip?: {
+                  paper_width?: string | number;
+                };
+              };
+            } | null;
+            tenant_settings?: {
+              requirePinForVoid?: boolean;
+              requirePinForDiscount?: boolean;
+              maxCashierDiscountPercent?: string | number;
+              autoLockMinutes?: string | number;
+            } | null;
+            popular_items_settings?: { show_in_pos?: boolean } | null;
+            upi_vpa?: string;
+            payee_name?: string;
+            active_payment_gateways?: string[];
+          };
+        }).data;
         if (rData?.receipt_footer != null) setReceiptFooter(rData.receipt_footer);
+        if (rData?.printer_settings) {
+          const ps = rData.printer_settings;
+          const defaultMm = normalizePaperWidthMm(ps.default_paper_width_mm ?? ps.activeTemplateTab ?? 80);
+          const resolveChMm = (raw?: string | number): PaperWidthMm => {
+            if (raw == null || String(raw).trim() === "" || String(raw).toLowerCase() === "default") {
+              return defaultMm;
+            }
+            return normalizePaperWidthMm(raw);
+          };
+          const posPaperMm = resolveChMm(ps.channels?.pos?.paper_width);
+          const packingSlipPaperMm = resolveChMm(ps.channels?.packing_slip?.paper_width);
+          const onlinePaperMm = resolveChMm(ps.channels?.online?.paper_width);
+          setPrinterLifecycle({
+            autoPrintReturn: ps.channels?.pos?.auto_print_return ?? ps.auto_print_return ?? true,
+            autoPrintShiftZ: ps.channels?.pos?.auto_print_shift_z ?? ps.auto_print_shift_z ?? true,
+            autoPrintVoid: ps.channels?.pos?.auto_print_void ?? ps.auto_print_void ?? false,
+            paperWidth: posPaperMm <= 58 ? "58mm" : "80mm",
+            posPaperMm,
+            packingSlipPaperMm,
+            onlinePaperMm,
+          });
+        }
+        if (rData?.popular_items_settings) {
+          setShowPopularInPos(rData.popular_items_settings.show_in_pos !== false);
+        }
         if (rData?.upi_vpa) setStoreUpiVpa(rData.upi_vpa);
         if (rData?.payee_name) setStorePayeeName(rData.payee_name);
         if (rData?.active_payment_gateways) setActiveGateways(rData.active_payment_gateways);
+        if (rData?.pos_settings || rData?.tenant_settings) {
+          setPosPolicy({
+            requireOpenShift: rData?.pos_settings?.requireOpenShift !== false,
+            receiptPrintMode: rData?.pos_settings?.receiptPrintMode ?? "preview",
+            requirePinForVoid: Boolean(rData?.tenant_settings?.requirePinForVoid ?? true),
+            requirePinForDiscount: Boolean(rData?.tenant_settings?.requirePinForDiscount ?? false),
+            maxCashierDiscountPercent: Number(rData?.tenant_settings?.maxCashierDiscountPercent ?? 15) || 15,
+            autoLockMinutes: Number(rData?.tenant_settings?.autoLockMinutes ?? 0) || 0,
+          });
+        }
         if (rData?.pos_settings) {
-          const merged = { ...loadPosSettings(), ...rData.pos_settings, allowOversell: rData.pos_settings.allowOversell ?? true };
+          const mergedScale = normalizeWeighingScaleConfig(rData.pos_settings.weighingScale ?? loadWeighingScaleConfig());
+          const merged = {
+            ...loadPosSettings(),
+            ...rData.pos_settings,
+            allowOversell: false,
+            weighingScale: mergedScale,
+          };
           setSettings(merged);
+          setScaleConfig(mergedScale);
+          saveWeighingScaleConfig(mergedScale);
           localStorage.setItem(POS_SETTINGS_KEY, JSON.stringify(merged));
         }
       }
@@ -419,11 +696,21 @@ function PosScreen() {
             name: string;
             sku: string;
             selling_price_paise: number;
+            mrp_paise?: number | null;
+            cost_paise?: number | null;
             category?: string | null;
+            category_id?: string | null;
             brand?: string | null;
             on_hand?: string;
             image?: string | null;
             track_stock?: boolean;
+            is_available?: boolean;
+            in_stock?: boolean;
+            is_popular?: boolean;
+            variant_group_id?: string | null;
+            variant_label?: string | null;
+            variant_parent_name?: string | null;
+            details?: { sold_by?: string; plu?: string; predefined_barcode?: string; min_weight_kg?: number; max_weight_kg?: number; is_popular?: boolean; featured?: boolean; wholesale_paise?: number | null; min_price_paise?: number | null } | null;
           }[];
         };
         if (payload.data.length === 0) {
@@ -435,10 +722,25 @@ function PosScreen() {
             sku: item.sku,
             paise: item.selling_price_paise,
             category: item.category,
+            categoryId: item.category_id,
             brand: item.brand,
             image: item.image,
             onHand: Number(item.on_hand ?? 0),
             trackStock: item.track_stock ?? true,
+            isAvailable: item.is_available !== false && item.in_stock !== false,
+            isPopular: Boolean(item.is_popular || item.details?.is_popular || item.details?.featured),
+            variant_group_id: item.variant_group_id ?? null,
+            variant_label: item.variant_label ?? null,
+            variant_parent_name: item.variant_parent_name ?? null,
+            soldBy: (item.details?.sold_by === "weight" ? "weight" : "unit") as "unit" | "weight",
+            plu: item.details?.plu || "",
+            barcode: item.details?.predefined_barcode || "",
+            minWeightKg: Number(item.details?.min_weight_kg ?? 0),
+            maxWeightKg: Number(item.details?.max_weight_kg ?? 0),
+            mrpPaise: item.mrp_paise ?? null,
+            costPaise: item.cost_paise ?? null,
+            wholesalePaise: item.details?.wholesale_paise ?? null,
+            minPricePaise: item.details?.min_price_paise ?? null,
           }));
           setCatalog(mapped);
           void cacheCatalogLocally(mapped);
@@ -474,7 +776,7 @@ function PosScreen() {
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    void readOutbox().then((parked) => setPendingSyncCount(parked.length));
+    void refreshOfflineSyncStatus();
 
     return () => {
       window.removeEventListener("online", handleOnline);
@@ -482,11 +784,38 @@ function PosScreen() {
     };
   }, []);
 
+  async function refreshOfflineSyncStatus() {
+    try {
+      const parked = await readOutbox();
+      setPendingSyncCount(parked.length);
+    } catch {
+      // ignore IndexedDB errors
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    try {
+      const res = await fetch("/api/v1/pos/offline-sales?status=rejected", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          data?: { summary?: { rejected?: number } };
+        } | null;
+        if (typeof body?.data?.summary?.rejected === "number") {
+          setRejectedSyncCount(body.data.summary.rejected);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }
+
   async function loadPosOrders(options?: { quiet?: boolean }) {
     const quiet = options?.quiet === true;
     try {
       if (!quiet) setPosOrdersLoading(true);
-      const res = await fetch("/api/v1/orders", {
+      const url = storeId ? `/api/v1/orders?store_id=${encodeURIComponent(storeId)}&context=pos` : "/api/v1/orders?context=pos";
+      const res = await fetch(url, {
         credentials: "include",
         headers: { Accept: "application/json" },
       });
@@ -511,44 +840,37 @@ function PosScreen() {
     }
   }
 
-  useEffect(() => {
-    const seen = new Set<string>();
-    let ready = false;
-    const tick = async () => {
-      const response = await fetch("/api/v1/orders", { credentials: "include", headers: { Accept: "application/json" } });
+  const seenPosOrderIdsRef = useRef<Set<string>>(new Set());
+  const posPollReadyRef = useRef(false);
+
+  useSmartPoll(
+    async (signal) => {
+      const url = storeId ? `/api/v1/orders?store_id=${encodeURIComponent(storeId)}&context=pos` : "/api/v1/orders?context=pos";
+      const response = await fetch(url, { credentials: "include", headers: { Accept: "application/json" }, signal });
       if (!response.ok) return;
-      const rows = ((await response.json()) as { data?: { id: string; status?: string; number?: string; channel?: string; payment_status?: string }[] }).data ?? [];
+      const rows = ((await response.json()) as { data?: any[] }).data ?? [];
+      setPosOrders(rows);
       const fresh = rows.filter((row) => {
-        if (row.channel === "counter") return row.status !== "voided";
+        if (row.channel === "counter") return row.status !== "voided" && row.status !== "cancelled";
         return row.payment_status === "captured" || ["placed", "accepted", "packing", "ready", "ready_for_pickup", "out_for_delivery", "completed"].includes(String(row.status));
       });
-      if (!ready) {
+      const seen = seenPosOrderIdsRef.current;
+      if (!posPollReadyRef.current) {
         fresh.forEach((row) => claimOrderAnnouncement(`paid:${row.id}`));
       } else {
-        const created: any[] = [];
         for (const row of fresh) {
           if (seen.has(row.id)) continue;
           if (!claimOrderAnnouncement(`paid:${row.id}`)) continue;
-          created.push(row);
           showToast(`Order ${row.number ?? "new"} placed.`, "ok", 3000);
-        }
-        if (created.length > 0) {
-          setPosOrders((current) => {
-            const known = new Set(current.map((order) => order.id));
-            const added = created.filter((order) => !known.has(order.id));
-            if (added.length === 0) return current;
-            return [...added, ...current];
-          });
         }
       }
       seen.clear();
       fresh.forEach((row) => seen.add(row.id));
-      ready = true;
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 5000);
-    return () => window.clearInterval(timer);
-  }, [showToast]);
+      posPollReadyRef.current = true;
+    },
+    10_000,
+    { immediate: true },
+  );
 
   async function transitionPosOrder(orderId: string, toStatus: string) {
     try {
@@ -585,74 +907,83 @@ function PosScreen() {
     showNotice("Draft ticket discarded.", "ok");
   }
 
-  const filteredPosOrders = useMemo(() => {
-    return posOrders.filter((order) => {
-      if (posOrdersTab === "online" && order.channel !== "online") return false;
-      if (posOrdersTab === "counter" && order.channel !== "counter") return false;
-
-      if (posOrdersFilter === "pending" && !["placed", "pending"].includes(order.status)) return false;
-      if (posOrdersFilter === "ready" && !["ready", "ready_for_pickup", "out_for_delivery"].includes(order.status)) return false;
-      if (posOrdersFilter === "completed" && !["delivered", "picked_up", "completed"].includes(order.status)) return false;
-      if (posOrdersFilter === "unpaid" && order.payment_status !== "unpaid" && order.payment_status !== "due") return false;
-      if (posOrdersFilter === "today") {
-        const orderDate = new Date(order.created_at).toDateString();
-        const todayDate = new Date().toDateString();
-        if (orderDate !== todayDate) return false;
+  async function confirmCancelPosOrder(payload: { reason: string | null; comments: string | null; refund: boolean }) {
+    if (!cancelTarget) return;
+    setCancelBusy(true);
+    try {
+      const res = await fetch(`/api/v1/orders/${cancelTarget.id}/cancel`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": csrf(),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        showNotice(
+          payload.refund ? "Order cancelled & marked refunded." : "Order cancelled.",
+          "ok",
+        );
+        setCancelTarget(null);
+        await loadPosOrders({ quiet: true });
+      } else {
+        const data = await res.json().catch(() => null);
+        showNotice(data?.error?.message ?? "Failed to cancel order.", "error");
       }
+    } catch {
+      showNotice("Failed to cancel order.", "error");
+    } finally {
+      setCancelBusy(false);
+    }
+  }
 
-      if (posOrdersSearch.trim()) {
-        const q = posOrdersSearch.toLowerCase().trim();
-        const matchNum = String(order.number || "").toLowerCase().includes(q);
-        const matchCust = String(order.customer_name || "").toLowerCase().includes(q);
-        const matchPhone = String(order.customer_phone || "").toLowerCase().includes(q);
-        const matchAddress = String(order.address || "").toLowerCase().includes(q);
-        return matchNum || matchCust || matchPhone || matchAddress;
-      }
+  const regularPosOrders = useMemo(
+    () => posOrders.filter((o) => !["cancelled", "rejected", "voided"].includes(String(o.status || ""))),
+    [posOrders],
+  );
 
+  const cancelledPosOrders = useMemo(
+    () => posOrders.filter((o) => ["cancelled", "rejected", "voided"].includes(String(o.status || ""))),
+    [posOrders],
+  );
+
+  const activePosOrdersCount = useMemo(() => {
+    const openOrders = regularPosOrders.filter((o) => {
+      if (["delivered", "picked_up"].includes(String(o.status || ""))) return false;
+      if (o.channel === "counter" && String(o.packing_status || "") === "completed") return false;
       return true;
-    });
-  }, [posOrders, posOrdersTab, posOrdersFilter, posOrdersSearch]);
+    }).length;
+    return openOrders + holds.length;
+  }, [regularPosOrders, holds.length]);
+
+  const filteredPosOrders = useMemo(
+    () => (posOrdersTab === "cancelled" ? cancelledPosOrders : regularPosOrders),
+    [posOrdersTab, regularPosOrders, cancelledPosOrders],
+  );
 
   function printPackingSlip(order: any) {
-    const popup = window.open("", "_blank", "width=420,height=650");
-    if (!popup) return;
-    const rows = (order.lines || []).map((l: any) => `<tr><td style="font-size:13px;font-weight:600;padding:6px 0;border-bottom:1px dashed #ccc">${l.qty}x ${l.name}</td><td style="text-align:right;padding:6px 0;border-bottom:1px dashed #ccc;font-family:monospace">₹${(((l.total_paise || (l.qty * (l.unit_price_paise || 0))) || 0) / 100).toFixed(2)}</td></tr>`).join("");
-    const customerInfo = order.customer_name ? `<p style="margin:4px 0"><strong>Customer:</strong> ${order.customer_name} ${order.customer_phone ? `(${order.customer_phone})` : ""}</p>` : "";
-    const addressInfo = order.address ? `<p style="margin:4px 0;font-size:11px;color:#555"><strong>Delivery Address:</strong> ${order.address}${order.city ? `, ${order.city}` : ""}${order.pincode ? ` - ${order.pincode}` : ""}</p>` : "";
-    const notesInfo = order.order_notes ? `<p style="margin:4px 0;font-size:11px;background:#f5f5f5;padding:4px"><strong>Notes:</strong> ${order.order_notes}</p>` : "";
-
-    popup.document.write(`<!doctype html><html><head><title>Packing Slip - ${order.number}</title><style>body{font-family:Inter,sans-serif;width:76mm;margin:12px auto;color:#1a1d23}h2{text-align:center;margin:4px 0;font-size:15px;text-transform:uppercase}p{margin:3px 0;font-size:12px}table{width:100%;margin:10px 0;border-collapse:collapse}</style></head><body><h2>*** PACKING SLIP ***</h2><p><strong>Order:</strong> ${order.number}</p><p><strong>Channel:</strong> ${(order.channel === "online" ? "Online Storefront" : "POS Counter")} · ${(order.fulfillment || "Store Pickup").toUpperCase()}</p><p><strong>Date:</strong> ${new Date(order.created_at).toLocaleString()}</p>${customerInfo}${addressInfo}${notesInfo}<table style="margin-top:8px">${rows}</table><div style="border-top:1px solid #000;margin-top:8px;padding-top:4px;display:flex;justify-content:space-between;font-size:13px"><strong>Total Amount:</strong><strong style="font-family:monospace">₹${((order.total_paise || 0) / 100).toFixed(2)}</strong></div><p style="text-align:center;margin-top:16px;font-size:10px;color:#888">Verified & Packed by Retail Staff</p></body></html>`);
-    popup.document.close();
-    popup.focus();
-    popup.print();
+    printPackingSlipWindow(order, printerLifecycle);
   }
 
   function printOrderReceipt(order: any) {
-    const popup = window.open("", "_blank", "width=420,height=720");
-    if (!popup) return;
-    const rows = (order.lines || []).map((l: any) => `<tr><td style="padding:6px 0;border-bottom:1px dashed #ccc">${l.name}<br><span style="font-size:11px;color:#666">${l.qty} × ₹${((l.unit_price_paise || 0) / 100).toFixed(2)}</span></td><td style="text-align:right;padding:6px 0;border-bottom:1px dashed #ccc">₹${(((l.total_paise || (l.qty * (l.unit_price_paise || 0))) || 0) / 100).toFixed(2)}</td></tr>`).join("");
-    popup.document.write(`<!doctype html><html><head><title>${order.number}</title><style>body{font-family:Inter,sans-serif;width:76mm;margin:16px auto;color:#1a1d23}h1{font-size:16px;text-align:center;margin-bottom:4px}table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}.muted{color:#5c6570;font-size:12px;text-align:center;margin:2px 0}</style></head><body><h1>${order.store_name || "SelfX Store"}</h1><p class="muted">${order.number}<br>${new Date(order.created_at).toLocaleString()}</p>${order.customer_name ? `<p class="muted">Customer: ${order.customer_name}</p>` : ""}<table>${rows}</table><p style="display:flex;justify-content:space-between;font-size:15px;margin-top:8px"><strong>Total</strong> <strong>₹${((order.total_paise || 0) / 100).toFixed(2)}</strong></p><p class="muted">${receiptFooter || "Thank you for shopping with us!"}</p></body></html>`);
-    popup.document.close();
-    popup.focus();
-    popup.print();
+    printOrderReceiptWindow(order, {
+      printerLifecycle,
+      receiptFooter,
+      brandAppName: brandConfig.app_name,
+    });
   }
+
+  const [weightItem, setWeightItem] = useState<Item | null>(null);
+  const [weightInput, setWeightInput] = useState("0");
+  const [weightUnit, setWeightUnit] = useState<"kg" | "g">("kg");
 
   function parseScaleBarcode(raw: string): { sku: string; qty: number; isScale: boolean; pricePaise?: number } {
-    const code = raw.trim();
-    if ((code.length === 12 || code.length === 13) && /^(02|2[0-9])\d{10,11}$/.test(code)) {
-      const prefix = code.slice(0, 2);
-      const plu = code.slice(2, 7);
-      const rawVal = parseInt(code.slice(7, 12), 10);
-      if (prefix === "21" || prefix === "22") {
-        return { sku: plu, qty: 1, pricePaise: rawVal * 100, isScale: true };
-      }
-      const weightKg = rawVal > 0 ? rawVal / 1000 : 1;
-      return { sku: plu, qty: Math.max(0.001, Number(weightKg.toFixed(3))), isScale: true };
-    }
-    return { sku: code, qty: 1, isScale: false };
+    return parseScaleBarcodeWithConfig(raw, scaleConfig);
   }
 
-  function kickCashDrawer() {
+  async function kickCashDrawer() {
     try {
       const kickBytes = [0x1B, 0x70, 0x00, 0x19, 0xFA]; // ESC p 0 25 250
       if (typeof window !== "undefined" && "BroadcastChannel" in window) {
@@ -660,9 +991,29 @@ function PosScreen() {
         channel.postMessage({ type: "CASH_DRAWER_KICK", bytes: kickBytes });
         channel.close();
       }
-      showNotice("Cash drawer kicked open (ESC/POS pin 2)", "ok");
+      if (storeId) {
+        const csrfMatch = typeof document !== "undefined"
+          ? document.cookie.split("; ").find((r) => r.startsWith("XSRF-TOKEN="))
+          : null;
+        const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch.split("=")[1] || "") : "";
+        const res = await fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/cash-drawer/kick`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrfToken,
+          },
+          body: JSON.stringify(activeTerminalId ? { terminal_id: activeTerminalId } : {}),
+        });
+        if (!res.ok) {
+          showNotice("Cash drawer kick job could not be queued — verify printer connection.", "error");
+          return;
+        }
+      }
+      showNotice("Cash drawer kick job dispatched to receipt printer (ESC/POS pin 2)", "ok");
     } catch {
-      // ignore
+      showNotice("Failed to dispatch cash drawer kick.", "error");
     }
   }
 
@@ -670,25 +1021,115 @@ function PosScreen() {
   const [liveWeightKg, setLiveWeightKg] = useState<number>(0);
   const [isScaleConnected, setIsScaleConnected] = useState(false);
   const [scaleModalOpen, setScaleModalOpen] = useState(false);
-  const [scaleStatusText, setScaleStatusText] = useState("Disconnected");
+  const [scaleStatusText, setScaleStatusText] = useState("Scale not connected");
+
+  const serialPortRef = useRef<any>(null);
+  const serialReaderRef = useRef<any>(null);
+  const serialWriterRef = useRef<any>(null);
+  const serialPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stableCountRef = useRef(0);
+  const lastStableKgRef = useRef(0);
+  const autoPrintedThisPlacementRef = useRef(false);
+  const selectedScaleItemRef = useRef<Item | null>(null);
+  const scaleConfigRef = useRef<WeighingScaleConfig>(scaleConfig);
+
+  useEffect(() => {
+    scaleConfigRef.current = scaleConfig;
+  }, [scaleConfig]);
+
+  useEffect(() => {
+    selectedScaleItemRef.current = catalog.find((it) => it.id === selectedScaleItemId && it.soldBy === "weight") ?? null;
+  }, [catalog, selectedScaleItemId]);
+
+  useEffect(() => {
+    if (scaleModalOpen && !selectedScaleItemId) {
+      const firstWeighed = catalog.find((it) => it.soldBy === "weight");
+      if (firstWeighed) setSelectedScaleItemId(firstWeighed.id);
+    }
+  }, [scaleModalOpen, selectedScaleItemId, catalog]);
+
+  function updateSerialConfig(patch: Partial<ScaleSerialConfig>) {
+    setSerialConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveScaleSerialConfig(next);
+      return next;
+    });
+  }
+
+  async function disconnectScale() {
+    if (serialPollTimerRef.current) {
+      clearInterval(serialPollTimerRef.current);
+      serialPollTimerRef.current = null;
+    }
+    try {
+      await serialReaderRef.current?.cancel();
+    } catch {
+      // ignore
+    }
+    try {
+      serialWriterRef.current?.releaseLock?.();
+    } catch {
+      // ignore
+    }
+    try {
+      await serialPortRef.current?.close();
+    } catch {
+      // ignore
+    }
+    serialReaderRef.current = null;
+    serialWriterRef.current = null;
+    serialPortRef.current = null;
+    setIsScaleConnected(false);
+    setLiveWeightKg(0);
+    setScaleStatusText("Scale not connected");
+  }
 
   async function connectScale() {
     if (typeof window === "undefined") return;
+    if (isScaleConnected) {
+      await disconnectScale();
+      showNotice("Weighing scale disconnected", "ok");
+      return;
+    }
     if (!("serial" in navigator)) {
-      setScaleStatusText("Web Serial not supported in this browser. Please use Chrome, Edge, or Brave.");
+      setScaleStatusText("Web Serial not supported in this browser (use Chrome / Edge)");
+      showNotice("Web Serial API requires Chrome, Edge, or Brave", "error");
       return;
     }
     try {
-      setScaleStatusText("Requesting COM / USB Serial Port...");
+      setScaleStatusText("Requesting serial port...");
       const port = await (navigator as any).serial.requestPort();
-      await port.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: "none" });
+      await port.open({
+        baudRate: serialConfig.baudRate || 9600,
+        dataBits: serialConfig.dataBits || 8,
+        stopBits: 1,
+        parity: serialConfig.parity || "none",
+      });
+      serialPortRef.current = port;
+      stableCountRef.current = 0;
+      lastStableKgRef.current = 0;
+      autoPrintedThisPlacementRef.current = false;
       setIsScaleConnected(true);
-      setScaleStatusText("Connected: Streaming live weight from scale");
-      showNotice("Weighing scale connected via COM Serial", "ok");
+      setScaleStatusText(`Scale connected (${serialConfig.baudRate} baud)`);
+      showNotice("Weighing scale connected via COM / USB Serial", "ok");
+
+      if (serialConfig.weightRequestCommand.trim() && port.writable) {
+        try {
+          const writer = port.writable.getWriter();
+          serialWriterRef.current = writer;
+          const payload = new TextEncoder().encode(unescapeSerialCommand(serialConfig.weightRequestCommand));
+          serialPollTimerRef.current = setInterval(() => {
+            void writer.write(payload).catch(() => {});
+          }, 420);
+        } catch {
+          // ignore write channel errors if scale streams automatically
+        }
+      }
 
       const textDecoder = new TextDecoderStream();
-      port.readable.pipeTo(textDecoder.writable);
+      void port.readable.pipeTo(textDecoder.writable).catch(() => {});
       const reader = textDecoder.readable.getReader();
+      serialReaderRef.current = reader;
 
       let buffer = "";
       while (true) {
@@ -699,11 +1140,27 @@ function PosScreen() {
           const lines = buffer.split(/[\r\n]+/);
           buffer = lines.pop() || "";
           for (const line of lines) {
-            const match = line.match(/([+-]?\s*\d+\.\d{2,3})/);
-            if (match && match[1]) {
-              const parsed = parseFloat(match[1].replace(/\s+/g, ""));
-              if (!isNaN(parsed) && parsed >= 0) {
-                setLiveWeightKg(parsed);
+            const parsed = parseWeightFromSerialLine(line, serialConfig.scaleUnit);
+            if (parsed !== null) {
+              setLiveWeightKg(parsed);
+              if (parsed <= 0.005) {
+                stableCountRef.current = 0;
+                lastStableKgRef.current = 0;
+                autoPrintedThisPlacementRef.current = false;
+              } else if (Math.abs(parsed - lastStableKgRef.current) < 0.002) {
+                stableCountRef.current += 1;
+                if (
+                  stableCountRef.current >= 3 &&
+                  !autoPrintedThisPlacementRef.current &&
+                  scaleConfigRef.current.autoPrintStable &&
+                  selectedScaleItemRef.current
+                ) {
+                  autoPrintedThisPlacementRef.current = true;
+                  printScaleLabel(selectedScaleItemRef.current, parsed);
+                }
+              } else {
+                lastStableKgRef.current = parsed;
+                stableCountRef.current = 1;
               }
             }
           }
@@ -711,8 +1168,8 @@ function PosScreen() {
       }
     } catch (err: any) {
       console.warn("Serial scale error:", err);
-      setScaleStatusText(`Scale status: ${err?.message || err}`);
-      setIsScaleConnected(false);
+      setScaleStatusText(`Scale error: ${err?.message || err}`);
+      await disconnectScale();
     }
   }
 
@@ -725,31 +1182,251 @@ function PosScreen() {
 
   async function scan(code: string) {
     if (!storeId || code.trim().length < 2) return;
-    const { sku: parsedCode, qty: scaleQty, isScale } = parseScaleBarcode(code);
+    const rawTrimmed = code.trim();
+    if (/^KSK-/i.test(rawTrimmed)) {
+      setQuery("");
+      await validateKioskPickupQr(rawTrimmed);
+      return;
+    }
+    const { sku: parsedCode, qty: parsedScaleQty, isScale, pricePaise } = parseScaleBarcode(rawTrimmed);
 
-    const localMatch = catalog.find((row) => 
-      row.sku.toLowerCase() === parsedCode.toLowerCase() ||
-      row.sku.toLowerCase().endsWith(parsedCode.toLowerCase()) ||
-      row.id.toLowerCase() === parsedCode.toLowerCase()
-    );
+    const pCode = parsedCode.toLowerCase();
+    const pCodeTrim = pCode.replace(/^0+/, "");
+    const rawLower = rawTrimmed.toLowerCase();
+
+    const localMatch = catalog.find((row) => {
+      const rowSku = row.sku.toLowerCase();
+      const rowSkuTrim = rowSku.replace(/^0+/, "");
+      const rowPlu = (row.plu || "").replace(/^0+/, "");
+      const rowBarcode = (row.barcode || "").toLowerCase();
+      if (isScale && rowPlu && (rowPlu === pCodeTrim || row.plu === parsedCode)) return true;
+      if (!isScale && rowBarcode && rowBarcode === rawLower) return true;
+      return (
+        rowSku === pCode ||
+        rowSku === rawLower ||
+        row.id.toLowerCase() === pCode ||
+        (pCodeTrim !== "" && rowSkuTrim === pCodeTrim) ||
+        rowSku.endsWith(pCode) ||
+        rowSku.includes(pCode)
+      );
+    });
+
+    const resolveScaleQty = (itemRatePaise: number): number => {
+      if (pricePaise != null && pricePaise > 0 && itemRatePaise > 0) {
+        return Math.max(0.001, Number((pricePaise / itemRatePaise).toFixed(3)));
+      }
+      return parsedScaleQty;
+    };
+
     if (localMatch) {
-      add(localMatch.id, isScale ? scaleQty : 1);
       if (isScale) {
-        showNotice(`Weighed scale item: ${localMatch.name} (${scaleQty} kg)`, "ok");
+        const finalQty = resolveScaleQty(localMatch.paise);
+        setLines((current) => ({
+          ...current,
+          [localMatch.id]: Number(((current[localMatch.id] ?? 0) + finalQty).toFixed(3)),
+        }));
+        showNotice(
+          `Scanned weighed item: ${localMatch.name} (${finalQty.toFixed(3)} kg = ₹${((localMatch.paise * finalQty) / 100).toFixed(2)})`,
+          "ok",
+        );
+      } else {
+        add(localMatch.id, 1);
       }
       setQuery("");
       return;
     }
+
     const response = await fetch(`/api/v1/stores/${storeId}/pos/lookup?code=${encodeURIComponent(parsedCode)}`, {
       credentials: "include",
       headers: { Accept: "application/json" },
     });
     if (!response.ok) return;
-    const body = (await response.json()) as { data: { id: string; name: string; sku: string; selling_price_paise: number } };
-    const item: Item = { id: body.data.id, name: body.data.name, sku: body.data.sku, paise: body.data.selling_price_paise };
+    const body = (await response.json()) as {
+      data: {
+        id: string;
+        name: string;
+        sku: string;
+        selling_price_paise: number;
+        details?: { sold_by?: string; plu?: string; predefined_barcode?: string } | null;
+      };
+    };
+    const item: Item = {
+      id: body.data.id,
+      name: body.data.name,
+      sku: body.data.sku,
+      paise: body.data.selling_price_paise,
+      soldBy: body.data.details?.sold_by === "weight" ? "weight" : "unit",
+      plu: body.data.details?.plu || "",
+      barcode: body.data.details?.predefined_barcode || "",
+    };
     setCatalog((current) => (current.some((row) => row.id === item.id) ? current : [item, ...current]));
-    add(item.id, isScale ? scaleQty : 1);
+    if (isScale) {
+      const finalQty = resolveScaleQty(item.paise);
+      setLines((current) => ({
+        ...current,
+        [item.id]: Number(((current[item.id] ?? 0) + finalQty).toFixed(3)),
+      }));
+      showNotice(
+        `Scanned weighed item: ${item.name} (${finalQty.toFixed(3)} kg = ₹${((item.paise * finalQty) / 100).toFixed(2)})`,
+        "ok",
+      );
+    } else {
+      add(item.id, 1);
+    }
     setQuery("");
+  }
+
+  function printKioskHandoverReceipt(rec: KioskQrReceipt) {
+    printKioskHandoverReceiptWindow(rec, {
+      storeName,
+      receiptFooter,
+      paperWidth: printerLifecycle.paperWidth,
+      brandAppName: brandConfig.app_name,
+    });
+  }
+
+  async function validateKioskPickupQr(
+    rawCode: string,
+    opts: { reprint?: boolean; collectPayment?: boolean } = {},
+  ) {
+    const normalized = rawCode.trim();
+    if (!normalized || !storeId) return;
+    setKioskQrModalOpen(true);
+    setKioskQrInput(normalized);
+    setKioskQrBusy(true);
+    try {
+      const [res, agentUp] = await Promise.all([
+        fetch("/api/v1/kiosk/validate-qr", {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrf(),
+          },
+          body: JSON.stringify({
+            qr_code: normalized,
+            code: normalized,
+            store_id: storeId,
+            ...(opts.reprint ? { reprint: true } : {}),
+            ...(opts.collectPayment ? { collect_payment: true } : {}),
+          }),
+        }),
+        checkAgentStatus(),
+      ]);
+
+      const body = (await res.json().catch(() => ({}))) as {
+        data?: {
+          order?: { token_number?: number | string | null; display_token?: string | null; number?: string };
+          receipt?: NonNullable<typeof kioskQrResult>["receipt"];
+          message?: string;
+        };
+        error?: {
+          code?: string;
+          message?: string;
+          details?: { validated_at?: string; validated_by?: string };
+        };
+      };
+
+      if (res.ok && body.data?.receipt) {
+        const rec = {
+          ...body.data.receipt,
+          token_number: body.data.receipt.token_number ?? body.data.order?.token_number ?? null,
+          display_token: body.data.receipt.display_token ?? body.data.order?.display_token ?? null,
+        };
+        setKioskQrResult({
+          status: "verified",
+          qrCode: normalized,
+          message: body.data.message || `Order ${rec.order_number} verified for handover.`,
+          validatedAt: rec.validated_at,
+          validatedBy: rec.validated_by,
+          agentOnline: agentUp,
+          receipt: rec,
+        });
+        if (settings.tapSound) playPosSound("chime", settings.soundVolume);
+        if (rec.open_drawer) {
+          kickCashDrawer();
+        }
+        if (rec.auto_print !== false && !agentUp) {
+          printKioskHandoverReceipt(rec);
+        }
+        showToast(
+          agentUp
+            ? `Kiosk QR verified (${rec.order_number}). Counter handover slip queued to Print Agent.`
+            : `Kiosk QR verified (${rec.order_number}).`,
+          "ok",
+        );
+        void loadPosOrders({ quiet: true });
+        return;
+      }
+
+      if (res.status === 409) {
+        setKioskQrResult({
+          status: "already_redeemed",
+          qrCode: normalized,
+          message: body.error?.message || "This Kiosk QR code was already redeemed at the counter.",
+          validatedAt: body.error?.details?.validated_at,
+          validatedBy: body.error?.details?.validated_by,
+          agentOnline: agentUp,
+        });
+        showToast(body.error?.message || "Kiosk QR already redeemed.", "warning");
+        return;
+      }
+
+      if (res.status === 402) {
+        setKioskQrResult({
+          status: "payment_required",
+          qrCode: normalized,
+          message: body.error?.message || "Payment is pending for this Kiosk order.",
+          agentOnline: agentUp,
+        });
+        showToast(body.error?.message || "Payment pending for this Kiosk order.", "warning");
+        return;
+      }
+
+      setKioskQrResult({
+        status: "error",
+        qrCode: normalized,
+        message: body.error?.message || `QR code could not be validated (${res.status}).`,
+        agentOnline: agentUp,
+      });
+      showToast(body.error?.message || "QR code not found.", "error");
+    } catch {
+      setKioskQrResult({
+        status: "error",
+        qrCode: normalized,
+        message: "Network error while validating Kiosk QR code.",
+      });
+      showToast("Network error while validating Kiosk QR.", "error");
+    } finally {
+      setKioskQrBusy(false);
+    }
+  }
+
+  function printHeldEstimate(hold: HeldDraft) {
+    printHeldEstimateWindow(hold, {
+      catalog,
+      storeName,
+      printerLifecycle,
+      brandAppName: brandConfig.app_name,
+      onPopupBlocked: () => showToast("Allow browser popups to print estimate slips.", "warning"),
+    });
+  }
+
+  function printCreditNoteSlip(cn: LastCreditNote) {
+    printCreditNoteSlipWindow(cn, {
+      storeName,
+      printerLifecycle,
+      brandAppName: brandConfig.app_name,
+    });
+  }
+
+  function printVoidSlip(v: LastVoidSlip) {
+    printVoidSlipWindow(v, {
+      storeName,
+      printerLifecycle,
+      brandAppName: brandConfig.app_name,
+    });
   }
 
   function csrf(): string {
@@ -784,10 +1461,112 @@ function PosScreen() {
         setPrintStatus(null);
       }, 6000);
     },
-    onFallbackPrompt: (_job, reason) => {
+    onFallbackPrompt: (job, reason) => {
       setPrintFallbackPrompt(reason);
+      if (job.sale_id) {
+        setPrintFallbackSaleId(job.sale_id);
+      }
     },
   });
+
+  async function openShiftModal() {
+    if (storeId) {
+      setShiftLoading(true);
+      try {
+        const res = await fetch(`/api/v1/stores/${storeId}/shifts/current`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        if (res.ok) {
+          const body = (await res.json()) as { data: ShiftSummary | null };
+          setShiftSummary(body.data);
+          setShiftOpen(body.data?.status === "open");
+        }
+      } catch (err) {
+        console.warn("Failed to fetch current shift summary:", err);
+      } finally {
+        setShiftLoading(false);
+      }
+    }
+    setPanel("shift");
+  }
+
+  function printShiftReport(zClose?: {
+    closingCashPaise?: number;
+    expectedCashPaise?: number;
+    differencePaise?: number;
+    isZReport?: boolean;
+  }) {
+    printShiftReportWindow({
+      shiftSummary,
+      storeName,
+      paperWidth: printerLifecycle.paperWidth,
+      brandAppName: brandConfig.app_name,
+      zClose,
+    });
+  }
+
+  function printScaleLabel(item: Item, weightKg: number) {
+    printScaleLabelWindow(item, weightKg, {
+      scaleConfig,
+      storeName,
+      brandAppName: brandConfig.app_name,
+    });
+  }
+
+  function handleItemClick(item: Item & { allVariants?: Item[] }) {
+    if (item.isAvailable === false) {
+      showNotice(`"${item.name}" is marked Out of Stock.`, "error");
+      return;
+    }
+    if (item.variant_group_id) {
+      const siblingVariants = item.allVariants || catalog.filter((row) => row.variant_group_id === item.variant_group_id);
+      if (siblingVariants.length > 1) {
+        setVariantModalGroup({
+          parentName: item.variant_parent_name || item.name,
+          image: item.image,
+          category: item.category,
+          variants: siblingVariants,
+        });
+        setSelectedVariantId(siblingVariants[0]?.id || "");
+        setVariantQty(1);
+        return;
+      }
+    }
+    if (item.soldBy === "weight") {
+      setWeightItem(item);
+      setWeightInput("0");
+      setWeightUnit("kg");
+      return;
+    }
+    add(item.id);
+  }
+
+  function commitWeight() {
+    if (!weightItem) return;
+    const raw = Number(weightInput);
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    const kg = weightUnit === "g" ? raw / 1000 : raw;
+    const min = weightItem.minWeightKg || 0;
+    const max = weightItem.maxWeightKg || 0;
+    if (min > 0 && kg < min) {
+      showNotice(`Minimum weight is ${min} kg`, "error");
+      return;
+    }
+    if (max > 0 && kg > max) {
+      showNotice(`Maximum weight is ${max} kg`, "error");
+      return;
+    }
+    if (weightItem.trackStock !== false) {
+      const available = Number(weightItem.onHand ?? 0);
+      if (available <= 0 || kg > available + 0.0001) {
+        showNotice(`Only ${available} kg available for "${weightItem.name}".`, "error");
+        return;
+      }
+    }
+    setLines((current) => ({ ...current, [weightItem.id]: Number(kg.toFixed(3)) }));
+    setWeightItem(null);
+  }
 
   async function openShift() {
     if (!storeId) return;
@@ -799,7 +1578,7 @@ function PosScreen() {
     });
     if (response.ok) {
       setShiftOpen(true);
-      setPanel(null);
+      void openShiftModal();
       showNotice("Shift is now open.", "ok");
     }
   }
@@ -823,24 +1602,209 @@ function PosScreen() {
     );
   }
 
-  async function pay() {
+  const [posPolicy, setPosPolicy] = useState<{
+    requireOpenShift: boolean;
+    receiptPrintMode: "browser_direct" | "preview" | "silent_thermal";
+    requirePinForVoid: boolean;
+    requirePinForDiscount: boolean;
+    maxCashierDiscountPercent: number;
+    autoLockMinutes: number;
+  }>({
+    requireOpenShift: true,
+    receiptPrintMode: "preview",
+    requirePinForVoid: true,
+    requirePinForDiscount: false,
+    maxCashierDiscountPercent: 15,
+    autoLockMinutes: 0,
+  });
+  const lastPolicyRefreshRef = useRef<number>(0);
+
+  // Live-refresh receiptPrintMode & POS policy on storage updates (other tab Settings save)
+  // and on window focus / tab visibility change so changes take effect without a full reload.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const isValidPrintMode = (
+      mode: unknown,
+    ): mode is "browser_direct" | "preview" | "silent_thermal" =>
+      mode === "browser_direct" || mode === "preview" || mode === "silent_thermal";
+
+    const syncFromStorage = () => {
+      try {
+        const raw = window.localStorage.getItem(POS_SETTINGS_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as {
+          receiptPrintMode?: unknown;
+          requireOpenShift?: unknown;
+        };
+        if (isValidPrintMode(parsed.receiptPrintMode) || typeof parsed.requireOpenShift === "boolean") {
+          setPosPolicy((prev) => ({
+            ...prev,
+            ...(isValidPrintMode(parsed.receiptPrintMode) ? { receiptPrintMode: parsed.receiptPrintMode } : {}),
+            ...(typeof parsed.requireOpenShift === "boolean" ? { requireOpenShift: parsed.requireOpenShift } : {}),
+          }));
+        }
+      } catch {
+        // ignore malformed localStorage
+      }
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === POS_SETTINGS_KEY) {
+        syncFromStorage();
+      }
+    };
+
+    const refreshFromServer = () => {
+      syncFromStorage();
+      if (!storeId) return;
+      const nowMs = Date.now();
+      if (nowMs - lastPolicyRefreshRef.current < 2000) return;
+      lastPolicyRefreshRef.current = nowMs;
+      void fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/receipt`, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = (await res.json().catch(() => null)) as {
+            data?: {
+              receipt_footer?: string;
+              pos_settings?: {
+                requireOpenShift?: boolean;
+                receiptPrintMode?: "browser_direct" | "preview" | "silent_thermal";
+              } | null;
+              tenant_settings?: {
+                requirePinForVoid?: boolean;
+                requirePinForDiscount?: boolean;
+                maxCashierDiscountPercent?: string | number;
+                autoLockMinutes?: string | number;
+              } | null;
+            };
+          } | null;
+          const rData = body?.data;
+          if (!rData) return;
+          if (rData.receipt_footer != null) setReceiptFooter(rData.receipt_footer);
+          if (rData.pos_settings || rData.tenant_settings) {
+            setPosPolicy((prev) => ({
+              requireOpenShift: rData.pos_settings?.requireOpenShift !== undefined
+                ? rData.pos_settings.requireOpenShift !== false
+                : prev.requireOpenShift,
+              receiptPrintMode: isValidPrintMode(rData.pos_settings?.receiptPrintMode)
+                ? rData.pos_settings!.receiptPrintMode!
+                : prev.receiptPrintMode,
+              requirePinForVoid: rData.tenant_settings?.requirePinForVoid !== undefined
+                ? Boolean(rData.tenant_settings.requirePinForVoid)
+                : prev.requirePinForVoid,
+              requirePinForDiscount: rData.tenant_settings?.requirePinForDiscount !== undefined
+                ? Boolean(rData.tenant_settings.requirePinForDiscount)
+                : prev.requirePinForDiscount,
+              maxCashierDiscountPercent: rData.tenant_settings?.maxCashierDiscountPercent !== undefined
+                ? (Number(rData.tenant_settings.maxCashierDiscountPercent) || 15)
+                : prev.maxCashierDiscountPercent,
+              autoLockMinutes: rData.tenant_settings?.autoLockMinutes !== undefined
+                ? (Number(rData.tenant_settings.autoLockMinutes) || 0)
+                : prev.autoLockMinutes,
+            }));
+          }
+        })
+        .catch(() => {
+          // ignore transient offline errors on focus refresh
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshFromServer();
+      }
+    };
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", refreshFromServer);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", refreshFromServer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [storeId]);
+  const [posLocked, setPosLocked] = useState(false);
+  const [pinModal, setPinModal] = useState<{
+    open: boolean;
+    mode: "lock" | "void" | "discount";
+    title: string;
+    description: string;
+    error: string | null;
+    busy: boolean;
+    voidReason?: string;
+  }>({
+    open: false,
+    mode: "lock",
+    title: "",
+    description: "",
+    error: null,
+    busy: false,
+  });
+
+  useEffect(() => {
+    if (!storeId || posPolicy.autoLockMinutes <= 0 || posLocked) return;
+    const ms = posPolicy.autoLockMinutes * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      setPosLocked(true);
+    }, ms);
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setPosLocked(true), ms);
+    };
+    const events = ["mousemove", "keydown", "mousedown", "touchstart"] as const;
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+    };
+  }, [storeId, posPolicy.autoLockMinutes, posLocked]);
+
+  async function pay(overridePin?: string) {
     if (!storeId || total === 0) return;
     const method = payMethod;
-    if (method === "khata" && !customer) {
+    const hasSplitKhata =
+      isSplitTender &&
+      splitPayments.some((row) => row.method === "khata" && Math.round((Number(row.amountRupees) || 0) * 100) > 0);
+    const usesKhata = isSplitTender ? hasSplitKhata : method === "khata";
+    if (usesKhata && !khataEnabled) {
+      showNotice("Khata / credit billing is disabled in POS settings.", "error");
+      return;
+    }
+    if (usesKhata && !customer) {
       showNotice("A khata sale needs a customer.", "error");
       return;
     }
-    if (!shiftOpen) {
-      await fetch(`/api/v1/stores/${storeId}/shifts/open`, {
-        method: "POST",
-        credentials: "include",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-        body: JSON.stringify({ opening_cash_paise: 0 }),
-      }).then((res) => {
-        if (res.ok) setShiftOpen(true);
-      });
+    if (!shiftOpen && posPolicy.requireOpenShift) {
+      showNotice("An open shift is required before billing on POS. Please open a shift first.", "error");
+      return;
     }
     const discountPaise = manualDiscountPaise;
+    if (discountPaise > 0 && total > 0) {
+      const appliedPct = (discountPaise / total) * 100;
+      if (appliedPct > posPolicy.maxCashierDiscountPercent + 0.001) {
+        showNotice(
+          `Manual discount (${appliedPct.toFixed(1)}%) exceeds the maximum allowed limit of ${posPolicy.maxCashierDiscountPercent}%.`,
+          "error",
+        );
+        return;
+      }
+      if (posPolicy.requirePinForDiscount && !overridePin) {
+        setPinModal({
+          open: true,
+          mode: "discount",
+          title: "Supervisor PIN Required",
+          description: `Enter Web POS PIN to authorize the ₹${(discountPaise / 100).toFixed(2)} manual discount.`,
+          error: null,
+          busy: false,
+        });
+        return;
+      }
+    }
     const payable = totalDuePaise;
 
     let finalPayments: { method: string; amount_paise: number }[] | undefined = undefined;
@@ -875,41 +1839,178 @@ function PosScreen() {
       client_uuid: clientUuid,
       cash_tender_paise: cashTender,
       customer_id: customer?.id ?? null,
-      loyalty_points: customer && Number(loyaltyPoints) > 0 ? Number(loyaltyPoints) : 0,
+      loyalty_points: customer && loyaltyCalculation.appliedPoints > 0 ? loyaltyCalculation.appliedPoints : 0,
       discount_paise: discountPaise,
       discount_reason: discountPaise > 0 ? (discountReason.trim() || (discountMode === "percent" ? `${discountRupees}% POS Discount` : `₹${discountRupees} POS Discount`)) : discountReason,
-      lines: entries.map((item) => ({
-        store_item_id: item.id,
-        qty: lines[item.id],
-        batch_number: item.batchNumber ?? null,
-        expires_on: item.expiresOn ?? null,
-      })),
+      shipping_paise: shippingPaise,
+      ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
+      lines: entries.map((item) => {
+        const chosen = linePrices[item.id];
+        const unitPaise = chosen?.paise ?? item.paise;
+        return {
+          store_item_id: item.id,
+          qty: lines[item.id],
+          batch_number: item.batchNumber ?? null,
+          expires_on: item.expiresOn ?? null,
+          ...(chosen && unitPaise !== item.paise
+            ? { unit_price_paise: unitPaise, price_reason: `${chosen.label} price tier selected at POS` }
+            : {}),
+        };
+      }),
       ...(finalPayments ? { payments: finalPayments } : {}),
-      oversell: settings.allowOversell,
+      ...(activeTerminalId ? { terminal_id: activeTerminalId } : {}),
+      oversell: false,
     };
+    async function queueOfflineSale() {
+      if (usesKhata) {
+        showNotice("Khata credit sales are blocked while offline.", "error");
+        return;
+      }
+      const usesOnlineOnlyMethod = isSplitTender
+        ? splitPayments.some(
+            (row) =>
+              ((row.method as string) === "upi_qr" || (row.method as string) === "gift_voucher") &&
+              Math.round((Number(row.amountRupees) || 0) * 100) > 0,
+          )
+        : method === "upi_qr" || method === "gift_voucher";
+      if (usesOnlineOnlyMethod) {
+        showNotice("Online payment methods require an internet connection. Use Cash while offline.", "error");
+        return;
+      }
+      const offlineNum = `OFF-${Date.now().toString().slice(-6)}`;
+      const offlineLines = payload.lines.map((l) => {
+        const catItem = catalog.find((c) => c.id === l.store_item_id);
+        const unitPaise = l.unit_price_paise ?? catItem?.paise ?? 0;
+        return {
+          ...l,
+          name: catItem?.name ?? "Item",
+          unit_price_paise: unitPaise,
+          total_paise: Math.round(unitPaise * l.qty),
+        };
+      });
+      await saveOutbox({
+        client_uuid: clientUuid,
+        provisional_number: offlineNum,
+        rung_up_at: new Date().toISOString(),
+        cash_tender_paise: payable,
+        total_paise: payable,
+        customer_id: customer?.id ?? null,
+        customer_name: customer?.name ?? "Walk-in Customer",
+        discount_paise: payload.discount_paise ?? 0,
+        discount_reason: payload.discount_reason ?? undefined,
+        shipping_paise: shippingPaise,
+        coupon_code: appliedCoupon?.code ?? null,
+        terminal_id: activeTerminalId ?? null,
+        oversell: false,
+        payments: finalPayments ?? [{ method: "cash", amount_paise: payable }],
+        lines: offlineLines.map(({ store_item_id, name, qty, unit_price_paise }) => ({
+          store_item_id,
+          name,
+          qty,
+          unit_price_paise,
+        })),
+      });
+      const provisionalReceipt: ReceiptData = {
+        number: offlineNum,
+        store: storeName || brandConfig.app_name,
+        created_at: new Date().toISOString(),
+        subtotal_paise: total,
+        discount_paise: (payload.discount_paise ?? 0) + couponDiscountPaise + loyaltyDiscountPaise,
+        total_paise: payable,
+        payment_method: isSplitTender ? "Split" : actualMethod,
+        order_type: "Offline POS",
+        customer_name: customer?.name ?? "Walk-in Customer",
+        is_provisional: true,
+        lines: offlineLines.map((l) => ({
+          name: l.name,
+          qty: l.qty,
+          unit_price_paise: l.unit_price_paise,
+          total_paise: l.total_paise,
+        })),
+        footer: receiptFooter || "OFFLINE PROVISIONAL BILL — PENDING CLOUD SYNC",
+      };
+      setActiveReceipt(provisionalReceipt);
+      const isCashOfflineSale =
+        actualMethod === "cash" ||
+        Boolean(finalPayments?.some((p) => p.method === "cash" && p.amount_paise > 0));
+      const offlinePrintMode = posPolicy.receiptPrintMode;
+      let offlineNotice = `Recorded offline (${offlineNum}). Provisional bill queued for sync.`;
+
+      if (offlinePrintMode === "preview") {
+        setReceiptModalOpen(true);
+        if (isCashOfflineSale) {
+          void kickCashDrawer();
+        }
+        offlineNotice = `Recorded offline (${offlineNum}). Receipt preview opened & queued for sync.`;
+      } else if (offlinePrintMode === "silent_thermal") {
+        const offlineEscPosLines = [
+          (storeName || brandConfig.app_name).toUpperCase(),
+          "OFFLINE PROVISIONAL BILL",
+          `Bill: ${offlineNum}`,
+          `Date: ${new Date().toLocaleString("en-IN")}`,
+          "--------------------------------",
+          ...offlineLines.map(
+            (l) => `${l.qty} x ${l.name}  Rs.${(l.total_paise / 100).toFixed(2)}`,
+          ),
+          "--------------------------------",
+          `TOTAL: Rs.${(payable / 100).toFixed(2)}`,
+          receiptFooter || "OFFLINE PROVISIONAL BILL - PENDING SYNC",
+        ].join("\n");
+
+        const localRes = await pushOfflineEscPosToLocalAgent({
+          jobId: offlineNum,
+          text: offlineEscPosLines,
+          cut: "partial",
+          drawer: isCashOfflineSale,
+        });
+        if (localRes.ok) {
+          offlineNotice = `Recorded offline (${offlineNum}). Provisional bill printed via ${brandConfig.short_name} Printer App & queued for sync.`;
+        } else {
+          printThermalReceipt(provisionalReceipt, printerLifecycle.paperWidth);
+          if (isCashOfflineSale) {
+            void kickCashDrawer();
+          }
+          offlineNotice = `Recorded offline (${offlineNum}). Printer app offline — opened browser print & queued for sync.`;
+        }
+      } else {
+        printThermalReceipt(provisionalReceipt, printerLifecycle.paperWidth);
+        if (isCashOfflineSale) {
+          void kickCashDrawer();
+        }
+        offlineNotice = `Recorded offline (${offlineNum}). Provisional bill sent to browser print & queued for sync.`;
+      }
+      setPendingSyncCount((prev) => prev + 1);
+      showNotice(offlineNotice, "ok");
+      resetCartState();
+      setClientUuid(crypto.randomUUID());
+      setPanel(null);
+    }
+
     let response: Response;
     try {
       response = await fetch(`/api/v1/stores/${storeId}/sales`, {
         method: "POST",
         credentials: "include",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": csrf(),
+          ...(overridePin ? { "X-Cashier-Pin": overridePin } : {}),
+        },
         body: JSON.stringify(payload),
       });
     } catch {
-      if (onKhata || method === "khata") {
-        showNotice("A khata bill needs a connection.", "error");
-        return;
-      }
-      const offlineNum = `OFF-${Date.now().toString().slice(-6)}`;
-      await saveOutbox({ client_uuid: clientUuid, cash_tender_paise: payable, lines: payload.lines });
-      setPendingSyncCount((prev) => prev + 1);
-      showNotice(`Recorded offline (${offlineNum}). Queued in local outbox.`, "ok");
-      setLines({});
-      setClientUuid(crypto.randomUUID());
-      setPanel(null);
+      await queueOfflineSale();
       return;
     }
-    const body = (await response.json()) as { data?: { id: string; number: string }; error?: { message: string } };
+    const body = (await response.json().catch(() => ({}))) as {
+      data?: { id: string; number: string; print_jobs?: PrintJobItem[]; cloud_agent_online?: boolean };
+      error?: { code?: string; message?: string };
+    };
+    if (response.status === 503 && body?.error?.code === "network.offline") {
+      await queueOfflineSale();
+      return;
+    }
     if (!response.ok) {
       showNotice(body.error?.message ?? "Sale was not completed.", "error");
       if (body.error?.message?.includes("shift")) setShiftOpen(false);
@@ -919,12 +2020,15 @@ function PosScreen() {
     if (!body.data?.id || claimOrderAnnouncement(`paid:${body.data.id}`)) {
       showToast(`Order ${body.data?.number ?? "new"} placed.`, "ok", 3000);
     }
-    setLastSaleId(body.data?.id ?? null);
-    setPrintStatus({
-      type: "queued",
-      message: `Printing receipt for order ${body.data?.number ?? ""}...`,
-    });
-    kickCashDrawer();
+    const completedSaleId = body.data?.id ?? null;
+    const orderNum = body.data?.number ?? "";
+    const queuedJobs = Array.isArray(body.data?.print_jobs) ? body.data.print_jobs : [];
+    const cloudAgentOnline = Boolean(body.data?.cloud_agent_online);
+    const currentPrintMode = posPolicy.receiptPrintMode;
+
+    setLastSaleId(completedSaleId);
+    setLastSaleNumber(orderNum || null);
+    setLastVoidSlip(null);
     setCatalog((prev) =>
       prev.map((item) => {
         const soldQty = lines[item.id] ?? 0;
@@ -934,14 +2038,95 @@ function PosScreen() {
         return item;
       }),
     );
-    setLines({});
-    setDiscountRupees("");
-    setDiscountReason("");
-    setLoyaltyPoints("");
+    resetCartState();
     setClientUuid(crypto.randomUUID());
     setPanel(null);
-    if (body.data?.id) {
-      void openPosReceipt(body.data.id);
+    void loadPosOrders({ quiet: true });
+    try {
+      window.dispatchEvent(new CustomEvent("selfx-new-order", { detail: { id: completedSaleId, storeId } }));
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        const bc = new BroadcastChannel("selfx_orders_sync");
+        bc.postMessage({ type: "NEW_POS_SALE", saleId: completedSaleId, number: orderNum, storeId });
+        bc.close();
+      }
+    } catch {
+      // ignore broadcast errors
+    }
+
+    if (completedSaleId) {
+      if (currentPrintMode === "silent_thermal") {
+        setPrintFallbackPrompt(null);
+        setPrintFallbackSaleId(null);
+
+        if (queuedJobs.length > 0) {
+          setPrintStatus({
+            type: "queued",
+            message: `Printing receipt for order ${orderNum}...`,
+          });
+          const pushResult = await pushPrintJobsDirect(queuedJobs, csrf());
+          if (pushResult.pushed > 0 && pushResult.failed === 0 && !pushResult.offline) {
+            setPrintStatus({
+              type: "success",
+              message: `Receipt printed instantly for order ${orderNum}`,
+            });
+            showToast(`Receipt sent to ${brandConfig.short_name} Printer App (silent thermal).`, "ok", 2500);
+            setTimeout(() => {
+              setPrintStatus(null);
+            }, 5000);
+          } else {
+            let handledByCloudAgent = false;
+            if (cloudAgentOnline && storeId) {
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+              try {
+                const checkRes = await fetch(
+                  `/api/v1/print-jobs?store_id=${encodeURIComponent(storeId)}&status=queued&limit=25`,
+                  { credentials: "include", headers: { Accept: "application/json" } },
+                );
+                if (checkRes.ok) {
+                  const checkBody = (await checkRes.json().catch(() => null)) as {
+                    data?: { id: string }[];
+                  } | null;
+                  const stillQueuedIds = new Set((checkBody?.data ?? []).map((j) => j.id));
+                  handledByCloudAgent = queuedJobs.every((j) => !stillQueuedIds.has(j.id));
+                }
+              } catch {
+                handledByCloudAgent = false;
+              }
+            }
+
+            if (handledByCloudAgent) {
+              setPrintStatus({
+                type: "success",
+                message: `Receipt sent to Store Print Agent for order ${orderNum}`,
+              });
+              showToast(`Receipt sent to ${brandConfig.short_name} Printer App (silent thermal).`, "ok", 2500);
+              setTimeout(() => {
+                setPrintStatus(null);
+              }, 5000);
+            } else {
+              setPrintStatus(null);
+              const offlineMsg = "Printer app offline — receipt queued";
+              showToast(offlineMsg, "error", 5000);
+              setPrintFallbackPrompt(offlineMsg);
+              setPrintFallbackSaleId(completedSaleId);
+            }
+          }
+        } else {
+          setPrintStatus(null);
+          const noPrinterMsg = "Printer app offline — no thermal printer connected";
+          showToast(noPrinterMsg, "error", 5000);
+          setPrintFallbackPrompt(noPrinterMsg);
+          setPrintFallbackSaleId(completedSaleId);
+        }
+      } else if (currentPrintMode === "browser_direct") {
+        // Do NOT push to local thermal agent — print cleanly once via browser print dialog.
+        setPrintStatus(null);
+        void printSaleInBrowser(completedSaleId);
+      } else {
+        // "preview" mode: Do NOT push to local thermal agent — open receipt preview modal cleanly.
+        setPrintStatus(null);
+        void openPosReceipt(completedSaleId);
+      }
     }
   }
 
@@ -952,26 +2137,68 @@ function PosScreen() {
     }
     const parked = await readOutbox();
     if (parked.length === 0) {
-      showNotice("No bills are waiting on this counter.", "ok");
+      setPendingSyncCount(0);
+      await refreshOfflineSyncStatus();
+      showNotice("All sales are synced.", "ok");
       return;
     }
-    const response = await fetch(`/api/v1/stores/${storeId}/sales/sync`, {
-      method: "POST",
-      credentials: "include",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-      body: JSON.stringify({ sales: parked }),
-    });
-    if (!response.ok) {
-      const body = (await response.json()) as { error?: { message: string } };
-      showNotice(body.error?.message ?? "Parked bills were not sent.", "error");
-      return;
+    setSyncingOutbox(true);
+    try {
+      const response = await fetch(`/api/v1/stores/${storeId}/sales/sync`, {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+        body: JSON.stringify({ sales: parked }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: { message: string } };
+        showNotice(body.error?.message ?? "Parked bills could not be sent.", "error");
+        return;
+      }
+      const json = (await response.json().catch(() => null)) as {
+        data?: { synced_count?: number; rejected_count?: number };
+      } | null;
+      await clearOutbox();
+      setPendingSyncCount(0);
+      const synced = json?.data?.synced_count ?? parked.length;
+      const rejected = json?.data?.rejected_count ?? 0;
+      await refreshOfflineSyncStatus();
+      showNotice(
+        rejected > 0
+          ? `Synced ${synced} offline sale(s); ${rejected} rejected — review in Offline Sales.`
+          : `Synced ${synced} offline sale(s) successfully.`,
+        rejected > 0 ? "error" : "ok",
+      );
+      void loadPosOrders({ quiet: true });
+    } catch {
+      showNotice("Still offline — queued sales remain safely stored on this device.", "error");
+    } finally {
+      setSyncingOutbox(false);
     }
-    await clearOutbox();
-    showNotice(`Sent ${parked.length} parked bill${parked.length === 1 ? "" : "s"}.`, "ok");
   }
 
   async function exchangeBill() {
     if (!storeId || !returnSale || entries.length === 0) return;
+    const selectedReturnLines = returnSale.lines
+      .map((line) => {
+        const soldQty = Math.max(0, Number(line.qty) || 0);
+        const chosenQty = Math.min(soldQty, Math.max(0, exchangeReturnQtys[line.id] ?? soldQty));
+        return { line, qty: chosenQty };
+      })
+      .filter((entry) => entry.qty > 0);
+    if (selectedReturnLines.length === 0) {
+      showNotice("Select at least one returned item quantity greater than 0.", "error");
+      return;
+    }
+    const returnedCreditPaise = selectedReturnLines.reduce((sum, { line, qty }) => {
+      const soldQty = Number(line.qty) || 1;
+      const unitPaise =
+        line.unit_price_paise ??
+        (line.line_total_paise != null && soldQty > 0 ? Math.round(line.line_total_paise / soldQty) : 0);
+      return sum + Math.round(unitPaise * qty);
+    }, 0);
+    const netDiffPaise = total - returnedCreditPaise;
+
     const response = await fetch(`/api/v1/sales/${returnSale.id}/exchange`, {
       method: "POST",
       credentials: "include",
@@ -979,39 +2206,55 @@ function PosScreen() {
       body: JSON.stringify({
         reason: "Exchange",
         client_uuid: crypto.randomUUID(),
-        cash_tender_paise: total,
-        lines: returnSale.lines.map((line) => ({ sale_line_id: line.id, qty: 1 })),
+        cash_tender_paise: Math.max(0, netDiffPaise),
+        lines: selectedReturnLines.map(({ line, qty }) => ({ sale_line_id: line.id, qty })),
         replacement: entries.map((item) => ({ store_item_id: item.id, qty: lines[item.id] })),
       }),
     });
-    const body = (await response.json()) as { data?: { sale?: { number: string } }; error?: { message: string } };
+    const body = (await response.json().catch(() => ({}))) as {
+      data?: { sale?: { number: string } };
+      error?: { message?: string };
+    };
     showNotice(
-      response.ok ? `Exchange ${body.data?.sale?.number}` : (body.error?.message ?? "The exchange was not completed."),
+      response.ok ? `Exchange ${body.data?.sale?.number ?? ""}`.trim() : (body.error?.message ?? "The exchange was not completed."),
       response.ok ? "ok" : "error",
     );
     if (response.ok) {
-      setLines({});
+      resetCartState();
       setReturnSale(null);
+      setExchangeReturnQtys({});
     }
   }
 
   async function park() {
     const bill = catalog.filter((item) => (lines[item.id] ?? 0) > 0);
     if (!storeId || bill.length === 0) return;
-    const response = await fetch(`/api/v1/stores/${storeId}/holds`, {
-      method: "POST",
-      credentials: "include",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-      body: JSON.stringify({
-        label: customer ? `${customer.name} (${count} items)` : `Counter (${count} items)`,
-        lines: bill.map((item) => ({ store_item_id: item.id, qty: lines[item.id] })),
-      }),
-    });
-    if (!response.ok) return;
-    setLines({});
-    showNotice("Bill parked in drafts.", "ok");
-    const parked = await fetch(`/api/v1/stores/${storeId}/holds`, { credentials: "include", headers: { Accept: "application/json" } });
-    if (parked.ok) setHolds(((await parked.json()) as { data: { id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[] }).data);
+    try {
+      const response = await fetch(`/api/v1/stores/${storeId}/holds`, {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+        body: JSON.stringify({
+          label: customer ? `${customer.name} (${count} items)` : `Counter (${count} items)`,
+          lines: bill.map((item) => ({ store_item_id: item.id, qty: lines[item.id] })),
+        }),
+      });
+      if (!response.ok) {
+        const errBody = (await response.json().catch(() => null)) as {
+          error?: { message?: string };
+          message?: string;
+        } | null;
+        const errMsg = errBody?.error?.message || errBody?.message;
+        showNotice(errMsg || "Could not park/hold bill.", "error");
+        return;
+      }
+      setLines({});
+      showNotice("Bill parked in drafts.", "ok");
+      const parked = await fetch(`/api/v1/stores/${storeId}/holds`, { credentials: "include", headers: { Accept: "application/json" } });
+      if (parked.ok) setHolds(((await parked.json()) as { data: { id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[] }).data);
+    } catch {
+      showNotice("Could not park/hold bill. Check your connection and try again.", "error");
+    }
   }
 
   async function recall(hold: { id: string; lines: { store_item_id: string; qty: number }[] }) {
@@ -1029,19 +2272,63 @@ function PosScreen() {
     setHolds((current) => current.filter((row) => row.id !== hold.id));
   }
 
-  async function voidLast() {
+  async function voidLast(overridePin?: string, overrideReason?: string) {
     if (!lastSaleId) return;
-    const reason = window.prompt("Reason for voiding this bill");
-    if (!reason) return;
+    const reason =
+      overrideReason ??
+      (await promptAction({
+        title: "Void Last Bill",
+        message: "Enter the reason for voiding this completed bill:",
+        placeholder: "e.g., Wrong item scanned, customer cancelled",
+        confirmLabel: "Continue",
+        required: true,
+      }));
+    if (!reason || !reason.trim()) return;
+    if (posPolicy.requirePinForVoid && !overridePin) {
+      setPinModal({
+        open: true,
+        mode: "void",
+        title: "Supervisor / Cashier PIN Required",
+        description: "Enter Web POS PIN to void the completed bill.",
+        error: null,
+        busy: false,
+        voidReason: reason,
+      });
+      return;
+    }
     const response = await fetch(`/api/v1/sales/${lastSaleId}/void`, {
       method: "POST",
       credentials: "include",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": csrf(),
+        ...(overridePin ? { "X-Cashier-Pin": overridePin } : {}),
+      },
       body: JSON.stringify({ reason }),
     });
     const body = (await response.json()) as { error?: { message: string } };
     showNotice(response.ok ? "Bill voided." : (body.error?.message ?? "The bill was not voided."), response.ok ? "ok" : "error");
-    if (response.ok) setLastSaleId(null);
+    if (response.ok) {
+      const voidInfo = {
+        saleId: lastSaleId,
+        saleNumber: lastSaleNumber || `BILL-${lastSaleId.slice(-6).toUpperCase()}`,
+        reason,
+        voidedAt: new Date().toISOString(),
+      };
+      setLastVoidSlip(voidInfo);
+      setLastSaleId(null);
+      setLastSaleNumber(null);
+      if (printerLifecycle.autoPrintVoid) {
+        void checkAgentStatus().then((agentUp) => {
+          if (!agentUp) {
+            printVoidSlip(voidInfo);
+          } else {
+            showToast("Void slip dispatched to Print Agent.", "ok");
+          }
+        });
+      }
+    }
   }
 
   async function closeShift() {
@@ -1065,6 +2352,19 @@ function PosScreen() {
     setShiftOpen(false);
     setPanel(null);
     showNotice(`Expected ${formatInr(body.data?.expected_cash_paise ?? 0)}. Difference ${formatInr(body.data?.difference_paise ?? 0)}.`, "ok");
+    if (printerLifecycle.autoPrintShiftZ) {
+      const agentUp = await checkAgentStatus();
+      if (agentUp) {
+        showToast("Shift Close Z-Report queued to Print Agent.", "ok");
+      } else {
+        printShiftReport({
+          closingCashPaise: actual,
+          expectedCashPaise: body.data?.expected_cash_paise ?? shiftSummary?.cash_drawer?.expected_paise ?? 0,
+          differencePaise: body.data?.difference_paise ?? 0,
+          isZReport: true,
+        });
+      }
+    }
   }
 
   async function findInvoice() {
@@ -1076,66 +2376,261 @@ function PosScreen() {
     if (!response.ok) {
       showNotice("Invoice not found.", "error");
       setReturnSale(null);
+      setExchangeReturnQtys({});
       return;
     }
-    const body = (await response.json()) as { data: { id: string; lines: { id: string; name: string; qty: string }[] } };
+    const body = (await response.json().catch(() => ({}))) as {
+      data?: { id: string; lines: { id: string; name: string; qty: string; unit_price_paise?: number; line_total_paise?: number }[] };
+    };
+    if (!body.data) {
+      showNotice("Invoice details could not be loaded.", "error");
+      setReturnSale(null);
+      setExchangeReturnQtys({});
+      return;
+    }
     setReturnSale(body.data);
+    const initialQtys: Record<string, number> = {};
+    for (const line of body.data.lines ?? []) {
+      initialQtys[line.id] = Math.max(0, Number(line.qty) || 1);
+    }
+    setExchangeReturnQtys(initialQtys);
   }
 
   async function returnLine(lineId: string) {
     if (!returnSale) return;
+    const matchedLine = returnSale.lines.find((l) => l.id === lineId);
+    const soldQty = Math.max(1, Number(matchedLine?.qty) || 1);
+    const qtyToReturn = Math.min(soldQty, Math.max(1, exchangeReturnQtys[lineId] ?? soldQty));
     const response = await fetch(`/api/v1/sales/${returnSale.id}/returns`, {
       method: "POST",
       credentials: "include",
       headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-      body: JSON.stringify({ reason: "Customer return", lines: [{ sale_line_id: lineId, qty: 1 }] }),
+      body: JSON.stringify({ reason: "Customer return", lines: [{ sale_line_id: lineId, qty: qtyToReturn }] }),
     });
-    const body = (await response.json()) as { data?: { number: string }; error?: { message: string } };
-    showNotice(response.ok ? `Credit note ${body.data?.number}` : (body.error?.message ?? "Return was not accepted."), response.ok ? "ok" : "error");
+    const body = (await response.json().catch(() => ({}))) as {
+      data?: { number: string; refund_paise?: number };
+      error?: { message?: string };
+    };
+    showNotice(response.ok ? `Credit note ${body.data?.number ?? ""}`.trim() : (body.error?.message ?? "Return was not accepted."), response.ok ? "ok" : "error");
+    if (response.ok) {
+      const unitPaise =
+        matchedLine?.unit_price_paise ??
+        (matchedLine?.line_total_paise != null && soldQty > 0 ? Math.round(matchedLine.line_total_paise / soldQty) : 0);
+      const cn = {
+        creditNoteNumber: body.data?.number || `CN-${Date.now().toString().slice(-5)}`,
+        originalInvoice: returnNumber || returnSale.id.slice(0, 8),
+        itemName: matchedLine?.name || "Returned Item",
+        qty: qtyToReturn,
+        amountPaise: body.data?.refund_paise ?? Math.round(unitPaise * qtyToReturn),
+        reason: "Customer return",
+        createdAt: new Date().toISOString(),
+      };
+      setLastCreditNote(cn);
+      if (printerLifecycle.autoPrintReturn) {
+        const agentUp = await checkAgentStatus();
+        if (agentUp) {
+          showToast(`Credit Note ${cn.creditNoteNumber} sent to Print Agent.`, "ok");
+        } else {
+          printCreditNoteSlip(cn);
+        }
+      }
+    }
   }
 
-  async function attachCustomer() {
-    const response = await fetch("/api/v1/customers", {
-      method: "POST",
-      credentials: "include",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-      body: JSON.stringify({ name: customerQuery || "Walk-in", phone: customerQuery }),
-    });
-    if (!response.ok) {
-      const found = await fetch(`/api/v1/customers?q=${encodeURIComponent(customerQuery)}`, { credentials: "include", headers: { Accept: "application/json" } });
-      if (!found.ok) return;
-      const body = (await found.json()) as { data: { id: string; name: string }[] };
-      if (body.data[0]) setCustomer(body.data[0]);
+  async function attachCustomer(override?: { name: string; phone: string; email?: string; gstin?: string }) {
+    const payloadName = (override?.name ?? customerQuery).trim();
+    const payloadPhone = (override?.phone ?? customerQuery).trim();
+    if (!payloadName) {
+      setQuickCustError("Customer name is required.");
       return;
     }
-    setCustomer(((await response.json()) as { data: { id: string; name: string } }).data);
+    setQuickCustSaving(true);
+    setQuickCustError(null);
+    try {
+      const response = await fetch("/api/v1/customers", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+        body: JSON.stringify({
+          name: payloadName,
+          phone: payloadPhone || undefined,
+          email: override?.email?.trim() || undefined,
+          gstin: override?.gstin?.trim() || undefined,
+        }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (!override && customerQuery.trim()) {
+          const found = await fetch(`/api/v1/customers?q=${encodeURIComponent(customerQuery)}`, { credentials: "include", headers: { Accept: "application/json" } });
+          if (found.ok) {
+            const body = (await found.json()) as { data: { id: string; name: string; phone_e164?: string | null }[] };
+            if (body.data[0]) {
+              setCustomer(body.data[0]);
+              setPanel(null);
+              return;
+            }
+          }
+        }
+        setQuickCustError(json?.error?.message || "Could not create customer.");
+        return;
+      }
+      const created = json.data as { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number };
+      setCustomer(created);
+      setCustomers((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+      setCustomerQuickAddMode(false);
+      setQuickCustName("");
+      setQuickCustPhone("");
+      setQuickCustEmail("");
+      setQuickCustGstin("");
+      setPanel(null);
+      showNotice(`Customer "${created.name}" added and selected.`, "ok");
+    } finally {
+      setQuickCustSaving(false);
+    }
   }
 
-  const visible = catalog.filter((item) => {
+  // Group products sharing variant_group_id into a single parent card on the POS grid
+  const groupedCatalog = useMemo(() => {
+    const seenGroups = new Set<string>();
+    const list: (Item & {
+      variantCount?: number;
+      minPaise?: number;
+      maxPaise?: number;
+      allVariants?: Item[];
+    })[] = [];
+
+    for (const item of catalog) {
+      if (item.variant_group_id) {
+        if (seenGroups.has(item.variant_group_id)) continue;
+        seenGroups.add(item.variant_group_id);
+        const siblings = catalog.filter((s) => s.variant_group_id === item.variant_group_id);
+        const prices = siblings.map((s) => s.paise);
+        list.push({
+          ...item,
+          name: item.variant_parent_name || item.name.replace(/\s*\([^)]*\)\s*$/, ""),
+          isPopular: siblings.some((s) => s.isPopular),
+          variantCount: siblings.length,
+          minPaise: Math.min(...prices),
+          maxPaise: Math.max(...prices),
+          allVariants: siblings,
+        });
+      } else {
+        list.push(item);
+      }
+    }
+    return list;
+  }, [catalog]);
+
+  const visible = groupedCatalog.filter((item) => {
     const text = item.name.toLowerCase().includes(query.toLowerCase()) || item.sku.toLowerCase().includes(query.toLowerCase());
-    return text && (category === "all" || item.category === category) && (brand === "all" || item.brand === brand);
+    const matchPopular = !popularOnly || !showPopularInPos || Boolean(item.isPopular);
+    return text && matchPopular && (category === "all" || item.category === category) && (brand === "all" || item.brand === brand);
   });
   const pageSize = Math.max(4, Number(settings.pageSize) || 12);
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const pageItems = visible.slice((page - 1) * pageSize, page * pageSize);
   const entries = catalog.filter((item) => (lines[item.id] ?? 0) > 0);
-  const total = entries.reduce((sum, item) => sum + item.paise * (lines[item.id] ?? 0), 0);
+  const total = entries.reduce((sum, item) => sum + effectivePricePaise(item) * (lines[item.id] ?? 0), 0);
 
   const count = useMemo(() => Object.values(lines).reduce((sum, qty) => sum + qty, 0), [lines]);
 
+  const posSuggestedMatch = useMemo<{ items: Item[]; headline: string }>(() => {
+    const inCartIds = new Set(Object.entries(lines).filter(([, q]) => q > 0).map(([id]) => id));
+    if (inCartIds.size === 0 || posRecommendationRules.length === 0 || catalog.length === 0) {
+      return { items: [], headline: "Suggested add-ons" };
+    }
+    const itemMap = new Map(catalog.map((it) => [it.id, it]));
+    const inCartCategoryIds = new Set<string>();
+    const inCartCategoryNames = new Set<string>();
+    for (const id of inCartIds) {
+      const it = itemMap.get(id);
+      if (!it) continue;
+      if (it.categoryId) inCartCategoryIds.add(String(it.categoryId));
+      if (it.category) inCartCategoryNames.add(it.category.trim().toLowerCase());
+    }
+
+    const byPriority = (a: PosRecommendationRule, b: PosRecommendationRule) =>
+      (a.priority ?? 100) - (b.priority ?? 100);
+    const activePosRules = posRecommendationRules.filter(isPosRuleActive);
+    const itemRules = activePosRules
+      .filter((r) => r.trigger_type === "item" && r.trigger_item_id && inCartIds.has(r.trigger_item_id))
+      .sort(byPriority);
+    const categoryRules = activePosRules
+      .filter((r) => {
+        if (r.trigger_type !== "category" || !r.trigger_category_id) return false;
+        if (inCartCategoryIds.has(r.trigger_category_id)) return true;
+        const catName = (r.trigger_category?.name || r.trigger_category_name || "").trim().toLowerCase();
+        return Boolean(catName) && inCartCategoryNames.has(catName);
+      })
+      .sort(byPriority);
+    const cartValueRules = activePosRules
+      .filter((r) => {
+        if (r.trigger_type !== "cart_value") return false;
+        const thresholdPaise = Number(r.min_cart_paise ?? 0);
+        return thresholdPaise > 0 && total >= thresholdPaise;
+      })
+      .sort((a, b) => {
+        const diff = Number(b.min_cart_paise ?? 0) - Number(a.min_cart_paise ?? 0);
+        return diff !== 0 ? diff : byPriority(a, b);
+      });
+    const alwaysRules = activePosRules.filter((r) => r.trigger_type === "always").sort(byPriority);
+
+    const picked: Item[] = [];
+    const seen = new Set<string>();
+    let matchedHeadline = "";
+    for (const rule of [...itemRules, ...categoryRules, ...cartValueRules, ...alwaysRules]) {
+      const ids =
+        Array.isArray(rule.suggested_item_ids) && rule.suggested_item_ids.length > 0
+          ? rule.suggested_item_ids
+          : Array.isArray(rule.suggested_items)
+            ? rule.suggested_items.map((x) => x.id)
+            : [];
+      const enforceHideOos = rule.hide_out_of_stock !== false;
+      let ruleContributed = false;
+      for (const sid of ids) {
+        const key = String(sid);
+        if (seen.has(key) || inCartIds.has(key)) continue;
+        const candidate = itemMap.get(key);
+        if (!candidate) continue;
+        if (candidate.isAvailable === false) continue;
+        if (enforceHideOos && candidate.trackStock !== false && Number(candidate.onHand ?? 0) <= 0) {
+          continue;
+        }
+        seen.add(key);
+        picked.push(candidate);
+        ruleContributed = true;
+        if (picked.length >= 8) break;
+      }
+      if (ruleContributed && !matchedHeadline && rule.headline?.trim()) {
+        matchedHeadline = rule.headline.trim();
+      }
+      if (picked.length >= 8) break;
+    }
+    return {
+      items: picked,
+      headline: matchedHeadline || "Suggested add-ons",
+    };
+  }, [lines, total, posRecommendationRules, catalog]);
+  const posSuggestedAddons = posSuggestedMatch.items;
+  const posSuggestedHeadline = posSuggestedMatch.headline;
+
   function add(id: string, qtyDelta = 1) {
     const item = catalog.find((row) => row.id === id);
-    const next = (lines[id] ?? 0) + qtyDelta;
-    if (
-      item &&
-      !settings.allowOversell &&
-      item.trackStock !== false &&
-      item.onHand != null &&
-      item.onHand > 0 &&
-      next > item.onHand + 0.0001
-    ) {
-      showNotice("Not enough stock is available to sell.", "error");
+    if (qtyDelta > 0 && item && item.isAvailable === false) {
+      showNotice(`"${item.name}" is marked Out of Stock.`, "error");
       return;
+    }
+    const next = (lines[id] ?? 0) + qtyDelta;
+    if (qtyDelta > 0 && item && item.trackStock !== false) {
+      const available = Number(item.onHand ?? 0);
+      if (available <= 0) {
+        showNotice(`"${item.name}" is out of stock (0 available).`, "error");
+        return;
+      }
+      if (next > available + 0.0001) {
+        showNotice(`Only ${available} in stock for "${item.name}".`, "error");
+        return;
+      }
     }
     if (settings.tapSound) playPosSound(settings.soundTone, settings.soundVolume);
     if (receipt && receiptTone === "error") setReceipt(null);
@@ -1155,9 +2650,14 @@ function PosScreen() {
     });
   }
 
-  async function openCustomers() {
-    const response = await fetch(`/api/v1/customers?q=${encodeURIComponent(customerQuery)}`, { credentials: "include", headers: { Accept: "application/json" } });
-    if (response.ok) setCustomers(((await response.json()) as { data: { id: string; name: string; phone_e164: string | null }[] }).data);
+  async function openCustomers(searchTerm?: string) {
+    const q = searchTerm !== undefined ? searchTerm : customerQuery;
+    const response = await fetch(`/api/v1/customers?q=${encodeURIComponent(q)}`, { credentials: "include", headers: { Accept: "application/json" } });
+    if (response.ok) setCustomers(((await response.json()) as { data: { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number }[] }).data);
+    if (searchTerm === undefined) {
+      setCustomerQuickAddMode(false);
+      setQuickCustError(null);
+    }
     setPanel("customer");
   }
 
@@ -1167,47 +2667,120 @@ function PosScreen() {
     setPanel("today");
   }
 
-  async function previewReceipt(saleId: string) {
-    const response = await fetch(`/api/v1/sales/${saleId}/receipt`, { credentials: "include", headers: { Accept: "application/json" } });
-    if (!response.ok) return;
-    const bill = ((await response.json()) as {
-      data: {
-        number: string;
-        store: string;
-        created_at: string;
-        lines: { name: string; qty: string; total_paise: number }[];
-        total_paise: number;
-        cgst_paise: number;
-        sgst_paise: number;
-        tender_paise: number;
-        change_paise: number;
-        footer: string;
-      };
-    }).data;
-    const popup = window.open("", "_blank", "width=420,height=720");
-    if (!popup) return;
-    const widthCss = settings.paperSize === "58mm" ? "58mm" : settings.paperSize === "A4" ? "180mm" : "76mm";
-    const rows = bill.lines.map((line) => `<tr><td>${line.name}<br><span>Qty: ${line.qty}</span></td><td>${(line.total_paise / 100).toFixed(2)}</td></tr>`).join("");
-    const taxRow = settings.showTaxBreakdown
-      ? `<p>CGST ₹${(bill.cgst_paise / 100).toFixed(2)} · SGST ₹${(bill.sgst_paise / 100).toFixed(2)}</p>`
-      : "";
-    const customerRow = settings.showCustomerOnReceipt && customer ? `<p class="muted">Customer: ${customer.name}</p>` : "";
-    popup.document.write(`<!doctype html><html><head><title>${bill.number}</title><style>body{font-family:Inter,sans-serif;width:${widthCss};margin:16px auto;color:#1a1d23}h1{font-size:16px;text-align:center;margin-bottom:4px}table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}td{padding:6px 0;border-bottom:1px dashed #ccc}td:last-child{text-align:right;font-variant-numeric:tabular-nums}.muted{color:#5c6570;font-size:12px;text-align:center;margin:2px 0}</style></head><body><h1>${bill.store}</h1><p class="muted">${bill.number}<br>${bill.created_at}</p>${customerRow}<table>${rows}</table>${taxRow}<p><strong>Total ₹${(bill.total_paise / 100).toFixed(2)}</strong></p><p>Paid ₹${(bill.tender_paise / 100).toFixed(2)} · Change ₹${(bill.change_paise / 100).toFixed(2)}</p><p class="muted">${bill.footer || receiptFooter || "Thank you for shopping with us!"}</p></body></html>`);
-    popup.document.close();
-    popup.focus();
-    popup.print();
-  }
-
-  const [taxPercent, setTaxPercent] = useState("0");
   const [shippingRupees, setShippingRupees] = useState("0");
   const [promoCode, setPromoCode] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountPaise: number;
+    kind?: string;
+    value?: number;
+    description?: string;
+  } | null>(null);
+  const [couponValidating, setCouponValidating] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
 
-  const gridColsClass =
-    settings.gridColumns === 3
-      ? "grid-cols-2 xl:grid-cols-3"
-      : settings.gridColumns === 5
-        ? "grid-cols-2 md:grid-cols-3 xl:grid-cols-5"
-        : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4";
+  function resetCartState() {
+    setLines({});
+    setLinePrices({});
+    setCustomer(null);
+    setDiscountRupees("");
+    setDiscountReason("");
+    setLoyaltyPoints("");
+    setShippingRupees("0");
+    setPromoCode("");
+    setAppliedCoupon(null);
+    setCouponError(null);
+    setTenderRupees("");
+    setIsSplitTender(false);
+    setSplitPayments([
+      { method: "cash", amountRupees: "" },
+      { method: "upi", amountRupees: "" },
+    ]);
+  }
+
+  useEffect(() => {
+    if (total <= 0 && appliedCoupon) {
+      setAppliedCoupon(null);
+      setCouponError(null);
+    }
+  }, [total, appliedCoupon]);
+
+  async function applyPromoCode() {
+    const cleanCode = promoCode.trim().toUpperCase();
+    if (!cleanCode) return;
+    if (!storeId) {
+      setCouponError("Select a store before applying a promo code.");
+      return;
+    }
+    if (total <= 0) {
+      setCouponError("Add items to the cart before applying a promo code.");
+      return;
+    }
+    setCouponValidating(true);
+    setCouponError(null);
+    try {
+      const headers = {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": csrf(),
+      };
+      const res = await fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/pos/coupons/validate`, {
+        method: "POST",
+        credentials: "include",
+        headers,
+        body: JSON.stringify({
+          store_id: storeId,
+          code: cleanCode,
+          subtotal_paise: total,
+          customer_id: customer?.id ?? null,
+        }),
+      });
+      type CouponValidationData = {
+        valid?: boolean;
+        code?: string;
+        discount_paise?: number;
+        kind?: string;
+        value?: number;
+        description?: string;
+        message?: string;
+      };
+      const body = (await res.json().catch(() => ({}))) as CouponValidationData & {
+        data?: CouponValidationData;
+        error?: { message?: string };
+      };
+      const data: CouponValidationData = body?.data ?? body;
+      if (!res.ok || data?.valid === false) {
+        const msg =
+          body?.error?.message ||
+          body?.message ||
+          (typeof data?.message === "string" ? data.message : "") ||
+          `Coupon "${cleanCode}" is invalid or expired.`;
+        setAppliedCoupon(null);
+        setCouponError(msg);
+        showNotice(msg, "error");
+        return;
+      }
+      const discountPaise = Math.max(0, Math.round(Number(data?.discount_paise ?? 0)));
+      const resolvedCode = String(data?.code || cleanCode).toUpperCase();
+      setAppliedCoupon({
+        code: resolvedCode,
+        discountPaise,
+        kind: typeof data?.kind === "string" ? data.kind : undefined,
+        value: typeof data?.value === "number" ? data.value : undefined,
+        description: typeof data?.description === "string" ? data.description : undefined,
+      });
+      setPromoCode(resolvedCode);
+      setCouponError(null);
+      showNotice(`Coupon "${resolvedCode}" applied (-${formatInr(discountPaise)}).`, "ok");
+    } catch {
+      const msg = "Could not validate promo code. Check your connection and try again.";
+      setAppliedCoupon(null);
+      setCouponError(msg);
+      showNotice(msg, "error");
+    } finally {
+      setCouponValidating(false);
+    }
+  }
 
   const manualDiscountPaise = useMemo(() => {
     const raw = Number(discountRupees || 0);
@@ -1218,24 +2791,80 @@ function PosScreen() {
     }
     return Math.min(total, Math.round(raw * 100));
   }, [discountRupees, discountMode, total]);
+  const [posLoyaltyRules, setPosLoyaltyRules] = useState<{
+    enabled: boolean;
+    posEnabled: boolean;
+    redeemPaisePerPoint: number;
+    minRedeemPoints: number;
+    maxRedeemPercent: number;
+    maxRedeemRupeesCap: number;
+  }>({
+    enabled: true,
+    posEnabled: true,
+    redeemPaisePerPoint: 100,
+    minRedeemPoints: 1,
+    maxRedeemPercent: 100,
+    maxRedeemRupeesCap: 0,
+  });
+
+  useEffect(() => {
+    if (!storeId) return;
+    let active = true;
+    void fetch(`/api/v1/loyalty/overview?store_id=${encodeURIComponent(storeId)}`, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { data?: { program?: Record<string, unknown> } } | null) => {
+        if (!active || !body?.data?.program) return;
+        const p = body.data.program;
+        setPosLoyaltyRules({
+          enabled: p.enabled !== false,
+          posEnabled: p.posEnabled !== false,
+          redeemPaisePerPoint: Math.max(1, Number(p.redeemPaisePerPoint ?? 100)),
+          minRedeemPoints: Math.max(1, Number(p.minRedeemPoints ?? 1)),
+          maxRedeemPercent: Math.min(100, Math.max(1, Number(p.maxRedeemPercent ?? 100))),
+          maxRedeemRupeesCap: Math.max(0, Number(p.maxRedeemRupeesCap ?? 0)),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [storeId]);
+
+  const loyaltyCalculation = useMemo(() => {
+    const billAfterManual = Math.max(0, total - manualDiscountPaise);
+    const available = Math.max(0, customer?.loyalty_points ?? 0);
+    if (!customer || !posLoyaltyRules.enabled || !posLoyaltyRules.posEnabled || billAfterManual <= 0 || available <= 0) {
+      return { appliedPoints: 0, discountPaise: 0, maxPoints: 0 };
+    }
+    const pctCapPaise = Math.floor((billAfterManual * posLoyaltyRules.maxRedeemPercent) / 100);
+    const rupeeCapPaise = posLoyaltyRules.maxRedeemRupeesCap > 0 ? posLoyaltyRules.maxRedeemRupeesCap * 100 : billAfterManual;
+    const maxDiscountPaise = Math.max(0, Math.min(pctCapPaise, rupeeCapPaise, billAfterManual));
+    const maxPoints = Math.min(available, Math.floor(maxDiscountPaise / posLoyaltyRules.redeemPaisePerPoint));
+    const requested = Math.max(0, Math.floor(Number(loyaltyPoints || 0)));
+    const clamped = Math.min(requested, maxPoints);
+    if (clamped < posLoyaltyRules.minRedeemPoints) {
+      return { appliedPoints: 0, discountPaise: 0, maxPoints };
+    }
+    return {
+      appliedPoints: clamped,
+      discountPaise: clamped * posLoyaltyRules.redeemPaisePerPoint,
+      maxPoints,
+    };
+  }, [customer, loyaltyPoints, manualDiscountPaise, posLoyaltyRules, total]);
+
+  const loyaltyDiscountPaise = loyaltyCalculation.discountPaise;
+  const couponDiscountPaise = appliedCoupon
+    ? Math.min(appliedCoupon.discountPaise, Math.max(0, total - manualDiscountPaise - loyaltyDiscountPaise))
+    : 0;
   const shippingPaise = Math.max(0, Math.round(Number(shippingRupees || 0) * 100));
-  const extraTaxPaise = Math.max(
+  const netPayablePaise = Math.max(
     0,
-    Math.round((( Math.max(0, total - manualDiscountPaise) ) * Number(taxPercent || 0)) / 100),
+    total - manualDiscountPaise - loyaltyDiscountPaise - couponDiscountPaise + shippingPaise,
   );
-  const netPayablePaise = Math.max(0, total - manualDiscountPaise + extraTaxPaise + shippingPaise);
-
-  const tipPaise = useMemo(() => {
-    if (customTipRupees !== "" && !isNaN(Number(customTipRupees))) {
-      return Math.round(Number(customTipRupees) * 100);
-    }
-    if (tipPercent && tipPercent > 0) {
-      return Math.round((netPayablePaise * tipPercent) / 100);
-    }
-    return 0;
-  }, [netPayablePaise, tipPercent, customTipRupees]);
-
-  const totalDuePaise = netPayablePaise + tipPaise;
+  const totalDuePaise = netPayablePaise;
 
   const posTempOrderRef = useMemo(() => {
     const d = new Date();
@@ -1270,7 +2899,12 @@ function PosScreen() {
 
   // Thermal QR Slip Print function
   const printPosUpiQrSlip = () => {
-    if (!posUpiQrUrl) return;
+    const rawQrUrl = String(posUpiQrUrl || "").trim();
+    const safeQrUrl =
+      rawQrUrl.startsWith("data:image/") || rawQrUrl.startsWith("https://")
+        ? rawQrUrl
+        : "";
+    if (!safeQrUrl) return;
     const w = window.open("", "_blank", "width=320,height=480");
     if (!w) return;
     const totalStr = (totalDuePaise / 100).toFixed(2);
@@ -1280,6 +2914,7 @@ function PosScreen() {
       <!DOCTYPE html>
       <html>
         <head>
+          <meta charset="utf-8" />
           <title>UPI QR Slip</title>
           <style>
             body { font-family: monospace; text-align: center; margin: 0; padding: 12px; font-size: 12px; }
@@ -1291,11 +2926,11 @@ function PosScreen() {
           </style>
         </head>
         <body>
-          <div class="store">${nameStr}</div>
+          <div class="store">${escHtml(nameStr)}</div>
           <div>SCAN TO PAY VIA UPI</div>
-          <div class="amount">₹${totalStr}</div>
-          <img class="qr" src="${posUpiQrUrl}" />
-          <div class="vpa">UPI ID: ${vpaStr}</div>
+          <div class="amount">₹${escHtml(totalStr)}</div>
+          <img class="qr" src="${escHtml(safeQrUrl)}" alt="UPI Payment QR Code" />
+          <div class="vpa">UPI ID: ${escHtml(vpaStr)}</div>
           <div class="footer">Scan with GPay, PhonePe, Paytm, BHIM</div>
           <script>
             window.onload = function() {
@@ -1374,38 +3009,39 @@ function PosScreen() {
     };
   }, [upiQrModalOpen, totalDuePaise, storeId, posTempOrderRef]);
 
-  // Dynamic QR auto-status polling
-  useEffect(() => {
-    if (!upiQrModalOpen || !activePosTxnId || !storeId || autoCaptureSuccess) return;
-
-    const poll = setInterval(() => {
+  // Dynamic QR auto-status polling (visibility-aware with exponential backoff)
+  useSmartPoll(
+    async (signal) => {
+      if (!activePosTxnId || !storeId) return;
       const statusParams = new URLSearchParams({
         transaction_id: activePosTxnId,
         provider: posQrProvider || "phonepe",
       });
-      fetch(`/api/v1/stores/${storeId}/receipt?${statusParams.toString()}`, {
+      const res = await fetch(`/api/v1/stores/${storeId}/receipt?${statusParams.toString()}`, {
         credentials: "include",
         headers: { Accept: "application/json" },
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((body) => {
-          if (body?.data?.paid === true) {
-            clearInterval(poll);
-            setAutoCaptureSuccess(true);
-            if (settings.tapSound) playPosSound("chime", settings.soundVolume);
-            showNotice("Payment confirmed. Completing the sale...", "ok");
-            setTimeout(async () => {
-              setPayMethod("upi");
-              setUpiQrModalOpen(false);
-              await pay();
-            }, 1000);
-          }
-        })
-        .catch(() => {});
-    }, 3000);
-
-    return () => clearInterval(poll);
-  }, [upiQrModalOpen, activePosTxnId, storeId, autoCaptureSuccess, settings, posQrProvider]);
+        signal,
+      });
+      if (!res.ok) return false;
+      const body = await res.json().catch(() => null);
+      if (body?.data?.paid === true) {
+        setAutoCaptureSuccess(true);
+        if (settings.tapSound) playPosSound("chime", settings.soundVolume);
+        showNotice("Payment confirmed. Completing the sale...", "ok");
+        setTimeout(async () => {
+          setPayMethod("upi");
+          setUpiQrModalOpen(false);
+          await pay();
+        }, 1000);
+      }
+      return true;
+    },
+    3000,
+    {
+      enabled: Boolean(upiQrModalOpen && activePosTxnId && storeId && !autoCaptureSuccess),
+      immediate: false,
+    },
+  );
 
   useEffect(() => {
     try {
@@ -1423,14 +3059,14 @@ function PosScreen() {
       });
 
       const cfdPayload = {
-        storeName: storeName || "SelfX Retail Flagship",
+        storeName: storeName || brandConfig.app_name,
         storeTagline: "Counter Checkout Terminal",
         customerName: customer?.name ?? null,
         items: cfdItems,
         subtotalPaise: total,
-        taxPaise: extraTaxPaise,
-        discountPaise: manualDiscountPaise,
-        totalPaise: netPayablePaise,
+        taxPaise: 0,
+        discountPaise: manualDiscountPaise + loyaltyDiscountPaise + couponDiscountPaise,
+        totalPaise: totalDuePaise,
         status: panel === "pay" ? "payment" : cfdItems.length > 0 ? "scanning" : "idle",
         invoiceNumber: lastSaleId ? `INV-${lastSaleId.slice(-4).toUpperCase()}` : undefined,
       };
@@ -1446,7 +3082,7 @@ function PosScreen() {
     } catch {
       // ignore
     }
-  }, [lines, catalog, total, extraTaxPaise, manualDiscountPaise, netPayablePaise, panel, storeName, customer, lastSaleId]);
+  }, [lines, catalog, total, manualDiscountPaise, loyaltyDiscountPaise, couponDiscountPaise, totalDuePaise, panel, storeName, customer, lastSaleId]);
 
   function resolveProductImage(item: Item): string | null {
     if (item.image) return item.image;
@@ -1469,39 +3105,101 @@ function PosScreen() {
     }
   }
 
-  const themeContainerClass = {
-    slate: "bg-[#0f172a] text-slate-100",
-    charcoal: "bg-[#18181b] text-zinc-100",
-    emerald: "bg-[#022c22] text-emerald-50",
-    violet: "bg-[#1e1b4b] text-purple-50",
-    amber: "bg-[#451a03] text-amber-50",
-    light: "bg-[#f4f6fa] text-[#1e293b]",
-  }[settings.posTheme || "slate"];
+  const isDark = settings.themeMode === "dark";
+  const themeContainerClass = isDark ? "bg-[#0b0f19] text-slate-100" : "bg-[#f4f6fa] text-[#1e293b]";
 
   return (
-    <div className={`flex h-screen flex-col overflow-hidden select-none transition-colors duration-200 ${themeContainerClass}`} data-pos-theme={settings.posTheme}>
+    <div className={`flex h-screen flex-col overflow-hidden select-none transition-colors duration-200 ${themeContainerClass}`} data-pos-theme={settings.themeMode}>
+      <style>{`
+        [data-pos-theme="dark"] .pos-panel {
+          background-color: #111827;
+          color: #e2e8f0;
+          border-color: #1e293b;
+        }
+        [data-pos-theme="dark"] .pos-panel .bg-white,
+        [data-pos-theme="dark"] .pos-panel .bg-\\[\\#f8fafc\\],
+        [data-pos-theme="dark"] .pos-panel .bg-\\[\\#fafbfe\\],
+        [data-pos-theme="dark"] .pos-icon-btn {
+          background-color: #1e293b;
+          color: #e2e8f0;
+          border-color: #334155;
+        }
+        [data-pos-theme="dark"] .pos-panel .text-slate-900,
+        [data-pos-theme="dark"] .pos-panel .text-slate-800,
+        [data-pos-theme="dark"] .pos-panel .text-slate-700,
+        [data-pos-theme="dark"] .pos-icon-btn {
+          color: #e2e8f0;
+        }
+        [data-pos-theme="dark"] .pos-panel .text-slate-600,
+        [data-pos-theme="dark"] .pos-panel .text-slate-500,
+        [data-pos-theme="dark"] .pos-panel .text-slate-400,
+        [data-pos-theme="dark"] .pos-panel .placeholder\\:text-slate-400::placeholder {
+          color: #94a3b8;
+        }
+        [data-pos-theme="dark"] .pos-panel .border-\\[\\#e2e8f0\\],
+        [data-pos-theme="dark"] .pos-panel .border-\\[\\#e5e8f0\\],
+        [data-pos-theme="dark"] .pos-panel .border-\\[\\#eef0f5\\],
+        [data-pos-theme="dark"] .pos-panel .border-\\[\\#f1f3f9\\],
+        [data-pos-theme="dark"] .pos-panel .border-slate-100,
+        [data-pos-theme="dark"] .pos-panel .border-slate-200,
+        [data-pos-theme="dark"] .pos-panel .divide-\\[\\#f1f3f9\\] > :not([hidden]) ~ :not([hidden]) {
+          border-color: #334155;
+        }
+        [data-pos-theme="dark"] .pos-panel .bg-\\[\\#ede9fe\\] {
+          background-color: #312e81;
+          color: #c7d2fe;
+        }
+        [data-pos-theme="dark"] .pos-icon-btn:hover {
+          border-color: #818cf8;
+          color: #e0e7ff;
+        }
+      `}</style>
       {/* =====================================================================
           TOP POS HEADER BAR (Matches Image 1)
          ===================================================================== */}
-      <header className="flex h-[62px] shrink-0 items-center justify-between gap-3 border-b border-[#e5e8f0] bg-white px-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        {/* Left Controls: Brand Icon + Register Status + Warehouse + Categories + Brands */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href="/"
-            aria-label="Home"
-            className="grid size-9 shrink-0 place-items-center rounded-[11px] bg-gradient-to-br from-[#6366f1] to-[#7c3aed] text-sm font-semibold text-white shadow-sm transition hover:opacity-95"
-          >
-            S
-          </a>
+      <header className={`relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors ${
+        isDark ? "border-slate-800 bg-[#0f172a] text-slate-100" : "border-[#e5e8f0] bg-white text-slate-800"
+      }`}>
+        {/* Left Controls: Brand Logo + Register Status + Warehouse + Categories + Brands */}
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto">
+          {((isDark && storeDarkLogoUrl) || storeLogoUrl) ? (
+            <a
+              href="/"
+              aria-label="Home"
+              title={storeName || "Store Home"}
+              className="flex shrink-0 items-center gap-2 rounded-xl pr-1 transition hover:opacity-90"
+            >
+              <img
+                src={(isDark && storeDarkLogoUrl ? storeDarkLogoUrl : storeLogoUrl) || storeDarkLogoUrl}
+                alt={storeName || "Store Logo"}
+                style={{ maxWidth: `${Math.max(24, Math.min(140, logoWidthPx || 40))}px` }}
+                className="h-9 w-auto rounded-lg object-contain"
+              />
+              {showStoreNameWithLogo ? (
+                <span className={`hidden sm:inline max-w-[110px] truncate text-xs font-bold ${isDark ? "text-white" : "text-slate-800"}`}>
+                  {storeName}
+                </span>
+              ) : null}
+            </a>
+          ) : (
+            <a
+              href="/"
+              aria-label="Home"
+              className="grid size-9 shrink-0 place-items-center rounded-[11px] bg-gradient-to-br from-[#6366f1] to-[#7c3aed] text-sm font-semibold text-white shadow-sm transition hover:opacity-95"
+            >
+              {(storeName || "S").slice(0, 1).toUpperCase()}
+            </a>
+          )}
 
           <div className="flex items-center gap-2 pr-1">
-            <span className="text-[14px] font-semibold tracking-tight text-slate-800">Register</span>
             <button
               type="button"
-              onClick={() => setPanel("shift")}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold tracking-wide transition ${
+              onClick={() => void openShiftModal()}
+              title="Cash Register & Shift Management"
+              aria-label="Cash Register and Shift"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold tracking-wide transition cursor-pointer ${
                 shiftOpen
-                  ? " border border-emerald-200 bg-[#ecfdf5] text-[#059669]"
+                  ? "border border-emerald-200 bg-[#ecfdf5] text-[#059669]"
                   : "border border-rose-200 bg-[#fff1f2] text-[#e11d48]"
               }`}
             >
@@ -1510,161 +3208,114 @@ function PosScreen() {
             </button>
           </div>
 
-          {/* Branch Selection Dropdown (Matches Image 3) */}
-          <div className="relative">
+          {/* Branch Selection Drawer Trigger (Matches Categories & Brands Drawer) */}
+          <button
+            type="button"
+            onClick={() => setPickerDrawer("branch")}
+            aria-label="Choose Branch"
+            className="inline-flex h-10 items-center gap-2.5 rounded-full border border-[#bae6fd] bg-[#f0f9ff] pl-1.5 pr-3.5 transition hover:border-[#0284c7] hover:bg-[#e0f2fe] text-left cursor-pointer"
+          >
+            <span className="grid size-7 place-items-center rounded-full bg-[#0284c7] text-white shadow-2xs">
+              <Store size={14} />
+            </span>
+            <div className="leading-tight">
+              <p className="text-[9px] font-semibold uppercase tracking-wider text-[#0369a1]">Branch</p>
+              <p className="flex items-center gap-1 text-[12px] font-semibold text-slate-800">
+                <span className="max-w-[130px] truncate">{storeName || "Main Branch"}</span>
+                <ChevronDown size={12} className="text-slate-400" />
+              </p>
+            </div>
+          </button>
+
+          {/* Popular Items Quick Filter Pill */}
+          {showPopularInPos && catalog.some((i) => i.isPopular) ? (
             <button
               type="button"
-              onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-              className="inline-flex h-10 items-center gap-2.5 rounded-full border border-[#bae6fd] bg-[#f0f9ff] pl-1.5 pr-3.5 transition hover:border-[#0284c7] hover:bg-[#e0f2fe] text-left cursor-pointer"
+              onClick={() => {
+                setPopularOnly((v) => !v);
+                setPage(1);
+              }}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-semibold transition cursor-pointer ${
+                popularOnly
+                  ? "border-emerald-500 bg-emerald-600 text-white shadow-xs"
+                  : isDark
+                    ? "border-slate-700 bg-[#1e293b] text-emerald-300 hover:border-emerald-400"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+              }`}
             >
-              <span className="grid size-7 place-items-center rounded-full bg-[#0284c7] text-white shadow-2xs">
-                <Store size={14} />
-              </span>
-              <div className="leading-tight">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-[#0369a1]">Branch</p>
-                <p className="flex items-center gap-1 text-[12px] font-semibold text-slate-800">
-                  <span className="max-w-[130px] truncate">{storeName || "Main Branch"}</span>
-                  <ChevronDown size={12} className="text-slate-400" />
-                </p>
-              </div>
+              <Flame size={14} />
+              <span>Popular</span>
             </button>
-
-            {branchDropdownOpen ? (
-              <div className="absolute top-full left-0 z-50 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl animate-in fade-in zoom-in-95 duration-150">
-                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Select Active Branch
-                </div>
-                <div className="max-h-48 overflow-y-auto space-y-0.5">
-                  {stores.length > 0 ? (
-                    stores.map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => {
-                          setBranchDropdownOpen(false);
-                          void switchBranch(st.id);
-                        }}
-                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer text-left ${
-                          storeId === st.id
-                            ? "bg-sky-50 text-[#0284c7]"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="truncate">{st.name}</span>
-                          <span className="rounded bg-slate-100 px-1 font-mono text-[9.5px] text-slate-500">
-                            {st.code}
-                          </span>
-                        </div>
-                        {storeId === st.id ? <Check size={13} className="text-[#0284c7]" /> : null}
-                      </button>
-                    ))
-                  ) : (
-                    <div className="px-2.5 py-2 text-xs text-slate-500">No other branches registered</div>
-                  )}
-                </div>
-                <div className="mt-1 border-t border-slate-100 pt-1">
-                  <a
-                    href="/branches"
-                    className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
-                  >
-                    <Building2 size={12} />
-                    Manage branches &rarr;
-                  </a>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {/* All Categories Selector Pill */}
-          {settings.showCategories ? (
-            <div className="relative inline-flex h-10 items-center rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-3.5 transition hover:border-indigo-300 hover:bg-white">
-              <Folder size={14} className="mr-2 text-[#6366f1]" />
-              <select
-                value={category}
-                onChange={(event) => {
-                  setCategory(event.target.value);
-                  setPage(1);
-                }}
-                aria-label="Category"
-                className="appearance-none bg-transparent pr-5 text-[12.5px] font-semibold text-slate-700 outline-none"
-              >
-                <option value="all">All Categories</option>
-                {categories.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={13} className="pointer-events-none absolute right-3 text-slate-400" />
-            </div>
           ) : null}
 
-          {/* All Brands Selector Pill */}
+          {/* All Categories Drawer Trigger (Image 5) */}
+          {settings.showCategories ? (
+            <button
+              type="button"
+              onClick={() => setPickerDrawer("category")}
+              aria-label="Choose Category"
+              className={`inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border px-3.5 text-[12.5px] font-semibold transition ${
+                category !== "all"
+                  ? "border-[#6D28D9]/40 bg-[#F1EAFE] text-[#5B21B6] dark:bg-violet-950/60 dark:text-violet-200"
+                  : isDark
+                    ? "border-slate-700 bg-[#1e293b] text-slate-100 hover:border-indigo-400"
+                    : "border-[#e2e8f0] bg-[#f8fafc] text-slate-700 hover:border-indigo-300 hover:bg-white"
+              }`}
+            >
+              <Folder size={14} className="text-[#6D28D9]" />
+              <span className="max-w-[130px] truncate">{category === "all" ? "All Categories" : category}</span>
+              <ChevronDown size={13} className="text-slate-400" />
+            </button>
+          ) : null}
+
+          {/* All Brands Drawer Trigger (Image 5) */}
           {settings.showBrands ? (
-            <div className="relative inline-flex h-10 items-center rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-3.5 transition hover:border-indigo-300 hover:bg-white">
-              <Tag size={14} className="mr-2 text-[#6366f1]" />
-              <select
-                value={brand}
-                onChange={(event) => {
-                  setBrand(event.target.value);
-                  setPage(1);
-                }}
-                aria-label="Brand"
-                className="appearance-none bg-transparent pr-5 text-[12.5px] font-semibold text-slate-700 outline-none"
-              >
-                <option value="all">All Brands</option>
-                {brands.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={13} className="pointer-events-none absolute right-3 text-slate-400" />
-            </div>
+            <button
+              type="button"
+              onClick={() => setPickerDrawer("brand")}
+              aria-label="Choose Brand"
+              className={`inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border px-3.5 text-[12.5px] font-semibold transition ${
+                brand !== "all"
+                  ? "border-[#6D28D9]/40 bg-[#F1EAFE] text-[#5B21B6] dark:bg-violet-950/60 dark:text-violet-200"
+                  : isDark
+                    ? "border-slate-700 bg-[#1e293b] text-slate-100 hover:border-indigo-400"
+                    : "border-[#e2e8f0] bg-[#f8fafc] text-slate-700 hover:border-indigo-300 hover:bg-white"
+              }`}
+            >
+              <Tag size={14} className="text-[#6D28D9]" />
+              <span className="max-w-[130px] truncate">{brand === "all" ? "All Brands" : brand}</span>
+              <ChevronDown size={13} className="text-slate-400" />
+            </button>
           ) : null}
         </div>
 
-        {/* Right Controls: Customer Pill + Add Customer + Action Icon Buttons */}
-        <div className="flex items-center gap-2">
-          {/* Offline/Online Live Resilience Indicator */}
-          <div
-            className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border transition ${
-              isOnline
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-amber-200 bg-amber-50 text-amber-800"
-            }`}
-          >
-            <span className={`size-2 rounded-full ${isOnline ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
-            <span>{isOnline ? "Online" : "Offline Mode"}</span>
-            {pendingSyncCount > 0 ? (
-              <button
-                type="button"
-                onClick={() => void sendParked()}
-                className="ml-1 rounded bg-amber-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
-                title="Sync queued offline sales to server"
-              >
-                Sync ({pendingSyncCount})
-              </button>
-            ) : null}
-          </div>
+        {/* Right Controls: Sync Status Popover (Images 2 & 3) + Orders + Customer + Action Buttons */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <PosSyncStatusPopover
+            online={isOnline}
+            pendingCount={pendingSyncCount}
+            rejectedCount={rejectedSyncCount}
+            syncing={syncingOutbox}
+            onSyncNow={() => void sendParked()}
+            onOpen={() => void refreshOfflineSyncStatus()}
+          />
 
           <button
             type="button"
             onClick={() => {
               void loadPosOrders({ quiet: true });
-              setPosOrdersTab("all");
+              setPosOrdersTab("orders");
               setPanel("pos-orders");
             }}
-            title="Orders &amp; Held Tickets"
+            title="Orders"
             aria-label="Orders"
-            className="relative flex items-center gap-1.5 h-9 rounded-[10px] border border-[#e2e8f0] bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-400 hover:text-indigo-600 shadow-2xs"
+            className="pos-icon-btn relative inline-flex h-9 items-center gap-2 rounded-full border border-[#e2e8f0] bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-indigo-300 hover:text-indigo-700 cursor-pointer"
           >
-            <ShoppingBag size={15} className="text-indigo-600" />
-            <span className="hidden sm:inline font-bold">Orders</span>
-            {(posOrders.filter((o) => o.status !== "completed" && o.status !== "cancelled").length + holds.length) > 0 ? (
-              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold text-white">
-                {posOrders.filter((o) => o.status !== "completed" && o.status !== "cancelled").length + holds.length}
+            <Ticket size={15} className="text-slate-600" />
+            <span className="font-semibold text-slate-800">Orders</span>
+            {activePosOrdersCount > 0 ? (
+              <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white shadow-xs tabular-nums">
+                {activePosOrdersCount > 99 ? "99+" : activePosOrdersCount}
               </span>
             ) : null}
           </button>
@@ -1674,19 +3325,9 @@ function PosScreen() {
             onClick={() => void openCustomers()}
             title="Add or Switch Customer"
             aria-label="Add Customer"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-[#6366f1]"
           >
             <UserPlus size={15} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPanel("shift")}
-            title="Cash Register & Shift"
-            aria-label="Shift register"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
-          >
-            <Wallet size={15} />
           </button>
 
           <button
@@ -1694,7 +3335,7 @@ function PosScreen() {
             onClick={() => setPanel("return")}
             title="Return / Credit Note"
             aria-label="Return an item"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
           >
             <Undo2 size={15} />
           </button>
@@ -1704,9 +3345,23 @@ function PosScreen() {
             onClick={() => setPanel("settings")}
             title="POS Settings"
             aria-label="POS settings"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
           >
             <Settings size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => updateSettings({ themeMode: isDark ? "light" : "dark" })}
+            title={isDark ? "Switch to Light Theme (Default)" : "Switch to Dark Theme"}
+            aria-label="Toggle POS dark theme"
+            className={`grid size-9 place-items-center rounded-[10px] border transition cursor-pointer ${
+              isDark
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20"
+                : "border-[#e2e8f0] bg-white text-slate-600 hover:border-indigo-300 hover:text-[#6366f1]"
+            }`}
+          >
+            {isDark ? <Sun size={15} /> : <Moon size={15} />}
           </button>
 
           <button
@@ -1728,29 +3383,42 @@ function PosScreen() {
 
           <button
             type="button"
+            onClick={() => setReportsModalOpen(true)}
+            title="POS Print Reports"
+            aria-label="POS Reports"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#e2e8f0] bg-white px-3 text-xs font-semibold text-slate-700 transition hover:border-accent hover:text-accent cursor-pointer dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+          >
+            <BarChart3 size={14} />
+            <span>Reports</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void openToday()}
             title="Today's Sales Summary"
             aria-label="Today's sales"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
           >
             <Monitor size={15} />
           </button>
 
           {/* Live Weighing Scale Trigger & Weight Pill */}
-          <button
-            type="button"
-            onClick={() => setScaleModalOpen(true)}
-            title={isScaleConnected ? `Scale Active: ${liveWeightKg.toFixed(3)} kg` : "Connect Weighing Scale (COM / USB Serial)"}
-            aria-label="Weighing Scale"
-            className={`flex h-9 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-semibold transition cursor-pointer ${
-              isScaleConnected
-                ? "border-emerald-300 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-400"
-                : "border-[#e2e8f0] bg-white text-slate-600 hover:border-indigo-300 hover:text-[#6366f1]"
-            }`}
-          >
-            <Scale size={15} className={isScaleConnected ? "text-emerald-600" : "text-slate-500"} />
-            <span>{isScaleConnected ? `${liveWeightKg.toFixed(3)} kg` : "Scale"}</span>
-          </button>
+          {scaleConfig.enabled ? (
+            <button
+              type="button"
+              onClick={() => setScaleModalOpen(true)}
+              title={isScaleConnected ? `Scale Active: ${liveWeightKg.toFixed(3)} kg` : "Open Weighing Station & Scale Connection"}
+              aria-label="Weighing Scale"
+              className={`flex h-9 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-semibold transition cursor-pointer ${
+                isScaleConnected
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-400"
+                  : "border-[#e2e8f0] bg-white text-slate-600 hover:border-indigo-300 hover:text-[#6366f1]"
+              }`}
+            >
+              <Scale size={15} className={isScaleConnected ? "text-emerald-600" : "text-slate-500"} />
+              <span>{isScaleConnected ? `${liveWeightKg.toFixed(3)} kg` : "Weigh"}</span>
+            </button>
+          ) : null}
 
           {/* Cash Drawer Manual Kick */}
           <button
@@ -1758,7 +3426,7 @@ function PosScreen() {
             onClick={kickCashDrawer}
             title="Kick Open Cash Drawer (ESC/POS pin 2)"
             aria-label="Kick Cash Drawer"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1] cursor-pointer"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1] cursor-pointer"
           >
             <Wallet size={15} />
           </button>
@@ -1767,7 +3435,7 @@ function PosScreen() {
             href="/printer-setup"
             title="Printer & Receipt Setup"
             aria-label="Printer Setup"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
           >
             <Printer size={15} />
           </a>
@@ -1788,16 +3456,66 @@ function PosScreen() {
             onClick={toggleFullscreen}
             title="Toggle Fullscreen"
             aria-label="Fullscreen"
-            className="grid size-9 place-items-center rounded-[10px] border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
+            className="grid size-9 place-items-center rounded-[10px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 transition hover:border-indigo-300 hover:text-[#6366f1]"
           >
             <Maximize2 size={15} />
           </button>
 
-          <span className="grid size-9 place-items-center rounded-full bg-gradient-to-br from-[#8b5cf6] to-[#6366f1] text-white shadow-xs">
-            <UserRound size={16} />
-          </span>
         </div>
       </header>
+
+      {/* =====================================================================
+          MOBILE / PORTRAIT TABLET TAB SWITCHER (< 1024px)
+         ===================================================================== */}
+      <div
+        className={`sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 lg:hidden ${
+          isDark ? "border-slate-800 bg-[#0f172a]" : "border-[#e5e8f0] bg-white"
+        }`}
+      >
+        <div
+          className={`grid flex-1 grid-cols-2 gap-1 rounded-[10px] p-1 ${
+            isDark ? "bg-slate-800/90" : "bg-[#f1f5f9]"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setMobilePane("catalog")}
+            className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition cursor-pointer ${
+              mobilePane === "catalog"
+                ? isDark
+                  ? "bg-[#1e293b] text-white shadow-xs ring-1 ring-slate-700"
+                  : "bg-white text-slate-900 shadow-xs"
+                : isDark
+                  ? "text-slate-400 hover:text-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <ShoppingBag size={14} />
+            <span>Catalog</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePane("cart")}
+            className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition cursor-pointer ${
+              mobilePane === "cart"
+                ? isDark
+                  ? "bg-[#1e293b] text-white shadow-xs ring-1 ring-slate-700"
+                  : "bg-white text-slate-900 shadow-xs"
+                : isDark
+                  ? "text-slate-400 hover:text-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <ShoppingCart size={14} />
+            <span>Cart ({Number.isInteger(count) ? count : count.toFixed(2)})</span>
+            {totalDuePaise > 0 ? (
+              <span className="num ml-0.5 rounded-full bg-[#6366f1]/15 px-1.5 py-0.5 text-[11px] font-bold text-[#6366f1] dark:text-indigo-300">
+                {formatInr(totalDuePaise)}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </div>
 
       {/* =====================================================================
           MAIN SPLIT WORKSPACE (Catalog & Cart)
@@ -1811,7 +3529,9 @@ function PosScreen() {
       >
         {/* CART PANEL */}
         <section
-          className={`flex min-h-0 flex-col bg-white ${
+          className={`pos-panel min-h-0 flex-col bg-white ${
+            mobilePane === "cart" ? "flex" : "hidden lg:flex"
+          } ${
             settings.cartPosition === "left"
               ? "order-1 border-r border-[#e5e8f0]"
               : "order-2 border-l border-[#e5e8f0]"
@@ -1839,7 +3559,7 @@ function PosScreen() {
               <button
                 type="button"
                 onClick={() => {
-                  setLines({});
+                  resetCartState();
                   setReceipt(null);
                 }}
                 title="Clear Cart"
@@ -1876,24 +3596,67 @@ function PosScreen() {
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13.5px] font-semibold text-slate-800">{item.name}</p>
-                        <p className="num text-[11px] text-slate-400">SKU {item.sku}</p>
-                        <p className="num text-[12px] font-semibold text-[#6366f1]">{formatInr(item.paise)}</p>
+                        <p className="num text-[11px] text-slate-400">SKU &middot; {item.sku}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          <span className="num text-[12px] font-semibold text-[#6D28D9]">
+                            &times; {formatInr(effectivePricePaise(item))}
+                          </span>
+                          {(item.mrpPaise || item.wholesalePaise || item.minPricePaise) ? (
+                            <select
+                              aria-label={`Price tier for ${item.name}`}
+                              value={linePrices[item.id]?.label ?? "Retail Price"}
+                              onChange={(e) => {
+                                const tiers = [
+                                  { label: "Retail Price", paise: item.paise },
+                                  ...(item.mrpPaise && item.mrpPaise > 0 && item.mrpPaise !== item.paise
+                                    ? [{ label: "MRP", paise: item.mrpPaise }]
+                                    : []),
+                                  ...(item.wholesalePaise && item.wholesalePaise > 0
+                                    ? [{ label: "Wholesale Price", paise: item.wholesalePaise }]
+                                    : []),
+                                  ...(item.minPricePaise && item.minPricePaise > 0
+                                    ? [{ label: "Min Price", paise: item.minPricePaise }]
+                                    : []),
+                                ];
+                                const picked = tiers.find((t) => t.label === e.target.value) ?? tiers[0];
+                                setLinePrices((prev) => ({
+                                  ...prev,
+                                  [item.id]: { paise: picked.paise, label: picked.label },
+                                }));
+                              }}
+                              className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-medium text-slate-700 outline-none transition focus:border-[#6D28D9] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                            >
+                              <option value="Retail Price">Retail Price</option>
+                              {item.mrpPaise && item.mrpPaise > 0 && item.mrpPaise !== item.paise ? (
+                                <option value="MRP">MRP ({formatInr(item.mrpPaise)})</option>
+                              ) : null}
+                              {item.wholesalePaise && item.wholesalePaise > 0 ? (
+                                <option value="Wholesale Price">Wholesale ({formatInr(item.wholesalePaise)})</option>
+                              ) : null}
+                              {item.minPricePaise && item.minPricePaise > 0 ? (
+                                <option value="Min Price">Min ({formatInr(item.minPricePaise)})</option>
+                              ) : null}
+                            </select>
+                          ) : null}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          className="grid size-7 place-items-center rounded-[7px] border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
+                          className="grid size-7 place-items-center rounded-[7px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
                           onClick={() => change(item.id, -1)}
                           aria-label={`Remove one ${item.name}`}
                         >
                           <Minus size={13} />
                         </button>
-                        <span className="num w-6 text-center text-[13px] font-semibold text-slate-800">
-                          {lines[item.id]}
+                        <span className="num min-w-8 px-1 text-center font-mono text-[12.5px] font-semibold text-slate-800">
+                          {typeof lines[item.id] === "number" && !Number.isInteger(lines[item.id])
+                            ? lines[item.id].toFixed(3)
+                            : lines[item.id]}
                         </span>
                         <button
                           type="button"
-                          className="grid size-7 place-items-center rounded-[7px] border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
+                          className="grid size-7 place-items-center rounded-[7px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
                           onClick={() => change(item.id, 1)}
                           aria-label={`Add one ${item.name}`}
                         >
@@ -1901,7 +3664,7 @@ function PosScreen() {
                         </button>
                       </div>
                       <span className="num w-20 text-right text-[13.5px] font-semibold text-slate-900">
-                        {formatInr(item.paise * (lines[item.id] ?? 0))}
+                        {formatInr(effectivePricePaise(item) * (lines[item.id] ?? 0))}
                       </span>
                     </li>
                   );
@@ -1910,23 +3673,61 @@ function PosScreen() {
             )}
           </div>
 
-          {/* Cart Bottom Calculation & Loyalty Panel (Matches Image 1) */}
-          <div className="border-t border-[#eef0f5] bg-[#fafbfe] px-5 py-3.5 space-y-3">
-            {/* 3-Column Inputs: Tax %, Discount, Shipping */}
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500">Tax %</label>
-                <div className="mt-1 flex h-9 items-center rounded-[8px] border border-[#e2e8f0] bg-white px-2.5">
-                  <input
-                    value={taxPercent}
-                    onChange={(e) => setTaxPercent(e.target.value)}
-                    inputMode="decimal"
-                    className="num w-full bg-transparent text-[13px] font-semibold text-slate-800 outline-none"
-                  />
-                  <span className="text-[11px] font-semibold text-slate-400">%</span>
-                </div>
+          {/* Cart-Aware Suggested Add-ons Strip (Active POS Recommendation Rules) */}
+          {entries.length > 0 && posSuggestedAddons.length > 0 ? (
+            <div
+              className={`border-t px-4 py-2 ${
+                isDark
+                  ? "border-slate-800 bg-violet-950/20"
+                  : "border-[#ede9fe] bg-[#f5f3ff]/75"
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider ${
+                    isDark ? "text-violet-300" : "text-[#6d28d9]"
+                  }`}
+                >
+                  <TrendingUp size={11} />
+                  {posSuggestedHeadline}
+                </span>
+                <span className="text-[10px] text-slate-400">1-tap add</span>
               </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {posSuggestedAddons.map((addon) => (
+                  <button
+                    key={addon.id}
+                    type="button"
+                    onClick={() => add(addon.id, 1)}
+                    title={`Add ${addon.name} (${formatInr(addon.paise)})`}
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
+                      isDark
+                        ? "border-violet-800/70 bg-slate-900 text-slate-100 hover:border-violet-500 hover:bg-violet-950/60"
+                        : "border-[#ddd6fe] bg-white text-slate-800 shadow-2xs hover:border-[#6d28d9] hover:bg-[#f3e8ff]/60"
+                    }`}
+                  >
+                    <span className="max-w-[132px] truncate font-semibold">{addon.name}</span>
+                    <span
+                      className={`num text-[11px] font-semibold ${
+                        isDark ? "text-violet-300" : "text-[#6d28d9]"
+                      }`}
+                    >
+                      {formatInr(addon.paise)}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[#6d28d9] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                      <Plus size={10} />
+                      Add
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
+          {/* Cart Bottom Calculation & Loyalty Panel */}
+          <div className={`space-y-3 border-t px-5 py-3.5 ${isDark ? "border-slate-800 bg-[#0f172a]" : "border-[#eef0f5] bg-[#fafbfe]"}`}>
+            {/* 2-Column Inputs: Discount & Shipping / Delivery Fee (Items already carry exact GST) */}
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <div className="flex items-center justify-between">
                   <label className="block text-[11px] font-semibold text-slate-500">Discount</label>
@@ -1968,7 +3769,7 @@ function PosScreen() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500">Shipping</label>
+                <label className="block text-[11px] font-semibold text-slate-500">Shipping / Delivery Fee</label>
                 <div className="mt-1 flex h-9 items-center rounded-[8px] border border-[#e2e8f0] bg-white px-2.5">
                   <span className="mr-1 text-[11px] font-semibold text-slate-400">₹</span>
                   <input
@@ -1982,54 +3783,121 @@ function PosScreen() {
               </div>
             </div>
 
-            {/* Available Points & Convert / Redeem Row */}
+            {/* Available Points & Redeem Row (Fixed: never mutates manual discountRupees or Khata!) */}
             {settings.points ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#ede9fe] bg-[#f5f3ff]/80 px-3 py-2">
-                <span className="text-[12px] font-medium text-slate-600">
-                  Available Points <strong className="num ml-1 font-semibold text-[#6366f1]">0</strong>
-                </span>
+                <div className="flex flex-col">
+                  <span className="text-[12px] font-medium text-slate-600">
+                    Available Points <strong className="num ml-1 font-semibold text-[#6366f1]">{customer?.loyalty_points ?? 0}</strong>
+                  </span>
+                  {loyaltyDiscountPaise > 0 ? (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      Redeeming {loyaltyCalculation.appliedPoints} pts (-{formatInr(loyaltyDiscountPaise)})
+                    </span>
+                  ) : null}
+                </div>
                 <div className="flex items-center gap-1.5">
                   <input
                     value={loyaltyPoints}
-                    onChange={(event) => setLoyaltyPoints(event.target.value)}
+                    onChange={(event) => setLoyaltyPoints(event.target.value.replace(/\D/g, ""))}
                     inputMode="numeric"
                     aria-label="Points to redeem"
                     placeholder="0"
-                    className="num h-8 w-14 rounded-[7px] border border-[#ddd6fe] bg-white px-2 text-center text-xs font-semibold text-slate-800 outline-none"
+                    className="num h-8 w-16 rounded-[7px] border border-[#ddd6fe] bg-white px-2 text-center text-xs font-semibold text-slate-800 outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => showNotice("Loyalty points applied to current bill.", "ok")}
-                    className="inline-flex h-8 items-center gap-1 rounded-[7px] bg-[#6366f1] px-2.5 text-[11.5px] font-semibold text-white shadow-2xs transition hover:bg-[#4f46e5]"
+                    onClick={() => {
+                      if (!customer) {
+                        showNotice("Select or attach a customer first to redeem loyalty points.", "error");
+                        return;
+                      }
+                      const pts = parseInt(loyaltyPoints, 10);
+                      const maxPts = loyaltyCalculation.maxPoints;
+                      if (isNaN(pts) || pts <= 0) {
+                        showNotice("Enter a valid number of loyalty points.", "error");
+                        return;
+                      }
+                      if (pts < posLoyaltyRules.minRedeemPoints) {
+                        showNotice(`Minimum ${posLoyaltyRules.minRedeemPoints} points required to redeem.`, "error");
+                        return;
+                      }
+                      if (pts > maxPts) {
+                        setLoyaltyPoints(String(maxPts));
+                        showNotice(`Capped to maximum eligible ${maxPts} points (${formatInr(maxPts * posLoyaltyRules.redeemPaisePerPoint)}).`, "ok");
+                        return;
+                      }
+                      showNotice(
+                        `Applied ${pts} loyalty points (-${formatInr(pts * posLoyaltyRules.redeemPaisePerPoint)}).`,
+                        "ok",
+                      );
+                    }}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[7px] bg-[#6366f1] px-2.5 text-[11.5px] font-semibold text-white shadow-2xs transition hover:bg-[#4f46e5]"
                   >
-                    Convert
+                    Apply
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPayMethod((prev) => (prev === "khata" ? "cash" : "khata"))}
-                    className={`inline-flex h-8 items-center gap-1 rounded-[7px] border px-2.5 text-[11.5px] font-semibold transition ${
-                      payMethod === "khata"
-                        ? "border-[#6366f1] bg-[#6366f1] text-white"
+                    onClick={() => {
+                      if (!customer) {
+                        showNotice("Select or attach a customer first to redeem rewards.", "error");
+                        return;
+                      }
+                      if (loyaltyCalculation.appliedPoints > 0) {
+                        setLoyaltyPoints("");
+                        showNotice("Cleared loyalty points redemption.", "ok");
+                        return;
+                      }
+                      if (loyaltyCalculation.maxPoints < posLoyaltyRules.minRedeemPoints) {
+                        showNotice(
+                          `Customer needs at least ${posLoyaltyRules.minRedeemPoints} redeemable points on this bill.`,
+                          "error",
+                        );
+                        return;
+                      }
+                      setLoyaltyPoints(String(loyaltyCalculation.maxPoints));
+                      showNotice(
+                        `Redeeming max ${loyaltyCalculation.maxPoints} points (-${formatInr(loyaltyCalculation.maxPoints * posLoyaltyRules.redeemPaisePerPoint)}).`,
+                        "ok",
+                      );
+                    }}
+                    className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-[7px] border px-2.5 text-[11.5px] font-semibold transition ${
+                      loyaltyCalculation.appliedPoints > 0
+                        ? "border-emerald-600 bg-emerald-600 text-white"
                         : "border-[#c4b5fd] bg-white text-[#6366f1] hover:bg-[#ede9fe]"
                     }`}
                   >
                     <Gift size={12} />
-                    {payMethod === "khata" ? "On Khata ✓" : "Redeem Reward"}
+                    {loyaltyCalculation.appliedPoints > 0 ? "Clear Reward" : "Redeem Max"}
                   </button>
                 </div>
               </div>
             ) : null}
 
-            {/* Subtotal & Tax Lines */}
+            {/* Subtotal, Discounts, Coupon & Shipping Lines (Item prices include GST) */}
             <div className="space-y-1 text-[12.5px]">
               <div className="flex items-center justify-between text-slate-500">
-                <span>Subtotal</span>
+                <span>Subtotal (incl. GST)</span>
                 <span className="num font-semibold text-slate-800">{formatInr(total)}</span>
               </div>
-              <div className="flex items-center justify-between text-slate-500">
-                <span>Tax</span>
-                <span className="num font-semibold text-slate-800">{formatInr(extraTaxPaise)}</span>
-              </div>
+              {manualDiscountPaise > 0 ? (
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span>Manual Discount</span>
+                  <span className="num font-semibold">-{formatInr(manualDiscountPaise)}</span>
+                </div>
+              ) : null}
+              {couponDiscountPaise > 0 && appliedCoupon ? (
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span>Coupon ({appliedCoupon.code})</span>
+                  <span className="num font-semibold">-{formatInr(couponDiscountPaise)}</span>
+                </div>
+              ) : null}
+              {shippingPaise > 0 ? (
+                <div className="flex items-center justify-between text-slate-500">
+                  <span>Shipping / Delivery Fee</span>
+                  <span className="num font-semibold text-slate-800">+{formatInr(shippingPaise)}</span>
+                </div>
+              ) : null}
             </div>
 
             {/* Promo Code Row */}
@@ -2038,21 +3906,58 @@ function PosScreen() {
               <div className="flex gap-2">
                 <input
                   value={promoCode}
-                  onChange={(e) => setPromoCode(e.target.value)}
-                  placeholder="Enter code"
-                  className="h-9 flex-1 rounded-[8px] border border-[#e2e8f0] bg-white px-3 text-[12.5px] text-slate-800 outline-none focus:border-[#6366f1]"
+                  onChange={(e) => {
+                    setPromoCode(e.target.value.toUpperCase());
+                    if (couponError) setCouponError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void applyPromoCode();
+                    }
+                  }}
+                  placeholder="Enter coupon code"
+                  className="h-9 flex-1 rounded-[8px] border border-[#e2e8f0] bg-white px-3 text-[12.5px] font-mono uppercase text-slate-800 outline-none focus:border-[#6366f1]"
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!promoCode.trim()) return;
-                    showNotice(`Promo code "${promoCode.toUpperCase()}" verified.`, "ok");
-                  }}
-                  className="h-9 rounded-[8px] bg-[#6366f1] px-4 text-[12.5px] font-semibold text-white shadow-2xs transition hover:bg-[#4f46e5]"
+                  disabled={couponValidating || !promoCode.trim() || total <= 0}
+                  onClick={() => void applyPromoCode()}
+                  className="h-9 cursor-pointer rounded-[8px] bg-[#6366f1] px-4 text-[12.5px] font-semibold text-white shadow-2xs transition hover:bg-[#4f46e5] disabled:opacity-50"
                 >
-                  Apply
+                  {couponValidating ? "Checking..." : "Apply"}
                 </button>
               </div>
+              {appliedCoupon ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[8px] border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11.5px] font-semibold text-emerald-800">
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 size={13} className="shrink-0 text-emerald-600" />
+                    <span className="truncate">
+                      {appliedCoupon.code} applied · -{formatInr(couponDiscountPaise)}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove coupon"
+                    onClick={() => {
+                      setAppliedCoupon(null);
+                      setPromoCode("");
+                      setCouponError(null);
+                    }}
+                    className="shrink-0 text-emerald-700 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : null}
+              {couponError ? (
+                <p
+                  role="alert"
+                  className="mt-1.5 rounded-[8px] border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] font-semibold text-rose-700"
+                >
+                  {couponError}
+                </p>
+              ) : null}
             </div>
 
             {receipt ? (
@@ -2072,12 +3977,14 @@ function PosScreen() {
 
         {/* PRODUCT CATALOG & PAGINATION PANEL */}
         <section
-          className={`flex min-h-0 flex-col bg-[#f8f9fc] ${
+          className={`pos-panel relative min-h-0 flex-col ${
+            mobilePane === "catalog" ? "flex" : "hidden lg:flex"
+          } ${isDark ? "bg-[#0b0f19]" : "bg-[#f8f9fc]"} ${
             settings.cartPosition === "left" ? "order-2" : "order-1"
           }`}
         >
           {/* Search Bar Header */}
-          <div className="flex items-center gap-2.5 border-b border-[#e5e8f0] bg-white px-5 py-3">
+          <div className="pos-panel flex items-center gap-2.5 border-b border-[#e5e8f0] bg-white px-5 py-3">
             <label className="flex h-10 flex-1 items-center gap-2.5 rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] px-3.5 text-sm text-slate-400 transition focus-within:border-[#6366f1] focus-within:bg-white">
               <ScanLine size={16} className="text-slate-400" />
               <input
@@ -2100,97 +4007,34 @@ function PosScreen() {
             <button
               type="button"
               onClick={() => void scan(query)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-[#6366f1]"
+              className="inline-flex h-10 items-center gap-1.5 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-[#6366f1] cursor-pointer"
             >
               <ScanLine size={15} />
               Scan
             </button>
           </div>
 
-          {/* 4-Column Product Card Grid */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-5">
-            <div className={`grid gap-4 ${gridColsClass}`}>
-              {pageItems.map((item) => {
-                const inCartQty = lines[item.id] ?? 0;
-                const imgUrl = resolveProductImage(item);
-                return (
-                  <article
-                    key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      if (settings.tapCardToAdd) add(item.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        add(item.id);
-                      }
-                    }}
-                    className={`group relative flex flex-col justify-between rounded-[14px] border bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all duration-150 hover:-translate-y-0.5 hover:border-[#6366f1] hover:shadow-md active:scale-[0.99] ${
-                      inCartQty > 0 ? "border-[#6366f1] ring-2 ring-[#6366f1]/15" : "border-[#e9ecf2]"
-                    }`}
-                  >
-                    {inCartQty > 0 ? (
-                      <span className="num absolute top-2.5 right-2.5 z-10 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[#6366f1] px-1.5 text-[11px] font-semibold text-white shadow-sm">
-                        {inCartQty}
-                      </span>
-                    ) : null}
-
-                    <div>
-                      <div className="flex h-28 w-full items-center justify-center overflow-hidden rounded-[10px] bg-[#f8fafc]">
-                        {settings.showImages && imgUrl ? (
-                          <img
-                            src={imgUrl}
-                            alt={item.name}
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#eef2ff] to-[#f5f3ff] text-[#6366f1]">
-                            <span className="text-2xl font-semibold">{item.name.slice(0, 2).toUpperCase()}</span>
-                            <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-400">
-                              {item.category ?? "Retail"}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      <h2 className="mt-3 truncate text-[13.5px] font-semibold text-slate-800">{item.name}</h2>
-                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
-                        {settings.showSku ? `SKU ${item.sku}` : ""}
-                        {settings.showStock
-                          ? `${settings.showSku ? " · " : ""}${Number(item.onHand ?? 50).toFixed(2)}...`
-                          : ""}
-                      </p>
-                    </div>
-
-                    <div className="mt-3 flex items-center justify-between pt-1">
-                      <span className="num text-[15px] font-semibold text-[#6366f1]">{formatInr(item.paise)}</span>
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          add(item.id);
-                        }}
-                        aria-label={`Add ${item.name}`}
-                        className="grid size-8 place-items-center rounded-[8px] bg-[#ede9fe] text-[#6366f1] transition-colors group-hover:bg-[#6366f1] group-hover:text-white"
-                      >
-                        <Plus size={15} strokeWidth={2.5} />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </div>
+          {/* Compact Product Card Grid (Virtualized for >48 SKUs) */}
+          <PosVirtualCatalogGrid
+            items={pageItems}
+            lines={lines}
+            settings={settings}
+            isDark={isDark}
+            showPopularInPos={showPopularInPos}
+            count={count}
+            totalDuePaise={totalDuePaise}
+            resolveProductImage={resolveProductImage}
+            onItemClick={handleItemClick}
+            onOpenMobileCart={() => setMobilePane("cart")}
+          />
 
           {/* Right Panel Pagination Row (Matches Image 1) */}
-          <div className="flex h-12 shrink-0 items-center justify-between border-t border-[#e5e8f0] bg-white px-5 text-[12px] text-slate-500">
+          <div className="pos-panel flex h-12 shrink-0 items-center justify-between border-t border-[#e5e8f0] bg-white px-5 text-[12px] text-slate-500">
             <button
               type="button"
               disabled={page <= 1}
               onClick={() => setPage((current) => Math.max(1, current - 1))}
-              className="grid size-7 place-items-center rounded-[7px] border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+              className="grid size-7 place-items-center rounded-[7px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             >
               <ChevronLeft size={14} />
             </button>
@@ -2211,7 +4055,7 @@ function PosScreen() {
                       className={`num grid size-7 place-items-center rounded-[7px] text-[12px] font-semibold transition ${
                         page === p
                           ? "bg-[#6366f1] text-white shadow-2xs"
-                          : "border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
+                          : "pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
                       }`}
                     >
                       {p}
@@ -2225,7 +4069,7 @@ function PosScreen() {
               type="button"
               disabled={page >= pageCount}
               onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
-              className="grid size-7 place-items-center rounded-[7px] border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+              className="grid size-7 place-items-center rounded-[7px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             >
               <ChevronRight size={14} />
             </button>
@@ -2236,7 +4080,7 @@ function PosScreen() {
       {/* =====================================================================
           FULL-WIDTH STICKY BOTTOM BAR (Matches Image 1)
          ===================================================================== */}
-      <footer className="flex h-[64px] shrink-0 items-center justify-between border-t border-[#e5e8f0] bg-white px-5">
+      <footer className="pos-panel flex h-[64px] shrink-0 items-center justify-between border-t border-[#e5e8f0] bg-white px-5">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="mr-2 inline-flex items-center gap-1.5 text-[12px] font-semibold text-emerald-600">
             <span className="size-2 rounded-full bg-emerald-500" />
@@ -2245,7 +4089,7 @@ function PosScreen() {
 
           <a
             href="/"
-            className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="pos-icon-btn inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             <Home size={15} className="text-slate-500" />
             Home
@@ -2254,13 +4098,10 @@ function PosScreen() {
           <button
             type="button"
             onClick={() => {
-              setLines({});
-              setDiscountRupees("");
-              setShippingRupees("0");
-              setTaxPercent("0");
+              resetCartState();
               setReceipt(null);
             }}
-            className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="pos-icon-btn inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             <RotateCcw size={15} className="text-slate-500" />
             Reset
@@ -2273,10 +4114,15 @@ function PosScreen() {
               setPosOrdersTab("held");
               setPanel("pos-orders");
             }}
-            className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="pos-icon-btn relative inline-flex h-10 items-center gap-2 rounded-[10px] border border-[#e2e8f0] bg-white px-4 text-[13px] font-semibold text-slate-700 transition hover:bg-slate-50 cursor-pointer"
           >
             <FileText size={15} className="text-slate-500" />
-            Recent Drafts {holds.length > 0 ? `(${holds.length})` : ""}
+            <span>Recent Drafts</span>
+            {holds.length > 0 ? (
+              <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white shadow-xs tabular-nums">
+                {holds.length}
+              </span>
+            ) : null}
           </button>
 
           {lastSaleId ? (
@@ -2298,6 +4144,16 @@ function PosScreen() {
                 Receipt
               </button>
             </>
+          ) : null}
+          {lastVoidSlip ? (
+            <button
+              type="button"
+              onClick={() => printVoidSlip(lastVoidSlip)}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[10px] border border-rose-200 bg-rose-50 px-3.5 text-[12.5px] font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Printer size={14} />
+              Print Void Slip
+            </button>
           ) : null}
         </div>
 
@@ -2346,54 +4202,45 @@ function PosScreen() {
           onClick={() => setPanel(null)}
         >
           <div
-            className="h-full w-full max-w-xl md:max-w-2xl bg-white shadow-2xl flex flex-col overflow-hidden border-l border-slate-200 animate-in slide-in-from-right duration-300"
+            className="h-full w-full max-w-[560px] bg-white shadow-2xl flex flex-col overflow-hidden border-l border-slate-200 animate-in slide-in-from-right duration-300"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-slate-50/70">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 text-white shadow-sm">
-                  <ShoppingBag size={20} />
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 bg-white">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                  <Ticket size={16} />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold text-slate-900">Orders &amp; Recent Drafts</h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      LIVE
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500">Live online storefront orders &amp; counter sales</p>
-                </div>
+                <h2 className="text-base font-bold text-slate-900">Orders</h2>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void loadPosOrders({ quiet: true })}
                   disabled={posOrdersLoading}
-                  title="Refresh activity"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition disabled:opacity-50 cursor-pointer"
+                  title="Refresh orders"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition disabled:opacity-50 cursor-pointer"
                 >
-                  <RefreshCw size={15} className={posOrdersLoading ? "animate-spin" : ""} />
+                  <RefreshCw size={14} className={posOrdersLoading ? "animate-spin" : ""} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPanel(null)}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition cursor-pointer"
+                  aria-label="Close orders panel"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition cursor-pointer"
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
             </div>
 
-            {/* Channels & Tabs */}
-            <div className="border-b border-slate-200 bg-white px-6 pt-3 pb-0">
-              <div className="flex gap-2">
+            {/* 3 Top Tabs: Orders, Held Orders, Cancelled Orders */}
+            <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-3">
+              <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200 bg-slate-100/90 p-1">
                 {[
-                  { id: "all", label: "All Activity", count: posOrders.length },
-                  { id: "online", label: "Storefront", count: posOrders.filter((o) => o.channel === "online").length, icon: Globe },
-                  { id: "counter", label: "Counter POS", count: posOrders.filter((o) => o.channel === "counter").length, icon: Store },
-                  { id: "held", label: "Parked Drafts", count: holds.length, icon: Pause },
+                  { id: "orders", label: "Orders", count: regularPosOrders.length, icon: ShoppingBag },
+                  { id: "held", label: "Held Orders", count: holds.length, icon: Pause },
+                  { id: "cancelled", label: "Cancelled Orders", count: cancelledPosOrders.length, icon: X },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = (panel === "holds" && tab.id === "held") || (panel === "pos-orders" && posOrdersTab === tab.id);
@@ -2407,80 +4254,38 @@ function PosScreen() {
                           setPosOrdersTab("held");
                         } else {
                           setPanel("pos-orders");
-                          setPosOrdersTab(tab.id as any);
+                          setPosOrdersTab(tab.id as "orders" | "cancelled");
                         }
                       }}
-                      className={`relative flex items-center gap-1.5 pb-3 px-3 text-xs font-semibold transition cursor-pointer border-b-2 ${
+                      className={`relative flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition cursor-pointer ${
                         active
-                          ? "border-indigo-600 text-indigo-600"
-                          : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                          ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80"
+                          : "text-slate-500 hover:text-slate-800"
                       }`}
                     >
-                      {Icon ? <Icon size={13} /> : null}
-                      <span>{tab.label}</span>
-                      <span
-                        className={`ml-1 rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                          active ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {tab.count}
-                      </span>
+                      <Icon size={13} />
+                      <span className="truncate">{tab.label}</span>
+                      {tab.count > 0 ? (
+                        <span
+                          className={`absolute -top-1.5 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none ring-2 ring-white tabular-nums ${
+                            tab.id === "cancelled"
+                              ? "bg-rose-600 text-white"
+                              : tab.id === "held"
+                                ? "bg-amber-600 text-white"
+                                : "bg-indigo-600 text-white"
+                          }`}
+                        >
+                          {tab.count > 99 ? "99+" : tab.count}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Filter Bar & Search (For Orders tabs) */}
-            {posOrdersTab !== "held" && panel !== "holds" ? (
-              <div className="space-y-2 border-b border-slate-100 bg-slate-50/50 p-4">
-                <div className="relative">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    value={posOrdersSearch}
-                    onChange={(e) => setPosOrdersSearch(e.target.value)}
-                    placeholder="Search by order #, customer name, phone, address..."
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none shadow-2xs"
-                  />
-                  {posOrdersSearch ? (
-                    <button
-                      type="button"
-                      onClick={() => setPosOrdersSearch("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    >
-                      <X size={13} />
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  {[
-                    { id: "all", label: "All Status" },
-                    { id: "pending", label: "Pending" },
-                    { id: "ready", label: "Ready / Dispatch" },
-                    { id: "completed", label: "Completed" },
-                    { id: "unpaid", label: "Unpaid / COD" },
-                    { id: "today", label: "Today Only" },
-                  ].map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setPosOrdersFilter(f.id as any)}
-                      className={`h-6 rounded-md px-2.5 text-[11px] font-semibold transition cursor-pointer ${
-                        posOrdersFilter === f.id
-                          ? "bg-slate-900 text-white shadow-2xs"
-                          : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
             {/* Body Content */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/30">
+            <div className="flex-1 overflow-y-auto space-y-2.5 bg-slate-50/80 p-3">
               {posOrdersTab === "held" || panel === "holds" ? (
                 /* PARKED DRAFTS VIEW */
                 holds.length === 0 ? (
@@ -2488,40 +4293,48 @@ function PosScreen() {
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
                       <Pause size={24} />
                     </div>
-                    <p className="mt-3 text-sm font-semibold text-slate-700">No Parked Drafts</p>
+                    <p className="mt-3 text-sm font-semibold text-slate-700">No Held Orders</p>
                     <p className="text-xs text-slate-400 max-w-xs mt-1">
-                      Press &quot;Hold (Pause)&quot; in the POS register to save temporary bills for customers stepped aside.
+                      Press &quot;Hold (Pause)&quot; in the POS register to park bills temporarily.
                     </p>
                   </div>
                 ) : (
                   holds.map((hold, idx) => (
                     <div
                       key={hold.id}
-                      className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs hover:border-slate-300 transition"
+                      className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_6px_18px_rgba(15,23,42,0.04)] hover:border-slate-300 transition space-y-3"
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-700">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-xs font-semibold text-accent">
                             #{idx + 1}
                           </span>
-                          <span className="text-xs font-bold text-slate-900">
+                          <span className="truncate text-[13.5px] font-semibold text-slate-900">
                             {hold.label || `Draft Ticket (${hold.id.slice(0, 8)})`}
                           </span>
                         </div>
-                        <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
+                        <span className="shrink-0 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
                           {hold.lines.reduce((acc, l) => acc + l.qty, 0)} items
                         </span>
                       </div>
 
-                      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                        <div className="text-[11px] text-slate-500">
-                          Items: {hold.lines.map((l) => `${l.qty}x`).join(", ")}
+                      <div className="flex items-center justify-between border-t border-slate-100 pt-3">
+                        <div className="text-[12px] text-slate-500">
+                          Items: {hold.lines.map((l) => `${l.qty}×`).join(", ")}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => printHeldEstimate(hold)}
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-surface-muted"
+                          >
+                            <Printer size={12} />
+                            Print Estimate
+                          </button>
                           <button
                             type="button"
                             onClick={() => void discardHold(hold.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                            className="inline-flex h-8.5 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
                           >
                             <Trash2 size={12} />
                             Discard
@@ -2529,7 +4342,7 @@ function PosScreen() {
                           <button
                             type="button"
                             onClick={() => void recall(hold)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 shadow-2xs transition cursor-pointer"
+                            className="inline-flex h-8.5 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-accent-ink hover:opacity-95 shadow-2xs transition cursor-pointer"
                           >
                             <RotateCcw size={12} />
                             Recall to Register
@@ -2551,9 +4364,13 @@ function PosScreen() {
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
                       <ShoppingBag size={24} />
                     </div>
-                    <p className="mt-3 text-sm font-semibold text-slate-700">No orders found</p>
+                    <p className="mt-3 text-sm font-semibold text-slate-700">
+                      {posOrdersTab === "cancelled" ? "No Cancelled Orders" : "No Orders"}
+                    </p>
                     <p className="text-xs text-slate-400 max-w-xs mt-1">
-                      No customer orders match your selected filters. New orders from the online storefront or POS counter will appear here in real time.
+                      {posOrdersTab === "cancelled"
+                        ? "Cancelled and refunded orders from this branch will appear here."
+                        : "New orders from the online storefront or POS counter will appear here in real time."}
                     </p>
                   </div>
                 ) : (
@@ -2571,239 +4388,354 @@ function PosScreen() {
                       picked_up: { bg: "bg-emerald-50", text: "text-emerald-800", border: "border-emerald-200" },
                       completed: { bg: "bg-emerald-50", text: "text-emerald-800", border: "border-emerald-200" },
                       cancelled: { bg: "bg-rose-50", text: "text-rose-800", border: "border-rose-200" },
+                      rejected: { bg: "bg-rose-50", text: "text-rose-800", border: "border-rose-200" },
                       voided: { bg: "bg-rose-50", text: "text-rose-800", border: "border-rose-200" },
                     };
-                    const color = statusColors[order.status] || { bg: "bg-white/20", text: "text-white", border: "border-white/30" };
-                    const headerTone = !isOnline
-                      ? "bg-emerald-600"
-                      : order.status === "awaiting_payment"
-                        ? "bg-amber-500"
-                        : isDelivery
-                          ? "bg-sky-600"
-                          : "bg-indigo-600";
-                    const typeLabel = !isOnline ? "Counter" : isDelivery ? "Delivery" : "Pickup";
+                    const color = statusColors[order.status] || {
+                      bg: "bg-slate-100",
+                      text: "text-slate-700",
+                      border: "border-slate-200",
+                    };
+                    const channelLabel =
+                      order.channel === "kiosk" ? "Kiosk" : isOnline ? "Online" : "Counter";
+                    const fulfillmentLabel = isDelivery ? "Delivery" : "Pickup";
+                    const noteToken = String(order.order_notes || "").match(/^K-0*(\d+)\b/i);
+                    const tokenRaw =
+                      order.token_number != null && Number(order.token_number) > 0
+                        ? String(Number(order.token_number))
+                        : String(order.token_display || order.display_token || noteToken?.[1] || "")
+                            .replace(/^#/, "")
+                            .replace(/^K-/i, "");
+                    const token = /^\d+$/.test(tokenRaw) ? String(parseInt(tokenRaw, 10)) : tokenRaw;
+                    const noteText = String(order.order_notes || "")
+                      .replace(/^K-0*\d+\s*·\s*/i, "")
+                      .replace(/^\d+\s*·\s*/, "")
+                      .trim();
+                    const isPaid =
+                      order.payment_status === "paid" || order.payment_status === "captured";
+                    const isRefunded = order.payment_status === "refunded";
+                    const isCancelledOrClosed = ["cancelled", "rejected", "voided"].includes(
+                      String(order.status || ""),
+                    );
+                    const totalFormatted = `₹${((order.total_paise || 0) / 100).toFixed(2)}`;
+                    const mapsHref =
+                      order.live_location_url ||
+                      (order.address
+                        ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                            [order.address, order.city, order.pincode].filter(Boolean).join(", "),
+                          )}`
+                        : null);
+                    const timeStr = new Date(order.created_at).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    });
 
                     return (
                       <div
                         key={`${order.channel}-${order.id}`}
-                        className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs"
+                        className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_6px_18px_rgba(15,23,42,0.04)] space-y-3"
                       >
-                        <div className={`flex items-center justify-between gap-2 px-3 py-2 text-white ${headerTone}`}>
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate font-mono text-[12px] font-bold tracking-tight">
-                              #{order.number}
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold">
-                              {isOnline ? <Globe size={10} /> : <Store size={10} />}
-                              {typeLabel}
-                            </span>
-                          </div>
-                          <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${color.bg} ${color.text} ${color.border}`}>
-                            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                            {String(order.status || "open").replace(/_/g, " ").toUpperCase()}
-                          </span>
-                        </div>
-                        <div className="px-3 pt-2">
-
-                        {/* Customer & Fulfillment Details */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                          <div>
-                            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                              <span>{order.customer_name || "Walk-in Customer"}</span>
-                            </div>
-                            {order.customer_phone ? (
-                              <a
-                                href={`tel:${order.customer_phone}`}
-                                className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline mt-0.5"
-                              >
-                                <Phone size={10} />
-                                {order.customer_phone}
-                              </a>
-                            ) : null}
-                          </div>
-                          <div className="text-right sm:text-right text-[11px] text-slate-500">
-                            <div>{new Date(order.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
-                            <div className="text-[10px] text-slate-400">{new Date(order.created_at).toLocaleDateString()}</div>
-                          </div>
-                        </div>
-
-                        {/* Delivery Address & Notes (if applicable) */}
-                        {order.address ? (
-                          <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-600 flex items-start gap-1.5">
-                            <MapPin size={13} className="text-rose-500 mt-0.5 shrink-0" />
-                            <div className="flex-1 text-[11px]">
-                              <span className="font-medium text-slate-800">{order.address}</span>
-                              {order.city ? `, ${order.city}` : ""}
-                              {order.pincode ? ` - ${order.pincode}` : ""}
-                              {order.delivery_slot ? (
-                                <span className="ml-1.5 inline-block font-semibold text-indigo-700">
-                                  (Slot: {order.delivery_slot})
+                        {/* Top Header Row: Token Square + Order Details + Total Amount */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            {token ? (
+                              <span className="inline-flex size-12 shrink-0 flex-col items-center justify-center rounded-xl bg-accent text-accent-ink leading-none shadow-2xs">
+                                <span className="text-[8.5px] font-semibold uppercase tracking-wider opacity-85">
+                                  Token
                                 </span>
-                              ) : null}
-                            </div>
-                            {order.live_location_url ? (
-                              <a
-                                href={order.live_location_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-indigo-600 hover:underline shrink-0"
-                              >
-                                <span>Map</span>
-                                <ExternalLink size={9} />
-                              </a>
-                            ) : null}
-                          </div>
-                        ) : null}
-
-                        {order.order_notes ? (
-                          <div className="mt-1.5 rounded-lg bg-amber-50/70 border border-amber-200/50 p-2 text-[11px] text-amber-900">
-                            <strong className="font-semibold">Note:</strong> {order.order_notes}
-                          </div>
-                        ) : null}
-
-                        {/* Items List Preview */}
-                        <div className="mt-2 border-t border-slate-100 pt-2">
-                          <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
-                            Items ({order.lines?.length || 0})
-                          </div>
-                          <div className="space-y-1">
-                            {(order.lines || []).map((line: any, lIdx: number) => (
-                              <div key={lIdx} className="flex items-center justify-between text-xs text-slate-700">
-                                <span className="font-medium text-slate-800">
-                                  {line.qty} × {line.name}
+                                <span className="mt-0.5 text-[18px] font-semibold tabular-nums leading-none">
+                                  {token}
                                 </span>
-                                <span className="font-mono text-slate-900">
-                                  ₹{(((line.total_paise || (line.qty * (line.unit_price_paise || 0))) || 0) / 100).toFixed(2)}
+                              </span>
+                            ) : null}
+
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              {/* Line 1: Order # + Time */}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-[14px] font-semibold tracking-tight text-slate-900">
+                                  {order.number}
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-[12px] text-slate-500">
+                                  <Clock size={12} className="text-slate-400" />
+                                  {timeStr}
                                 </span>
                               </div>
-                            ))}
+
+                              {/* Line 2: Channel, Fulfillment & Customer Pills */}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
+                                    isOnline
+                                      ? "border-sky-200 bg-sky-50 text-sky-700"
+                                      : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                  }`}
+                                >
+                                  {order.channel === "kiosk" ? (
+                                    <ShoppingBag size={11} />
+                                  ) : isOnline ? (
+                                    <Globe size={11} />
+                                  ) : (
+                                    <Store size={11} />
+                                  )}
+                                  {channelLabel}
+                                </span>
+                                {isOnline ? (
+                                  <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                                    {isDelivery ? <Truck size={11} /> : <ShoppingBag size={11} />}
+                                    {fulfillmentLabel}
+                                  </span>
+                                ) : null}
+                                <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 truncate max-w-[170px]">
+                                  {order.customer_name || "Walk-in Customer"}
+                                </span>
+                                {order.customer_phone ? (
+                                  <a
+                                    href={`tel:${order.customer_phone}`}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-accent hover:text-accent"
+                                  >
+                                    <Phone size={10} />
+                                    {order.customer_phone}
+                                  </a>
+                                ) : null}
+                              </div>
+
+                              {/* Line 3: Address + Open in Maps */}
+                              {order.address ? (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-slate-500">
+                                  <MapPin size={12} className="shrink-0 text-slate-400" />
+                                  <span className="truncate max-w-[235px]">
+                                    {[order.address, order.city, order.pincode].filter(Boolean).join(", ")}
+                                  </span>
+                                  {order.delivery_slot ? (
+                                    <span className="text-[11px] font-medium text-accent">
+                                      ({order.delivery_slot})
+                                    </span>
+                                  ) : null}
+                                  {mapsHref ? (
+                                    <a
+                                      href={mapsHref}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="font-semibold text-accent hover:underline shrink-0"
+                                    >
+                                      Open in Maps
+                                    </a>
+                                  ) : null}
+                                </div>
+                              ) : null}
+
+                              {/* Line 4: Status Pill + Payment Status Pill */}
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide ${color.bg} ${color.text} ${color.border}`}
+                                >
+                                  <span className="size-1.5 rounded-full bg-current" />
+                                  {String(order.status || "open").replace(/_/g, " ")}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide ${
+                                    isRefunded
+                                      ? "border-rose-200 bg-rose-50 text-rose-700"
+                                      : isPaid
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                        : "border-amber-200 bg-amber-50 text-amber-800"
+                                  }`}
+                                >
+                                  {isRefunded ? "Refunded" : isPaid ? "Paid" : "Payment pending"}
+                                </span>
+                                <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] font-medium uppercase text-slate-600">
+                                  {order.payment_method || "Counter"}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Top-Right Total Price */}
+                          <div className="shrink-0 text-right font-mono text-[16.5px] font-semibold text-slate-900 tabular-nums">
+                            {totalFormatted}
                           </div>
                         </div>
 
-                        {/* Payment & Total Row */}
-                        </div>
-                        <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2">
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs text-slate-500">Total:</span>
-                              <span className="font-mono text-sm font-bold text-slate-900">
-                                ₹{((order.total_paise || 0) / 100).toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              <span
-                                className={`text-[10px] font-bold uppercase ${
-                                  order.payment_status === "paid" || order.payment_status === "captured" ? "text-emerald-600" : "text-amber-600"
-                                }`}
-                              >
-                                {order.payment_status === "paid" || order.payment_status === "captured" ? "● Paid" : "○ Unpaid / COD"}
-                              </span>
-                              <span className="text-[10px] text-slate-400">·</span>
-                              <span className="text-[10px] font-semibold text-slate-600 uppercase">
-                                {order.payment_method || "Counter"}
-                              </span>
-                            </div>
+                        {/* Amount Due Bar (matching Image 1) */}
+                        {!isPaid && !isRefunded && !isCancelledOrClosed ? (
+                          <div className="flex items-center justify-between rounded-xl border border-amber-200/90 bg-amber-50/85 px-3.5 py-2 text-[13px] font-medium text-amber-950">
+                            <span className="inline-flex items-center gap-2">
+                              <Wallet size={14} className="text-amber-700" />
+                              Amount due
+                            </span>
+                            <span className="font-mono font-semibold tabular-nums text-amber-950">
+                              {totalFormatted}
+                            </span>
                           </div>
+                        ) : null}
 
-                          {/* Retail Action Buttons */}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {/* Workflow transitions for Online storefront orders */}
-                            {isOnline && order.status === "placed" ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => void transitionPosOrder(order.id, "accepted")}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 shadow-2xs transition cursor-pointer"
-                                >
-                                  <Check size={12} />
-                                  Accept
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void transitionPosOrder(order.id, "rejected")}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
-                                >
-                                  <X size={12} />
-                                  Reject
-                                </button>
-                              </>
+                        {/* Items Summary Container (matching Image 1) */}
+                        <div className="rounded-xl border border-slate-200/70 bg-slate-50/90 px-3.5 py-2.5 space-y-1.5">
+                          {(order.lines || []).length === 0 ? (
+                            <div className="text-[12px] text-slate-400">No line items recorded</div>
+                          ) : (
+                            (order.lines || []).map((line: any, lIdx: number) => (
+                              <div
+                                key={lIdx}
+                                className="flex items-center justify-between gap-3 text-[13px] text-slate-800"
+                              >
+                                <span className="truncate font-medium">
+                                  <span className="text-slate-500 font-semibold mr-1.5">{line.qty}×</span>
+                                  {line.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-[12.5px] font-medium text-slate-600 tabular-nums">
+                                  ₹
+                                  {(
+                                    ((line.total_paise || line.qty * (line.unit_price_paise || 0)) || 0) /
+                                    100
+                                  ).toFixed(2)}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        {noteText ? (
+                          <div className="rounded-xl border border-amber-200/60 bg-amber-50/70 px-3 py-2 text-[12px] text-amber-900">
+                            <span className="font-semibold">Note:</span> {noteText}
+                          </div>
+                        ) : null}
+
+                        {isCancelledOrClosed ? (
+                          <div className="rounded-xl border border-rose-200 bg-rose-50/80 px-3.5 py-2 text-[12px] text-rose-800 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2 font-semibold">
+                              <span>{order.cancel_reason || "Cancelled"}</span>
+                              <span className="text-[10.5px] uppercase">
+                                {order.refund_status === "refunded"
+                                  ? `Refunded ₹${((order.refunded_paise || order.total_paise || 0) / 100).toFixed(2)}`
+                                  : isPaid
+                                    ? "Payment kept on record"
+                                    : "No payment recorded"}
+                              </span>
+                            </div>
+                            {order.cancel_comments ? (
+                              <p className="text-rose-700">{order.cancel_comments}</p>
                             ) : null}
+                          </div>
+                        ) : null}
 
-                            {isOnline && order.status === "accepted" ? (
+                        {/* Clean 2-Row Action Footer matching Image 1 */}
+                        <div className="space-y-2 pt-0.5">
+                          {isOnline && order.status === "placed" ? (
+                            <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
-                                onClick={() => void transitionPosOrder(order.id, "packing")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shadow-2xs transition cursor-pointer"
+                                onClick={() => void transitionPosOrder(order.id, "rejected")}
+                                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 text-[13px] font-semibold text-white shadow-2xs transition hover:bg-amber-700 cursor-pointer"
                               >
-                                <Package size={12} />
-                                Pack Items
+                                <X size={14} />
+                                Reject
                               </button>
-                            ) : null}
-
-                            {isOnline && order.status === "packing" ? (
                               <button
                                 type="button"
-                                onClick={() => void transitionPosOrder(order.id, "ready")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-purple-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-700 shadow-2xs transition cursor-pointer"
+                                onClick={() => void transitionPosOrder(order.id, "accepted")}
+                                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 text-[13px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95 cursor-pointer"
                               >
-                                <CheckCircle2 size={12} />
-                                Mark Ready
+                                <Check size={14} />
+                                Accept
                               </button>
-                            ) : null}
+                            </div>
+                          ) : null}
 
-                            {isOnline && order.status === "ready" && isDelivery ? (
-                              <button
-                                type="button"
-                                onClick={() => void transitionPosOrder(order.id, "out_for_delivery")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 shadow-2xs transition cursor-pointer"
-                              >
-                                <Truck size={12} />
-                                Dispatch
-                              </button>
-                            ) : null}
-
-                            {isOnline && order.status === "ready" && !isDelivery ? (
-                              <button
-                                type="button"
-                                onClick={() => void transitionPosOrder(order.id, "picked_up")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 shadow-2xs transition cursor-pointer"
-                              >
-                                <CheckCircle2 size={12} />
-                                Picked Up
-                              </button>
-                            ) : null}
-
-                            {isOnline && order.status === "out_for_delivery" ? (
-                              <button
-                                type="button"
-                                onClick={() => void transitionPosOrder(order.id, "delivered")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 shadow-2xs transition cursor-pointer"
-                              >
-                                <CheckCircle2 size={12} />
-                                Delivered
-                              </button>
-                            ) : null}
-
-                            {/* Retail Printing */}
+                          {isOnline && order.status === "accepted" ? (
                             <button
                               type="button"
-                              onClick={() => printPackingSlip(order)}
-                              title="Print retail packing slip"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                              onClick={() => void transitionPosOrder(order.id, "packing")}
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-accent px-3 text-[13px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95 cursor-pointer"
                             >
-                              <FileText size={12} className="text-slate-500" />
-                              Slip
+                              <Package size={14} />
+                              Start Packing
                             </button>
+                          ) : null}
 
+                          {isOnline && order.status === "packing" ? (
+                            <button
+                              type="button"
+                              onClick={() => void transitionPosOrder(order.id, "ready")}
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-purple-600 px-3 text-[13px] font-semibold text-white shadow-2xs transition hover:bg-purple-700 cursor-pointer"
+                            >
+                              <CheckCircle2 size={14} />
+                              Mark Ready
+                            </button>
+                          ) : null}
+
+                          {isOnline && order.status === "ready" && isDelivery ? (
+                            <button
+                              type="button"
+                              onClick={() => void transitionPosOrder(order.id, "out_for_delivery")}
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 text-[13px] font-semibold text-white shadow-2xs transition hover:bg-sky-700 cursor-pointer"
+                            >
+                              <Truck size={14} />
+                              Dispatch Order
+                            </button>
+                          ) : null}
+
+                          {isOnline && order.status === "ready" && !isDelivery ? (
+                            <button
+                              type="button"
+                              onClick={() => void transitionPosOrder(order.id, "picked_up")}
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[13px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <CheckCircle2 size={14} />
+                              Mark Picked Up
+                            </button>
+                          ) : null}
+
+                          {isOnline && order.status === "out_for_delivery" ? (
+                            <button
+                              type="button"
+                              onClick={() => void transitionPosOrder(order.id, "delivered")}
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[13px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <CheckCircle2 size={14} />
+                              Mark Delivered
+                            </button>
+                          ) : null}
+
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => printOrderReceipt(order)}
                               title="Print customer receipt / invoice"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-medium text-slate-700 transition hover:bg-slate-50 cursor-pointer"
                             >
-                              <Printer size={12} className="text-slate-500" />
-                              Invoice
+                              <Printer size={13} className="text-slate-500" />
+                              Print receipt
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => printPackingSlip(order)}
+                              title="Print retail packing slip"
+                              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-medium text-slate-700 transition hover:bg-slate-50 cursor-pointer"
+                            >
+                              <FileText size={13} className="text-slate-500" />
+                              Print Slip
+                            </button>
+                            {!["cancelled", "rejected", "voided", "delivered", "picked_up"].includes(
+                              String(order.status || ""),
+                            ) ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCancelTarget({
+                                    id: order.id,
+                                    number: order.number,
+                                    total_paise: Number(order.total_paise || 0),
+                                    payment_status: order.payment_status,
+                                  })
+                                }
+                                title="Cancel order"
+                                aria-label="Cancel order"
+                                className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-500 transition hover:bg-rose-50 cursor-pointer"
+                              >
+                                <X size={15} />
+                              </button>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -2820,145 +4752,375 @@ function PosScreen() {
           2. CENTERED MODAL FOR SHIFT, CUSTOMER, PAY, RETURN, SETTINGS, TODAY
          ===================================================================== */}
       {panel && panel !== "pos-orders" && panel !== "holds" ? (
-        <div className="fixed inset-0 z-20 grid place-items-center bg-[#1a1d23]/30 p-4 backdrop-blur-[1px]" onClick={() => setPanel(null)}>
+        <div
+          className="fixed inset-0 z-20 grid place-items-center bg-slate-900/45 p-4 backdrop-blur-xs"
+          onClick={() => {
+            setCustomerQuickAddMode(false);
+            setPanel(null);
+          }}
+        >
           <div
-            className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-[16px] border border-[#eceef3] bg-white shadow-xl"
+            className={
+              panel === "customer"
+                ? "max-h-[88vh] w-full max-w-[440px] overflow-hidden rounded-3xl border border-line/80 bg-surface shadow-2xl flex flex-col"
+                : "max-h-[90vh] w-full max-w-3xl overflow-auto rounded-[16px] border border-[#eceef3] bg-white shadow-xl"
+            }
             onClick={(event) => event.stopPropagation()}
           >
             {panel === "shift" ? (
-              <form
-                className="p-6"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void (shiftOpen ? closeShift() : openShift());
-                }}
-              >
-                <h2 className="text-lg font-semibold">{shiftOpen ? "Close shift" : "Open shift"}</h2>
-                <p className="mt-1 text-sm text-muted">
-                  {shiftOpen
-                    ? "Count the drawer. Expected cash is opening plus cash sales and paid in, minus paid out."
-                    : "Enter the cash in the drawer before the first bill."}
-                </p>
-                <label className="mt-4 block text-[13px] font-medium">
-                  {shiftOpen ? "Counted cash, rupees" : "Opening cash, rupees"}
-                  <input
-                    value={shiftOpen ? countedRupees : openingRupees}
-                    onChange={(event) => (shiftOpen ? setCountedRupees(event.target.value) : setOpeningRupees(event.target.value))}
-                    className="num mt-1 h-11 w-full rounded-[8px] border border-[#eceef3] px-3 text-sm"
-                  />
-                </label>
-                {shiftOpen ? (
-                  <>
-                    <div className="mt-3 grid grid-cols-4 gap-2">
-                      {[50000, 20000, 10000, 5000, 2000, 1000, 500, 100].map((value) => (
-                        <label key={value} className="text-[11px] text-muted">
-                          ₹{value / 100}
-                          <input
-                            value={noteCounts[value] ?? ""}
-                            onChange={(event) => setNoteCounts((current) => ({ ...current, [value]: event.target.value }))}
-                            inputMode="numeric"
-                            aria-label={`Count of ${value / 100} rupee notes`}
-                            className="num mt-1 h-9 w-full rounded-[8px] border border-[#eceef3] px-2 text-sm text-ink"
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <div className="mt-3 grid grid-cols-[1fr_1fr_auto_auto] gap-2">
-                      <input
-                        value={cashRupees}
-                        onChange={(event) => setCashRupees(event.target.value)}
-                        inputMode="decimal"
-                        aria-label="Cash amount in rupees"
-                        placeholder="Cash, rupees"
-                        className="h-10 rounded-[8px] border border-[#eceef3] px-3 text-sm"
-                      />
-                      <input
-                        value={cashReason}
-                        onChange={(event) => setCashReason(event.target.value)}
-                        aria-label="Cash reason"
-                        placeholder="Reason"
-                        className="h-10 rounded-[8px] border border-[#eceef3] px-3 text-sm"
-                      />
-                      <button type="button" onClick={() => void moveCash("in")} className="h-10 cursor-pointer rounded-[8px] border border-[#eceef3] px-3 text-sm">
-                        Paid in
-                      </button>
-                      <button type="button" onClick={() => void moveCash("out")} className="h-10 cursor-pointer rounded-[8px] border border-[#eceef3] px-3 text-sm">
-                        Paid out
-                      </button>
-                    </div>
-                  </>
-                ) : null}
-                <div className="mt-4 flex justify-end gap-2">
-                  <button type="button" onClick={() => setPanel(null)} className="h-10 cursor-pointer rounded-[8px] border border-[#eceef3] px-4 text-sm">
-                    Cancel
-                  </button>
-                  <button type="submit" className="h-10 cursor-pointer rounded-[8px] bg-accent px-4 text-sm font-medium text-accent-ink">
-                    {shiftOpen ? "Close shift" : "Open shift"}
-                  </button>
-                </div>
-              </form>
+              <PosShiftPanel
+                shiftOpen={shiftOpen}
+                shiftSummary={shiftSummary}
+                noteCounts={noteCounts}
+                setNoteCounts={setNoteCounts}
+                cashRupees={cashRupees}
+                setCashRupees={setCashRupees}
+                cashReason={cashReason}
+                setCashReason={setCashReason}
+                openingRupees={openingRupees}
+                setOpeningRupees={setOpeningRupees}
+                onMoveCash={(dir) => void moveCash(dir)}
+                onPrintShiftReport={() => printShiftReport()}
+                onCloseShift={() => void closeShift()}
+                onOpenShift={() => void openShift()}
+                onClosePanel={() => setPanel(null)}
+              />
             ) : null}
 
-            {panel === "customer" ? (
-              <div>
-                <div className="flex items-center justify-between bg-accent px-5 py-4 text-accent-ink">
-                  <h2 className="text-base font-semibold">Select customer</h2>
-                  <button type="button" onClick={() => setPanel(null)} className="cursor-pointer text-sm">
-                    Close
-                  </button>
-                </div>
-                <div className="p-4">
-                  <div className="flex gap-2">
-                    <input
-                      value={customerQuery}
-                      onChange={(event) => setCustomerQuery(event.target.value)}
-                      placeholder="Search by name or phone"
-                      className="h-10 flex-1 rounded-[8px] border border-[#eceef3] px-3 text-sm"
-                    />
-                    <button type="button" onClick={() => void openCustomers()} className="h-10 cursor-pointer rounded-[8px] border border-[#eceef3] px-3 text-sm">
-                      Search
-                    </button>
-                    {settings.quickAdd ? (
-                      <button type="button" onClick={() => void attachCustomer()} className="h-10 cursor-pointer rounded-[8px] bg-accent px-3 text-sm text-accent-ink">
-                        Quick add
-                      </button>
-                    ) : null}
-                  </div>
-                  <ul className="mt-3 divide-y divide-[#f1f2f6]">
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomer(null);
-                          setPanel(null);
-                        }}
-                        className="flex w-full cursor-pointer px-2 py-3 text-left text-sm hover:bg-[#f9fafb]"
-                      >
-                        Walk-in customer (No customer)
-                      </button>
-                    </li>
-                    {customers.map((row) => (
-                      <li key={row.id}>
+            {panel === "customer" ? (() => {
+              const qLower = customerQuery.trim().toLowerCase();
+              const filteredList = qLower
+                ? customers.filter(
+                    (c) =>
+                      c.name.toLowerCase().includes(qLower) ||
+                      (c.phone_e164 || "").toLowerCase().includes(qLower) ||
+                      (c.email || "").toLowerCase().includes(qLower),
+                  )
+                : customers;
+              const AVATAR_TONES = [
+                "bg-emerald-500 text-white",
+                "bg-amber-500 text-white",
+                "bg-blue-500 text-white",
+                "bg-pink-500 text-white",
+                "bg-sky-500 text-white",
+                "bg-teal-500 text-white",
+                "bg-rose-500 text-white",
+                "bg-violet-500 text-white",
+              ];
+              return (
+                <div className="flex flex-col max-h-[88vh]">
+                  {/* Vibrant Header Bar matching Reference Image 1 (Platform Purple Theme) */}
+                  <div className="relative bg-gradient-to-r from-accent via-accent to-accent-strong px-5 py-4 text-accent-ink shrink-0">
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15 border border-white/20 backdrop-blur-xs">
+                          {customerQuickAddMode ? <UserPlus className="h-5 w-5" /> : <Users className="h-5 w-5" />}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/75">
+                            CUSTOMER
+                          </div>
+                          <h2 className="truncate text-[17px] font-bold leading-tight tracking-tight text-white">
+                            {customerQuickAddMode ? "Quick Add Customer" : "Select Customer"}
+                          </h2>
+                          {!customerQuickAddMode ? (
+                            <div className="mt-0.5 text-[11px] font-medium text-white/80 tabular-nums">
+                              {filteredList.length} / {customers.length}
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 text-[11px] font-medium text-white/80">
+                              Instant POS profile &amp; loyalty lookup
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {settings.quickAdd ? (
+                          customerQuickAddMode ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomerQuickAddMode(false);
+                                setQuickCustError(null);
+                              }}
+                              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-white/30 bg-white/15 px-3 text-[11.5px] font-semibold text-white transition hover:bg-white/25"
+                            >
+                              <ChevronLeft className="h-3.5 w-3.5" /> Back
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomerQuickAddMode(true);
+                                setQuickCustError(null);
+                                if (customerQuery.trim()) {
+                                  if (/^\+?\d[\d\s-]{5,}$/.test(customerQuery.trim())) {
+                                    setQuickCustPhone(customerQuery.trim());
+                                  } else {
+                                    setQuickCustName(customerQuery.trim());
+                                  }
+                                }
+                              }}
+                              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-white/30 bg-white/15 px-3 text-[11.5px] font-semibold text-white transition hover:bg-white/25"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" /> Quick Add Customer
+                            </button>
+                          )
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
-                            setCustomer(row);
+                            setCustomerQuickAddMode(false);
                             setPanel(null);
                           }}
-                          className="flex w-full cursor-pointer items-center justify-between px-2 py-3 text-left text-sm hover:bg-[#f9fafb]"
+                          aria-label="Close customer dialog"
+                          className="grid h-8 w-8 cursor-pointer place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
                         >
-                          <span>
-                            <span className="font-medium">{row.name}</span>
-                            <span className="mt-0.5 block text-[12px] text-muted">{row.phone_e164}</span>
-                          </span>
-                          {customer?.id === row.id ? <span className="text-accent font-medium">Selected</span> : null}
+                          <X className="h-4 w-4" />
                         </button>
-                      </li>
-                    ))}
-                  </ul>
+                      </div>
+                    </div>
+                  </div>
+
+                  {customerQuickAddMode ? (
+                    /* Inline Quick Add Customer Form (existing POST /api/v1/customers) */
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void attachCustomer({
+                          name: quickCustName,
+                          phone: quickCustPhone,
+                          email: quickCustEmail,
+                          gstin: quickCustGstin,
+                        });
+                      }}
+                      className="p-5 space-y-4 overflow-y-auto"
+                    >
+                      {quickCustError ? (
+                        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                          {quickCustError}
+                        </div>
+                      ) : null}
+
+                      <div>
+                        <label className="block text-xs font-semibold text-ink mb-1.5">
+                          Full Name <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          value={quickCustName}
+                          onChange={(e) => setQuickCustName(e.target.value)}
+                          placeholder="e.g. Aarav Sharma"
+                          className="h-10 w-full rounded-xl border border-line bg-bg px-3.5 text-sm text-ink outline-none focus:border-accent"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-ink mb-1.5">
+                          Mobile Number
+                        </label>
+                        <div className="relative">
+                          <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                          <input
+                            type="tel"
+                            value={quickCustPhone}
+                            onChange={(e) => setQuickCustPhone(e.target.value)}
+                            placeholder="+91 98765 43210"
+                            className="h-10 w-full rounded-xl border border-line bg-bg pl-9 pr-3.5 font-mono text-sm text-ink outline-none focus:border-accent"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-ink mb-1.5">
+                            Email <span className="font-normal text-muted">(optional)</span>
+                          </label>
+                          <input
+                            type="email"
+                            value={quickCustEmail}
+                            onChange={(e) => setQuickCustEmail(e.target.value)}
+                            placeholder="customer@email.com"
+                            className="h-10 w-full rounded-xl border border-line bg-bg px-3.5 text-xs text-ink outline-none focus:border-accent"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-ink mb-1.5">
+                            GSTIN <span className="font-normal text-muted">(optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={quickCustGstin}
+                            onChange={(e) => setQuickCustGstin(e.target.value.toUpperCase())}
+                            placeholder="29ABCDE1234F1Z5"
+                            className="h-10 w-full rounded-xl border border-line bg-bg px-3.5 font-mono text-xs uppercase text-ink outline-none focus:border-accent"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
+                        <button
+                          type="button"
+                          onClick={() => setCustomerQuickAddMode(false)}
+                          className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-bg"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={quickCustSaving}
+                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-ink shadow-xs transition hover:bg-accent-strong disabled:opacity-60"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          {quickCustSaving ? "Creating..." : "Create & Select Customer"}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    /* Select Customer List View matching Reference Image 1 */
+                    <>
+                      <div className="border-b border-line/80 bg-surface px-4 py-3 shrink-0">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                          <input
+                            value={customerQuery}
+                            onChange={(event) => {
+                              const nextVal = event.target.value;
+                              setCustomerQuery(nextVal);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void openCustomers(customerQuery);
+                              }
+                            }}
+                            placeholder="Search by name or phone..."
+                            autoFocus
+                            className="h-10 w-full rounded-xl border border-line bg-bg pl-10 pr-20 text-sm text-ink placeholder:text-muted outline-none transition focus:border-accent focus:bg-surface"
+                          />
+                          {customerQuery ? (
+                            <button
+                              type="button"
+                              onClick={() => void openCustomers(customerQuery)}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg bg-accent-soft px-2.5 py-1 text-[11px] font-semibold text-accent-strong hover:bg-accent hover:text-accent-ink transition"
+                            >
+                              Find
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                        {/* No Customer / Clear Selection Row */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomer(null);
+                            setPanel(null);
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3 py-2.5 text-left transition ${
+                            !customer
+                              ? "border-accent/40 bg-accent-soft/50"
+                              : "border-transparent hover:bg-bg"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-500">
+                              <XCircle className="h-5 w-5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-ink">No customer</div>
+                              <div className="text-[11.5px] text-muted">Clear selection (Walk-in checkout)</div>
+                            </div>
+                          </div>
+                          {!customer ? (
+                            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent text-accent-ink">
+                              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                            </span>
+                          ) : null}
+                        </button>
+
+                        {filteredList.length === 0 ? (
+                          <div className="py-10 text-center space-y-2">
+                            <p className="text-xs font-medium text-muted">No matching customers found.</p>
+                            {settings.quickAdd ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomerQuickAddMode(true);
+                                  setQuickCustName(customerQuery.trim());
+                                }}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-strong hover:bg-accent hover:text-accent-ink transition"
+                              >
+                                <UserPlus className="h-3.5 w-3.5" /> Add &ldquo;{customerQuery.trim() || "New Customer"}&rdquo;
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : (
+                          filteredList.map((row, idx) => {
+                            const isSelected = customer?.id === row.id;
+                            const initial = (row.name || "?").trim().charAt(0).toUpperCase() || "?";
+                            const toneClass = AVATAR_TONES[idx % AVATAR_TONES.length]!;
+                            return (
+                              <button
+                                key={row.id}
+                                type="button"
+                                onClick={() => {
+                                  setCustomer(row);
+                                  setPanel(null);
+                                }}
+                                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3 py-2.5 text-left transition ${
+                                  isSelected
+                                    ? "border-accent/50 bg-accent-soft/55 shadow-2xs"
+                                    : "border-transparent hover:bg-bg"
+                                }`}
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span
+                                    className={`grid h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-bold shadow-2xs ${toneClass}`}
+                                  >
+                                    {initial}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className={`truncate text-sm font-semibold ${isSelected ? "text-accent-strong" : "text-ink"}`}>
+                                        {row.name}
+                                      </span>
+                                      {row.loyalty_points != null && row.loyalty_points > 0 ? (
+                                        <span className="rounded-full bg-accent-soft border border-accent/20 px-2 py-0.5 text-[10px] font-bold text-accent-strong">
+                                          {row.loyalty_points} pts
+                                        </span>
+                                      ) : null}
+                                      {row.khata_balance_paise != null && row.khata_balance_paise > 0 ? (
+                                        <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-700">
+                                          Khata ₹{(row.khata_balance_paise / 100).toFixed(0)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
+                                      <Phone className="h-3 w-3 shrink-0 opacity-70" />
+                                      <span className="truncate">{row.phone_e164 || "No phone number"}</span>
+                                    </div>
+                                  </div>
+                                </div>
+                                {isSelected ? (
+                                  <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent text-accent-ink shadow-2xs">
+                                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
-              </div>
-            ) : null}
+              );
+            })() : null}
 
             {panel === "pay" ? (
               <div className="p-6 sm:p-8">
@@ -2989,82 +5151,31 @@ function PosScreen() {
                       </p>
                     </div>
 
-                    {/* TIP Selector */}
-                    <div className="rounded-2xl border border-slate-200/90 p-4 bg-slate-50/40 space-y-3">
-                      <div className="flex items-center gap-1.5 text-slate-500">
-                        <svg className="w-3.5 h-3.5 stroke-[2.5]" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                          <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-                        </svg>
-                        <span className="text-[11px] font-bold uppercase tracking-wider">TIP</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {[
-                          { label: "None", percent: 0 },
-                          { label: "10%", percent: 10 },
-                          { label: "15%", percent: 15 },
-                          { label: "18%", percent: 18 },
-                          { label: "20%", percent: 20 },
-                        ].map((t) => {
-                          const isSel = (tipPercent === t.percent && customTipRupees === "") || (t.percent === 0 && tipPercent === 0 && customTipRupees === "");
-                          return (
-                            <button
-                              key={t.label}
-                              type="button"
-                              onClick={() => {
-                                setCustomTipRupees("");
-                                setTipPercent(t.percent);
-                              }}
-                              className={`flex-1 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                                isSel
-                                  ? "bg-[#0f172a] text-white shadow-xs"
-                                  : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
-                              }`}
-                            >
-                              {t.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="flex items-center gap-2 pt-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CUSTOM</span>
-                        <div className="relative flex-1">
-                          <input
-                            type="text"
-                            value={customTipRupees}
-                            onChange={(e) => {
-                              setCustomTipRupees(e.target.value.replace(/[^0-9.]/g, ""));
-                              setTipPercent(null);
-                            }}
-                            placeholder="0.00"
-                            className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
                     {/* Pay Later (Open tab / Khata) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPayMethod("khata");
-                        if (!customer) {
-                          setPanel("customer");
-                        }
-                      }}
-                      className={`w-full rounded-2xl border-2 border-dashed p-4 flex items-center gap-3.5 transition text-left cursor-pointer ${
-                        payMethod === "khata"
-                          ? "border-amber-500 bg-amber-50/60 ring-2 ring-amber-500/20"
-                          : "border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400"
-                      }`}
-                    >
-                      <div className="h-10 w-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
-                        <Clock className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <div className="text-sm font-bold text-slate-900">Pay later</div>
-                        <div className="text-xs text-slate-500">Open tab — charge when ready</div>
-                      </div>
-                    </button>
+                    {khataEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayMethod("khata");
+                          if (!customer) {
+                            setPanel("customer");
+                          }
+                        }}
+                        className={`w-full rounded-2xl border-2 border-dashed p-4 flex items-center gap-3.5 transition text-left cursor-pointer ${
+                          payMethod === "khata"
+                            ? "border-amber-500 bg-amber-50/60 ring-2 ring-amber-500/20"
+                            : "border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400"
+                        }`}
+                      >
+                        <div className="h-10 w-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+                          <Clock className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">Pay later</div>
+                          <div className="text-xs text-slate-500">Open tab — charge when ready</div>
+                        </div>
+                      </button>
+                    ) : null}
 
                     {/* Multi-tender toggle */}
                     <div className="pt-1 flex items-center justify-between text-xs text-slate-500 px-1">
@@ -3112,6 +5223,29 @@ function PosScreen() {
                             </div>
                           </button>
 
+                          {giftVoucherEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (settings.tapSound) playPosSound("click", settings.soundVolume);
+                              setPayMethod("gift_voucher");
+                            }}
+                            className={`p-3.5 rounded-2xl border text-left transition flex flex-col justify-between cursor-pointer min-h-[92px] ${
+                              payMethod === "gift_voucher"
+                                ? "border-indigo-600 ring-2 ring-indigo-500/20 bg-indigo-50/40"
+                                : "border-slate-200 bg-white hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="h-8 w-8 rounded-lg bg-indigo-100/60 text-indigo-600 flex items-center justify-center">
+                              <Banknote className="h-5 w-5" />
+                            </div>
+                            <div className="mt-2">
+                              <div className="text-sm font-bold text-slate-900">Gift voucher</div>
+                              <div className="text-[11px] text-slate-500">Tender</div>
+                            </div>
+                          </button>
+                          ) : null}
+
                           {/* 2. Card */}
                           <button
                             type="button"
@@ -3158,7 +5292,8 @@ function PosScreen() {
                           </button>
                           )}
 
-                          {/* 4. Wallet */}
+                          {/* 4. Wallet — posts only when wallet tender is on */}
+                          {walletTenderEnabled ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -3179,6 +5314,7 @@ function PosScreen() {
                               <div className="text-[11px] text-slate-500">Digital pay</div>
                             </div>
                           </button>
+                          ) : null}
 
                           {/* 5. Other */}
                           <button
@@ -3198,7 +5334,7 @@ function PosScreen() {
                             </div>
                             <div className="mt-2">
                               <div className="text-sm font-bold text-slate-900">Other</div>
-                              <div className="text-[11px] text-slate-500">Voucher, etc.</div>
+                              <div className="text-[11px] text-slate-500">Approved tender</div>
                             </div>
                           </button>
 
@@ -3339,9 +5475,10 @@ function PosScreen() {
                                 <option value="cash">Cash</option>
                                 <option value="upi">UPI</option>
                                 <option value="card">Card</option>
-                                <option value="wallet">Wallet</option>
+                                {giftVoucherEnabled ? <option value="gift_voucher">Gift voucher</option> : null}
+                                {walletTenderEnabled ? <option value="wallet">Wallet</option> : null}
                                 <option value="other">Other</option>
-                                <option value="khata">Khata</option>
+                                {khataEnabled ? <option value="khata">Khata</option> : null}
                               </select>
 
                               <div className="relative flex-1">
@@ -3419,332 +5556,35 @@ function PosScreen() {
             ) : null}
 
             {panel === "return" ? (
-              <div className="p-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">Exchange & Return Management</h2>
-                    <p className="text-xs text-slate-500">Auto-issue official GST Credit Notes or apply exchange value to active counter cart.</p>
-                  </div>
-                  <button type="button" onClick={() => setPanel(null)} className="text-xs text-slate-400 hover:text-slate-800 cursor-pointer">
-                    Close
-                  </button>
-                </div>
-
-                <div className="mt-4 flex gap-2">
-                  <input
-                    value={returnNumber}
-                    onChange={(event) => setReturnNumber(event.target.value)}
-                    placeholder="Enter Invoice / Bill # (e.g. INV-000142)"
-                    className="h-10 flex-1 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-900 outline-none focus:border-indigo-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void findInvoice()}
-                    className="h-10 cursor-pointer rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    Lookup Bill
-                  </button>
-                </div>
-
-                {returnSale ? (
-                  <div className="mt-4 space-y-3">
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-xs font-semibold text-slate-700">Original Invoice: <strong className="text-slate-900">{returnNumber}</strong></p>
-                      <p className="text-[11px] text-slate-500">Select items to return or exchange:</p>
-                    </div>
-
-                    <div className="space-y-2 max-h-60 overflow-y-auto">
-                      {returnSale.lines.map((line) => (
-                        <div key={line.id} className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5 hover:bg-slate-50">
-                          <div>
-                            <p className="text-xs font-semibold text-slate-900">{line.name}</p>
-                            <p className="text-[11px] text-slate-500">Purchased Qty: {line.qty}</p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void returnLine(line.id)}
-                              className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                            >
-                              Issue Credit Note
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {entries.length > 0 ? (
-                      <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="text-xs font-semibold text-indigo-950">Active Cart Exchange</p>
-                            <p className="text-[11px] text-indigo-700">Offset return lines against current items in cart ({count} items)</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void exchangeBill()}
-                            className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
-                          >
-                            Execute Exchange
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="mt-6 text-center py-6 text-xs text-slate-400">
-                    Enter an invoice number above to inspect purchase lines and initiate a return or exchange.
-                  </div>
-                )}
-              </div>
+              <PosReturnPanel
+                returnNumber={returnNumber}
+                setReturnNumber={setReturnNumber}
+                lastCreditNote={lastCreditNote}
+                returnSale={returnSale}
+                exchangeReturnQtys={exchangeReturnQtys}
+                setExchangeReturnQtys={setExchangeReturnQtys}
+                entries={entries}
+                count={count}
+                total={total}
+                onFindInvoice={() => void findInvoice()}
+                onPrintCreditNote={(cn) => printCreditNoteSlip(cn)}
+                onReturnLine={(lineId) => void returnLine(lineId)}
+                onExchangeBill={() => void exchangeBill()}
+                onClosePanel={() => setPanel(null)}
+              />
             ) : null}
 
-
-
             {panel === "settings" ? (
-              <div>
-                <div className="flex items-center justify-between border-b border-[#eceef3] bg-[#f8f7ff] px-6 py-4">
-                  <div>
-                    <h2 className="text-lg font-semibold text-ink">POS Counter Settings</h2>
-                    <p className="text-xs text-muted">Configure sound on tap, stock rules, receipt layout, and counter display.</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPanel(null)}
-                    className="grid size-8 cursor-pointer place-items-center rounded-full border border-[#eceef3] bg-white text-muted hover:text-ink"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-
-                <div className="space-y-6 p-6">
-                  {/* Theme Switcher Section */}
-                  <section className="rounded-[12px] border border-slate-200 bg-white p-4">
-                    <h3 className="text-sm font-semibold text-slate-900 mb-1">POS Visual Theme</h3>
-                    <p className="text-xs text-slate-500 mb-3">Custom color scheme for POS counter, action pills, and summary sidebar.</p>
-                    <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
-                      {[
-                        { id: "slate", label: "Modern Slate", dot: "bg-[#0f172a]" },
-                        { id: "charcoal", label: "Charcoal Dark", dot: "bg-[#18181b]" },
-                        { id: "emerald", label: "Supermarket Emerald", dot: "bg-[#065f46]" },
-                        { id: "violet", label: "Boutique Violet", dot: "bg-[#6b21a8]" },
-                        { id: "amber", label: "Bakery Amber", dot: "bg-[#b45309]" },
-                        { id: "light", label: "Crisp Light", dot: "bg-slate-200 border border-slate-300" },
-                      ].map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => updateSettings({ posTheme: t.id as any })}
-                          className={`flex flex-col items-center gap-1.5 p-2 rounded-xl border text-center transition cursor-pointer ${
-                            settings.posTheme === t.id
-                              ? "border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/20"
-                              : "border-slate-200 hover:border-slate-300"
-                          }`}
-                        >
-                          <span className={`size-6 rounded-lg ${t.dot}`} />
-                          <span className="text-[10.5px] font-semibold text-slate-700">{t.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-
-                  {/* Sound & Audio Section */}
-                  <section className="rounded-[12px] border border-[#e6e4f5] bg-[#faf9ff] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-                          <Volume2 size={16} className="text-accent" />
-                          Sound on Product Tap
-                        </h3>
-                        <p className="mt-0.5 text-xs text-muted">Play an instant audio feedback tone whenever products or buttons are tapped.</p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => playPosSound(settings.soundTone, settings.soundVolume)}
-                          className="h-8 cursor-pointer rounded-[8px] border border-accent/30 bg-white px-3 text-xs font-semibold text-accent hover:bg-[#efeefe]"
-                        >
-                          Test Sound
-                        </button>
-                        <input
-                          type="checkbox"
-                          checked={settings.tapSound}
-                          onChange={() => {
-                            const nextVal = !settings.tapSound;
-                            updateSettings({ tapSound: nextVal });
-                            if (nextVal) playPosSound(settings.soundTone, settings.soundVolume);
-                          }}
-                          className="size-4 accent-accent"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                      <label className="block text-xs font-medium text-muted">
-                        Sound Tone Profile
-                        <select
-                          value={settings.soundTone}
-                          onChange={(e) => {
-                            const tone = e.target.value as SoundTone;
-                            updateSettings({ soundTone: tone });
-                            playPosSound(tone, settings.soundVolume);
-                          }}
-                          className="mt-1 h-9 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                        >
-                          <option value="beep">Classic POS Beep</option>
-                          <option value="click">Crisp Mechanical Click</option>
-                          <option value="chime">Soft Dual Chime</option>
-                          <option value="pop">Modern Pop</option>
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-muted">
-                        Sound Volume ({Math.round(settings.soundVolume * 100)}%)
-                        <input
-                          type="range"
-                          min={0.1}
-                          max={1}
-                          step={0.1}
-                          value={settings.soundVolume}
-                          onChange={(e) => {
-                            const vol = Number(e.target.value);
-                            updateSettings({ soundVolume: vol });
-                            playPosSound(settings.soundTone, vol);
-                          }}
-                          className="mt-2.5 w-full accent-accent"
-                        />
-                      </label>
-                    </div>
-                  </section>
-
-                  {/* Toggle switches grid */}
-                  <div>
-                    <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">Counter & Billing Options</h3>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {(
-                        [
-                          ["allowOversell", "Allow overselling", "Complete POS sales even when on-hand shelf stock is zero."],
-                          ["tapCardToAdd", "Tap anywhere on product card", "Tap the entire product card to add to cart immediately."],
-                          ["holdSales", "Hold / Draft sales", "Park a bill and recall it later from Drafts."],
-                          ["points", "Customer loyalty points", "Show loyalty points redemption box in the cart."],
-                          ["enableDiscount", "Cart discount & reason", "Allow applying bill discounts directly on the counter."],
-                          ["enableKhata", "Khata / Credit billing", "Allow putting counter bills on customer khata account."],
-                          ["quickAdd", "Quick add customer", "Create a new customer directly inside the POS customer dialog."],
-                          ["autoPrint", "Auto-print invoice", "Open the thermal receipt print dialog automatically after payment."],
-                          ["showImages", "Show product images", "Display product photos on the POS product grid."],
-                          ["showStock", "Show stock quantity", "Display current on-hand stock badge on product cards."],
-                          ["showSku", "Show product SKU code", "Display barcode / SKU number under product title."],
-                          ["showCategories", "Show category filter", "Display category filter dropdown in the POS top bar."],
-                          ["showBrands", "Show brand filter", "Display brand filter dropdown in the POS top bar."],
-                          ["showTaxBreakdown", "Show GST breakdown on receipt", "Print CGST & SGST split on thermal receipts."],
-                        ] as const
-                      ).map(([key, title, detail]) => (
-                        <label
-                          key={key}
-                          className="flex cursor-pointer items-start justify-between gap-3 rounded-[10px] border border-[#eceef3] bg-white p-3 text-sm transition-colors hover:border-accent/40"
-                        >
-                          <span>
-                            <span className="font-medium text-ink">{title}</span>
-                            <span className="mt-0.5 block text-[12px] text-muted">{detail}</span>
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(settings[key])}
-                            onChange={() => updateSettings({ [key]: !settings[key] })}
-                            className="mt-0.5 size-4 accent-accent"
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Layout & Receipt Configuration */}
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-                    <label className="block text-xs font-medium text-muted">
-                      Cart Layout Position
-                      <select
-                        value={settings.cartPosition ?? "right"}
-                        onChange={(e) => updateSettings({ cartPosition: e.target.value as "right" | "left" })}
-                        className="mt-1 h-10 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                      >
-                        <option value="right">Right Side (Default)</option>
-                        <option value="left">Left Side</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-muted">
-                      Default Payment Method
-                      <select
-                        value={settings.defaultPayMethod}
-                        onChange={(e) => {
-                          const method = e.target.value as PosSettings["defaultPayMethod"];
-                          updateSettings({ defaultPayMethod: method });
-                          setPayMethod(method);
-                        }}
-                        className="mt-1 h-10 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                      >
-                        <option value="cash">Cash</option>
-                        <option value="upi">UPI</option>
-                        <option value="card">Card</option>
-                        <option value="khata">Khata</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-muted">
-                      Receipt Paper Size
-                      <select
-                        value={settings.paperSize}
-                        onChange={(e) => updateSettings({ paperSize: e.target.value as PosSettings["paperSize"] })}
-                        className="mt-1 h-10 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                      >
-                        <option value="80mm">80mm (Thermal Standard)</option>
-                        <option value="58mm">58mm (Compact Thermal)</option>
-                        <option value="A4">A4 Full Page</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-muted">
-                      Product Grid Columns
-                      <select
-                        value={settings.gridColumns}
-                        onChange={(e) => updateSettings({ gridColumns: Number(e.target.value) as 3 | 4 | 5 })}
-                        className="mt-1 h-10 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                      >
-                        <option value={3}>3 Columns (Large cards)</option>
-                        <option value={4}>4 Columns (Standard)</option>
-                        <option value={5}>5 Columns (Compact)</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-muted">
-                      Items Per Page
-                      <input
-                        type="number"
-                        min={4}
-                        max={48}
-                        value={settings.pageSize}
-                        onChange={(event) => updateSettings({ pageSize: Number(event.target.value) || 12 })}
-                        className="num mt-1 h-10 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="flex justify-end gap-2 border-t border-[#eceef3] pt-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettings(defaultPosSettings);
-                        localStorage.setItem(POS_SETTINGS_KEY, JSON.stringify(defaultPosSettings));
-                      }}
-                      className="h-10 cursor-pointer rounded-[8px] border border-[#eceef3] px-4 text-sm text-muted hover:text-ink"
-                    >
-                      Reset to Defaults
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPanel(null)}
-                      className="h-10 cursor-pointer rounded-[8px] bg-accent px-5 text-sm font-semibold text-accent-ink"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <PosSettingsPanel
+                settings={settings}
+                setSettings={setSettings}
+                updateSettings={updateSettings}
+                scaleConfig={scaleConfig}
+                setScaleConfig={setScaleConfig}
+                setPayMethod={setPayMethod}
+                isDark={isDark}
+                onClosePanel={() => setPanel(null)}
+              />
             ) : null}
 
             {panel === "today" ? (
@@ -3759,382 +5599,212 @@ function PosScreen() {
       ) : null}
 
       {/* =====================================================================
-          WEIGHING SCALE BRIDGE MODAL (WebSerial COM Port)
+          WEIGHING STATION, WEIGHT PAD, VARIANT PICKER, PRINT STATUS & UPI QR
          ===================================================================== */}
-      {scaleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex size-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200">
-                  <Scale size={18} />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-slate-900 text-base">Weighing Scale Bridge</h3>
-                  <p className="text-xs text-slate-500">
-                    Connect USB/Serial COM scale (CAS, Essae, Phoenix, Toledo)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setScaleModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      <PosScaleModal
+        open={scaleModalOpen}
+        onClose={() => setScaleModalOpen(false)}
+        catalog={catalog}
+        lines={lines}
+        setLines={setLines}
+        scaleQuery={scaleQuery}
+        setScaleQuery={setScaleQuery}
+        selectedScaleItemId={selectedScaleItemId}
+        setSelectedScaleItemId={setSelectedScaleItemId}
+        isScaleConnected={isScaleConnected}
+        scaleStatusText={scaleStatusText}
+        scaleSettingsOpen={scaleSettingsOpen}
+        setScaleSettingsOpen={setScaleSettingsOpen}
+        serialConfig={serialConfig}
+        onUpdateSerialConfig={updateSerialConfig}
+        onConnectScale={() => void connectScale()}
+        scaleManual={scaleManual}
+        setScaleManual={setScaleManual}
+        liveWeightKg={liveWeightKg}
+        onPrintScaleLabel={printScaleLabel}
+        onShowNotice={showNotice}
+      />
 
-            <div className="mt-5 space-y-4">
-              {/* Large Digital Weight Display */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-900 p-6 text-center text-white shadow-inner">
-                <span className="text-[10px] font-semibold uppercase tracking-widest text-emerald-400">
-                  LIVE SCALE READING
-                </span>
-                <div className="my-2 flex items-baseline justify-center gap-2">
-                  <span className="font-mono text-5xl font-semibold tracking-tight text-white">
-                    {liveWeightKg.toFixed(3)}
-                  </span>
-                  <span className="font-mono text-lg font-semibold text-slate-400">kg</span>
-                </div>
-                <div className="flex items-center justify-center gap-2 text-xs">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      isScaleConnected
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                        : "bg-amber-500/20 text-amber-300 border border-amber-500/30"
-                    }`}
-                  >
-                    <span
-                      className={`size-1.5 rounded-full ${
-                        isScaleConnected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
-                      }`}
-                    />
-                    <span>{scaleStatusText}</span>
-                  </span>
-                </div>
-              </div>
+      <PosWeightPadModal
+        weightItem={weightItem}
+        weightInput={weightInput}
+        setWeightInput={setWeightInput}
+        weightUnit={weightUnit}
+        setWeightUnit={setWeightUnit}
+        isScaleConnected={isScaleConnected}
+        liveWeightKg={liveWeightKg}
+        onClose={() => setWeightItem(null)}
+        onCommitWeight={commitWeight}
+      />
 
-              {/* Action Buttons: Connect COM Port & Tare */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={connectScale}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition cursor-pointer"
-                >
-                  <Scale size={14} />
-                  <span>Connect COM / USB Serial Port</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLiveWeightKg(0)}
-                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Zero / Tare
-                </button>
-              </div>
+      <PosVariantPickerModal
+        group={variantModalGroup}
+        selectedVariantId={selectedVariantId}
+        setSelectedVariantId={setSelectedVariantId}
+        variantQty={variantQty}
+        setVariantQty={setVariantQty}
+        lines={lines}
+        isDark={isDark}
+        onClose={() => setVariantModalGroup(null)}
+        onAdd={(vid, qty, label) => {
+          add(vid, qty);
+          showNotice(`Added ${qty}x ${label} to ticket.`, "ok");
+        }}
+      />
 
-              {/* Simulation buttons for testing without hardware */}
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs space-y-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
-                  Hardware Test Presets (Instant Simulation)
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[0.25, 0.5, 1.0, 2.35].map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => simulateScaleWeight(w)}
-                      className="rounded-lg border border-slate-200 bg-white py-1.5 text-center font-mono text-xs font-semibold text-slate-800 hover:border-indigo-400 hover:bg-indigo-50/40 cursor-pointer"
-                    >
-                      {w.toFixed(3)} kg
-                    </button>
-                  ))}
-                </div>
-              </div>
+      <PosPrintStatusOverlays
+        printStatus={printStatus}
+        printFallbackPrompt={printFallbackPrompt}
+        printFallbackSaleId={printFallbackSaleId}
+        lastSaleId={lastSaleId}
+        onDismissFallback={() => {
+          setPrintFallbackPrompt(null);
+          setPrintFallbackSaleId(null);
+        }}
+        onPrintInBrowser={(targetId) => void printSaleInBrowser(targetId)}
+        onViewReceipt={(targetId) => void openPosReceipt(targetId)}
+      />
 
-              {/* Helpful instructions */}
-              <p className="text-[11px] text-slate-500 leading-normal">
-                When active, loose and produce items tapped in POS will automatically calculate line totals based on this weight. Supports 9600 baud rate standard RS-232 / USB scale interfaces.
-              </p>
-            </div>
+      <PosUpiQrModal
+        open={upiQrModalOpen}
+        onClose={() => setUpiQrModalOpen(false)}
+        posTempOrderRef={posTempOrderRef}
+        totalDuePaise={totalDuePaise}
+        qrTimerSeconds={qrTimerSeconds}
+        posUpiQrUrl={posUpiQrUrl}
+        upiQrError={upiQrError}
+        storeUpiVpa={storeUpiVpa}
+        storePayeeName={storePayeeName}
+        storeName={storeName}
+        onPrintQrSlip={printPosUpiQrSlip}
+        onConfirmPayment={() => {
+          setPayMethod("upi");
+          setUpiQrModalOpen(false);
+          void pay();
+        }}
+      />
 
-            <div className="mt-5 flex justify-end border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setScaleModalOpen(false)}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 cursor-pointer"
-              >
-                Apply &amp; Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Top-Right Notification Toasts matching Image 3 */}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-
-      {/* Print Job Status Notifications & Fallback Dialog */}
-      {printStatus?.type === "queued" ? (
-        <div
-          data-testid="print-job-queued"
-          className="fixed bottom-5 left-5 z-50 flex items-center gap-2.5 rounded-[12px] border border-indigo-200 bg-white px-4 py-3 text-xs font-semibold text-indigo-900 shadow-xl"
-        >
-          <span className="size-2 rounded-full bg-indigo-500 animate-ping" />
-          <span>{printStatus.message}</span>
-        </div>
-      ) : null}
-
-      {printStatus?.type === "success" ? (
-        <div
-          data-testid="print-job-success"
-          className="fixed bottom-5 left-5 z-50 flex items-center gap-2.5 rounded-[12px] border border-emerald-200 bg-white px-4 py-3 text-xs font-semibold text-emerald-900 shadow-xl"
-        >
-          <span className="size-2 rounded-full bg-emerald-500" />
-          <span>{printStatus.message}</span>
-        </div>
-      ) : null}
-
-      {printFallbackPrompt ? (
-        <div
-          data-testid="print-fallback-dialog"
-          className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center justify-between gap-3 rounded-[12px] border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900 shadow-2xl"
-        >
-          <div>
-            <p className="font-semibold text-amber-950">Print Fallback Notice</p>
-            <p className="mt-0.5">{printFallbackPrompt}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPrintFallbackPrompt(null)}
-            className="rounded bg-amber-200/60 px-2 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-
-      {/* Dedicated UPI QR Modal matching Image 2 */}
-      {upiQrModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-150"
-          onClick={() => setUpiQrModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 relative border border-slate-100 flex flex-col items-center text-center animate-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close button at top right */}
-            <button
-              type="button"
-              onClick={() => setUpiQrModalOpen(false)}
-              className="absolute right-5 top-5 h-8 w-8 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-500 flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            {/* Title & Subtitle */}
-            <h3 className="text-base font-extrabold text-slate-900 tracking-tight">
-              Scan to pay with UPI QR
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Order {posTempOrderRef} · {formatInr(totalDuePaise)}
-            </p>
-
-            {/* Provider Badge + Countdown */}
-            <div className="mt-4 flex items-center justify-center gap-2">
-              <div className="h-7 w-7 rounded-full bg-[#5f259f] flex items-center justify-center p-1 text-white">
-                <img src="/logos/phonepe.svg" alt="PhonePe" className="h-full w-full object-contain" />
-              </div>
-              <span className="text-xs font-semibold text-slate-500">
-                {Math.floor(qrTimerSeconds / 60)}:
-                {String(qrTimerSeconds % 60).padStart(2, "0")}
-              </span>
-            </div>
-
-            {/* Dynamic QR Code Card */}
-            <div className="mt-4 p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs">
-              {posUpiQrUrl ? (
-                <img
-                  src={posUpiQrUrl}
-                  alt="UPI QR Code"
-                  className="h-56 w-56 object-contain rounded-lg"
-                />
-              ) : (
-                <div className="h-56 w-56 flex flex-col items-center justify-center text-xs text-slate-500 gap-2 px-3 text-center">
-                  {upiQrError ? (
-                    <span>{upiQrError}</span>
-                  ) : (
-                    <>
-                      <QrCode className="h-12 w-12 animate-pulse text-slate-300" />
-                      <span>Generating QR...</span>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* UPI ID */}
-            {storeUpiVpa.includes("@") && (
-              <div className="mt-3 text-xs text-slate-600">
-                <span className="text-slate-400">UPI ID: </span>
-                <span className="font-mono font-bold text-slate-800">
-                  {storeUpiVpa}
-                </span>
-              </div>
-            )}
-
-            {/* Open UPI App link */}
-            {storeUpiVpa.includes("@") && (
-              <a
-                href={`upi://pay?pa=${encodeURIComponent(
-                  storeUpiVpa
-                )}&pn=${encodeURIComponent(
-                  storePayeeName || storeName || "Retail Store"
-                )}&am=${(totalDuePaise / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent(
-                  posTempOrderRef
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline cursor-pointer"
-              >
-                <span>Open UPI app</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-
-            {/* Waiting status */}
-            <div className="mt-3 flex items-center justify-center gap-1.5 text-xs text-slate-400">
-              <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-              <span>Waiting for payment confirmation...</span>
-            </div>
-
-            {/* Action Buttons */}
-            <div className="mt-5 w-full flex items-center justify-between gap-2 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                onClick={printPosUpiQrSlip}
-                className="h-10 px-3.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span>Print QR</span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setUpiQrModalOpen(false)}
-                  className="h-10 px-3 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer"
-                >
-                  Cancel payment
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setPayMethod("upi");
-                    setUpiQrModalOpen(false);
-                    await pay();
-                  }}
-                  className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white shadow-xs transition cursor-pointer flex items-center gap-1"
-                >
-                  <Check className="h-3.5 w-3.5 stroke-[3]" />
-                  <span>Payment Received</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Category, Brand & Branch Slide-In Drawer */}
+      <PosPickerDrawer
+        open={pickerDrawer !== null}
+        kind={pickerDrawer ?? "category"}
+        options={
+          pickerDrawer === "brand"
+            ? brands
+            : pickerDrawer === "category"
+              ? categories
+              : undefined
+        }
+        richOptions={
+          pickerDrawer === "branch"
+            ? stores.map((st) => ({
+                value: st.id,
+                label: st.name,
+                badge: st.code,
+              }))
+            : undefined
+        }
+        showAllOption={pickerDrawer !== "branch"}
+        footerLink={
+          pickerDrawer === "branch"
+            ? { href: "/branches", label: "Manage branches →" }
+            : undefined
+        }
+        value={
+          pickerDrawer === "brand"
+            ? brand
+            : pickerDrawer === "branch"
+              ? storeId ?? ""
+              : category
+        }
+        onSelect={(next) => {
+          if (pickerDrawer === "branch") {
+            void switchBranch(next);
+            return;
+          }
+          if (pickerDrawer === "brand") setBrand(next);
+          else setCategory(next);
+          setPage(1);
+        }}
+        onClose={() => setPickerDrawer(null)}
+      />
 
       {/* On-Screen Receipt Modal matching Image 3 */}
+      <PinVerificationModal
+        open={posLocked || pinModal.open}
+        blocking={posLocked}
+        title={posLocked ? "POS Locked Due to Inactivity" : pinModal.title}
+        description={
+          posLocked
+            ? "Enter the Web POS PIN (configured in POS Settings) to resume billing."
+            : pinModal.description
+        }
+        error={pinModal.error}
+        busy={pinModal.busy}
+        onCancel={posLocked ? undefined : () => setPinModal((m) => ({ ...m, open: false, error: null }))}
+        onSubmit={async (enteredPin) => {
+          if (posLocked) {
+            if (!storeId) return;
+            setPinModal((m) => ({ ...m, busy: true, error: null }));
+            const res = await fetch(`/api/v1/stores/${storeId}/pos/verify-pin`, {
+              method: "POST",
+              credentials: "include",
+              headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+              body: JSON.stringify({ pin: enteredPin }),
+            });
+            if (res.ok) {
+              setPosLocked(false);
+              setPinModal((m) => ({ ...m, open: false, busy: false, error: null }));
+            } else {
+              const b = await res.json().catch(() => ({}));
+              setPinModal((m) => ({ ...m, busy: false, error: b?.error?.message ?? "Incorrect POS PIN." }));
+            }
+            return;
+          }
+          const mode = pinModal.mode;
+          const voidReason = pinModal.voidReason;
+          setPinModal((m) => ({ ...m, open: false, error: null }));
+          if (mode === "discount") {
+            await pay(enteredPin);
+          } else if (mode === "void") {
+            await voidLast(enteredPin, voidReason);
+          }
+        }}
+      />
       <ReceiptModal
         isOpen={receiptModalOpen}
         onClose={() => setReceiptModalOpen(false)}
         data={activeReceipt}
         loading={loadingReceiptModal}
-        orderType="Dine in"
+        paperWidth={printerLifecycle.paperWidth}
+        orderType="In-Store"
+      />
+
+      {/* Kiosk QR Validation & Counter Handover Modal */}
+      <PosKioskHandoverModal
+        open={kioskQrModalOpen}
+        onClose={() => setKioskQrModalOpen(false)}
+        kioskQrInput={kioskQrInput}
+        setKioskQrInput={setKioskQrInput}
+        kioskQrBusy={kioskQrBusy}
+        kioskQrResult={kioskQrResult}
+        onValidate={(rawCode, opts) => void validateKioskPickupQr(rawCode, opts)}
+        onPrintHandover={printKioskHandoverReceipt}
+      />
+      <PosReportsModal
+        open={reportsModalOpen}
+        onClose={() => setReportsModalOpen(false)}
+        storeId={storeId || ""}
+        storeName={stores.find((s) => s.id === storeId)?.name}
+      />
+      <CancelOrderModal
+        target={cancelTarget}
+        busy={cancelBusy}
+        onClose={() => setCancelTarget(null)}
+        onConfirm={confirmCancelPosOrder}
       />
     </div>
   );
-}
-
-type ParkedSale = { client_uuid: string; cash_tender_paise: number; lines: { store_item_id: string; qty: number }[] };
-
-function posDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("selfx-pos", 2);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains("outbox")) {
-        request.result.createObjectStore("outbox", { keyPath: "client_uuid" });
-      }
-      if (!request.result.objectStoreNames.contains("catalog")) {
-        request.result.createObjectStore("catalog", { keyPath: "id" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function saveOutbox(sale: ParkedSale): Promise<void> {
-  const db = await posDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction("outbox", "readwrite");
-    tx.objectStore("outbox").put(sale);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function readOutbox(): Promise<ParkedSale[]> {
-  const db = await posDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("outbox", "readonly");
-    const request = tx.objectStore("outbox").getAll();
-    request.onsuccess = () => resolve(request.result as ParkedSale[]);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function clearOutbox(): Promise<void> {
-  const db = await posDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction("outbox", "readwrite");
-    tx.objectStore("outbox").clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function cacheCatalogLocally(items: Item[]): Promise<void> {
-  try {
-    const db = await posDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("catalog", "readwrite");
-      const store = tx.objectStore("catalog");
-      store.clear();
-      items.forEach((item) => store.put(item));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // ignore
-  }
-}
-
-async function loadCachedCatalog(): Promise<Item[]> {
-  try {
-    const db = await posDb();
-    return new Promise((resolve) => {
-      const tx = db.transaction("catalog", "readonly");
-      const req = tx.objectStore("catalog").getAll();
-      req.onsuccess = () => resolve((req.result as Item[]) || []);
-      req.onerror = () => resolve([]);
-    });
-  } catch {
-    return [];
-  }
 }
 
 export default function PosPage() {

@@ -2,9 +2,13 @@
 
 namespace App\Modules\Tenancy\Models;
 
+use App\Modules\Identity\Models\StaffProfile;
+use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Plans\Models\Subscription;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -21,11 +25,14 @@ class Tenant extends Model
     protected $fillable = [
         'kind', 'name', 'legal_name', 'slug', 'email', 'phone_e164', 'gstin', 'pan',
         'status', 'timezone', 'currency', 'db_target', 'provision_status', 'idempotency_key',
-        'organization_id', 'custom_domain', 'settings',
+        'organization_id', 'access_method', 'subdomain', 'custom_domain', 'custom_domain_verified_at', 'custom_domain_verification_token',
+        'brand_config', 'settings', 'billing_mode', 'order_prefix', 'operating_profile',
     ];
 
     protected $casts = [
         'settings' => 'array',
+        'brand_config' => 'array',
+        'custom_domain_verified_at' => 'datetime',
     ];
 
     public function newUniqueId(): string
@@ -38,7 +45,7 @@ class Tenant extends Model
         return ['id'];
     }
 
-    public function organization(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    public function organization(): BelongsTo
     {
         return $this->belongsTo(self::class, 'organization_id');
     }
@@ -50,7 +57,7 @@ class Tenant extends Model
 
     public function staffProfiles(): HasMany
     {
-        return $this->hasMany(\App\Modules\Identity\Models\StaffProfile::class, 'tenant_id');
+        return $this->hasMany(StaffProfile::class, 'tenant_id');
     }
 
     public function stores(): HasMany
@@ -73,7 +80,7 @@ class Tenant extends Model
      */
     public static function acting(string $tenantId, callable $callback): mixed
     {
-        return app(\App\Support\Tenancy\TenantContext::class)->actingAsTenant($tenantId, $callback);
+        return app(TenantContext::class)->actingAsTenant($tenantId, $callback);
     }
 
     /**
@@ -81,6 +88,23 @@ class Tenant extends Model
      */
     public static function eachTenant(callable $callback): void
     {
-        app(\App\Support\Tenancy\TenantContext::class)->eachTenant($callback);
+        app(TenantContext::class)->eachTenant($callback);
+    }
+
+    public function setTimezoneAttribute($value): void
+    {
+        $raw = is_string($value) ? $value : '';
+        $this->attributes['timezone'] = $raw === ''
+            ? $value
+            : (OrderNumberGenerator::sanitizeTimezone($raw) ?? 'Asia/Kolkata');
+    }
+
+    public function getTimezoneAttribute($value): ?string
+    {
+        if (! is_string($value) || trim($value) === '') {
+            return $value;
+        }
+
+        return OrderNumberGenerator::sanitizeTimezone($value) ?? 'Asia/Kolkata';
     }
 }

@@ -2,39 +2,66 @@
 
 namespace App\Modules\Billing\Http\Controllers;
 
+use App\Modules\Billing\Services\SaasBillingService;
+use App\Modules\Catalog\Support\SharedCatalogStatus;
+use App\Modules\Notifications\PlatformMailer;
+use App\Modules\Notifications\SmsGateway;
 use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanFeature;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Modules\Plans\Support\Entitlement;
-use App\Modules\Notifications\SmsGateway;
+use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
-use App\Support\PlatformConfig;
-use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Mail;
 use App\Support\AuditLog;
+use App\Support\BusinessModules;
+use App\Support\LocalizationHelper;
+use App\Support\PlatformConfig;
+use App\Support\Tenancy\OrganizationScope;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class BillingController
 {
-    public function __construct(private Entitlement $entitlements)
-    {
-    }
+    public function __construct(
+        private Entitlement $entitlements,
+        private SaasBillingService $billingService,
+    ) {}
 
     public function features(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        // Canonical seeded feature keys (FLOW-10 / ARCH-004)
         $keys = [
             'module.customers', 'module.khata', 'module.loyalty', 'module.delivery',
-            'module.offline_pos', 'module.ai_reports', 'module.reports_advanced',
+            'module.offline_pos', 'module.ai_reports', 'module.ai_assistant',
+            'module.ai_product_create', 'module.reports_advanced', 'module.accounting_export',
+            'module.storefront', 'module.pos', 'module.inventory', 'module.price_lists',
+            'module.webhooks', 'module.api_keys', 'module.kiosk', 'module.multi_store',
+            'module.custom_domain', 'module.whatsapp', 'module.white_label',
         ];
         $flags = [];
         foreach ($keys as $key) {
             $flags[$key] = $this->entitlements->allows($tenantId, $key);
         }
+        // Backwards-compatible aliases mapped to their canonical seeded keys
+        $flags['module.api'] = $flags['module.api_keys'];
+        $flags['module.purchases'] = $flags['module.inventory'];
+        $flags['module.batches'] = $flags['module.inventory'];
+        $flags['module.gst_reports'] = $flags['module.accounting_export'];
+        $flags['module.promotions'] = $flags['module.storefront'];
+        $flags['billing_context'] = $this->entitlements->billingContext($tenantId);
+        $flags['business_modules'] = BusinessModules::effectiveForTenant($tenantId);
+        $flags['shared_catalog_enabled'] = SharedCatalogStatus::isEnabled();
 
         return ApiResponse::ok($flags);
     }
@@ -47,12 +74,21 @@ class BillingController
             return ApiResponse::error('resource.not_found', 'No subscription.', 404);
         }
 
-        return ApiResponse::ok($this->present($row));
+        return ApiResponse::ok($this->present($row, $tenantId));
     }
 
     public function changePlan(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $context = $this->entitlements->billingContext($tenantId);
+        if (! $context['allow_vendor_plan_switch']) {
+            return ApiResponse::error(
+                'billing.organization_managed',
+                'Your subscription is managed and paid for by your parent organization ('.$context['organization_name'].').',
+                403
+            );
+        }
+
         $data = $request->validate([
             'plan_code' => ['required', 'string', 'max:60'],
             'cycle' => ['nullable', 'in:monthly,annual,yearly'],
@@ -63,12 +99,31 @@ class BillingController
             return ApiResponse::error('resource.not_found', 'Selected plan not found.', 404);
         }
 
+        $expectedKind = $context['tenant_kind'] === 'organization' ? 'organization' : 'single_store';
+        if (! empty($plan->target_kind) && $plan->target_kind !== $expectedKind) {
+            return ApiResponse::error(
+                'validation.failed',
+                $expectedKind === 'organization'
+                    ? 'Please choose an organization plan for this organization account.'
+                    : 'Organization plans cannot be applied to an individual store account.',
+                422
+            );
+        }
+
         $wantedCycle = ($data['cycle'] ?? 'monthly') === 'yearly' ? 'annual' : ($data['cycle'] ?? 'monthly');
         $price = PlanPrice::query()->where('plan_id', $plan->id)->where('cycle', $wantedCycle)->first()
             ?? PlanPrice::query()->where('plan_id', $plan->id)->first();
 
         if (! $price) {
             return ApiResponse::error('resource.not_found', 'Plan pricing not configured.', 422);
+        }
+
+        if ((int) $price->amount_paise > 0) {
+            return ApiResponse::error(
+                'payment.required',
+                'Payment verification is required to activate a paid subscription plan. Please complete checkout via a configured payment gateway.',
+                402
+            );
         }
 
         $existing = DB::table('subscriptions')->where('tenant_id', $tenantId)->first();
@@ -102,12 +157,21 @@ class BillingController
 
         $updated = $this->subscriptionRow($tenantId);
 
-        return ApiResponse::ok($updated ? $this->present($updated) : ['plan_code' => $plan->code]);
+        return ApiResponse::ok($updated ? $this->present($updated, $tenantId) : ['plan_code' => $plan->code]);
     }
 
     public function initiateCheckout(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $context = $this->entitlements->billingContext($tenantId);
+        if (! $context['allow_vendor_plan_switch']) {
+            return ApiResponse::error(
+                'billing.organization_managed',
+                'Your subscription is managed and paid for by your parent organization ('.$context['organization_name'].').',
+                403
+            );
+        }
+
         $data = $request->validate([
             'plan_code' => ['required', 'string', 'max:60'],
             'cycle' => ['nullable', 'in:monthly,annual,yearly'],
@@ -117,6 +181,17 @@ class BillingController
         $plan = Plan::query()->where('code', $data['plan_code'])->where('status', 'active')->first();
         if (! $plan) {
             return ApiResponse::error('resource.not_found', 'Selected plan not found.', 404);
+        }
+
+        $expectedKind = $context['tenant_kind'] === 'organization' ? 'organization' : 'single_store';
+        if (! empty($plan->target_kind) && $plan->target_kind !== $expectedKind) {
+            return ApiResponse::error(
+                'validation.failed',
+                $expectedKind === 'organization'
+                    ? 'Please choose an organization plan for this organization account.'
+                    : 'Organization plans cannot be applied to an individual store account.',
+                422
+            );
         }
 
         $wantedCycle = ($data['cycle'] ?? 'monthly') === 'yearly' ? 'annual' : ($data['cycle'] ?? 'monthly');
@@ -132,32 +207,120 @@ class BillingController
         }
 
         $platformConfig = PlatformConfig::all();
-        $gateways = $platformConfig['gateways'] ?? [];
-        $chosenGateway = $data['gateway'] ?? 'razorpay';
-        $gwConfig = $gateways[$chosenGateway] ?? [];
+        $gateways = is_array($platformConfig['gateways'] ?? null) ? $platformConfig['gateways'] : [];
+        $activeGateways = $this->resolveActivePlatformGateways($gateways, false);
 
-        $referenceId = 'SUB-' . strtoupper(Str::random(10));
-        $amountRupees = $price->amount_paise / 100;
+        $chosenGateway = $data['gateway'] ?? ($activeGateways[0] ?? '');
+        if ($chosenGateway === '' || ! in_array($chosenGateway, $activeGateways, true)) {
+            return ApiResponse::error(
+                'gateway.not_configured',
+                'No platform payment gateway is currently configured. Super Admin must configure Razorpay, PhonePe, Paytm, or Stripe in Payment Gateways before paid subscriptions can be processed.',
+                422
+            );
+        }
+
+        $gwConfig = is_array($gateways[$chosenGateway] ?? null) ? $gateways[$chosenGateway] : [];
+        $referenceId = 'SUB-'.strtoupper(Str::random(10));
+        $currentSub = $this->subscriptionRow($tenantId);
+        $rawSubtotalPaise = (int) $price->amount_paise;
+        $prorationCreditPaise = $this->billingService->computeUpgradeProration($currentSub, $rawSubtotalPaise);
+        $taxableSubtotalPaise = max(0, $rawSubtotalPaise - $prorationCreditPaise);
+
+        $tenant = DB::table('tenants')->where('id', $tenantId)->first();
+        $legal = DB::table('platform_settings')->first();
+        $tax = $this->billingService->computeTax(
+            $taxableSubtotalPaise,
+            is_object($tenant) ? ($tenant->gstin ?? null) : null,
+            is_object($legal) ? ($legal->gstin ?? null) : null,
+        );
+        $subtotalPaise = $tax['subtotal_paise'];
+        $taxPaise = $tax['tax_paise'];
+        $totalPaise = $tax['total_paise'];
+        $amountRupees = $totalPaise / 100;
+
+        $gatewayOrderId = null;
+        $clientSecret = null;
+
+        if ($chosenGateway === 'razorpay') {
+            if (empty($gwConfig['key_id']) || empty($gwConfig['key_secret'])) {
+                return ApiResponse::error('gateway.credentials_incomplete', 'Razorpay key_id and key_secret must be configured.', 422);
+            }
+            try {
+                $resp = Http::timeout(10)
+                    ->withBasicAuth((string) $gwConfig['key_id'], (string) $gwConfig['key_secret'])
+                    ->post('https://api.razorpay.com/v1/orders', [
+                        'amount' => $totalPaise,
+                        'currency' => 'INR',
+                        'receipt' => $referenceId,
+                        'notes' => ['tenant_id' => $tenantId, 'plan_code' => $plan->code, 'reference_id' => $referenceId],
+                    ]);
+                if (! $resp->successful() || ! $resp->json('id')) {
+                    return ApiResponse::error('gateway.order_failed', 'Could not create Razorpay order: '.($resp->json('error.description') ?? 'HTTP '.$resp->status()), 502);
+                }
+                $gatewayOrderId = (string) $resp->json('id');
+            } catch (\Throwable $e) {
+                return ApiResponse::error('gateway.unreachable', 'Could not reach Razorpay API: '.$e->getMessage(), 502);
+            }
+        } elseif ($chosenGateway === 'stripe') {
+            if (empty($gwConfig['secret_key'])) {
+                return ApiResponse::error('gateway.credentials_incomplete', 'Stripe secret key must be configured.', 422);
+            }
+            try {
+                $resp = Http::timeout(10)
+                    ->asForm()
+                    ->withToken((string) $gwConfig['secret_key'])
+                    ->post('https://api.stripe.com/v1/payment_intents', [
+                        'amount' => $totalPaise,
+                        'currency' => strtolower((string) ($gwConfig['currency'] ?? 'inr')),
+                        'metadata[tenant_id]' => $tenantId,
+                        'metadata[plan_code]' => $plan->code,
+                        'metadata[reference_id]' => $referenceId,
+                    ]);
+                if (! $resp->successful() || ! $resp->json('id')) {
+                    return ApiResponse::error('gateway.order_failed', 'Could not create Stripe PaymentIntent.', 502);
+                }
+                $gatewayOrderId = (string) $resp->json('id');
+                $clientSecret = (string) $resp->json('client_secret', '');
+            } catch (\Throwable $e) {
+                return ApiResponse::error('gateway.unreachable', 'Could not reach Stripe API: '.$e->getMessage(), 502);
+            }
+        }
 
         $checkoutData = [
             'reference_id' => $referenceId,
+            'gateway_order_id' => $gatewayOrderId,
+            'client_secret' => $clientSecret,
             'plan_code' => $plan->code,
             'plan_name' => $plan->name,
             'cycle' => $wantedCycle,
-            'amount_paise' => $price->amount_paise,
+            'raw_subtotal_paise' => $rawSubtotalPaise,
+            'proration_credit_paise' => $prorationCreditPaise,
+            'subtotal_paise' => $subtotalPaise,
+            'cgst_paise' => $tax['cgst_paise'],
+            'sgst_paise' => $tax['sgst_paise'],
+            'igst_paise' => $tax['igst_paise'],
+            'tax_paise' => $taxPaise,
+            'amount_paise' => $totalPaise,
             'amount_rupees' => $amountRupees,
             'gateway' => $chosenGateway,
-            'key_id' => $gwConfig['key_id'] ?? ($gwConfig['client_id'] ?? null),
+            'mode' => $gwConfig['mode'] ?? 'test',
+            'key_id' => $gwConfig['key_id'] ?? ($gwConfig['client_id'] ?? ($gwConfig['merchant_id'] ?? ($gwConfig['publishable_key'] ?? null))),
             'currency' => 'INR',
         ];
 
-        Cache::put('platform_sub_checkout_' . $referenceId, [
+        Cache::put('platform_sub_checkout_'.$referenceId, [
+            'reference_id' => $referenceId,
             'tenant_id' => $tenantId,
             'plan_id' => $plan->id,
             'plan_price_id' => $price->id,
             'cycle' => $wantedCycle,
-            'amount_paise' => $price->amount_paise,
+            'raw_subtotal_paise' => $rawSubtotalPaise,
+            'proration_credit_paise' => $prorationCreditPaise,
+            'subtotal_paise' => $subtotalPaise,
+            'tax_paise' => $taxPaise,
+            'amount_paise' => $totalPaise,
             'gateway' => $chosenGateway,
+            'gateway_order_id' => $gatewayOrderId,
             'created_at' => now()->timestamp,
         ], 3600);
 
@@ -169,73 +332,185 @@ class BillingController
         $tenantId = (string) $request->session()->get('tenant_id');
         $data = $request->validate([
             'reference_id' => ['required', 'string'],
-            'payment_id' => ['nullable', 'string'],
-            'signature' => ['nullable', 'string'],
+            'payment_id' => ['required', 'string', 'min:4'],
+            'signature' => ['nullable', 'string', 'max:256'],
         ]);
 
-        $pending = Cache::get('platform_sub_checkout_' . $data['reference_id']);
-        if (! $pending || ($pending['tenant_id'] ?? null) !== $tenantId) {
-            return ApiResponse::error('validation.failed', 'Invalid or expired checkout session.', 422);
+        $lock = Cache::lock('billing_checkout_confirm_'.$data['reference_id'], 15);
+        if (! $lock->get()) {
+            return ApiResponse::error('conflict.in_progress', 'Checkout confirmation is already being processed.', 409);
         }
 
-        $plan = Plan::query()->find($pending['plan_id']);
-        if (! $plan) {
-            return ApiResponse::error('resource.not_found', 'Plan not found.', 404);
+        try {
+            $pending = Cache::get('platform_sub_checkout_'.$data['reference_id']);
+            if (! $pending || ($pending['tenant_id'] ?? null) !== $tenantId) {
+                return ApiResponse::error('validation.failed', 'Invalid or expired checkout session.', 422);
+            }
+
+            $platformConfig = PlatformConfig::all();
+            $gateways = is_array($platformConfig['gateways'] ?? null) ? $platformConfig['gateways'] : [];
+            $gatewayName = (string) ($pending['gateway'] ?? '');
+            $gwConfig = is_array($gateways[$gatewayName] ?? null) ? $gateways[$gatewayName] : [];
+            $signature = trim((string) ($data['signature'] ?? ''));
+
+            // FLOW-11: Signature required for Razorpay; Stripe PaymentIntents verify server-to-server without HMAC signature
+            if ($gatewayName === 'razorpay' && strlen($signature) < 8) {
+                return ApiResponse::error('validation.failed', 'Razorpay payment signature is required.', 422);
+            }
+
+            $verification = $this->billingService->verifyGatewayPayment(
+                $gatewayName,
+                $gwConfig,
+                $pending,
+                $data['payment_id'],
+                $signature
+            );
+            if (! $verification['ok']) {
+                return ApiResponse::error(
+                    'payment.verification_failed',
+                    $verification['error'] ?? 'Server-side payment verification failed.',
+                    422
+                );
+            }
+
+            $plan = Plan::query()->find($pending['plan_id']);
+            if (! $plan) {
+                return ApiResponse::error('resource.not_found', 'Plan not found.', 404);
+            }
+
+            $now = now();
+            $periodEnd = $pending['cycle'] === 'annual' ? $now->copy()->addYear() : $now->copy()->addMonth();
+
+            // SEC-09 + FLOW-11: Atomic single-use payment_id check, subscription activation, grace reset, and tenant reactivation
+            $tx = DB::transaction(function () use ($tenantId, $pending, $gatewayName, $data, $now, $periodEnd): array {
+                if ($this->billingService->isGatewayPaymentAlreadyRedeemed($gatewayName, (string) $data['payment_id'])) {
+                    return ['error' => 'duplicate_payment'];
+                }
+
+                $existing = DB::table('subscriptions')->where('tenant_id', $tenantId)->lockForUpdate()->first();
+                $subId = $existing ? (string) $existing->id : (string) Str::uuid7();
+                $subFields = [
+                    'plan_id' => $pending['plan_id'],
+                    'plan_price_id' => $pending['plan_price_id'],
+                    'status' => 'active',
+                    'cancel_at_period_end' => false,
+                    'cancelled_at' => null,
+                    'trial_ends_at' => null,
+                    'dunning_attempts' => 0,
+                    'current_period_start' => $now,
+                    'current_period_end' => $periodEnd,
+                    'updated_at' => $now,
+                ];
+                if (Schema::hasColumn('subscriptions', 'grace_ends_at')) {
+                    $subFields['grace_ends_at'] = null;
+                }
+
+                if ($existing) {
+                    DB::table('subscriptions')->where('id', $existing->id)->update($subFields);
+                } else {
+                    DB::table('subscriptions')->insert(array_merge([
+                        'id' => $subId,
+                        'tenant_id' => $tenantId,
+                        'created_at' => $now,
+                    ], $subFields));
+                }
+
+                // FLOW-11: Reactivate suspended / past_due tenant on successful payment
+                DB::table('tenants')
+                    ->where('id', $tenantId)
+                    ->whereIn('status', ['suspended', 'past_due', 'inactive'])
+                    ->update([
+                        'status' => 'active',
+                        'updated_at' => $now,
+                    ]);
+
+                $invoice = $this->billingService->createInvoice(
+                    $tenantId,
+                    $subId,
+                    (int) ($pending['raw_subtotal_paise'] ?? $pending['subtotal_paise'] ?? $pending['amount_paise']),
+                    $now,
+                    $periodEnd,
+                    'paid',
+                    [
+                        'credit_applied_paise' => (int) ($pending['proration_credit_paise'] ?? 0),
+                        'payment_gateway' => $gatewayName,
+                        'payment_reference' => $data['payment_id'],
+                        'paid_at' => $now,
+                    ]
+                );
+
+                return ['sub_id' => $subId, 'invoice' => $invoice];
+            });
+
+            if (($tx['error'] ?? null) === 'duplicate_payment') {
+                return ApiResponse::error('payment.duplicate_reference', 'This payment transaction has already been redeemed.', 409);
+            }
+
+            $subId = $tx['sub_id'];
+            $invoice = $tx['invoice'];
+
+            Cache::forget('platform_sub_checkout_'.$data['reference_id']);
+            AuditLog::write($tenantId, $request->user()?->id, 'billing.plan_upgraded', $plan->code.' ('.$data['payment_id'].')');
+
+            $this->billingService->sendBillingReminder(
+                'payment_success',
+                $tenantId,
+                [
+                    'invoice_number' => (string) $invoice->number,
+                    'amount' => 'Rs. '.number_format(((int) $invoice->total_paise) / 100, 2),
+                    'renewal_date' => $periodEnd->format('d M Y'),
+                    'plan_name' => $plan->name,
+                    'payment_gateway' => ucfirst($gatewayName),
+                ],
+                $subId,
+                (string) $invoice->id,
+                'payment_confirmation',
+                $request->user()?->id
+            );
+
+            $updated = $this->subscriptionRow($tenantId);
+
+            return ApiResponse::ok($updated ? $this->present($updated, $tenantId) : ['plan_code' => $plan->code]);
+        } finally {
+            $lock->release();
         }
-
-        $now = now();
-        $periodEnd = $pending['cycle'] === 'annual' ? $now->copy()->addYear() : $now->copy()->addMonth();
-
-        $existing = DB::table('subscriptions')->where('tenant_id', $tenantId)->first();
-        if ($existing) {
-            DB::table('subscriptions')->where('id', $existing->id)->update([
-                'plan_id' => $pending['plan_id'],
-                'plan_price_id' => $pending['plan_price_id'],
-                'status' => 'active',
-                'current_period_start' => $now,
-                'current_period_end' => $periodEnd,
-                'updated_at' => $now,
-            ]);
-        } else {
-            DB::table('subscriptions')->insert([
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $tenantId,
-                'plan_id' => $pending['plan_id'],
-                'plan_price_id' => $pending['plan_price_id'],
-                'status' => 'active',
-                'current_period_start' => $now,
-                'current_period_end' => $periodEnd,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
-        }
-
-        $invoiceNumber = 'INV-' . strtoupper(Str::random(8));
-        DB::table('billing_invoices')->insert([
-            'id' => (string) Str::uuid7(),
-            'tenant_id' => $tenantId,
-            'number' => $invoiceNumber,
-            'status' => 'paid',
-            'specimen' => false,
-            'period_start' => $now,
-            'period_end' => $periodEnd,
-            'total_paise' => $pending['amount_paise'],
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
-
-        Cache::forget('platform_sub_checkout_' . $data['reference_id']);
-        AuditLog::write($tenantId, $request->user()?->id, 'billing.plan_upgraded', $plan->code);
-
-        $updated = $this->subscriptionRow($tenantId);
-
-        return ApiResponse::ok($updated ? $this->present($updated) : ['plan_code' => $plan->code]);
     }
 
     public function usage(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $tenant = Tenant::query()->find($tenantId);
         $planId = DB::table('subscriptions')->where('tenant_id', $tenantId)->value('plan_id');
+
+        if ($tenant && $tenant->kind === 'organization') {
+            return OrganizationScope::run($tenant, function (array $memberIds) use ($tenantId, $planId) {
+                $scopeIds = array_merge([$tenantId], $memberIds);
+                $memberStoreIds = ! empty($memberIds)
+                    ? DB::table('stores')->whereIn('tenant_id', $memberIds)->whereNull('deleted_at')->pluck('id')->all()
+                    : [];
+
+                $productsCount = ! empty($memberStoreIds)
+                    ? DB::table('store_items')->whereIn('store_id', $memberStoreIds)->whereNull('deleted_at')->count()
+                    : 0;
+                $hqStaffCount = DB::table('staff_profiles')->where('tenant_id', $tenantId)->count();
+                $memberStoresCount = count($memberIds);
+                $countersCount = ! empty($memberIds)
+                    ? DB::table('counters')->whereIn('tenant_id', $memberIds)->count()
+                    : 0;
+                $monthlyOrdersCount = DB::table('orders')
+                    ->whereIn('tenant_id', $scopeIds)
+                    ->where('created_at', '>=', now()->startOfMonth())
+                    ->count();
+
+                return ApiResponse::ok([
+                    $this->meter($planId, 'limit.stores', 'Member Stores', $memberStoresCount, $tenantId),
+                    $this->meter($planId, 'limit.products', 'Active Products', $productsCount, $tenantId),
+                    $this->meter($planId, 'limit.staff', 'HQ Team Members', $hqStaffCount, $tenantId),
+                    $this->meter($planId, 'limit.counters', 'POS Terminals', $countersCount, $tenantId),
+                    $this->meter($planId, 'limit.orders_per_month', 'Monthly Orders', $monthlyOrdersCount, $tenantId),
+                ]);
+            });
+        }
 
         return ApiResponse::ok([
             $this->meter($planId, 'limit.products', 'Products', DB::table('store_items')->where('tenant_id', $tenantId)->whereNull('deleted_at')->count(), $tenantId),
@@ -259,20 +534,58 @@ class BillingController
         $data = $request->validate([
             'utr' => ['required', 'string', 'max:40'],
             'amount_paise' => ['required', 'integer', 'min:1'],
+            'invoice_id' => ['nullable', 'uuid'],
         ]);
         if (DB::table('billing_utrs')->where('utr', $data['utr'])->exists()) {
             return ApiResponse::error('conflict.duplicate', 'That UTR is already recorded.', 422);
         }
+        $tenantId = (string) $request->session()->get('tenant_id');
+        if (! empty($data['invoice_id'])) {
+            // SEC-17: Strictly scope invoice lookup to caller's tenant and reject paid/voided invoices
+            $targetInvoice = DB::table('billing_invoices')
+                ->where('id', $data['invoice_id'])
+                ->where('tenant_id', $tenantId)
+                ->first();
+            if (! $targetInvoice) {
+                return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
+            }
+            if (in_array(strtolower((string) $targetInvoice->status), ['paid', 'void', 'voided', 'cancelled'], true)) {
+                return ApiResponse::error('conflict.invalid_status', 'Cannot submit a UTR for an already paid or voided invoice.', 422);
+            }
+            $invoiceId = (string) $targetInvoice->id;
+        } else {
+            $invoiceId = DB::table('billing_invoices')
+                ->where('tenant_id', $tenantId)
+                ->where('status', 'open')
+                ->orderByDesc('created_at')
+                ->value('id');
+        }
+
         $id = (string) Str::uuid7();
         DB::table('billing_utrs')->insert([
             'id' => $id,
-            'tenant_id' => $request->session()->get('tenant_id'),
-            'utr' => $data['utr'],
+            'tenant_id' => $tenantId,
+            'invoice_id' => $invoiceId,
+            'utr' => trim($data['utr']),
             'amount_paise' => $data['amount_paise'],
+            'status' => 'pending',
             'created_at' => now(),
+            'updated_at' => now(),
         ]);
 
-        return ApiResponse::ok(['id' => $id], 201);
+        if ($invoiceId) {
+            DB::table('billing_invoices')
+                ->where('id', $invoiceId)
+                ->where('tenant_id', $tenantId)
+                ->update([
+                    'utr' => trim($data['utr']),
+                    'updated_at' => now(),
+                ]);
+        }
+
+        AuditLog::write($tenantId, $request->user()?->id, 'billing.utr_submitted', $data['utr']);
+
+        return ApiResponse::ok(['id' => $id, 'invoice_id' => $invoiceId, 'status' => 'pending'], 201);
     }
 
     public function issue(Request $request): JsonResponse
@@ -294,29 +607,30 @@ class BillingController
             return ApiResponse::ok($existing);
         }
 
-        $tax = (int) round(((int) $row->amount_paise) * 1800 / 10000);
-        $cgst = intdiv($tax, 2);
-        $id = (string) Str::uuid7();
-        $count = DB::table('billing_invoices')->count() + 1;
-        $gstin = DB::table('platform_settings')->value('gstin');
-        DB::table('billing_invoices')->insert([
-            'id' => $id,
-            'tenant_id' => $tenantId,
-            'subscription_id' => $row->id,
-            'number' => 'SFX-'.str_pad((string) $count, 6, '0', STR_PAD_LEFT),
-            'status' => 'open',
-            'subtotal_paise' => (int) $row->amount_paise,
-            'cgst_paise' => $cgst,
-            'sgst_paise' => $tax - $cgst,
-            'total_paise' => (int) $row->amount_paise + $tax,
-            'period_start' => $row->current_period_start,
-            'period_end' => $row->current_period_end,
-            'specimen' => ! is_string($gstin) || $gstin === '',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $invoice = $this->billingService->createInvoice(
+            $tenantId,
+            (string) $row->id,
+            (int) $row->amount_paise,
+            Carbon::parse($row->current_period_start),
+            Carbon::parse($row->current_period_end),
+            'open'
+        );
 
-        return ApiResponse::ok(DB::table('billing_invoices')->where('id', $id)->first(), 201);
+        $this->billingService->sendBillingReminder(
+            'subscription_invoice',
+            $tenantId,
+            [
+                'invoice_number' => (string) $invoice->number,
+                'amount' => 'Rs. '.number_format(((int) $invoice->total_paise) / 100, 2),
+                'due_date' => Carbon::parse($invoice->due_at)->format('d M Y'),
+            ],
+            (string) $row->id,
+            (string) $invoice->id,
+            'invoice_issued',
+            $request->user()?->id
+        );
+
+        return ApiResponse::ok(DB::table('billing_invoices')->where('id', $invoice->id)->first(), 201);
     }
 
     public function platformIndex(): JsonResponse
@@ -325,6 +639,7 @@ class BillingController
             ->join('tenants', 'tenants.id', '=', 'subscriptions.tenant_id')
             ->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
             ->join('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id')
+            ->whereNull('tenants.deleted_at')
             ->orderByDesc('subscriptions.created_at')
             ->get([
                 'subscriptions.id',
@@ -346,14 +661,35 @@ class BillingController
 
     public function platformOverview(): JsonResponse
     {
-        $invoices = DB::table('billing_invoices')
+        $hasPaymentLinksTable = Schema::hasTable('billing_payment_links');
+        $hasPaymentLinkCol = Schema::hasColumn('billing_invoices', 'payment_link_id');
+
+        $invoiceQuery = DB::table('billing_invoices')
             ->leftJoin('tenants', 'tenants.id', '=', 'billing_invoices.tenant_id')
+            ->leftJoin('subscriptions', 'subscriptions.id', '=', 'billing_invoices.subscription_id')
+            ->leftJoin('plans', 'plans.id', '=', 'subscriptions.plan_id')
+            ->leftJoin('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id');
+
+        $selectCols = [
+            'billing_invoices.*',
+            'tenants.name as tenant_name',
+            'tenants.slug as tenant_slug',
+            'tenants.email as tenant_email',
+            'tenants.kind as tenant_kind',
+            'plans.name as plan_name',
+            'plans.code as plan_code',
+            'plan_prices.cycle as plan_cycle',
+        ];
+
+        if ($hasPaymentLinksTable && $hasPaymentLinkCol) {
+            $invoiceQuery->leftJoin('billing_payment_links', 'billing_payment_links.id', '=', 'billing_invoices.payment_link_id');
+            $selectCols[] = 'billing_payment_links.code as payment_link_code';
+            $selectCols[] = 'billing_payment_links.title as payment_link_title';
+        }
+
+        $invoices = $invoiceQuery
             ->orderByDesc('billing_invoices.created_at')
-            ->get([
-                'billing_invoices.*',
-                'tenants.name as tenant_name',
-                'tenants.slug as tenant_slug',
-            ]);
+            ->get($selectCols);
 
         $utrs = DB::table('billing_utrs')
             ->leftJoin('tenants', 'tenants.id', '=', 'billing_utrs.tenant_id')
@@ -368,6 +704,7 @@ class BillingController
             ->join('tenants', 'tenants.id', '=', 'subscriptions.tenant_id')
             ->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
             ->join('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id')
+            ->whereNull('tenants.deleted_at')
             ->orderByDesc('subscriptions.created_at')
             ->get([
                 'subscriptions.id',
@@ -380,29 +717,195 @@ class BillingController
                 'subscriptions.current_period_end',
             ]);
 
+        $defaultCurrency = LocalizationHelper::defaultCurrency();
+        $defaultCurrencyCode = strtoupper((string) ($defaultCurrency['code'] ?? 'INR')) ?: 'INR';
+
         $paidInvoices = $invoices->where('status', 'paid');
-        $pendingInvoices = $invoices->where('status', '!=', 'paid');
-        $utrByInvoice = $utrs->keyBy('invoice_id');
-        $enrichedInvoices = $invoices->map(function ($inv) use ($utrByInvoice) {
+        $pendingInvoices = $invoices->whereIn('status', ['open', 'past_due', 'pending']);
+        $pendingUtrs = $utrs->filter(fn ($u) => ($u->status ?? 'pending') === 'pending');
+        $utrByInvoice = $utrs->filter(fn ($u) => ! empty($u->invoice_id))->keyBy('invoice_id');
+
+        $enrichedInvoices = $invoices->map(function ($inv) use ($utrByInvoice, $defaultCurrencyCode) {
             $arr = (array) $inv;
+            $cgst = (int) ($arr['cgst_paise'] ?? 0);
+            $sgst = (int) ($arr['sgst_paise'] ?? 0);
+            $igst = (int) ($arr['igst_paise'] ?? 0);
+            $arr['tax_paise'] = (int) ($arr['tax_paise'] ?? ($cgst + $sgst + $igst));
+            $arr['subtotal_paise'] = (int) ($arr['subtotal_paise'] ?? 0);
+            $arr['total_paise'] = (int) ($arr['total_paise'] ?? 0);
+            $arr['refunded_paise'] = (int) ($arr['refunded_paise'] ?? 0);
+            $arr['issued_at'] = $arr['issued_at'] ?? $arr['created_at'] ?? $arr['period_start'] ?? null;
+            $arr['due_at'] = $arr['due_at'] ?? null;
+            $arr['paid_at'] = $arr['paid_at'] ?? ($arr['status'] === 'paid' ? ($arr['updated_at'] ?? null) : null);
             $arr['utr'] = $arr['utr'] ?? ($utrByInvoice[$inv->id]->utr ?? null);
+
+            $rawGw = strtolower(trim((string) ($arr['payment_gateway'] ?? '')));
+            if ($rawGw !== '') {
+                $resolvedGateway = $rawGw;
+            } elseif (! empty($arr['utr'])) {
+                $resolvedGateway = 'bank_transfer';
+            } elseif (($arr['status'] ?? '') === 'paid') {
+                $resolvedGateway = 'manual';
+            } else {
+                $resolvedGateway = null;
+            }
+
+            $arr['gateway'] = $resolvedGateway;
+            $arr['gateway_payment_id'] = ! empty($arr['payment_reference'])
+                ? (string) $arr['payment_reference']
+                : (! empty($arr['utr']) ? (string) $arr['utr'] : null);
+            $arr['currency'] = strtoupper(trim((string) ($arr['currency'] ?? ''))) ?: $defaultCurrencyCode;
+            $arr['title'] = ! empty($arr['title'])
+                ? (string) $arr['title']
+                : (! empty($arr['payment_link_title']) ? (string) $arr['payment_link_title'] : null);
+            $arr['payment_link_id'] = $arr['payment_link_id'] ?? null;
+            $arr['payment_link_code'] = $arr['payment_link_code'] ?? null;
+            $arr['tenant_name'] = $arr['tenant_name'] ?? null;
+            $arr['tenant_slug'] = $arr['tenant_slug'] ?? null;
+            $arr['tenant_email'] = $arr['tenant_email'] ?? null;
+            $arr['tenant_kind'] = $arr['tenant_kind'] ?? null;
+            $arr['plan_name'] = $arr['plan_name'] ?? null;
+            $arr['plan_code'] = $arr['plan_code'] ?? null;
+            $arr['plan_cycle'] = $arr['plan_cycle'] ?? null;
+            $arr['created_at'] = $arr['created_at'] ?? null;
+            $arr['updated_at'] = $arr['updated_at'] ?? null;
+            unset($arr['payment_link_title']);
 
             return $arr;
         })->values();
 
+        // Accurate MRR: active paid subscriptions only (exclude trials/cancelled/expired); annual divided by 12
+        $mrrPaise = (int) $subs
+            ->where('status', 'active')
+            ->sum(function ($s) {
+                $amt = (int) ($s->amount_paise ?? 0);
+                if ($amt <= 0) {
+                    return 0;
+                }
+                $cycle = strtolower((string) ($s->cycle ?? 'monthly'));
+
+                return in_array($cycle, ['annual', 'yearly'], true) ? (int) round($amt / 12) : $amt;
+            });
+
         $summary = [
-            'total_invoiced_paise' => (int) $invoices->sum('total_paise'),
+            'total_invoiced_paise' => (int) $invoices->where('status', '!=', 'void')->sum('total_paise'),
             'total_collected_paise' => (int) $paidInvoices->sum('total_paise'),
             'pending_amount_paise' => (int) $pendingInvoices->sum('total_paise'),
             'total_invoices' => $invoices->count(),
             'paid_invoices' => $paidInvoices->count(),
             'pending_invoices' => $pendingInvoices->count(),
             'open_invoices_count' => $invoices->where('status', 'open')->count(),
-            'pending_utrs_count' => $utrs->count(),
-            'pending_utrs_paise' => (int) $utrs->sum('amount_paise'),
-            'active_subscriptions' => $subs->whereIn('status', ['active', 'trial'])->count(),
-            'trial_subscriptions' => $subs->where('status', 'trial')->count(),
-            'mrr_paise' => (int) $subs->whereIn('status', ['active', 'trial'])->sum('amount_paise'),
+            'pending_utrs_count' => $pendingUtrs->count(),
+            'pending_utrs_paise' => (int) $pendingUtrs->sum('amount_paise'),
+            'active_subscriptions' => $subs->where('status', 'active')->count(),
+            'trial_subscriptions' => $subs->whereIn('status', ['trial', 'trialing'])->count(),
+            'mrr_paise' => $mrrPaise,
+        ];
+
+        // Analytics: 12-month revenue series, gateway breakdown, status counts
+        $paidEnriched = $enrichedInvoices->where('status', 'paid');
+        $totalRevenuePaise = 0;
+        $monthlyRevenuePaise = 0;
+        $totalTaxPaise = 0;
+        $currentMonthKey = now()->format('Y-m');
+
+        $monthBuckets = [];
+        for ($i = 11; $i >= 0; $i--) {
+            $dt = now()->startOfMonth()->subMonths($i);
+            $k = $dt->format('Y-m');
+            $monthBuckets[$k] = [
+                'key' => $k,
+                'label' => $dt->format('M Y'),
+                'revenue_paise' => 0,
+                'tax_paise' => 0,
+                'count' => 0,
+            ];
+        }
+
+        $gatewayLabels = [
+            'razorpay' => 'Razorpay',
+            'stripe' => 'Stripe',
+            'phonepe' => 'PhonePe',
+            'paytm' => 'Paytm',
+            'payu' => 'PayU',
+            'paypal' => 'PayPal',
+            'paystack' => 'Paystack',
+            'flutterwave' => 'Flutterwave',
+            'mollie' => 'Mollie',
+            'dodopayments' => 'DodoPayments',
+            'bank_transfer' => 'Bank Transfer / UTR',
+            'manual_bank' => 'Manual Bank',
+            'manual' => 'Manual',
+        ];
+        $gatewayTotals = [];
+
+        foreach ($paidEnriched as $inv) {
+            $net = max(0, (int) $inv['total_paise'] - (int) $inv['refunded_paise']);
+            $tax = (int) $inv['tax_paise'];
+            $totalRevenuePaise += $net;
+            $totalTaxPaise += $tax;
+
+            $tsRaw = $inv['paid_at'] ?? $inv['issued_at'] ?? $inv['created_at'] ?? null;
+            if ($tsRaw) {
+                try {
+                    $mKey = Carbon::parse((string) $tsRaw)->format('Y-m');
+                    if ($mKey === $currentMonthKey) {
+                        $monthlyRevenuePaise += $net;
+                    }
+                    if (isset($monthBuckets[$mKey])) {
+                        $monthBuckets[$mKey]['revenue_paise'] += $net;
+                        $monthBuckets[$mKey]['tax_paise'] += $tax;
+                        $monthBuckets[$mKey]['count'] += 1;
+                    }
+                } catch (\Throwable) {
+                    // Ignore unparseable timestamps
+                }
+            }
+
+            $gwKey = strtolower(trim((string) ($inv['gateway'] ?? ''))) ?: 'manual';
+            if (! isset($gatewayTotals[$gwKey])) {
+                $gatewayTotals[$gwKey] = [
+                    'gateway' => $gwKey,
+                    'label' => $gatewayLabels[$gwKey] ?? ucwords(str_replace('_', ' ', $gwKey)),
+                    'amount_paise' => 0,
+                    'count' => 0,
+                    'share_pct' => 0.0,
+                ];
+            }
+            $gatewayTotals[$gwKey]['amount_paise'] += $net;
+            $gatewayTotals[$gwKey]['count'] += 1;
+        }
+
+        $byGateway = array_values($gatewayTotals);
+        usort($byGateway, static fn (array $a, array $b): int => $b['amount_paise'] <=> $a['amount_paise']);
+        foreach ($byGateway as &$gwRow) {
+            $gwRow['share_pct'] = $totalRevenuePaise > 0
+                ? round(($gwRow['amount_paise'] / $totalRevenuePaise) * 100, 1)
+                : 0.0;
+        }
+        unset($gwRow);
+
+        $pendingInvoiceIds = $pendingInvoices->pluck('id')->all();
+        $unlinkedPendingUtrCount = $pendingUtrs
+            ->filter(fn ($u) => empty($u->invoice_id) || ! in_array($u->invoice_id, $pendingInvoiceIds, true))
+            ->count();
+
+        $statusCounts = [
+            'paid' => $enrichedInvoices->where('status', 'paid')->count(),
+            'pending' => $pendingInvoices->count() + $unlinkedPendingUtrCount,
+            'failed' => $enrichedInvoices->whereIn('status', ['failed', 'uncollectible'])->count(),
+            'refunded' => $enrichedInvoices->where('status', 'refunded')->count(),
+            'void' => $enrichedInvoices->where('status', 'void')->count(),
+        ];
+
+        $analytics = [
+            'total_revenue_paise' => $totalRevenuePaise,
+            'monthly_revenue_paise' => $monthlyRevenuePaise,
+            'total_transactions' => $enrichedInvoices->count(),
+            'total_tax_paise' => $totalTaxPaise,
+            'status_counts' => $statusCounts,
+            'revenue_last_12_months' => array_values($monthBuckets),
+            'by_gateway' => $byGateway,
         ];
 
         return ApiResponse::ok([
@@ -411,7 +914,762 @@ class BillingController
             'subscriptions' => $subs,
             'summary' => $summary,
             'stats' => $summary,
+            'currency' => $defaultCurrency,
+            'analytics' => $analytics,
         ]);
+    }
+
+    public function showPlatformInvoice(string $invoiceId): JsonResponse
+    {
+        $inv = DB::table('billing_invoices')->where('id', $invoiceId)->first();
+        if (! $inv) {
+            return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
+        }
+
+        $utrs = DB::table('billing_utrs')
+            ->where('invoice_id', $inv->id)
+            ->orderByDesc('created_at')
+            ->get()
+            ->values();
+
+        $currencyMeta = LocalizationHelper::resolveCurrency((string) ($inv->currency ?? 'INR'));
+        $tenantRow = DB::table('tenants')->where('id', $inv->tenant_id)->first([
+            'id', 'name', 'legal_name', 'slug', 'email', 'phone_e164', 'kind', 'status', 'gstin',
+        ]);
+
+        $subscriptionPayload = null;
+        $planPayload = null;
+
+        if (! empty($inv->subscription_id)) {
+            $subRow = DB::table('subscriptions')
+                ->leftJoin('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id')
+                ->where('subscriptions.id', $inv->subscription_id)
+                ->first([
+                    'subscriptions.id',
+                    'subscriptions.plan_id',
+                    'subscriptions.status',
+                    'subscriptions.trial_ends_at',
+                    'subscriptions.current_period_start',
+                    'subscriptions.current_period_end',
+                    'subscriptions.cancel_at_period_end',
+                    'plan_prices.cycle',
+                    'plan_prices.amount_paise',
+                ]);
+
+            if ($subRow) {
+                $subscriptionPayload = [
+                    'id' => (string) $subRow->id,
+                    'status' => (string) $subRow->status,
+                    'cycle' => $subRow->cycle ?? 'monthly',
+                    'amount_paise' => $subRow->amount_paise !== null ? (int) $subRow->amount_paise : null,
+                    'trial_ends_at' => $subRow->trial_ends_at,
+                    'current_period_start' => $subRow->current_period_start,
+                    'current_period_end' => $subRow->current_period_end,
+                    'cancel_at_period_end' => (bool) ($subRow->cancel_at_period_end ?? false),
+                ];
+
+                if (! empty($subRow->plan_id)) {
+                    $plan = Plan::query()->with(['features.feature'])->find($subRow->plan_id);
+                    if ($plan) {
+                        $allFeatures = DB::table('features')->orderBy('key')->get(['id', 'key', 'name', 'value_type']);
+                        $featureMap = $plan->features->keyBy(fn ($row) => $row->feature?->key ?? '');
+
+                        $limits = $allFeatures
+                            ->filter(fn ($f) => str_starts_with((string) $f->key, 'limit.'))
+                            ->map(function ($f) use ($featureMap) {
+                                $row = $featureMap->get($f->key);
+
+                                return [
+                                    'key' => (string) $f->key,
+                                    'name' => (string) $f->name,
+                                    'value' => $row ? (int) $row->value : 0,
+                                ];
+                            })->values();
+
+                        $features = $allFeatures
+                            ->filter(fn ($f) => ! str_starts_with((string) $f->key, 'limit.'))
+                            ->map(function ($f) use ($featureMap) {
+                                $row = $featureMap->get($f->key);
+                                $val = $row ? (int) $row->value : 0;
+
+                                return [
+                                    'key' => (string) $f->key,
+                                    'name' => (string) $f->name,
+                                    'value' => $val,
+                                    'enabled' => $val > 0,
+                                ];
+                            })->values();
+
+                        $planPayload = [
+                            'id' => (string) $plan->id,
+                            'code' => (string) $plan->code,
+                            'name' => (string) $plan->name,
+                            'description' => (string) ($plan->description ?? ''),
+                            'limits' => $limits,
+                            'features' => $features,
+                        ];
+                    }
+                }
+            }
+        }
+
+        $paymentLinkPayload = null;
+        if (! empty($inv->payment_link_id) && Schema::hasTable('billing_payment_links')) {
+            $pl = DB::table('billing_payment_links')->where('id', $inv->payment_link_id)->first([
+                'id', 'code', 'title', 'description', 'recipient_email', 'paid_at', 'status', 'amount_paise', 'currency', 'token',
+            ]);
+            if ($pl) {
+                $paymentLinkPayload = [
+                    'id' => (string) $pl->id,
+                    'code' => (string) $pl->code,
+                    'title' => (string) $pl->title,
+                    'description' => $pl->description,
+                    'recipient_email' => $pl->recipient_email,
+                    'paid_at' => $pl->paid_at,
+                    'status' => (string) $pl->status,
+                    'amount_paise' => (int) $pl->amount_paise,
+                    'currency' => strtoupper((string) ($pl->currency ?: $currencyMeta['code'])),
+                    'public_url' => '/pay/'.$pl->token,
+                ];
+            }
+        }
+
+        $cgst = (int) ($inv->cgst_paise ?? 0);
+        $sgst = (int) ($inv->sgst_paise ?? 0);
+        $igst = (int) ($inv->igst_paise ?? 0);
+        $taxPaise = (int) ($inv->tax_paise ?? ($cgst + $sgst + $igst));
+        $utrValue = $inv->utr ?: ($utrs->first()->utr ?? null);
+        $rawGw = strtolower(trim((string) ($inv->payment_gateway ?? '')));
+        $resolvedGateway = $rawGw !== ''
+            ? $rawGw
+            : (! empty($utrValue) ? 'bank_transfer' : ($inv->status === 'paid' ? 'manual' : null));
+
+        $invoiceData = [
+            'id' => (string) $inv->id,
+            'tenant_id' => (string) $inv->tenant_id,
+            'subscription_id' => $inv->subscription_id,
+            'payment_link_id' => $inv->payment_link_id ?? null,
+            'number' => (string) $inv->number,
+            'status' => (string) $inv->status,
+            'title' => $inv->title ?? ($paymentLinkPayload['title'] ?? null),
+            'currency' => strtoupper((string) ($inv->currency ?: $currencyMeta['code'])),
+            'specimen' => (bool) ($inv->specimen ?? false),
+            'subtotal_paise' => (int) ($inv->subtotal_paise ?? 0),
+            'cgst_paise' => $cgst,
+            'sgst_paise' => $sgst,
+            'igst_paise' => $igst,
+            'tax_paise' => $taxPaise,
+            'credit_applied_paise' => (int) ($inv->credit_applied_paise ?? 0),
+            'total_paise' => (int) ($inv->total_paise ?? 0),
+            'refunded_paise' => (int) ($inv->refunded_paise ?? 0),
+            'payment_gateway' => $inv->payment_gateway,
+            'gateway' => $resolvedGateway,
+            'payment_reference' => $inv->payment_reference,
+            'gateway_payment_id' => $inv->payment_reference ?: $utrValue,
+            'utr' => $utrValue,
+            'notes' => $inv->notes ?? null,
+            'issued_at' => $inv->issued_at ?? $inv->created_at ?? $inv->period_start ?? null,
+            'due_at' => $inv->due_at ?? null,
+            'paid_at' => $inv->paid_at ?? ($inv->status === 'paid' ? ($inv->updated_at ?? null) : null),
+            'voided_at' => $inv->voided_at ?? null,
+            'period_start' => $inv->period_start ?? null,
+            'period_end' => $inv->period_end ?? null,
+            'created_at' => $inv->created_at ?? null,
+            'updated_at' => $inv->updated_at ?? null,
+        ];
+
+        $tenantPayload = $tenantRow ? [
+            'id' => (string) $tenantRow->id,
+            'name' => (string) $tenantRow->name,
+            'legal_name' => $tenantRow->legal_name,
+            'slug' => (string) $tenantRow->slug,
+            'email' => $tenantRow->email,
+            'phone_e164' => $tenantRow->phone_e164,
+            'kind' => $tenantRow->kind,
+            'status' => $tenantRow->status,
+            'gstin' => $tenantRow->gstin,
+        ] : null;
+
+        return ApiResponse::ok(array_merge($invoiceData, [
+            'invoice' => $invoiceData,
+            'currency_meta' => $currencyMeta,
+            'tenant' => $tenantPayload,
+            'subscription' => $subscriptionPayload,
+            'plan' => $planPayload,
+            'payment_link' => $paymentLinkPayload,
+            'utrs' => $utrs,
+        ]));
+    }
+
+    public function approveUtr(Request $request, string $utrId): JsonResponse
+    {
+        $utr = DB::table('billing_utrs')->where('id', $utrId)->first();
+        if (! $utr) {
+            return ApiResponse::error('resource.not_found', 'UTR submission not found.', 404);
+        }
+        if (($utr->status ?? 'pending') !== 'pending') {
+            return ApiResponse::error('conflict.already_reviewed', 'This UTR has already been reviewed.', 422);
+        }
+
+        $note = trim((string) $request->input('note', ''));
+        $now = now();
+        $actorId = $request->user()?->id;
+
+        DB::transaction(function () use ($utr, $note, $now, $actorId): void {
+            DB::table('billing_utrs')->where('id', $utr->id)->update([
+                'status' => 'approved',
+                'review_note' => $note !== '' ? $note : null,
+                'reviewed_by' => $actorId,
+                'reviewed_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $invoiceId = $utr->invoice_id;
+            if (! $invoiceId) {
+                $invoiceId = DB::table('billing_invoices')
+                    ->where('tenant_id', $utr->tenant_id)
+                    ->whereIn('status', ['open', 'past_due'])
+                    ->orderByDesc('created_at')
+                    ->value('id');
+            }
+
+            $invoice = $invoiceId ? DB::table('billing_invoices')->where('id', $invoiceId)->first() : null;
+            if ($invoice) {
+                DB::table('billing_invoices')->where('id', $invoice->id)->update([
+                    'status' => 'paid',
+                    'payment_gateway' => 'bank_transfer',
+                    'payment_reference' => $utr->utr,
+                    'utr' => $utr->utr,
+                    'paid_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+
+            $isPaymentLinkInvoice = $invoice && ! empty($invoice->payment_link_id);
+            if ($isPaymentLinkInvoice && Schema::hasTable('billing_payment_links')) {
+                DB::table('billing_payment_links')->where('id', $invoice->payment_link_id)->update([
+                    'status' => 'paid',
+                    'paid_at' => $now,
+                    'payment_gateway' => 'bank_transfer',
+                    'payment_reference' => $utr->utr,
+                    'invoice_id' => (string) $invoice->id,
+                    'updated_at' => $now,
+                ]);
+            }
+
+            // Only modify tenant subscriptions when this UTR settles a subscription invoice (or standalone subscription UTR)
+            if (! $isPaymentLinkInvoice || ! empty($invoice->subscription_id)) {
+                $sub = ! empty($invoice?->subscription_id)
+                    ? DB::table('subscriptions')->where('id', $invoice->subscription_id)->first()
+                    : DB::table('subscriptions')->where('tenant_id', $utr->tenant_id)->first();
+
+                if ($sub) {
+                    $subPatch = [
+                        'status' => 'active',
+                        'dunning_attempts' => 0,
+                        'updated_at' => $now,
+                    ];
+
+                    $periodExpired = empty($sub->current_period_end)
+                        || Carbon::parse((string) $sub->current_period_end)->lt($now);
+
+                    if ($periodExpired) {
+                        $cycle = strtolower((string) DB::table('plan_prices')->where('id', $sub->plan_price_id)->value('cycle'));
+                        $nextEnd = match ($cycle) {
+                            'annual', 'yearly' => $now->copy()->addYear(),
+                            'quarterly' => $now->copy()->addMonths(3),
+                            default => $now->copy()->addMonth(),
+                        };
+                        $subPatch['current_period_start'] = $now;
+                        $subPatch['current_period_end'] = $nextEnd;
+                    }
+
+                    DB::table('subscriptions')->where('id', $sub->id)->update($subPatch);
+                }
+
+                DB::table('tenants')->where('id', $utr->tenant_id)->where('status', 'suspended')->update([
+                    'status' => 'active',
+                    'updated_at' => $now,
+                ]);
+            }
+        });
+
+        AuditLog::write((string) $utr->tenant_id, $actorId, 'billing.utr_approved', (string) $utr->utr);
+
+        return ApiResponse::ok(['id' => $utrId, 'status' => 'approved']);
+    }
+
+    public function rejectUtr(Request $request, string $utrId): JsonResponse
+    {
+        $utr = DB::table('billing_utrs')->where('id', $utrId)->first();
+        if (! $utr) {
+            return ApiResponse::error('resource.not_found', 'UTR submission not found.', 404);
+        }
+        $data = $request->validate(['note' => ['nullable', 'string', 'max:250']]);
+        DB::table('billing_utrs')->where('id', $utrId)->update([
+            'status' => 'rejected',
+            'review_note' => $data['note'] ?? 'Rejected by platform billing admin.',
+            'reviewed_by' => $request->user()?->id,
+            'reviewed_at' => now(),
+            'updated_at' => now(),
+        ]);
+        AuditLog::write((string) $utr->tenant_id, $request->user()?->id, 'billing.utr_rejected', (string) $utr->utr);
+
+        return ApiResponse::ok(['id' => $utrId, 'status' => 'rejected']);
+    }
+
+    public function markInvoicePaid(Request $request, string $invoiceId): JsonResponse
+    {
+        $inv = DB::table('billing_invoices')->where('id', $invoiceId)->first();
+        if (! $inv) {
+            return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
+        }
+        if ($inv->status === 'void') {
+            return ApiResponse::error('conflict.voided', 'Cannot mark a voided invoice as paid.', 422);
+        }
+
+        $data = $request->validate([
+            'reference' => ['nullable', 'string', 'max:120'],
+            'gateway' => ['nullable', 'string', 'max:40'],
+        ]);
+        $now = now();
+        DB::table('billing_invoices')->where('id', $invoiceId)->update([
+            'status' => 'paid',
+            'payment_gateway' => $data['gateway'] ?? ($inv->payment_gateway ?? 'manual'),
+            'payment_reference' => $data['reference'] ?? ($inv->payment_reference ?? 'MANUAL-'.strtoupper(Str::random(6))),
+            'paid_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        AuditLog::write((string) $inv->tenant_id, $request->user()?->id, 'billing.invoice_marked_paid', (string) $inv->number);
+
+        return ApiResponse::ok(DB::table('billing_invoices')->where('id', $invoiceId)->first());
+    }
+
+    public function voidInvoice(Request $request, string $invoiceId): JsonResponse
+    {
+        $inv = DB::table('billing_invoices')->where('id', $invoiceId)->first();
+        if (! $inv) {
+            return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
+        }
+        if ($inv->status === 'paid') {
+            return ApiResponse::error('conflict.paid', 'Use refund instead of void for a paid invoice.', 422);
+        }
+
+        DB::table('billing_invoices')->where('id', $invoiceId)->update([
+            'status' => 'void',
+            'voided_at' => now(),
+            'notes' => trim((string) $request->input('reason', 'Voided by Super Admin')),
+            'updated_at' => now(),
+        ]);
+
+        AuditLog::write((string) $inv->tenant_id, $request->user()?->id, 'billing.invoice_voided', (string) $inv->number);
+
+        return ApiResponse::ok(['id' => $invoiceId, 'status' => 'void']);
+    }
+
+    public function refundInvoice(Request $request, string $invoiceId): JsonResponse
+    {
+        $data = $request->validate([
+            'amount_paise' => ['nullable', 'integer', 'min:1'],
+            'credit_account' => ['nullable', 'boolean'],
+            'refund_method' => ['nullable', 'in:manual_offline,gateway'],
+            'bank_utr' => ['nullable', 'string', 'max:120'],
+            'gateway_refund_id' => ['nullable', 'string', 'max:160'],
+            'reason' => ['nullable', 'string', 'max:250'],
+        ]);
+
+        $method = (string) ($data['refund_method'] ?? 'manual_offline');
+        $bankUtr = trim((string) ($data['bank_utr'] ?? ''));
+
+        $result = DB::transaction(function () use ($invoiceId, $data, $method, $bankUtr): array {
+            $inv = DB::table('billing_invoices')->where('id', $invoiceId)->lockForUpdate()->first();
+            if (! $inv) {
+                return ['error' => ['resource.not_found', 'Invoice not found.', 404]];
+            }
+            if ($inv->status !== 'paid') {
+                return ['error' => ['conflict.not_paid', 'Only paid invoices can be refunded.', 422]];
+            }
+
+            $maxRefundable = max(0, (int) $inv->total_paise - (int) ($inv->refunded_paise ?? 0));
+            $refundAmount = (int) ($data['amount_paise'] ?? $maxRefundable);
+            if ($refundAmount <= 0 || $refundAmount > $maxRefundable) {
+                return ['error' => ['conflict.fully_refunded', 'Refund amount exceeds remaining refundable balance.', 422]];
+            }
+
+            $gatewayRefundId = trim((string) ($data['gateway_refund_id'] ?? ''));
+            if ($method === 'gateway') {
+                $gwProvider = strtolower((string) ($inv->payment_gateway ?? ''));
+                $gwPaymentId = trim((string) ($inv->payment_reference ?? ''));
+                if ($gwProvider === 'razorpay' && $gwPaymentId !== '' && $gatewayRefundId === '') {
+                    $cfg = PlatformConfig::all()['gateways']['razorpay'] ?? [];
+                    $keyId = trim((string) ($cfg['key_id'] ?? ''));
+                    $keySecret = trim((string) ($cfg['key_secret'] ?? ''));
+                    if ($keyId !== '' && $keySecret !== '') {
+                        $gwRes = Http::withBasicAuth($keyId, $keySecret)
+                            ->timeout(15)
+                            ->post("https://api.razorpay.com/v1/payments/{$gwPaymentId}/refund", [
+                                'amount' => $refundAmount,
+                                'notes' => ['invoice' => $inv->number, 'reason' => (string) ($data['reason'] ?? 'Super Admin refund')],
+                            ]);
+                        if (! $gwRes->successful()) {
+                            return ['error' => ['gateway.refund_failed', 'Gateway refund request failed: '.(string) ($gwRes->json('error.description') ?? $gwRes->status()), 502]];
+                        }
+                        $gatewayRefundId = (string) ($gwRes->json('id') ?? '');
+                    }
+                }
+            }
+
+            $newRefunded = (int) ($inv->refunded_paise ?? 0) + $refundAmount;
+            $newStatus = $newRefunded >= (int) $inv->total_paise ? 'refunded' : 'paid';
+            $reasonText = trim((string) ($data['reason'] ?? 'Refund issued by Super Admin'));
+            $refTag = $method === 'gateway'
+                ? ($gatewayRefundId !== '' ? " [Gateway Ref: {$gatewayRefundId}]" : ' [Gateway Refund]')
+                : ($bankUtr !== '' ? " [UTR: {$bankUtr}]" : ' [Manual Offline]');
+
+            DB::table('billing_invoices')->where('id', $inv->id)->update([
+                'refunded_paise' => $newRefunded,
+                'status' => $newStatus,
+                'notes' => trim($reasonText.$refTag),
+                'updated_at' => now(),
+            ]);
+
+            if (! empty($data['credit_account']) && ! empty($inv->subscription_id)) {
+                DB::table('subscriptions')
+                    ->where('id', $inv->subscription_id)
+                    ->increment('credit_balance_paise', $refundAmount);
+            }
+
+            return [
+                'ok' => true,
+                'tenant_id' => (string) $inv->tenant_id,
+                'number' => (string) $inv->number,
+                'status' => $newStatus,
+                'refunded_paise' => $newRefunded,
+                'refund_amount_paise' => $refundAmount,
+                'refund_method' => $method,
+                'bank_utr' => $bankUtr !== '' ? $bankUtr : null,
+                'gateway_refund_id' => $gatewayRefundId !== '' ? $gatewayRefundId : null,
+            ];
+        });
+
+        if (isset($result['error'])) {
+            return ApiResponse::error($result['error'][0], $result['error'][1], $result['error'][2]);
+        }
+
+        AuditLog::write(
+            $result['tenant_id'],
+            $request->user()?->id,
+            'billing.invoice_refunded',
+            $result['number'].' ('.$result['refund_amount_paise'].' paise via '.$result['refund_method'].')'
+        );
+
+        return ApiResponse::ok([
+            'id' => $invoiceId,
+            'status' => $result['status'],
+            'refunded_paise' => $result['refunded_paise'],
+            'refund_method' => $result['refund_method'],
+            'bank_utr' => $result['bank_utr'],
+            'gateway_refund_id' => $result['gateway_refund_id'],
+        ]);
+    }
+
+    public function cancelSubscription(Request $request, string $subscriptionId): JsonResponse
+    {
+        $sub = DB::table('subscriptions')->where('id', $subscriptionId)->first();
+        if (! $sub) {
+            return ApiResponse::error('resource.not_found', 'Subscription not found.', 404);
+        }
+        $immediate = $request->boolean('immediate', false);
+        $now = now();
+        if ($immediate) {
+            DB::table('subscriptions')->where('id', $subscriptionId)->update([
+                'status' => 'cancelled',
+                'cancel_at_period_end' => false,
+                'cancelled_at' => $now,
+                'updated_at' => $now,
+            ]);
+        } else {
+            DB::table('subscriptions')->where('id', $subscriptionId)->update([
+                'cancel_at_period_end' => true,
+                'updated_at' => $now,
+            ]);
+        }
+
+        AuditLog::write(
+            (string) $sub->tenant_id,
+            $request->user()?->id,
+            $immediate ? 'billing.subscription_cancelled' : 'billing.subscription_cancel_scheduled',
+            $subscriptionId
+        );
+
+        return ApiResponse::ok([
+            'id' => $subscriptionId,
+            'status' => $immediate ? 'cancelled' : $sub->status,
+            'cancel_at_period_end' => ! $immediate,
+        ]);
+    }
+
+    public function platformReminders(): JsonResponse
+    {
+        $history = DB::table('billing_reminders')
+            ->leftJoin('tenants', 'tenants.id', '=', 'billing_reminders.tenant_id')
+            ->orderByDesc('billing_reminders.sent_at')
+            ->limit(150)
+            ->get([
+                'billing_reminders.*',
+                'tenants.name as tenant_name',
+                'tenants.slug as tenant_slug',
+            ]);
+
+        $now = now();
+        $in7Days = $now->copy()->addDays(7);
+
+        $dueSubscriptions = DB::table('subscriptions')
+            ->join('tenants', 'tenants.id', '=', 'subscriptions.tenant_id')
+            ->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
+            ->join('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id')
+            ->where(function ($q) use ($in7Days) {
+                $q->where(function ($t) use ($in7Days) {
+                    $t->whereIn('subscriptions.status', ['trial', 'trialing'])
+                        ->whereNotNull('subscriptions.trial_ends_at')
+                        ->where('subscriptions.trial_ends_at', '<=', $in7Days);
+                })->orWhere(function ($a) use ($in7Days) {
+                    $a->whereIn('subscriptions.status', ['active', 'past_due'])
+                        ->where('plan_prices.amount_paise', '>', 0)
+                        ->whereNotNull('subscriptions.current_period_end')
+                        ->where('subscriptions.current_period_end', '<=', $in7Days);
+                });
+            })
+            ->orderBy('subscriptions.current_period_end')
+            ->get([
+                'subscriptions.id as subscription_id',
+                'subscriptions.tenant_id',
+                'tenants.name as tenant_name',
+                'tenants.email as tenant_email',
+                'plans.name as plan_name',
+                'subscriptions.status',
+                'subscriptions.trial_ends_at',
+                'subscriptions.current_period_end',
+                'subscriptions.last_reminder_at',
+                'plan_prices.amount_paise',
+            ]);
+
+        return ApiResponse::ok([
+            'reminders' => $history,
+            'due_subscriptions' => $dueSubscriptions,
+            'summary' => [
+                'total_sent' => $history->where('status', 'sent')->count(),
+                'total_failed' => $history->where('status', '!=', 'sent')->count(),
+                'due_count' => $dueSubscriptions->count(),
+            ],
+        ]);
+    }
+
+    public function sendPlatformReminder(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'tenant_id' => ['required', 'uuid'],
+            'subscription_id' => ['nullable', 'uuid'],
+            'invoice_id' => ['nullable', 'uuid'],
+            'kind' => ['nullable', 'in:trial_expiring,renewal_upcoming,invoice_overdue,manual'],
+        ]);
+
+        $kind = $data['kind'] ?? 'renewal_upcoming';
+        $templateKey = match ($kind) {
+            'trial_expiring' => 'trial_expiring',
+            'invoice_overdue' => 'subscription_invoice',
+            default => 'subscription_renewal_reminder',
+        };
+
+        $sub = $this->subscriptionRow($data['tenant_id']);
+        $inv = ! empty($data['invoice_id'])
+            ? DB::table('billing_invoices')->where('id', $data['invoice_id'])->first()
+            : null;
+
+        $vars = [
+            'plan_name' => (string) ($sub->plan_name ?? 'Subscription'),
+            'renewal_date' => $sub && $sub->current_period_end
+                ? Carbon::parse($sub->current_period_end)->format('d M Y')
+                : now()->addDays(7)->format('d M Y'),
+            'due_date' => $sub && $sub->trial_ends_at
+                ? Carbon::parse($sub->trial_ends_at)->format('d M Y')
+                : ($inv && $inv->due_at ? Carbon::parse($inv->due_at)->format('d M Y') : now()->addDays(7)->format('d M Y')),
+            'invoice_number' => (string) ($inv->number ?? 'N/A'),
+            'amount' => 'Rs. '.number_format(((int) ($inv->total_paise ?? ($sub->amount_paise ?? 0))) / 100, 2),
+        ];
+
+        $res = $this->billingService->sendBillingReminder(
+            $templateKey,
+            $data['tenant_id'],
+            $vars,
+            $data['subscription_id'] ?? ($sub ? (string) $sub->id : null),
+            $data['invoice_id'] ?? null,
+            $kind,
+            $request->user()?->id
+        );
+
+        AuditLog::write($data['tenant_id'], $request->user()?->id, 'billing.reminder_sent', $kind.':'.$res['status']);
+
+        return ApiResponse::ok($res);
+    }
+
+    public function saasWebhook(Request $request, string $provider): JsonResponse
+    {
+        $rawBody = $request->getContent();
+        $platformConfig = PlatformConfig::all();
+        $gwConfig = is_array($platformConfig['gateways'][$provider] ?? null) ? $platformConfig['gateways'][$provider] : [];
+        $webhookSecret = trim((string) ($gwConfig['webhook_secret'] ?? ''));
+
+        if ($webhookSecret === '') {
+            return ApiResponse::error('webhook.not_configured', "Webhook secret is not configured for {$provider}.", 422);
+        }
+
+        if ($provider === 'razorpay') {
+            $sig = (string) $request->header('X-Razorpay-Signature', '');
+            $expected = hash_hmac('sha256', $rawBody, $webhookSecret);
+            if ($sig === '' || ! hash_equals($expected, $sig)) {
+                return ApiResponse::error('webhook.invalid_signature', 'Invalid Razorpay webhook signature.', 401);
+            }
+            $payload = json_decode($rawBody, true) ?: [];
+            $eventId = (string) ($request->header('X-Razorpay-Event-Id') ?: ($payload['event'] ?? 'evt').':'.data_get($payload, 'payload.payment.entity.id', md5($rawBody)));
+            $eventType = (string) ($payload['event'] ?? '');
+            $paymentEntity = data_get($payload, 'payload.payment.entity', []);
+            $referenceId = (string) data_get($paymentEntity, 'notes.reference_id', '');
+            $paymentId = (string) data_get($paymentEntity, 'id', '');
+        } elseif ($provider === 'stripe') {
+            $sigHeader = (string) $request->header('Stripe-Signature', '');
+            $parts = [];
+            foreach (explode(',', $sigHeader) as $kv) {
+                $pair = explode('=', trim($kv), 2);
+                if (count($pair) === 2) {
+                    $parts[$pair[0]] = $pair[1];
+                }
+            }
+            $ts = $parts['t'] ?? '';
+            $v1 = $parts['v1'] ?? '';
+            if ($ts === '' || ! ctype_digit($ts) || abs(time() - (int) $ts) > 300) {
+                return ApiResponse::error('webhook.expired_timestamp', 'Stripe webhook timestamp is outside tolerance.', 401);
+            }
+            $expected = hash_hmac('sha256', $ts.'.'.$rawBody, $webhookSecret);
+            if ($v1 === '' || ! hash_equals($expected, $v1)) {
+                return ApiResponse::error('webhook.invalid_signature', 'Invalid Stripe webhook signature.', 401);
+            }
+            $payload = json_decode($rawBody, true) ?: [];
+            $eventId = (string) ($payload['id'] ?? md5($rawBody));
+            $eventType = (string) ($payload['type'] ?? '');
+            $referenceId = (string) data_get($payload, 'data.object.metadata.reference_id', '');
+            $paymentId = (string) data_get($payload, 'data.object.id', '');
+        } else {
+            return ApiResponse::error('webhook.unsupported_provider', "SaaS billing webhook not supported for {$provider}.", 422);
+        }
+
+        // Strict idempotency check
+        if (DB::table('billing_webhook_events')->where('provider', $provider)->where('event_id', $eventId)->exists()) {
+            return ApiResponse::ok(['received' => true, 'duplicate' => true]);
+        }
+
+        $status = 'ignored';
+        if (in_array($eventType, ['payment.captured', 'order.paid', 'payment_intent.succeeded'], true) && $referenceId !== '') {
+            // SEC-09 + FLOW-11: Share lock with confirmCheckout() to prevent double-invoicing race
+            $lock = Cache::lock('billing_checkout_confirm_'.$referenceId, 15);
+            $acquired = $lock->get();
+            if ($acquired) {
+                try {
+                    $pending = Cache::get('platform_sub_checkout_'.$referenceId);
+                    if (is_array($pending) && ! empty($pending['tenant_id'])) {
+                        $webhookAmount = $provider === 'stripe'
+                            ? (int) data_get($payload, 'data.object.amount_received', data_get($payload, 'data.object.amount', 0))
+                            : (int) data_get($payload, 'payload.payment.entity.amount', 0);
+                        $expectedAmount = (int) ($pending['amount_paise'] ?? 0);
+                        $amountOk = $webhookAmount <= 0
+                            ? ($expectedAmount <= 0)
+                            : ($webhookAmount >= $expectedAmount);
+
+                        $resolvedPaymentRef = $paymentId ?: $referenceId;
+                        if ($amountOk && ! $this->billingService->isGatewayPaymentAlreadyRedeemed($provider, $resolvedPaymentRef)) {
+                            $now = now();
+                            $periodEnd = ($pending['cycle'] ?? 'monthly') === 'annual' ? $now->copy()->addYear() : $now->copy()->addMonth();
+                            $targetTenantId = (string) $pending['tenant_id'];
+
+                            DB::transaction(function () use ($targetTenantId, $pending, $provider, $resolvedPaymentRef, $now, $periodEnd): void {
+                                if ($this->billingService->isGatewayPaymentAlreadyRedeemed($provider, $resolvedPaymentRef)) {
+                                    return;
+                                }
+                                $existing = DB::table('subscriptions')->where('tenant_id', $targetTenantId)->lockForUpdate()->first();
+                                $subId = $existing ? (string) $existing->id : (string) Str::uuid7();
+                                $subFields = [
+                                    'plan_id' => $pending['plan_id'],
+                                    'plan_price_id' => $pending['plan_price_id'],
+                                    'status' => 'active',
+                                    'cancel_at_period_end' => false,
+                                    'cancelled_at' => null,
+                                    'trial_ends_at' => null,
+                                    'dunning_attempts' => 0,
+                                    'current_period_start' => $now,
+                                    'current_period_end' => $periodEnd,
+                                    'updated_at' => $now,
+                                ];
+                                if (Schema::hasColumn('subscriptions', 'grace_ends_at')) {
+                                    $subFields['grace_ends_at'] = null;
+                                }
+                                if ($existing) {
+                                    DB::table('subscriptions')->where('id', $existing->id)->update($subFields);
+                                } else {
+                                    DB::table('subscriptions')->insert(array_merge([
+                                        'id' => $subId,
+                                        'tenant_id' => $targetTenantId,
+                                        'created_at' => $now,
+                                    ], $subFields));
+                                }
+
+                                DB::table('tenants')
+                                    ->where('id', $targetTenantId)
+                                    ->whereIn('status', ['suspended', 'past_due', 'inactive'])
+                                    ->update([
+                                        'status' => 'active',
+                                        'updated_at' => $now,
+                                    ]);
+
+                                $this->billingService->createInvoice(
+                                    $targetTenantId,
+                                    $subId,
+                                    (int) ($pending['raw_subtotal_paise'] ?? $pending['subtotal_paise'] ?? $pending['amount_paise']),
+                                    $now,
+                                    $periodEnd,
+                                    'paid',
+                                    [
+                                        'credit_applied_paise' => (int) ($pending['proration_credit_paise'] ?? 0),
+                                        'payment_gateway' => $provider,
+                                        'payment_reference' => $resolvedPaymentRef,
+                                        'paid_at' => $now,
+                                    ]
+                                );
+                            });
+
+                            Cache::forget('platform_sub_checkout_'.$referenceId);
+                            $status = 'processed';
+                        }
+                    }
+                } finally {
+                    $lock->release();
+                }
+            }
+        }
+
+        DB::table('billing_webhook_events')->insert([
+            'id' => (string) Str::uuid7(),
+            'provider' => $provider,
+            'event_id' => $eventId,
+            'event_type' => $eventType,
+            'status' => $status,
+            'payload' => json_encode($payload),
+            'processed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return ApiResponse::ok(['received' => true, 'status' => $status]);
     }
 
     public function platformLogs(Request $request): JsonResponse
@@ -568,11 +1826,26 @@ class BillingController
         if (isset($stored['sms_templates']) && is_array($stored['sms_templates'])) {
             $merged['sms_templates'] = $stored['sms_templates'];
         }
+        if (isset($stored['landing_cms']) && is_array($stored['landing_cms'])) {
+            $merged['landing_cms'] = $stored['landing_cms'];
+        }
 
-        return ApiResponse::ok(array_merge($merged, [
+        $actor = request()->user();
+        if ($actor) {
+            $merged['profile'] = array_merge(is_array($merged['profile'] ?? null) ? $merged['profile'] : [], [
+                'name' => $actor->name,
+                'email' => $actor->email,
+                'phone' => $actor->phone_e164 ?? '',
+                'role' => 'Platform',
+            ]);
+        }
+
+        $masked = PlatformConfig::maskSecrets($merged);
+
+        return ApiResponse::ok(array_merge($masked, [
             'legal' => $legal,
             'pages' => $pages,
-            'config' => $merged,
+            'config' => $masked,
         ]));
     }
 
@@ -582,7 +1855,7 @@ class BillingController
         if (! is_array($incoming)) {
             $incoming = [];
         }
-        $existing = Cache::get('selfx_platform_config_v1', []);
+        $existing = PlatformConfig::all();
         $defaults = $this->defaultPlatformSettings();
         $merged = array_replace_recursive(
             $defaults,
@@ -595,10 +1868,29 @@ class BillingController
         if (isset($incoming['sms_templates']) && is_array($incoming['sms_templates'])) {
             $merged['sms_templates'] = $incoming['sms_templates'];
         }
+        if (isset($incoming['landing_cms']) && is_array($incoming['landing_cms'])) {
+            $merged['landing_cms'] = $incoming['landing_cms'];
+        }
         $merged = $this->keepStoredSecrets(is_array($existing) ? $existing : [], $incoming, $merged);
         $merged = PlatformConfig::scrubDemo($merged);
-        Cache::forever('selfx_platform_config_v1', $merged);
+        PlatformConfig::put($merged);
         Cache::forget('selfx_platform_maintenance_state');
+        if ($request->user() && is_array($incoming['profile'] ?? null)) {
+            $profile = $incoming['profile'];
+            $updates = [];
+            if (! empty($profile['name'])) {
+                $updates['name'] = $profile['name'];
+            }
+            if (! empty($profile['email'])) {
+                $updates['email'] = strtolower((string) $profile['email']);
+            }
+            if (array_key_exists('phone', $profile)) {
+                $updates['phone_e164'] = $profile['phone'] ?: null;
+            }
+            if ($updates !== []) {
+                $request->user()->update($updates);
+            }
+        }
 
         try {
             $mMode = ! empty($merged['general']['maintenance_mode']);
@@ -626,47 +1918,99 @@ class BillingController
             // Ignore during migrations or unit tests
         }
 
-        return ApiResponse::ok(array_merge($merged, [
-            'config' => $merged,
+        AuditLog::write(null, $request->user()?->id, 'platform.settings_updated', implode(',', array_keys($incoming)));
+        $masked = PlatformConfig::maskSecrets($merged);
+
+        return ApiResponse::ok(array_merge($masked, [
+            'config' => $masked,
             'saved' => true,
         ]));
+    }
+
+    public function publicLandingCms(): JsonResponse
+    {
+        $stored = PlatformConfig::scrubDemo(PlatformConfig::all());
+        $defaults = $this->defaultPlatformSettings();
+        $storedCms = isset($stored['landing_cms']) && is_array($stored['landing_cms'])
+            ? $stored['landing_cms']
+            : [];
+        $landingCms = array_merge($defaults['landing_cms'] ?? [], $storedCms);
+        $landingCms['enabled'] = ($landingCms['enabled'] ?? true) !== false;
+        $branding = array_merge(
+            $defaults['branding'] ?? [],
+            is_array($stored['branding'] ?? null) ? $stored['branding'] : [],
+        );
+
+        return ApiResponse::ok([
+            'landing_cms' => $landingCms,
+            'branding' => $branding,
+        ]);
+    }
+
+    public function updateLandingCms(Request $request): JsonResponse
+    {
+        $incomingCms = $request->input('landing_cms') ?? $request->all();
+        if (! is_array($incomingCms)) {
+            $incomingCms = [];
+        }
+        // FLOW-12: Persist through PlatformConfig (DB + cache) instead of raw Cache::get/forever
+        $existing = PlatformConfig::all();
+        $defaults = $this->defaultPlatformSettings();
+        $merged = array_replace_recursive($defaults, is_array($existing) ? $existing : []);
+        $existingCms = is_array($merged['landing_cms'] ?? null) ? $merged['landing_cms'] : [];
+        $nextCms = array_merge($existingCms, $incomingCms);
+        $nextCms['enabled'] = ($nextCms['enabled'] ?? true) !== false;
+        $merged['landing_cms'] = $nextCms;
+        PlatformConfig::put($merged);
+
+        return ApiResponse::ok([
+            'landing_cms' => $merged['landing_cms'],
+            'saved' => true,
+        ]);
     }
 
     public function uploadBrandingAsset(Request $request): JsonResponse
     {
         $request->validate([
-            'file' => ['required', 'file', 'mimes:png,jpg,jpeg,svg,webp,ico', 'max:5120'],
+            'file' => ['required', 'file', 'mimes:png,jpg,jpeg,webp,ico', 'max:5120'],
             'type' => ['required', 'in:logo,favicon'],
         ]);
 
         $file = $request->file('file');
         $type = (string) $request->input('type');
-        $ext = $file->getClientOriginalExtension() ?: ($type === 'favicon' ? 'ico' : 'png');
-        $filename = "{$type}-" . time() . ".{$ext}";
+        $ext = strtolower($file->getClientOriginalExtension() ?: ($type === 'favicon' ? 'ico' : 'png'));
+        $filename = "{$type}-".time().".{$ext}";
 
-        $brandingDir = public_path('branding');
-        if (! file_exists($brandingDir)) {
-            mkdir($brandingDir, 0755, true);
+        $diskName = (string) config('filesystems.media_disk', config('filesystems.default', 'public'));
+        if ($diskName === '' || $diskName === 'local') {
+            $diskName = 'public';
         }
-
-        $file->move($brandingDir, $filename);
-        $url = "/branding/{$filename}";
+        $disk = Storage::disk($diskName);
+        $storedPath = (string) $disk->putFileAs('branding', $file, $filename, ['visibility' => 'public']);
+        $url = $diskName === 'public'
+            ? '/storage/'.ltrim($storedPath, '/')
+            : $disk->url($storedPath);
 
         if ($type === 'logo') {
-            @copy("{$brandingDir}/{$filename}", public_path('logo.png'));
+            try {
+                $disk->put('branding/logo.png', $disk->get($storedPath), 'public');
+            } catch (\Throwable) {
+            }
         } elseif ($type === 'favicon') {
-            @copy("{$brandingDir}/{$filename}", public_path('favicon.png'));
-            @copy("{$brandingDir}/{$filename}", public_path('favicon.ico'));
+            try {
+                $bytes = $disk->get($storedPath);
+                $disk->put('branding/favicon.png', $bytes, 'public');
+                $disk->put('branding/favicon.ico', $bytes, 'public');
+            } catch (\Throwable) {
+            }
         }
 
-        $existing = Cache::get('selfx_platform_config_v1', []);
-        $defaults = $this->defaultPlatformSettings();
-        $merged = array_replace_recursive($defaults, is_array($existing) ? $existing : []);
-        if (! isset($merged['branding'])) {
+        $merged = PlatformConfig::all();
+        if (! isset($merged['branding']) || ! is_array($merged['branding'])) {
             $merged['branding'] = [];
         }
-        $merged['branding'][$type . '_url'] = $url;
-        Cache::forever('selfx_platform_config_v1', $merged);
+        $merged['branding'][$type.'_url'] = $url;
+        PlatformConfig::put($merged);
 
         return ApiResponse::ok([
             'url' => $url,
@@ -715,7 +2059,7 @@ class BillingController
             'to' => ['required', 'email'],
         ]);
 
-        $mailer = app(\App\Modules\Notifications\PlatformMailer::class);
+        $mailer = app(PlatformMailer::class);
         $tpl = $mailer->findTemplate($data['template_key']);
         if (! $tpl) {
             return ApiResponse::error('template.not_found', "Email template '{$data['template_key']}' not found.", 404);
@@ -740,11 +2084,11 @@ class BillingController
             'order_status_title' => 'Package Dispatched for Delivery',
             'order_status_message' => 'Our delivery partner is on the way to your address with your package.',
             'tracking_url' => 'https://retail.sirixo.com/track?number=ORD-SAMPLE',
-            'invoice_url' => 'https://retail.sirixo.com/store?store=fresh-mart',
+            'invoice_url' => 'https://retail.sirixo.com/store/fresh-mart',
             'console_url' => 'https://retail.sirixo.com/login',
             'admin_tenant_url' => 'https://retail.sirixo.com/tenants',
             'admin_billing_url' => 'https://retail.sirixo.com/billing-subscriptions',
-            'store_url' => 'https://retail.sirixo.com/store?store=fresh-mart',
+            'store_url' => 'https://retail.sirixo.com/store/fresh-mart',
             'store_phone' => '+91 80 4123 4567',
             'store_email' => 'support@freshmart.in',
             'invoice_number' => 'INV-'.date('Y').'-0089',
@@ -793,7 +2137,7 @@ class BillingController
             }
             // Validate Firebase Web API Key with Google Identity Toolkit API probe
             try {
-                $probe = \Illuminate\Support\Facades\Http::timeout(8)->post(
+                $probe = Http::timeout(8)->post(
                     'https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key='.urlencode((string) $firebase['api_key']),
                     ['continueUri' => 'https://'.($firebase['auth_domain'] ?: 'localhost')]
                 );
@@ -833,6 +2177,24 @@ class BillingController
                 'Save WhatsApp phone_number_id and access_token in settings before sending a test.',
                 422
             );
+        }
+
+        $to = preg_replace('/\D+/', '', $data['phone']) ?? '';
+        if ($to === '') {
+            return ApiResponse::error('whatsapp.failed', 'Enter a recipient phone number.', 422);
+        }
+
+        $response = Http::timeout(12)->withToken($token)->post("https://graph.facebook.com/v21.0/{$phoneId}/messages", [
+            'messaging_product' => 'whatsapp',
+            'to' => $to,
+            'type' => 'text',
+            'text' => ['body' => 'SelfX WhatsApp test. Your Cloud API token is connected.'],
+        ]);
+
+        if (! $response->successful()) {
+            $detail = $response->json('error.message') ?: ('WhatsApp Cloud API returned HTTP '.$response->status().'.');
+
+            return ApiResponse::error('whatsapp.failed', (string) $detail, 422);
         }
 
         return ApiResponse::ok([
@@ -877,11 +2239,21 @@ class BillingController
             );
         }
 
+        $probe = $this->billingService->testGatewayConnection($provider, $cfg);
+        if (! $probe['ok']) {
+            return ApiResponse::error(
+                'gateway.connection_failed',
+                $probe['message'],
+                502
+            );
+        }
+
         return ApiResponse::ok([
             'success' => true,
             'provider' => $provider,
             'mode' => $cfg['mode'] ?? 'test',
-            'message' => "Credentials verified. API returned 200 OK for {$provider}.",
+            'status_code' => $probe['status_code'] ?? 200,
+            'message' => $probe['message'],
         ]);
     }
 
@@ -953,6 +2325,9 @@ class BillingController
     {
         $paths = [
             'mail.password',
+            'mail.bounce_webhook_secret',
+            'whatsapp.access_token',
+            'whatsapp.app_secret',
             'sms_providers.twilio.auth_token',
             'sms_providers.msg91.auth_key',
             'sms_providers.fast2sms.api_key',
@@ -961,6 +2336,7 @@ class BillingController
             'sms_providers.firebase.api_key',
             // Platform SaaS Subscription Gateway Secrets
             'gateways.razorpay.key_secret',
+            'gateways.razorpay.webhook_secret',
             'gateways.stripe.secret_key',
             'gateways.stripe.webhook_secret',
             'gateways.phonepe.salt_key',
@@ -969,13 +2345,18 @@ class BillingController
             'gateways.paypal.client_secret',
             'gateways.paystack.secret_key',
             'gateways.flutterwave.secret_key',
+            'gateways.flutterwave.encryption_key',
             'gateways.mollie.api_key',
             'gateways.dodopayments.api_key',
+            'gateways.dodopayments.webhook_secret',
         ];
         foreach ($paths as $path) {
             $incomingValue = data_get($incoming, $path);
             $existingValue = data_get($existing, $path);
-            if (($incomingValue === null || $incomingValue === '') && is_string($existingValue) && $existingValue !== '') {
+            $isBlankOrMasked = $incomingValue === null
+                || $incomingValue === ''
+                || (is_string($incomingValue) && str_contains($incomingValue, '••'));
+            if ($isBlankOrMasked && is_string($existingValue) && $existingValue !== '') {
                 data_set($merged, $path, $existingValue);
             }
         }
@@ -987,8 +2368,12 @@ class BillingController
     {
         return [
             'branding' => [
-                'logo_url' => '/logo.png',
+                'logo_url' => '/selfx-logo.png',
                 'favicon_url' => '/favicon.png',
+            ],
+            'landing_cms' => [
+                'enabled' => true,
+                'theme' => 'orange',
             ],
             'general' => [
                 'platform_name' => 'SelfX Retail Cloud',
@@ -1002,6 +2387,24 @@ class BillingController
                 'grace_period_days' => 7,
                 'maintenance_mode' => false,
                 'allow_self_registration' => true,
+                'date_format' => 'DD/MM/YYYY',
+                'time_format' => '12h',
+                'week_starts' => 'monday',
+            ],
+            'franchise_governance' => [
+                'portal_mandatory' => true,
+                'store_console_enabled' => true,
+                'pos_enabled' => true,
+                'online_store_enabled' => true,
+            ],
+            'security' => [
+                'enforce_2fa' => false,
+                'session_timeout_minutes' => 120,
+                'max_login_attempts' => 5,
+                'lockout_duration_minutes' => 15,
+                'require_strong_password' => true,
+                'force_single_session' => false,
+                'driver_token_lifetime_minutes' => null,
             ],
             'mail' => [
                 'driver' => 'smtp',
@@ -1030,6 +2433,11 @@ class BillingController
             'auth_methods' => [
                 'email_password' => true,
                 'phone_otp' => true,
+            ],
+            'signup' => [
+                'require_email_verification' => false,
+                'require_admin_approval' => false,
+                'email_admin_on_signup' => false,
             ],
             'maps' => [
                 'api_key' => '',
@@ -1221,7 +2629,7 @@ class BillingController
 
     private function subscriptionRow(string $tenantId): ?object
     {
-        return DB::table('subscriptions')
+        return app(TenantContext::class)->withoutTenantScope(fn () => DB::table('subscriptions')
             ->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
             ->join('plan_prices', 'plan_prices.id', '=', 'subscriptions.plan_price_id')
             ->where('subscriptions.tenant_id', $tenantId)
@@ -1231,24 +2639,86 @@ class BillingController
                 'plans.code as plan_code',
                 'plan_prices.amount_paise',
                 'plan_prices.cycle',
-            ]);
+            ]));
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function present(object $row): array
+    private function present(object $row, ?string $tenantId = null): array
     {
+        $resolvedTenantId = $tenantId ?: (string) ($row->tenant_id ?? '');
+        $context = $resolvedTenantId !== '' ? $this->entitlements->billingContext($resolvedTenantId) : null;
+
+        $isTrialStatus = in_array($row->status, ['trialing', 'trial'], true);
+        $trialEndsAt = $row->trial_ends_at ? Carbon::parse($row->trial_ends_at) : null;
+        $trialStartsAt = $row->current_period_start ?? ($row->created_at ?? null);
+        $daysRemaining = ($isTrialStatus && $trialEndsAt)
+            ? max(0, (int) ceil(now()->diffInSeconds($trialEndsAt, false) / 86400))
+            : 0;
+        $isTrialExpired = $isTrialStatus && $trialEndsAt && now()->gt($trialEndsAt);
+
+        $orgSubscription = null;
+        if ($context && ! empty($context['organization_id']) && $context['tenant_kind'] !== 'organization') {
+            $orgRow = $this->subscriptionRow((string) $context['organization_id']);
+            if ($orgRow) {
+                $orgSubscription = [
+                    'plan' => $orgRow->plan_name,
+                    'plan_code' => $orgRow->plan_code,
+                    'status' => $orgRow->status,
+                    'cycle' => $orgRow->cycle,
+                    'current_period_end' => $orgRow->current_period_end,
+                ];
+            }
+        }
+
+        $platformConfig = PlatformConfig::all();
+        $gateways = is_array($platformConfig['gateways'] ?? null) ? $platformConfig['gateways'] : [];
+        $activeGateways = $this->resolveActivePlatformGateways($gateways, true);
+
         return [
             'id' => $row->id,
             'plan' => $row->plan_name,
             'plan_code' => $row->plan_code,
-            'status' => $row->status,
+            'status' => $isTrialExpired ? 'expired' : $row->status,
             'cycle' => $row->cycle,
             'amount_paise' => (int) $row->amount_paise,
+            'current_period_start' => $row->current_period_start ?? null,
             'current_period_end' => $row->current_period_end,
+            'trial_starts_at' => $trialStartsAt,
             'trial_ends_at' => $row->trial_ends_at,
+            'trial_days_remaining' => $daysRemaining,
+            'is_trial' => $isTrialStatus && ! $isTrialExpired,
+            'is_trial_expired' => $isTrialExpired,
+            'billing_context' => $context,
+            'organization_subscription' => $orgSubscription,
+            'available_gateways' => $activeGateways,
         ];
+    }
+
+    /**
+     * Strictly resolve platform gateways where `enabled === true` AND required credentials exist.
+     *
+     * @param  array<string, mixed>  $gateways
+     * @return list<string>
+     */
+    private function resolveActivePlatformGateways(array $gateways, bool $includeBankTransfer = true): array
+    {
+        return $this->billingService->resolveActivePlatformGateways($gateways, $includeBankTransfer);
+    }
+
+    /**
+     * @param  array<string, mixed>  $gwConfig
+     */
+    private function resolvePlatformGatewaySecret(array $gwConfig): string
+    {
+        foreach (['key_secret', 'salt_key', 'merchant_key', 'secret_key', 'client_secret'] as $field) {
+            if (! empty($gwConfig[$field]) && is_string($gwConfig[$field])) {
+                return $gwConfig[$field];
+            }
+        }
+
+        return (string) config('app.key', 'selfx-platform-secret');
     }
 
     /**
@@ -1258,7 +2728,7 @@ class BillingController
     {
         $limit = 0;
         if ($tenantId) {
-            $limit = app(\App\Modules\Plans\Support\Entitlement::class)->value($tenantId, $key);
+            $limit = app(Entitlement::class)->value($tenantId, $key);
         } elseif ($planId) {
             $value = PlanFeature::query()
                 ->where('plan_id', $planId)

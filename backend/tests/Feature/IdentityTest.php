@@ -53,10 +53,33 @@ class IdentityTest extends TestCase
             ->assertUnauthorized();
 
         $this->getJson('/api/v1/auth/platform/me')->assertUnauthorized();
+    }
 
-        $code = Totp::current('JBSWY3DPEHPK3PXP');
-        $this->postJson('/api/v1/auth/platform/two-factor/challenge', ['code' => $code])
-            ->assertOk()
-            ->assertJsonPath('data.email', 'admin@selfx.test');
+    public function test_authenticator_setup_is_required_on_the_next_sign_in(): void
+    {
+        $this->seed();
+        $this->postJson('/api/v1/auth/platform/login', [
+            'email' => 'admin@selfx.test',
+            'password' => 'password',
+        ])->assertOk();
+
+        $start = $this->postJson('/api/v1/auth/two-factor/begin')->assertOk();
+        $secret = $start->json('data.secret');
+        $this->assertNotEmpty($start->json('data.qr_svg'));
+
+        $confirmed = $this->postJson('/api/v1/auth/two-factor/confirm', [
+            'code' => Totp::current($secret),
+        ])->assertOk();
+        $this->assertCount(8, $confirmed->json('data.recovery_codes'));
+
+        $this->postJson('/api/v1/auth/platform/logout')->assertOk();
+        $this->postJson('/api/v1/auth/platform/login', [
+            'email' => 'admin@selfx.test',
+            'password' => 'password',
+        ])->assertOk()->assertJsonPath('data.two_factor', true);
+
+        $this->postJson('/api/v1/auth/platform/two-factor/challenge', [
+            'code' => Totp::current($secret),
+        ])->assertOk()->assertJsonPath('data.email', 'admin@selfx.test');
     }
 }

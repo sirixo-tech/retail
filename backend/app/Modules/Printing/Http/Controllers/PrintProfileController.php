@@ -2,8 +2,8 @@
 
 namespace App\Modules\Printing\Http\Controllers;
 
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Printing\Enums\DocumentKind;
-use App\Modules\Printing\Models\PrintProfile;
 use App\Modules\Printing\Services\PrintProfileService;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
@@ -24,11 +24,15 @@ class PrintProfileController
     public function index(Request $request): JsonResponse
     {
         $storeId = $request->query('store_id') ?: $this->resolveStoreId($request);
-        if (!$storeId) {
+        if (! $storeId) {
             return ApiResponse::error('validation.failed', 'store_id parameter is required.', 422);
         }
 
-        $profiles = $this->profileService->getStoreProfiles($storeId);
+        if ($denied = $this->assertStoreAccess($request, (string) $storeId)) {
+            return $denied;
+        }
+
+        $profiles = $this->profileService->getStoreProfiles((string) $storeId);
 
         return ApiResponse::ok($profiles);
     }
@@ -49,6 +53,22 @@ class PrintProfileController
             'orientation' => ['nullable', 'string', 'in:portrait,landscape'],
         ]);
 
+        if ($denied = $this->assertStoreAccess($request, (string) $data['store_id'])) {
+            return $denied;
+        }
+
+        $tenantId = $this->resolveTenantId($request);
+        $printerQuery = DB::table('printers')
+            ->where('id', $data['printer_id'])
+            ->where('store_id', $data['store_id'])
+            ->whereNull('deleted_at');
+        if ($tenantId) {
+            $printerQuery->where('tenant_id', $tenantId);
+        }
+        if (! $printerQuery->exists()) {
+            return ApiResponse::error('validation.failed', 'Selected printer does not belong to this store.', 422);
+        }
+
         $kind = DocumentKind::from($data['document_kind']);
 
         $profile = $this->profileService->saveProfile(
@@ -60,10 +80,56 @@ class PrintProfileController
         return ApiResponse::ok($profile);
     }
 
+    private function resolveTenantId(Request $request): ?string
+    {
+        $fromToken = (string) ($request->attributes->get('token_tenant_id') ?? '');
+        if ($fromToken !== '') {
+            return $fromToken;
+        }
+        $fromCtx = (string) ($this->tenantContext->id() ?? '');
+        if ($fromCtx !== '') {
+            return $fromCtx;
+        }
+        $fromSession = $request->hasSession() ? (string) ($request->session()->get('tenant_id') ?? '') : '';
+        if ($fromSession !== '') {
+            return $fromSession;
+        }
+
+        return null;
+    }
+
+    private function assertStoreAccess(Request $request, string $storeId): ?JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context is required.', 401);
+        }
+
+        $ownsStore = DB::table('stores')
+            ->where('id', $storeId)
+            ->where('tenant_id', $tenantId)
+            ->exists();
+        if (! $ownsStore) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if ($request->user()) {
+            $resolver = app(PermissionResolver::class);
+            $allowed = method_exists($resolver, 'assignedStoreIds')
+                ? $resolver->assignedStoreIds((string) $request->user()->id, $tenantId)
+                : null;
+            if ($allowed !== null && ! in_array($storeId, $allowed, true)) {
+                return ApiResponse::error('auth.forbidden', 'You are not authorized to manage print profiles for this branch.', 403);
+            }
+        }
+
+        return null;
+    }
+
     private function resolveStoreId(Request $request): ?string
     {
-        $tenantId = $this->tenantContext->id() ?: $request->session()->get('tenant_id');
-        if (!$tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if (! $tenantId) {
             return null;
         }
 

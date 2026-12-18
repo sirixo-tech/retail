@@ -5,9 +5,9 @@ namespace App\Modules\Printing\Data;
 class CommandPlan
 {
     /**
-     * @param string $format 'escpos' | 'html' | 'pdf'
-     * @param string $data Base64 encoded payload or raw string
-     * @param array<string, mixed> $metadata
+     * @param  string  $format  'escpos' | 'html' | 'pdf'
+     * @param  string  $data  Base64 encoded payload or raw string
+     * @param  array<string, mixed>  $metadata
      */
     public function __construct(
         public string $format,

@@ -14,6 +14,7 @@ use App\Modules\Printing\Services\PrintJobFailureHandler;
 use App\Modules\Printing\Services\TemplateCompiler;
 use App\Modules\Printing\Services\TemplateRepository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class PrintingDriverAndCompilerTest extends TestCase
@@ -21,21 +22,22 @@ class PrintingDriverAndCompilerTest extends TestCase
     use RefreshDatabase;
 
     private TemplateCompiler $compiler;
+
     private TemplateRepository $repository;
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        $registry = new PrintDriverRegistry();
+        $registry = new PrintDriverRegistry;
 
-        $this->repository = new TemplateRepository();
+        $this->repository = new TemplateRepository;
         $this->compiler = new TemplateCompiler($this->repository, $registry);
     }
 
     public function test_escpos_driver_compiles_text_feed_and_cut(): void
     {
-        $driver = new EscposDriver();
+        $driver = new EscposDriver;
         $template = BlockTemplate::fromArray([
             'paper_width_mm' => 80,
             'blocks' => [
@@ -54,7 +56,7 @@ class PrintingDriverAndCompilerTest extends TestCase
 
     public function test_system_driver_compiles_clean_html_with_receipt_css(): void
     {
-        $driver = new SystemDriver();
+        $driver = new SystemDriver;
         $template = BlockTemplate::fromArray([
             'paper_width_mm' => 80,
             'blocks' => [
@@ -118,11 +120,11 @@ class PrintingDriverAndCompilerTest extends TestCase
 
     public function test_failure_handler_retries_transient_printer_offline(): void
     {
-        $handler = new PrintJobFailureHandler();
-        $job = new PrintJob();
-        $job->id = (string) \Illuminate\Support\Str::uuid();
-        $job->tenant_id = (string) \Illuminate\Support\Str::uuid();
-        $job->store_id = (string) \Illuminate\Support\Str::uuid();
+        $handler = new PrintJobFailureHandler;
+        $job = new PrintJob;
+        $job->id = (string) Str::uuid();
+        $job->tenant_id = (string) Str::uuid();
+        $job->store_id = (string) Str::uuid();
         $job->kind = 'receipt';
         $job->status = PrintJobStatus::QUEUED->value;
         $job->retry_count = 0;

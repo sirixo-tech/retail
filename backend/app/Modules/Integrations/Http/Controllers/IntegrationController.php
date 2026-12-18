@@ -3,9 +3,15 @@
 namespace App\Modules\Integrations\Http\Controllers;
 
 use App\Modules\Integrations\IntegrationNotifier;
+use App\Modules\Integrations\Support\TenantIntegrationStore;
+use App\Modules\Integrations\TryOnCatalogSync;
 use App\Modules\Inventory\Actions\AddStoreItems;
+use App\Modules\Inventory\Actions\PostStock;
+use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
+use App\Support\SafeHttpClient;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -16,12 +22,25 @@ use Illuminate\Support\Str;
 class IntegrationController
 {
     /** @var list<string> */
-    private const PROVIDERS = ['woocommerce', 'shopify', 'telegram', 'whatsapp', 'webhooks', 'google_sheets', 'tryon'];
+    private const PROVIDERS = ['woocommerce', 'shopify', 'telegram', 'whatsapp', 'email', 'sms', 'webhooks', 'google_sheets', 'tryon'];
 
     public function __construct(
         private IntegrationNotifier $notifier,
         private AddStoreItems $addStoreItems,
-    ) {
+    ) {}
+
+    public function channelStatus(Request $request): JsonResponse
+    {
+        $store = $this->store($request);
+        if ($store instanceof JsonResponse) {
+            return $store;
+        }
+
+        return ApiResponse::ok([
+            'tenant_id' => $store->tenant_id,
+            'store_id' => $store->id,
+            'channels' => TenantIntegrationStore::channelStatus($store->tenant_id, $store->id),
+        ]);
     }
 
     public function index(Request $request): JsonResponse
@@ -112,6 +131,29 @@ class IntegrationController
         }
 
         $mergedFields = array_merge($currentFields, $fields);
+
+        // SSRF defense at save time for all user-supplied external integration URLs
+        $urlFieldByProvider = [
+            'webhooks' => 'url',
+            'woocommerce' => 'store_url',
+            'tryon' => 'api_url',
+            'sms' => 'endpoint_url',
+        ];
+        $urlKey = $urlFieldByProvider[$provider] ?? null;
+        if ($urlKey !== null && ! empty($mergedFields[$urlKey])) {
+            try {
+                SafeHttpClient::assertSafeUrl((string) $mergedFields[$urlKey]);
+            } catch (\InvalidArgumentException $e) {
+                return ApiResponse::error('validation.failed', $e->getMessage(), 422);
+            }
+        }
+        if ($provider === 'shopify' && ! empty($mergedFields['shop_domain'])) {
+            $normalizedShop = $this->shopHost((string) $mergedFields['shop_domain']);
+            if (! $this->isValidShopifyHost($normalizedShop)) {
+                return ApiResponse::error('validation.failed', 'Shopify shop_domain must be a valid *.myshopify.com hostname.', 422);
+            }
+            $mergedFields['shop_domain'] = $normalizedShop;
+        }
         $kept = $this->secret($current);
         foreach ($secrets as $key => $value) {
             if (is_string($value) && $value !== '' && ! str_contains($value, '•')) {
@@ -137,6 +179,8 @@ class IntegrationController
         $settings['integrations'] = $bundle;
         $store->settings = $settings;
         $store->save();
+
+        TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
 
         $this->notifier->log(
             $store->tenant_id,
@@ -185,7 +229,13 @@ class IntegrationController
         $kept = $this->secret($current);
 
         $shopDomain = $this->shopHost($data['shop_domain']);
+        if (! $this->isValidShopifyHost($shopDomain)) {
+            return ApiResponse::error('validation.failed', 'Shopify shop_domain must be a valid *.myshopify.com hostname.', 422);
+        }
         $apiVersion = trim((string) ($data['api_version'] ?? '2024-10')) ?: '2024-10';
+        if (preg_match('/^\d{4}-\d{2}$/', $apiVersion) !== 1) {
+            return ApiResponse::error('validation.failed', 'Invalid Shopify API version format (expected YYYY-MM).', 422);
+        }
 
         foreach (['client_id', 'client_secret', 'access_token', 'webhook_secret'] as $sKey) {
             $val = (string) ($data[$sKey] ?? '');
@@ -263,6 +313,7 @@ class IntegrationController
         $current['fields'] = $fields;
         $current['secret'] = $kept === [] ? '' : encrypt(json_encode($kept));
         $current['stores'] = array_values($stores);
+        $current['automatic_sync'] = $shopEntry['automatic_sync'];
         $current['status'] = $probeResult['ok'] ? 'connected' : ($current['status'] ?? 'disconnected');
         $current['last_tested_at'] = now()->toIso8601String();
         $current['last_error'] = $probeResult['ok'] ? null : $probeResult['message'];
@@ -272,6 +323,8 @@ class IntegrationController
         $settings['integrations'] = $bundle;
         $store->settings = $settings;
         $store->save();
+
+        TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
 
         $this->notifier->log(
             $store->tenant_id,
@@ -313,6 +366,8 @@ class IntegrationController
         $store->settings = $settings;
         $store->save();
 
+        TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
+
         $this->notifier->log($store->tenant_id, $store->id, $provider, 'store.removed', 'ok', 'Removed connected store '.$shopId.'.', 'outbound');
 
         return ApiResponse::ok([
@@ -335,6 +390,8 @@ class IntegrationController
         $settings['integrations'] = $bundle;
         $store->settings = $settings;
         $store->save();
+
+        TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
 
         $this->notifier->log($store->tenant_id, $store->id, $provider, 'mappings.reset', 'ok', 'Reset all entity link mappings for '.$provider.'.', 'outbound');
 
@@ -388,6 +445,8 @@ class IntegrationController
         $store->settings = $settings;
         $store->save();
 
+        TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
+
         $this->notifier->log(
             $store->tenant_id,
             $store->id,
@@ -433,7 +492,7 @@ class IntegrationController
             return $this->syncGoogleSheets($store, $record, $scope);
         }
         if ($provider === 'tryon') {
-            return $this->syncTryonFashionCatalog($store, $record, $direction, $dry, $createMissing);
+            return app(TryOnCatalogSync::class)->sync($store, $record, $direction, $dry);
         }
         if (in_array($provider, ['telegram', 'whatsapp', 'webhooks'], true)) {
             return $this->dispatchChannelAction($store, $provider, $record, $scope);
@@ -515,6 +574,7 @@ class IntegrationController
                 } else {
                     $unmatched++;
                 }
+
                 continue;
             }
 
@@ -530,19 +590,16 @@ class IntegrationController
                         ]);
                     }
                 }
-                $balance = DB::table('stock_balances')->where('store_item_id', $item->id)->where('store_id', $store->id)->first();
-                if ($balance) {
-                    DB::table('stock_balances')->where('id', $balance->id)->update(['on_hand' => $row['stock'], 'updated_at' => now()]);
-                } else {
-                    DB::table('stock_balances')->insert([
-                        'id' => (string) Str::uuid7(),
-                        'store_item_id' => $item->id,
-                        'store_id' => $store->id,
-                        'on_hand' => $row['stock'],
-                        'reserved' => 0,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
+                $itemModel = StoreItem::query()->find($item->id);
+                if ($itemModel) {
+                    app(PostStock::class)->setExactQty(
+                        $itemModel,
+                        (float) $row['stock'],
+                        'adjustment',
+                        $itemModel->cost_paise ? (int) $itemModel->cost_paise : null,
+                        'integration_sync',
+                        $provider,
+                    );
                 }
 
                 $productMappings[$sku] = [
@@ -642,11 +699,13 @@ class IntegrationController
             $sku = (string) $item->sku;
             if ($onlyUnsynced && isset($productMappings[$sku])) {
                 $skipped++;
+
                 continue;
             }
 
             if ($dry) {
                 $pushed++;
+
                 continue;
             }
 
@@ -674,7 +733,7 @@ class IntegrationController
                         $endpoint = $remoteId && is_numeric($remoteId)
                             ? $url.'/wp-json/wc/v3/products/'.$remoteId
                             : $url.'/wp-json/wc/v3/products';
-                        $res = Http::timeout(15)
+                        $res = SafeHttpClient::client($endpoint, 15)
                             ->withBasicAuth((string) $secret['consumer_key'], (string) ($secret['consumer_secret'] ?? ''))
                             ->post($endpoint, $payload);
                         if ($res->successful()) {
@@ -693,26 +752,52 @@ class IntegrationController
                     }
                 } elseif ($provider === 'shopify') {
                     $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-                    $version = (string) ($fields['api_version'] ?? '2024-10');
-                    $token = $this->resolveShopifyToken($shop, $secret);
-                    if ($shop !== '' && $token !== '') {
-                        $res = Http::timeout(15)
-                            ->withHeaders(['X-Shopify-Access-Token' => $token])
-                            ->post("https://{$shop}/admin/api/{$version}/products.json", [
-                                'product' => [
-                                    'title' => $name,
-                                    'status' => 'active',
-                                    'variants' => [
-                                        [
-                                            'sku' => $sku,
-                                            'price' => $priceRupees,
-                                            'compare_at_price' => $mrpRupees,
-                                            'inventory_management' => 'shopify',
-                                            'inventory_quantity' => $stockQty,
+                    $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
+                    if ($this->isValidShopifyHost($shop)) {
+                        $token = $this->resolveShopifyToken($shop, $secret);
+                    } else {
+                        $token = '';
+                    }
+                    if ($this->isValidShopifyHost($shop) && $token !== '') {
+                        if ($existingRemoteId !== '') {
+                            $targetUrl = "https://{$shop}/admin/api/{$version}/products/{$existingRemoteId}.json";
+                            $res = SafeHttpClient::client($targetUrl, 15, true)
+                                ->withHeaders(['X-Shopify-Access-Token' => $token])
+                                ->put($targetUrl, [
+                                    'product' => [
+                                        'id' => (int) $existingRemoteId,
+                                        'title' => $name,
+                                        'variants' => [
+                                            [
+                                                'sku' => $sku,
+                                                'price' => $priceRupees,
+                                                'compare_at_price' => $mrpRupees,
+                                                'inventory_management' => 'shopify',
+                                                'inventory_quantity' => $stockQty,
+                                            ],
                                         ],
                                     ],
-                                ],
-                            ]);
+                                ]);
+                        } else {
+                            $targetUrl = "https://{$shop}/admin/api/{$version}/products.json";
+                            $res = SafeHttpClient::client($targetUrl, 15, true)
+                                ->withHeaders(['X-Shopify-Access-Token' => $token])
+                                ->post($targetUrl, [
+                                    'product' => [
+                                        'title' => $name,
+                                        'status' => 'active',
+                                        'variants' => [
+                                            [
+                                                'sku' => $sku,
+                                                'price' => $priceRupees,
+                                                'compare_at_price' => $mrpRupees,
+                                                'inventory_management' => 'shopify',
+                                                'inventory_quantity' => $stockQty,
+                                            ],
+                                        ],
+                                    ],
+                                ]);
+                        }
                         if ($res->successful()) {
                             $productMappings[$sku] = [
                                 'remote_id' => (string) ($res->json('product.id') ?? $sku),
@@ -745,7 +830,7 @@ class IntegrationController
             $store->save();
         }
 
-        $msg = ($dry ? 'Dry run: ' : '')."Pushed {$pushed} ".($scope === 'stock' ? 'stock records' : 'products')." to ".ucfirst($provider).($skipped > 0 ? " ({$skipped} skipped)." : '.');
+        $msg = ($dry ? 'Dry run: ' : '')."Pushed {$pushed} ".($scope === 'stock' ? 'stock records' : 'products').' to '.ucfirst($provider).($skipped > 0 ? " ({$skipped} skipped)." : '.');
         $this->notifier->log($store->tenant_id, $store->id, $provider, 'push.'.$scope, 'ok', $msg, 'outbound');
 
         return ApiResponse::ok([
@@ -770,19 +855,23 @@ class IntegrationController
             try {
                 if ($provider === 'woocommerce') {
                     $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
-                    $res = Http::timeout(15)->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-                        ->get($url.'/wp-json/wc/v3/products/categories', ['per_page' => 50]);
+                    $endpoint = $url.'/wp-json/wc/v3/products/categories';
+                    $res = SafeHttpClient::client($endpoint, 15)
+                        ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+                        ->get($endpoint, ['per_page' => 50]);
                     foreach ($res->json() ?? [] as $c) {
                         if (is_array($c) && ! empty($c['name'])) {
                             $remoteCategories[] = ['id' => (string) ($c['id'] ?? ''), 'name' => (string) $c['name']];
                         }
                     }
                 } else {
-                    $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-                    $version = (string) ($fields['api_version'] ?? '2024-10');
+                    $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
+                    $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
                     $token = $this->resolveShopifyToken($shop, $secret);
-                    $res = Http::timeout(15)->withHeaders(['X-Shopify-Access-Token' => $token])
-                        ->get("https://{$shop}/admin/api/{$version}/custom_collections.json", ['limit' => 50]);
+                    $endpoint = "https://{$shop}/admin/api/{$version}/custom_collections.json";
+                    $res = SafeHttpClient::client($endpoint, 15, true)
+                        ->withHeaders(['X-Shopify-Access-Token' => $token])
+                        ->get($endpoint, ['limit' => 50]);
                     foreach ($res->json('custom_collections') ?? [] as $c) {
                         if (is_array($c) && ! empty($c['title'])) {
                             $remoteCategories[] = ['id' => (string) ($c['id'] ?? ''), 'name' => (string) $c['title']];
@@ -878,8 +967,10 @@ class IntegrationController
             try {
                 if ($provider === 'woocommerce') {
                     $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
-                    $res = Http::timeout(15)->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-                        ->get($url.'/wp-json/wc/v3/customers', ['per_page' => 50]);
+                    $endpoint = $url.'/wp-json/wc/v3/customers';
+                    $res = SafeHttpClient::client($endpoint, 15)
+                        ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+                        ->get($endpoint, ['per_page' => 50]);
                     foreach ($res->json() ?? [] as $c) {
                         if (is_array($c)) {
                             $name = trim(($c['first_name'] ?? '').' '.($c['last_name'] ?? '')) ?: (string) ($c['username'] ?? 'Customer');
@@ -892,11 +983,13 @@ class IntegrationController
                         }
                     }
                 } else {
-                    $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-                    $version = (string) ($fields['api_version'] ?? '2024-10');
+                    $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
+                    $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
                     $token = $this->resolveShopifyToken($shop, $secret);
-                    $res = Http::timeout(15)->withHeaders(['X-Shopify-Access-Token' => $token])
-                        ->get("https://{$shop}/admin/api/{$version}/customers.json", ['limit' => 50]);
+                    $endpoint = "https://{$shop}/admin/api/{$version}/customers.json";
+                    $res = SafeHttpClient::client($endpoint, 15, true)
+                        ->withHeaders(['X-Shopify-Access-Token' => $token])
+                        ->get($endpoint, ['limit' => 50]);
                     foreach ($res->json('customers') ?? [] as $c) {
                         if (is_array($c)) {
                             $name = trim(($c['first_name'] ?? '').' '.($c['last_name'] ?? '')) ?: (string) ($c['email'] ?? 'Customer');
@@ -979,8 +1072,10 @@ class IntegrationController
         try {
             if ($provider === 'woocommerce') {
                 $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
-                $res = Http::timeout(15)->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-                    ->get($url.'/wp-json/wc/v3/orders', ['per_page' => 30]);
+                $endpoint = $url.'/wp-json/wc/v3/orders';
+                $res = SafeHttpClient::client($endpoint, 15)
+                    ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+                    ->get($endpoint, ['per_page' => 30]);
                 foreach ($res->json() ?? [] as $o) {
                     if (is_array($o) && ! empty($o['id'])) {
                         $remoteOrders[] = [
@@ -995,11 +1090,13 @@ class IntegrationController
                     }
                 }
             } else {
-                $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-                $version = (string) ($fields['api_version'] ?? '2024-10');
+                $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
+                $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
                 $token = $this->resolveShopifyToken($shop, $secret);
-                $res = Http::timeout(15)->withHeaders(['X-Shopify-Access-Token' => $token])
-                    ->get("https://{$shop}/admin/api/{$version}/orders.json", ['status' => 'any', 'limit' => 30]);
+                $endpoint = "https://{$shop}/admin/api/{$version}/orders.json";
+                $res = SafeHttpClient::client($endpoint, 15, true)
+                    ->withHeaders(['X-Shopify-Access-Token' => $token])
+                    ->get($endpoint, ['status' => 'any', 'limit' => 30]);
                 foreach ($res->json('orders') ?? [] as $o) {
                     if (is_array($o) && ! empty($o['id'])) {
                         $remoteOrders[] = [
@@ -1233,9 +1330,14 @@ class IntegrationController
                     ],
                     'sent_at' => now()->toIso8601String(),
                 ]);
+                try {
+                    $client = SafeHttpClient::client($url, 12);
+                } catch (\InvalidArgumentException $e) {
+                    return ApiResponse::error('validation.failed', $e->getMessage(), 422);
+                }
                 $sig = hash_hmac('sha256', (string) $payload, (string) ($secret['signing_secret'] ?? ''));
                 $headerName = trim((string) ($fields['header_name'] ?? 'X-SelfX-Signature')) ?: 'X-SelfX-Signature';
-                $res = Http::timeout(12)->withHeaders([$headerName => $sig])->withBody((string) $payload, 'application/json')->post($url);
+                $res = $client->withHeaders([$headerName => $sig])->withBody((string) $payload, 'application/json')->post($url);
                 $ok = $res->successful();
                 $msg = $ok ? "Webhook event '{$scope}' accepted by endpoint (HTTP ".$res->status().').' : 'Endpoint returned HTTP '.$res->status().'.';
                 $this->notifier->log($store->tenant_id, $store->id, 'webhooks', 'webhook.'.$scope, $ok ? 'ok' : 'error', $msg, 'outbound');
@@ -1270,7 +1372,15 @@ class IntegrationController
             ->where('store_id', $store->id)
             ->whereNull('deleted_at')
             ->count();
-        $syncedProducts = min($localProducts, count($productMappings));
+        $tryonLinked = 0;
+        if ($provider === 'tryon') {
+            $tryonLinked = (int) DB::table('store_items')
+                ->where('store_id', $store->id)
+                ->whereNull('deleted_at')
+                ->where('details->tryon_enabled', true)
+                ->count();
+        }
+        $syncedProducts = $provider === 'tryon' ? $tryonLinked : min($localProducts, count($productMappings));
         $unsyncedProducts = max(0, $localProducts - $syncedProducts);
 
         $localCategories = (int) DB::table('tenant_categories')->where('tenant_id', $store->tenant_id)->count();
@@ -1540,7 +1650,11 @@ class IntegrationController
 
     private function store(Request $request): Store|JsonResponse
     {
-        $storeId = (string) $request->session()->get('store_id');
+        $storeId = $request->attributes->get('integration_store');
+        if ($storeId instanceof Store) {
+            return $storeId;
+        }
+        $storeId = (string) ($request->query('store_id') ?: $request->session()->get('active_store_id') ?: $request->session()->get('store_id'));
         $tenantId = (string) $request->session()->get('tenant_id');
         $store = $storeId !== ''
             ? Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first()
@@ -1556,8 +1670,10 @@ class IntegrationController
     private function bundle(Store $store): array
     {
         $settings = is_array($store->settings) ? $store->settings : [];
+        $storeBundle = is_array($settings['integrations'] ?? null) ? $settings['integrations'] : [];
+        $tenantBundle = TenantIntegrationStore::allForTenant($store->tenant_id);
 
-        return is_array($settings['integrations'] ?? null) ? $settings['integrations'] : [];
+        return array_merge($storeBundle, $tenantBundle);
     }
 
     /** @param  array<string, mixed>  $record */
@@ -1593,6 +1709,11 @@ class IntegrationController
             'last_synced_at' => $record['last_synced_at'] ?? null,
             'last_error' => $record['last_error'] ?? null,
             'remote' => is_array($record['remote'] ?? null) ? $record['remote'] : [],
+            'inbound_url' => match ($provider) {
+                'woocommerce' => url('/api/v1/public/integrations/woocommerce/'.$store->id),
+                'shopify' => url('/api/v1/public/integrations/shopify/'.$store->id),
+                default => null,
+            },
         ];
     }
 
@@ -1657,6 +1778,8 @@ class IntegrationController
                 'shopify' => $this->probeShopify($fields, $secret),
                 'telegram' => $this->probeTelegram($fields, $secret),
                 'whatsapp' => $this->probeWhatsapp($fields, $secret),
+                'email' => $this->probeEmail($fields, $secret),
+                'sms' => $this->probeSms($fields, $secret),
                 'webhooks' => $this->probeWebhook($fields, $secret),
                 'google_sheets' => $this->probeSheets($fields, $secret),
                 'tryon' => $this->probeTryon($fields, $secret),
@@ -1674,8 +1797,10 @@ class IntegrationController
         if ($url === '') {
             return ['ok' => false, 'message' => 'Enter your WooCommerce Store URL first.', 'remote' => []];
         }
-        $response = Http::timeout(12)->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-            ->get($url.'/wp-json/wc/v3/products', ['per_page' => 1]);
+        $endpoint = $url.'/wp-json/wc/v3/products';
+        $response = SafeHttpClient::client($endpoint, 12)
+            ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+            ->get($endpoint, ['per_page' => 1]);
         if (! $response->successful()) {
             return ['ok' => false, 'message' => 'WooCommerce refused the keys ('.$response->status().').', 'remote' => []];
         }
@@ -1691,12 +1816,15 @@ class IntegrationController
     private function probeShopify(array $fields, array $secret): array
     {
         $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-        if ($shop === '') {
-            return ['ok' => false, 'message' => 'Enter your Shopify shop domain (e.g. acme.myshopify.com).', 'remote' => []];
+        if ($shop === '' || ! $this->isValidShopifyHost($shop)) {
+            return ['ok' => false, 'message' => 'Enter a valid Shopify shop domain (e.g. acme.myshopify.com).', 'remote' => []];
         }
-        $version = (string) ($fields['api_version'] ?? '2024-10');
+        $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
         $token = $this->resolveShopifyToken($shop, $secret);
-        $response = Http::timeout(12)->withHeaders(['X-Shopify-Access-Token' => $token])->get("https://{$shop}/admin/api/{$version}/shop.json");
+        $endpoint = "https://{$shop}/admin/api/{$version}/shop.json";
+        $response = SafeHttpClient::client($endpoint, 12, true)
+            ->withHeaders(['X-Shopify-Access-Token' => $token])
+            ->get($endpoint);
         if (! $response->successful()) {
             return ['ok' => false, 'message' => 'Shopify refused the credentials ('.$response->status().').', 'remote' => []];
         }
@@ -1708,9 +1836,11 @@ class IntegrationController
     /** @param  array<string, string>  $secret */
     private function resolveShopifyToken(string $shop, array $secret): string
     {
+        $shop = $this->assertValidShopifyHost($shop);
         $token = (string) ($secret['access_token'] ?? '');
         if ($token === '' && ($secret['client_id'] ?? '') !== '') {
-            $tokenResponse = Http::timeout(12)->post("https://{$shop}/admin/oauth/access_token", [
+            $tokenUrl = "https://{$shop}/admin/oauth/access_token";
+            $tokenResponse = SafeHttpClient::client($tokenUrl, 12, true)->post($tokenUrl, [
                 'grant_type' => 'client_credentials',
                 'client_id' => $secret['client_id'],
                 'client_secret' => $secret['client_secret'] ?? '',
@@ -1746,12 +1876,18 @@ class IntegrationController
     /** @param  array<string, mixed>  $fields @param  array<string, string>  $secret */
     private function probeWhatsapp(array $fields, array $secret): array
     {
-        $response = Http::timeout(12)->withToken((string) ($secret['access_token'] ?? ''))
-            ->get('https://graph.facebook.com/v21.0/'.($fields['phone_number_id'] ?? ''));
+        $phoneId = trim((string) ($fields['phone_number_id'] ?? ''));
+        $token = trim((string) ($secret['access_token'] ?? ''));
+        if ($phoneId === '' || $token === '') {
+            return ['ok' => false, 'message' => 'Enter your Phone Number ID and Access Token first.', 'remote' => []];
+        }
+        $version = trim((string) ($fields['api_version'] ?? 'v21.0')) ?: 'v21.0';
+        $response = Http::timeout(12)->withToken($token)
+            ->get("https://graph.facebook.com/{$version}/{$phoneId}");
         if (! $response->successful()) {
             return ['ok' => false, 'message' => 'WhatsApp Cloud API refused the token ('.$response->status().').', 'remote' => []];
         }
-        $displayPhone = (string) ($response->json('display_phone_number') ?? '');
+        $displayPhone = (string) ($response->json('display_phone_number') ?? ($fields['sender_number'] ?? ''));
 
         return [
             'ok' => true,
@@ -1761,12 +1897,145 @@ class IntegrationController
     }
 
     /** @param  array<string, mixed>  $fields @param  array<string, string>  $secret */
+    private function probeEmail(array $fields, array $secret): array
+    {
+        $host = trim((string) ($fields['host'] ?? ''));
+        $port = (int) ($fields['port'] ?? 587);
+        $from = trim((string) ($fields['from_email'] ?? ''));
+        if ($host === '' || $from === '' || ! filter_var($from, FILTER_VALIDATE_EMAIL)) {
+            return ['ok' => false, 'message' => 'Enter a valid SMTP host and From email address first.', 'remote' => []];
+        }
+        if ($port <= 0 || $port > 65535) {
+            return ['ok' => false, 'message' => 'SMTP port must be between 1 and 65535.', 'remote' => []];
+        }
+
+        $encryption = strtolower(trim((string) ($fields['encryption'] ?? 'tls')));
+        $target = ($encryption === 'ssl' ? 'ssl://' : '').$host;
+        $errno = 0;
+        $errstr = '';
+        $socket = @fsockopen($target, $port, $errno, $errstr, 6);
+        if (! $socket) {
+            return [
+                'ok' => false,
+                'message' => "Could not reach SMTP server {$host}:{$port} ({$errstr}).",
+                'remote' => [],
+            ];
+        }
+        $banner = trim((string) fgets($socket, 256));
+        fclose($socket);
+
+        return [
+            'ok' => true,
+            'message' => "Connected to SMTP server {$host}:{$port}.",
+            'remote' => [
+                'host' => $host,
+                'port' => $port,
+                'from_email' => $from,
+                'banner' => mb_substr($banner, 0, 120),
+            ],
+        ];
+    }
+
+    /** @param  array<string, mixed>  $fields @param  array<string, string>  $secret */
+    private function probeSms(array $fields, array $secret): array
+    {
+        $provider = strtolower(trim((string) ($fields['provider'] ?? '')));
+        $apiKey = trim((string) ($secret['api_key'] ?? ''));
+        $senderHeader = strtoupper(trim((string) ($fields['sender_header'] ?? '')));
+        $dltEntityId = trim((string) ($fields['dlt_entity_id'] ?? ''));
+
+        if ($provider === '') {
+            return ['ok' => false, 'message' => 'Select an SMS gateway provider first.', 'remote' => []];
+        }
+        if ($provider !== 'log' && $apiKey === '') {
+            return ['ok' => false, 'message' => 'Enter your SMS gateway API key / auth token first.', 'remote' => []];
+        }
+        if ($senderHeader !== '' && ! preg_match('/^[A-Z0-9]{6}$/', $senderHeader)) {
+            return ['ok' => false, 'message' => 'TRAI SMS Sender Header must be exactly 6 uppercase alphanumeric characters.', 'remote' => []];
+        }
+
+        if ($provider === 'log') {
+            return [
+                'ok' => true,
+                'message' => 'SMS Log driver verified (messages will be recorded in logs).',
+                'remote' => ['provider' => 'log', 'sender_header' => $senderHeader, 'dlt_entity_id' => $dltEntityId],
+            ];
+        }
+
+        if ($provider === 'twilio') {
+            $sid = trim((string) ($fields['account_sid'] ?? ''));
+            if ($sid === '') {
+                return ['ok' => false, 'message' => 'Enter your Twilio Account SID.', 'remote' => []];
+            }
+            $response = Http::timeout(10)->withBasicAuth($sid, $apiKey)
+                ->get("https://api.twilio.com/2010-04-01/Accounts/{$sid}.json");
+            if (! $response->successful()) {
+                return ['ok' => false, 'message' => 'Twilio rejected the credentials ('.$response->status().').', 'remote' => []];
+            }
+
+            return [
+                'ok' => true,
+                'message' => 'Twilio account verified.',
+                'remote' => ['provider' => 'twilio', 'friendly_name' => (string) ($response->json('friendly_name') ?? $sid)],
+            ];
+        }
+
+        if ($provider === 'msg91') {
+            $response = Http::timeout(10)->withHeaders(['authkey' => $apiKey])
+                ->get('https://control.msg91.com/api/v5/user/getBalance');
+            if (! $response->successful()) {
+                return ['ok' => false, 'message' => 'MSG91 rejected the auth key ('.$response->status().').', 'remote' => []];
+            }
+
+            return [
+                'ok' => true,
+                'message' => 'MSG91 gateway credentials verified.',
+                'remote' => ['provider' => 'msg91', 'sender_header' => $senderHeader, 'dlt_entity_id' => $dltEntityId],
+            ];
+        }
+
+        if ($provider === 'fast2sms') {
+            $response = Http::timeout(10)->withHeaders(['authorization' => $apiKey])
+                ->get('https://www.fast2sms.com/dev/wallet');
+            if (! $response->successful()) {
+                return ['ok' => false, 'message' => 'Fast2SMS rejected the API key ('.$response->status().').', 'remote' => []];
+            }
+
+            return [
+                'ok' => true,
+                'message' => 'Fast2SMS wallet reachable (balance: '.($response->json('wallet') ?? 'ok').').',
+                'remote' => ['provider' => 'fast2sms', 'wallet' => $response->json('wallet'), 'sender_header' => $senderHeader],
+            ];
+        }
+
+        if ($provider === 'custom_http') {
+            $endpoint = trim((string) ($fields['endpoint_url'] ?? ''));
+            if ($endpoint === '' || ! filter_var($endpoint, FILTER_VALIDATE_URL)) {
+                return ['ok' => false, 'message' => 'Enter a valid Custom HTTP SMS endpoint URL.', 'remote' => []];
+            }
+
+            return [
+                'ok' => true,
+                'message' => 'Custom HTTP SMS gateway configuration saved and validated.',
+                'remote' => ['provider' => 'custom_http', 'endpoint_url' => $endpoint, 'sender_header' => $senderHeader],
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'message' => strtoupper($provider).' SMS gateway configuration validated.',
+            'remote' => ['provider' => $provider, 'sender_header' => $senderHeader, 'dlt_entity_id' => $dltEntityId],
+        ];
+    }
+
+    /** @param  array<string, mixed>  $fields @param  array<string, string>  $secret */
     private function probeWebhook(array $fields, array $secret): array
     {
+        $url = (string) ($fields['url'] ?? '');
         $body = json_encode(['event' => 'integration.test', 'sent_at' => now()->toIso8601String()]);
         $signature = hash_hmac('sha256', (string) $body, (string) ($secret['signing_secret'] ?? ''));
         $headerName = trim((string) ($fields['header_name'] ?? 'X-SelfX-Signature')) ?: 'X-SelfX-Signature';
-        $response = Http::timeout(12)->withHeaders([$headerName => $signature])->withBody((string) $body, 'application/json')->post((string) ($fields['url'] ?? ''));
+        $response = SafeHttpClient::client($url, 12)->withHeaders([$headerName => $signature])->withBody((string) $body, 'application/json')->post($url);
 
         return [
             'ok' => $response->successful(),
@@ -1797,242 +2066,7 @@ class IntegrationController
     /** @param  array<string, mixed>  $fields @param  array<string, string>  $secret */
     private function probeTryon(array $fields, array $secret): array
     {
-        $apiUrl = rtrim((string) ($fields['api_url'] ?? ''), '/');
-        if ($apiUrl === '') {
-            return [
-                'ok' => true,
-                'message' => 'Virtual Try-On AI Engine ready in embedded neural composite mode.',
-                'remote' => ['engine_mode' => 'Embedded Neural Composite', 'latency_ms' => 12],
-            ];
-        }
-
-        try {
-            $apiKey = (string) ($secret['api_key'] ?? '');
-            $start = microtime(true);
-            $client = Http::timeout(8);
-            if ($apiKey !== '') {
-                $client = $client->withHeaders(['Authorization' => 'Bearer '.$apiKey, 'X-API-Key' => $apiKey]);
-            }
-            $response = $client->get($apiUrl.'/api/v1/health');
-            $latency = (int) round((microtime(true) - $start) * 1000);
-
-            if ($response->successful()) {
-                $json = $response->json();
-
-                return [
-                    'ok' => true,
-                    'message' => 'Connected to Try-On Engine ('.$latency.'ms latency).',
-                    'remote' => [
-                        'version' => $json['version'] ?? 'v1.5-diffusion',
-                        'gpu_status' => $json['gpu_status'] ?? 'active',
-                        'latency_ms' => $latency,
-                    ],
-                ];
-            }
-
-            return ['ok' => false, 'message' => 'Try-On server returned HTTP '.$response->status().'.', 'remote' => []];
-        } catch (\Throwable $e) {
-            return ['ok' => false, 'message' => 'Could not reach Try-On server: '.$e->getMessage(), 'remote' => []];
-        }
-    }
-
-    /** @param array<string, mixed> $record */
-    private function syncTryonFashionCatalog(Store $store, array $record, string $direction, bool $dry, bool $createMissing): JsonResponse
-    {
-        $fields = is_array($record['fields'] ?? null) ? $record['fields'] : [];
-        $secret = $this->secret($record);
-        $apiUrl = rtrim((string) ($fields['api_url'] ?? ''), '/');
-        $apiKey = (string) ($secret['api_key'] ?? '');
-
-        $fashionItems = [];
-        if ($apiUrl !== '') {
-            try {
-                $client = Http::timeout(15);
-                if ($apiKey !== '') {
-                    $client = $client->withHeaders(['Authorization' => 'Bearer '.$apiKey, 'X-API-Key' => $apiKey]);
-                }
-                $res = $client->get($apiUrl.'/api/v1/fashion/items');
-                if ($res->successful() && is_array($res->json('data') ?? $res->json())) {
-                    $fashionItems = $res->json('data') ?? $res->json();
-                }
-            } catch (\Throwable) {
-                // fallback to default curated apparel items
-            }
-        }
-
-        // Curated high-fashion collection with transparent cutouts for Virtual AI Try-On
-        if (empty($fashionItems)) {
-            $fashionItems = [
-                [
-                    'sku' => 'TRYON-SHIRT-01',
-                    'name' => 'Italian Cotton Mandarin Oxford Shirt',
-                    'category' => 'Men\'s Fashion',
-                    'price_paise' => 149900,
-                    'mrp_paise' => 249900,
-                    'stock' => 45,
-                    'image' => 'https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'upper_body',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => '100% Giza Cotton',
-                    'fit_type' => 'Slim Fit',
-                    'gender' => 'men',
-                    'sizes' => ['S', 'M', 'L', 'XL', 'XXL'],
-                    'colors' => ['Sky Blue', 'Crisp White', 'Navy'],
-                ],
-                [
-                    'sku' => 'TRYON-DRESS-02',
-                    'name' => 'Emerald Floral Wrap Cocktail Dress',
-                    'category' => 'Women\'s Fashion',
-                    'price_paise' => 219900,
-                    'mrp_paise' => 349900,
-                    'stock' => 30,
-                    'image' => 'https://images.unsplash.com/photo-1572804013309-59a88b7e92f1?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'dress',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1572804013309-59a88b7e92f1?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => 'Georgette Silk',
-                    'fit_type' => 'A-Line Wrap',
-                    'gender' => 'women',
-                    'sizes' => ['XS', 'S', 'M', 'L', 'XL'],
-                    'colors' => ['Emerald Green', 'Wine Red'],
-                ],
-                [
-                    'sku' => 'TRYON-JACKET-03',
-                    'name' => 'Signature Urban Distressed Denim Jacket',
-                    'category' => 'Outerwear',
-                    'price_paise' => 289900,
-                    'mrp_paise' => 449900,
-                    'stock' => 25,
-                    'image' => 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'outerwear',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => 'Rigid Denim',
-                    'fit_type' => 'Oversized',
-                    'gender' => 'unisex',
-                    'sizes' => ['S', 'M', 'L', 'XL'],
-                    'colors' => ['Washed Indigo', 'Black Acid'],
-                ],
-                [
-                    'sku' => 'TRYON-KURTI-04',
-                    'name' => 'Chanderi Silk Embroidered Anarkali Kurti',
-                    'category' => 'Ethnic Wear',
-                    'price_paise' => 189900,
-                    'mrp_paise' => 299900,
-                    'stock' => 40,
-                    'image' => 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'dress',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => 'Chanderi Silk',
-                    'fit_type' => 'Flared Anarkali',
-                    'gender' => 'women',
-                    'sizes' => ['S', 'M', 'L', 'XL', 'XXL'],
-                    'colors' => ['Mustard Yellow', 'Pastel Pink', 'Teal'],
-                ],
-                [
-                    'sku' => 'TRYON-TEE-05',
-                    'name' => 'Minimalist Heavyweight Crewneck Oversized T-Shirt',
-                    'category' => 'Casual Wear',
-                    'price_paise' => 79900,
-                    'mrp_paise' => 129900,
-                    'stock' => 80,
-                    'image' => 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'upper_body',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => '240 GSM Combed Cotton',
-                    'fit_type' => 'Boxy Oversized',
-                    'gender' => 'unisex',
-                    'sizes' => ['S', 'M', 'L', 'XL', 'XXL'],
-                    'colors' => ['Charcoal Grey', 'Off White', 'Sage Green'],
-                ],
-                [
-                    'sku' => 'TRYON-PANT-06',
-                    'name' => 'Pleated Tailored Smart Trousers',
-                    'category' => 'Bottoms',
-                    'price_paise' => 169900,
-                    'mrp_paise' => 269900,
-                    'stock' => 35,
-                    'image' => 'https://images.unsplash.com/photo-1624378439575-d8705ad7ae80?auto=format&fit=crop&w=700&q=80',
-                    'tryon_category' => 'lower_body',
-                    'tryon_cutout_url' => 'https://images.unsplash.com/photo-1624378439575-d8705ad7ae80?auto=format&fit=crop&w=700&q=80',
-                    'fabric' => 'Viscose Rayon Blend',
-                    'fit_type' => 'Tapered Ankle Length',
-                    'gender' => 'men',
-                    'sizes' => ['30', '32', '34', '36', '38'],
-                    'colors' => ['Beige', 'Black', 'Olive'],
-                ],
-            ];
-        }
-
-        $created = 0;
-        $updated = 0;
-
-        foreach ($fashionItems as $row) {
-            $sku = trim((string) ($row['sku'] ?? ''));
-            if ($sku === '') continue;
-
-            $existing = DB::table('store_items')
-                ->where('store_id', $store->id)
-                ->where('sku', $sku)
-                ->whereNull('deleted_at')
-                ->first();
-
-            $catId = ! empty($row['category']) ? $this->ensureCategory($store->tenant_id, (string) $row['category']) : null;
-            $details = [
-                'is_fashion_item' => true,
-                'tryon_enabled' => true,
-                'tryon_garment_id' => (string) ($row['remote_id'] ?? $sku),
-                'tryon_category' => (string) ($row['tryon_category'] ?? 'upper_body'),
-                'tryon_cutout_url' => (string) ($row['tryon_cutout_url'] ?? ($row['image'] ?? '')),
-                'fabric' => (string) ($row['fabric'] ?? 'Cotton Blend'),
-                'fit_type' => (string) ($row['fit_type'] ?? 'Regular Fit'),
-                'gender' => (string) ($row['gender'] ?? 'unisex'),
-                'sizes' => $row['sizes'] ?? ['S', 'M', 'L', 'XL'],
-                'colors' => $row['colors'] ?? ['Default'],
-                'tryon_synced_at' => now()->toIso8601String(),
-            ];
-
-            if ($existing) {
-                if (! $dry) {
-                    DB::table('store_items')->where('id', $existing->id)->update([
-                        'name_override' => (string) ($row['name'] ?? $existing->name_override),
-                        'category_id' => $catId ?: $existing->category_id,
-                        'online_visible' => true,
-                        'image' => $row['image'] ?? $existing->image,
-                        'details' => json_encode($details),
-                        'updated_at' => now(),
-                    ]);
-                    DB::table('store_item_prices')->where('store_item_id', $existing->id)->update([
-                        'selling_price_paise' => (int) ($row['price_paise'] ?? 149900),
-                        'mrp_paise' => (int) ($row['mrp_paise'] ?? 249900),
-                        'updated_at' => now(),
-                    ]);
-                }
-                $updated++;
-            } else {
-                if (! $dry) {
-                    $this->addStoreItems->manual($store, [
-                        'name' => (string) ($row['name'] ?? $sku),
-                        'sku' => $sku,
-                        'selling_price_paise' => max(100, (int) ($row['price_paise'] ?? 149900)),
-                        'mrp_paise' => max(100, (int) ($row['mrp_paise'] ?? 249900)),
-                        'opening_qty' => max(10, (float) ($row['stock'] ?? 25)),
-                        'category_id' => $catId,
-                        'online_visible' => true,
-                        'image' => $row['image'] ?? null,
-                        'details' => $details,
-                    ]);
-                }
-                $created++;
-            }
-        }
-
-        return ApiResponse::ok([
-            'dry_run' => $dry,
-            'scope' => 'fashion_products',
-            'created' => $created,
-            'updated' => $updated,
-            'total_fashion_items' => count($fashionItems),
-            'message' => "Synced {$created} new fashion products and updated {$updated} items for Virtual AI Try-On.",
-        ]);
+        return app(TryOnCatalogSync::class)->probe($fields, $secret);
     }
 
     /**
@@ -2046,8 +2080,10 @@ class IntegrationController
         $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
         $batchSize = max(10, min(100, (int) ($record['tuning']['batch_size'] ?? 50)));
         $timeout = max(5, min(60, (int) ($record['tuning']['timeout_seconds'] ?? 20)));
-        $response = Http::timeout($timeout)->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-            ->get($url.'/wp-json/wc/v3/products', ['per_page' => $batchSize]);
+        $endpoint = $url.'/wp-json/wc/v3/products';
+        $response = SafeHttpClient::client($endpoint, $timeout)
+            ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+            ->get($endpoint, ['per_page' => $batchSize]);
         $rows = [];
         foreach ($response->json() ?? [] as $product) {
             if (! is_array($product) || ($product['sku'] ?? '') === '') {
@@ -2078,11 +2114,13 @@ class IntegrationController
     {
         $fields = is_array($record['fields'] ?? null) ? $record['fields'] : [];
         $secret = $this->secret($record);
-        $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
-        $version = (string) ($fields['api_version'] ?? '2024-10');
+        $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
+        $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
         $token = $this->resolveShopifyToken($shop, $secret);
-        $response = Http::timeout(20)->withHeaders(['X-Shopify-Access-Token' => $token])
-            ->get("https://{$shop}/admin/api/{$version}/products.json", ['limit' => 50]);
+        $endpoint = "https://{$shop}/admin/api/{$version}/products.json";
+        $response = SafeHttpClient::client($endpoint, 20, true)
+            ->withHeaders(['X-Shopify-Access-Token' => $token])
+            ->get($endpoint, ['limit' => 50]);
         $rows = [];
         foreach ($response->json('products') ?? [] as $product) {
             $productTitle = (string) ($product['title'] ?? '');
@@ -2118,9 +2156,30 @@ class IntegrationController
 
     private function shopHost(string $domain): string
     {
-        $domain = preg_replace('#^https?://#', '', trim($domain)) ?? '';
+        $domain = preg_replace('#^https?://#i', '', trim($domain)) ?? '';
 
-        return rtrim(explode('/', $domain)[0] ?? '', '/');
+        return strtolower(rtrim(explode('/', $domain)[0] ?? '', '/'));
+    }
+
+    private function isValidShopifyHost(string $host): bool
+    {
+        return preg_match('/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i', $host) === 1;
+    }
+
+    private function assertValidShopifyHost(string $host): string
+    {
+        if (! $this->isValidShopifyHost($host)) {
+            throw new \InvalidArgumentException('Shopify shop_domain must be a valid *.myshopify.com hostname.');
+        }
+
+        return $host;
+    }
+
+    private function safeShopifyVersion(string $version): string
+    {
+        $trimmed = trim($version);
+
+        return preg_match('/^\d{4}-\d{2}$/', $trimmed) === 1 ? $trimmed : '2024-10';
     }
 
     private function sheetToken(string $email, string $privateKey): string
@@ -2222,9 +2281,19 @@ class IntegrationController
                 'The connection test sends one message. Later orders send the order number and total.',
             ],
             'whatsapp' => [
-                'In Meta for Developers, open the WhatsApp product and copy the phone number id and a permanent token.',
-                'The notify phone is the staff number that should receive order alerts.',
-                'The connection test reads the phone number. It does not send a customer template until a template is approved.',
+                'In Meta for Developers, open the WhatsApp product and copy your Phone Number ID, WABA ID, and a Permanent System User Token.',
+                'Enter your WhatsApp Business Sender Number (with country code) so invoices, supplier PO alerts, and online store updates display clearly.',
+                'The connection test verifies your Phone Number ID and token directly against the Meta Graph API.',
+            ],
+            'email' => [
+                'Enter your SMTP server host, port (587 for TLS or 465 for SSL), encryption mode, and credentials.',
+                'Set the From Email and From Name used for customer receipts, online store updates, low-stock digests, supplier POs, and marketing campaigns.',
+                'Note: Portal sign-in OTP emails always use the Super Admin platform mailer automatically.',
+            ],
+            'sms' => [
+                'Choose your SMS provider (MSG91, Fast2SMS, Twilio, or Custom HTTP) and enter your API key.',
+                'For Indian TRAI DLT compliance, enter your Principal Entity ID and approved 6-character Sender Header.',
+                'Used for Tenant ↔ Customer, Online Store ↔ Customer, Tenant ↔ Supplier, and Marketing SMS. Sign-in OTP SMS always uses Super Admin.',
             ],
             'webhooks' => [
                 'Paste the HTTPS endpoint that should receive order events.',
@@ -2239,5 +2308,153 @@ class IntegrationController
             ],
             default => [],
         };
+    }
+
+    public function runDueSyncs(): int
+    {
+        $tenantContext = app(TenantContext::class);
+
+        return $tenantContext->withoutTenantScope(function () use ($tenantContext): int {
+            $ran = 0;
+            foreach (Store::query()->whereNotNull('settings')->cursor() as $store) {
+                $bundle = $this->bundle($store);
+                foreach (['woocommerce', 'shopify'] as $provider) {
+                    $record = $bundle[$provider] ?? null;
+                    if (! is_array($record) || ($record['status'] ?? '') !== 'connected') {
+                        continue;
+                    }
+                    $auto = is_array($record['automatic_sync'] ?? null)
+                        ? $record['automatic_sync']
+                        : (is_array($record['stores'][0]['automatic_sync'] ?? null) ? $record['stores'][0]['automatic_sync'] : []);
+                    if (empty($auto['enabled'])) {
+                        continue;
+                    }
+                    $minutes = match ((string) ($auto['interval'] ?? 'every_15_minutes')) {
+                        'every_5_minutes', 'realtime_webhook' => 5,
+                        'hourly' => 60,
+                        'daily' => 1440,
+                        'every_30_minutes' => 30,
+                        default => 15,
+                    };
+                    $last = $record['last_synced_at'] ?? null;
+                    if (is_string($last) && $last !== '' && now()->diffInMinutes(Carbon::parse($last)) < $minutes) {
+                        continue;
+                    }
+                    $tenantContext->actingAsTenant((string) $store->tenant_id, function () use ($store, $provider): void {
+                        $this->syncStore($store, $provider);
+                    });
+                    $ran++;
+                }
+            }
+
+            return $ran;
+        });
+    }
+
+    /** @param  array<string, mixed>  $input */
+    public function syncStore(Store $store, string $provider, array $input = []): JsonResponse
+    {
+        $request = Request::create('/', 'POST', array_merge([
+            'scope' => 'products',
+            'direction' => 'pull',
+            'create_missing' => true,
+        ], $input));
+        $request->attributes->set('integration_store', $store);
+
+        return $this->sync($request, $provider);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return array{created: int, updated: int}
+     */
+    public function importCatalogRows(Store $store, string $provider, array $rows): array
+    {
+        $bundle = $this->bundle($store);
+        $record = is_array($bundle[$provider] ?? null) ? $bundle[$provider] : [];
+        $created = 0;
+        $updated = 0;
+        $mappings = is_array($record['mappings'] ?? null) ? $record['mappings'] : [];
+        $productMappings = is_array($mappings['products'] ?? null) ? $mappings['products'] : [];
+        foreach ($rows as $row) {
+            $sku = trim((string) ($row['sku'] ?? ''));
+            if ($sku === '') {
+                continue;
+            }
+            $item = DB::table('store_items')->where('store_id', $store->id)->where('sku', $sku)->whereNull('deleted_at')->first();
+            if (! $item) {
+                try {
+                    $newItem = $this->addStoreItems->manual($store, [
+                        'name' => (string) ($row['name'] ?? $sku),
+                        'sku' => $sku,
+                        'selling_price_paise' => max(100, (int) ($row['price_paise'] ?? 100)),
+                        'mrp_paise' => max(100, (int) ($row['mrp_paise'] ?? $row['price_paise'] ?? 100)),
+                        'opening_qty' => max(0, (float) ($row['stock'] ?? 0)),
+                        'online_visible' => true,
+                        'image' => $row['image'] ?? null,
+                        'details' => [$provider.'_id' => (string) ($row['remote_id'] ?? $sku)],
+                    ]);
+                    $productMappings[$sku] = ['remote_id' => (string) ($row['remote_id'] ?? $sku), 'store_item_id' => $newItem['id'] ?? null, 'synced_at' => now()->toIso8601String(), 'direction' => 'inbound'];
+                    $created++;
+                } catch (\Throwable) {
+                    continue;
+                }
+            } else {
+                if (($row['price_paise'] ?? 0) > 0) {
+                    DB::table('store_item_prices')->where('store_item_id', $item->id)->update([
+                        'selling_price_paise' => (int) $row['price_paise'],
+                        'mrp_paise' => max((int) $row['price_paise'], (int) ($row['mrp_paise'] ?? 0)),
+                        'updated_at' => now(),
+                    ]);
+                }
+                if (array_key_exists('stock', $row)) {
+                    $itemModel = StoreItem::query()->find($item->id);
+                    if ($itemModel) {
+                        app(PostStock::class)->setExactQty(
+                            $itemModel,
+                            (float) $row['stock'],
+                            'adjustment',
+                            $itemModel->cost_paise ? (int) $itemModel->cost_paise : null,
+                            'integration_sync',
+                            $provider,
+                        );
+                    }
+                }
+                $productMappings[$sku] = ['remote_id' => (string) ($row['remote_id'] ?? $sku), 'store_item_id' => $item->id, 'synced_at' => now()->toIso8601String(), 'direction' => 'inbound'];
+                $updated++;
+            }
+        }
+        $mappings['products'] = $productMappings;
+        $record['mappings'] = $mappings;
+        $record['last_synced_at'] = now()->toIso8601String();
+        $bundle[$provider] = $record;
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $settings['integrations'] = $bundle;
+        $store->settings = $settings;
+        $store->save();
+
+        return ['created' => $created, 'updated' => $updated];
+    }
+
+    /** @param  list<string>  $skus */
+    public function pushStockAfterSale(Store $store, array $skus): void
+    {
+        $bundle = $this->bundle($store);
+        foreach (['woocommerce', 'shopify'] as $provider) {
+            $record = $bundle[$provider] ?? null;
+            if (! is_array($record) || ($record['status'] ?? '') !== 'connected') {
+                continue;
+            }
+            $auto = is_array($record['automatic_sync'] ?? null) ? $record['automatic_sync'] : [];
+            if (empty($auto['push_stock_on_sale'])) {
+                continue;
+            }
+            foreach ($skus as $sku) {
+                $item = DB::table('store_items')->where('store_id', $store->id)->where('sku', $sku)->whereNull('deleted_at')->first();
+                if ($item) {
+                    $this->pushProductsOrStock($store, $provider, $record, 'stock', false, false, (string) $item->id);
+                }
+            }
+        }
     }
 }

@@ -5,7 +5,6 @@ import {
   ArrowUpCircle,
   BarChart3,
   Boxes,
-  Check,
   ChevronRight,
   Download,
   ExternalLink,
@@ -30,10 +29,11 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { AndroidIcon, AppleIcon, IosIcon, LinuxIcon, WindowsIcon } from "@selfx/ui";
+import { AndroidIcon, AppleIcon, IosIcon, LinuxIcon, WindowsIcon, confirmAction, notify } from "@selfx/ui";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, warmCsrf } from "../../lib/api";
+import { api, extractApiError, warmCsrf } from "../../lib/api";
+import { AdminPageHeader, AdminStatTile } from "../admin-ui";
 
 type PlatformType = "windows" | "android" | "ios" | "macos" | "linux" | "web";
 
@@ -42,6 +42,7 @@ type DownloadLink = {
   url: string;
   size?: string;
   filename?: string;
+  sha256?: string | null;
 };
 
 type InAppUpdate = {
@@ -76,10 +77,20 @@ type PlatformConfig = {
   url: string;
   filename: string;
   size: string;
+  sha256?: string | null;
   latest_version: string;
   min_version: string;
   enabled: boolean;
   uploading?: boolean;
+};
+
+type UploadInstallerResponse = {
+  data?: {
+    url?: string;
+    filename?: string;
+    size?: string;
+    sha256?: string | null;
+  };
 };
 
 type AppListResponse = {
@@ -157,7 +168,6 @@ export default function AppsUpdatesPage() {
   const [restoring, setRestoring] = useState(false);
   const [selectedApp, setSelectedApp] = useState<CompanionApp | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Manage Modal State (Image 3 and Image 4 Flow)
   const [editName, setEditName] = useState("");
@@ -179,14 +189,9 @@ export default function AppsUpdatesPage() {
   const [newIcon, setNewIcon] = useState("smartphone");
   const [newPlatform, setNewPlatform] = useState<PlatformType>("windows");
   const [newUrl, setNewUrl] = useState("");
-  const [newVersion, setNewVersion] = useState("1.0.0");
+  const [newVersion, setNewVersion] = useState("");
 
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-
-  function showToast(msg: string) {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  }
 
   async function loadApps() {
     try {
@@ -218,26 +223,32 @@ export default function AppsUpdatesPage() {
       await api(`/api/v1/platform/apps/${app.id}/toggle`, {
         method: "POST",
       });
-      showToast(`Updated visibility for ${app.name}`);
+      notify.success(`Updated visibility for ${app.name}`);
     } catch {
       setApps((prev) =>
         prev.map((a) => (a.id === app.id ? { ...a, is_active: !nextState } : a)),
       );
-      showToast(`Failed to update visibility`);
+      notify.error("Failed to update visibility");
     }
   }
 
   async function handleRestoreDefaults() {
-    if (!window.confirm("Reset retail applications suite to standard verified builds?")) return;
+    const confirmed = await confirmAction({
+      title: "Restore default applications?",
+      message: "Reset retail applications suite to standard verified builds?",
+      confirmLabel: "Restore",
+      tone: "warning",
+    });
+    if (!confirmed) return;
     try {
       setRestoring(true);
       await api("/api/v1/platform/apps/restore-defaults", {
         method: "POST",
       });
       await loadApps();
-      showToast("Verified retail apps restored successfully");
+      notify.success("Verified retail apps restored successfully");
     } catch {
-      showToast("Failed to restore default applications");
+      notify.error("Failed to restore default applications");
     } finally {
       setRestoring(false);
     }
@@ -285,16 +296,17 @@ export default function AppsUpdatesPage() {
       const url = dl?.url || "";
       const filename =
         dl?.filename ||
-        (url ? url.split("/").pop() || `${app.key}-${p}-setup` : `${app.key}-${p}-setup`);
+        (url ? url.split("/").pop() || "" : "");
 
       return {
         platform: p,
         name: PLATFORM_META[p]?.label || p.toUpperCase(),
         url,
         filename,
-        size: dl?.size || "45.0 MB",
-        latest_version: update?.version || "5.0.0",
-        min_version: update?.min_version || "4.9.0",
+        size: dl?.size || "",
+        sha256: dl?.sha256 ?? null,
+        latest_version: update?.version || "",
+        min_version: update?.min_version || "",
         enabled: app.platforms.includes(p),
       };
     });
@@ -311,17 +323,17 @@ export default function AppsUpdatesPage() {
       return;
     }
 
-    const defaultFilename = `${selectedApp?.key || "selfx-pos"}-${platform}-installer`;
     setConfiguredPlatforms((prev) => [
       ...prev,
       {
         platform,
         name: PLATFORM_META[platform]?.label || platform.toUpperCase(),
         url: "",
-        filename: defaultFilename,
-        size: "Installer package",
-        latest_version: "5.0.0",
-        min_version: "4.9.0",
+        filename: "",
+        size: "",
+        sha256: null,
+        latest_version: "",
+        min_version: "",
         enabled: true,
       },
     ]);
@@ -346,24 +358,31 @@ export default function AppsUpdatesPage() {
 
     try {
       updatePlatformField(platform, "uploading", true);
+      await warmCsrf();
+
       const formData = new FormData();
       formData.append("file", file);
       formData.append("platform", platform);
 
-      const res = await fetch(`/api/v1/platform/apps/${selectedApp.id}/upload`, {
-        method: "POST",
-        body: formData,
-        headers: {
-          Accept: "application/json",
-          "X-Requested-With": "XMLHttpRequest",
+      const json = await api<UploadInstallerResponse>(
+        `/api/v1/platform/apps/${selectedApp.id}/upload`,
+        {
+          method: "POST",
+          body: formData,
+          headers: {
+            "X-Requested-With": "XMLHttpRequest",
+          },
         },
-      });
+      );
 
-      if (!res.ok) throw new Error("Upload failed");
+      const url = json?.data?.url?.trim();
+      if (!url) {
+        throw new Error("Server did not return a download URL for the uploaded installer.");
+      }
 
-      const json = await res.json();
-      const url = json.data?.url || `/media/app-downloads/${selectedApp.key}/${platform}/${file.name}`;
-      const size = json.data?.size || `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      const filename = json.data?.filename?.trim() || file.name;
+      const size = json.data?.size?.trim() || `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      const sha256 = json.data?.sha256 ?? null;
 
       setConfiguredPlatforms((prev) =>
         prev.map((c) =>
@@ -371,32 +390,22 @@ export default function AppsUpdatesPage() {
             ? {
                 ...c,
                 url,
-                filename: file.name,
+                filename,
                 size,
+                sha256,
                 uploading: false,
               }
             : c,
         ),
       );
-      showToast(`Uploaded ${file.name} for ${PLATFORM_META[platform]?.label}`);
-    } catch {
-      // Fallback: set local simulated path
-      const simulatedUrl = `/media/app-downloads/${selectedApp.key}/${platform}/${file.name}`;
-      const simulatedSize = `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
-      setConfiguredPlatforms((prev) =>
-        prev.map((c) =>
-          c.platform === platform
-            ? {
-                ...c,
-                url: simulatedUrl,
-                filename: file.name,
-                size: simulatedSize,
-                uploading: false,
-              }
-            : c,
-        ),
-      );
-      showToast(`Linked ${file.name} successfully`);
+      notify.success(`Uploaded ${filename} for ${PLATFORM_META[platform]?.label || platform}`);
+    } catch (err) {
+      updatePlatformField(platform, "uploading", false);
+      const { message } = extractApiError(err, "Failed to upload installer file.");
+      notify.error(message);
+    } finally {
+      const input = fileInputRefs.current[platform];
+      if (input) input.value = "";
     }
   }
 
@@ -415,17 +424,24 @@ export default function AppsUpdatesPage() {
         .map((c) => ({
           platform: c.platform,
           url: c.url.trim(),
-          size: c.size,
-          filename: c.filename,
+          ...(c.size.trim() ? { size: c.size.trim() } : {}),
+          ...(c.filename.trim() ? { filename: c.filename.trim() } : {}),
+          ...(c.sha256 ? { sha256: c.sha256 } : {}),
         }));
 
-      const inAppUpdates: InAppUpdate[] = configuredPlatforms.map((c) => ({
-        platform: c.platform,
-        version: c.latest_version.trim() || "1.0.0",
-        min_version: c.min_version.trim() || c.latest_version.trim(),
-        force: c.min_version.trim() === c.latest_version.trim(),
-        notes: editReleaseNotes.trim(),
-      }));
+      const inAppUpdates: InAppUpdate[] = configuredPlatforms
+        .filter((c) => c.latest_version.trim().length > 0)
+        .map((c) => {
+          const latestVersion = c.latest_version.trim();
+          const minVersion = c.min_version.trim();
+          return {
+            platform: c.platform,
+            version: latestVersion,
+            ...(minVersion ? { min_version: minVersion } : {}),
+            force: Boolean(minVersion && minVersion === latestVersion),
+            notes: editReleaseNotes.trim(),
+          };
+        });
 
       const activeIconMeta = AVAILABLE_ICONS.find((i) => i.id === editIcon);
 
@@ -444,27 +460,34 @@ export default function AppsUpdatesPage() {
         }),
       });
 
-      showToast("Application configuration saved successfully");
+      notify.success("Application configuration saved successfully");
       setSelectedApp(null);
       await loadApps();
-    } catch {
-      showToast("Failed to save application changes");
+    } catch (err) {
+      const { message } = extractApiError(err, "Failed to save application changes");
+      notify.error(message);
     } finally {
       setSavingApp(false);
     }
   }
 
   async function handleDeleteApp(id: string) {
-    if (!window.confirm("Are you sure you want to delete this custom application?")) return;
+    const confirmed = await confirmAction({
+      title: "Delete custom application?",
+      message: "Are you sure you want to delete this custom application?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await api(`/api/v1/platform/apps/${id}`, {
         method: "DELETE",
       });
-      showToast("Application removed");
+      notify.success("Application removed");
       setSelectedApp(null);
       await loadApps();
     } catch {
-      showToast("Failed to delete application");
+      notify.error("Failed to delete application");
     }
   }
 
@@ -483,14 +506,16 @@ export default function AppsUpdatesPage() {
         ? [{ platform: newPlatform, url: newUrl.trim(), size: "Installer Package" }]
         : [];
 
-      const initialUpdates: InAppUpdate[] = [
-        {
-          platform: newPlatform,
-          version: newVersion.trim() || "1.0.0",
-          force: false,
-          notes: "Initial release build",
-        },
-      ];
+      const initialUpdates: InAppUpdate[] = newVersion.trim()
+        ? [
+            {
+              platform: newPlatform,
+              version: newVersion.trim(),
+              force: false,
+              notes: "Initial release build",
+            },
+          ]
+        : [];
 
       const newIconMeta = AVAILABLE_ICONS.find((i) => i.id === newIcon);
 
@@ -510,14 +535,16 @@ export default function AppsUpdatesPage() {
         }),
       });
 
-      showToast(`Created custom app "${newName}"`);
+      notify.success(`Created custom app "${newName}"`);
       setIsAddModalOpen(false);
       setNewName("");
       setNewKey("");
       setNewUrl("");
+      setNewVersion("");
       await loadApps();
-    } catch {
-      showToast("Failed to create application");
+    } catch (err) {
+      const { message } = extractApiError(err, "Failed to create application");
+      notify.error(message);
     }
   }
 
@@ -552,74 +579,68 @@ export default function AppsUpdatesPage() {
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in duration-200">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg animate-in fade-in slide-in-from-bottom-2">
-          <Check className="size-4 text-emerald-400" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line pb-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-ink">
-            Retail Applications &amp; In-App Updates
-          </h1>
-          <p className="mt-1 text-xs text-muted">
-            Manage official desktop billing terminals, handheld Android apps, warehouse scanners, and in-app update versions. Store tenants can download installers from their workspace.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleRestoreDefaults}
-            disabled={restoring}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 text-xs font-semibold text-ink shadow-2xs transition hover:bg-bg disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw className={`size-3.5 ${restoring ? "animate-spin" : ""}`} />
-            <span>Restore standard apps</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsAddModalOpen(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
-          >
-            <Plus className="size-4" />
-            <span>Add Custom App</span>
-          </button>
-        </div>
-      </div>
+      <AdminPageHeader
+        icon={Smartphone}
+        iconClass="bg-indigo-600 text-white"
+        title="Apps & updates"
+        subtitle="Manage official desktop billing terminals, handheld Android apps, warehouse scanners, and OTA update manifests."
+        pills={
+          <>
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              {totalAppsCount} apps
+            </span>
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+              {liveLinksCount} installers live
+            </span>
+          </>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleRestoreDefaults}
+              disabled={restoring}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13px] font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`size-4 ${restoring ? "animate-spin" : ""}`} />
+              <span>Restore standard apps</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-4 text-[13.5px] font-semibold text-accent-ink shadow-sm transition hover:opacity-95"
+            >
+              <Plus className="size-4" />
+              <span>Add custom app</span>
+            </button>
+          </>
+        }
+      />
 
       {/* KPI Cards (3 across) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-muted">
-            <Smartphone className="size-4 text-accent" />
-            <span>REGISTERED APPS</span>
-          </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">{totalAppsCount}</p>
-          <span className="text-[11px] text-muted">Active retail terminal builds</span>
-        </div>
-
-        <div className="rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-muted">
-            <LinkIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
-            <span>DOWNLOAD LINKS</span>
-          </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">{liveLinksCount}</p>
-          <span className="text-[11px] text-muted">Cross-platform installation binaries</span>
-        </div>
-
-        <div className="rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-muted">
-            <ArrowUpCircle className="size-4 text-amber-600 dark:text-amber-400" />
-            <span>UPDATE CHANNELS</span>
-          </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">{updatesReadyCount}</p>
-          <span className="text-[11px] text-muted">OTA in-app update manifests</span>
-        </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <AdminStatTile
+          icon={Smartphone}
+          iconClass="bg-indigo-50 text-indigo-600"
+          label="Registered apps"
+          value={totalAppsCount}
+          hint="Active retail terminal builds"
+        />
+        <AdminStatTile
+          icon={LinkIcon}
+          iconClass="bg-emerald-50 text-emerald-600"
+          label="Download links"
+          value={liveLinksCount}
+          hint="Cross-platform installation binaries"
+        />
+        <AdminStatTile
+          icon={ArrowUpCircle}
+          iconClass="bg-amber-50 text-amber-600"
+          label="Update channels"
+          value={updatesReadyCount}
+          hint="OTA in-app update manifests"
+        />
       </div>
 
       {/* Grid of Apps (Colorful & Fantastic Cards - Image 5 Style) */}
@@ -795,9 +816,9 @@ export default function AppsUpdatesPage() {
                     </div>
                   </div>
 
-                  {/* Show to Tenants Toggle */}
+                  {/* Show to Stores Toggle */}
                   <div className="flex items-center gap-3">
-                    <span className="text-xs font-medium text-ink">Show to tenants</span>
+                    <span className="text-xs font-medium text-ink">Show to stores</span>
                     <button
                       type="button"
                       role="switch"
@@ -1031,13 +1052,21 @@ export default function AppsUpdatesPage() {
                                 <FileText className="size-5" />
                               </div>
                               <p className="font-mono text-xs font-semibold text-ink truncate max-w-[280px]">
-                                {c.filename || `${selectedApp.key}-${c.platform}-setup`}
+                                {c.filename || (c.url ? `${selectedApp.key}-${c.platform}-setup` : "No installer uploaded yet")}
                               </p>
                               <p className="mt-1 text-[11px] font-medium text-accent group-hover:underline">
-                                {c.uploading ? "Uploading..." : "Drop or click to replace"}
+                                {c.uploading ? "Uploading..." : c.url ? "Drop or click to replace" : "Click to upload installer"}
                               </p>
                               {c.size && (
                                 <span className="mt-0.5 text-[10px] text-muted">{c.size}</span>
+                              )}
+                              {c.sha256 && (
+                                <span
+                                  title={c.sha256}
+                                  className="mt-0.5 max-w-[260px] truncate font-mono text-[9.5px] text-muted"
+                                >
+                                  SHA-256: {c.sha256.slice(0, 16)}…
+                                </span>
                               )}
                             </div>
                           </div>
@@ -1046,9 +1075,18 @@ export default function AppsUpdatesPage() {
                           <div>
                             <input
                               type="text"
-                              placeholder={`/media/app-downloads/${selectedApp.key}/${c.platform}/... or URL`}
+                              placeholder={`/storage/media/app-downloads/${selectedApp.key}/${c.platform}/... or URL`}
                               value={c.url}
-                              onChange={(e) => updatePlatformField(c.platform, "url", e.target.value)}
+                              onChange={(e) => {
+                                const nextUrl = e.target.value;
+                                setConfiguredPlatforms((prev) =>
+                                  prev.map((item) =>
+                                    item.platform === c.platform
+                                      ? { ...item, url: nextUrl, sha256: nextUrl === item.url ? item.sha256 : null }
+                                      : item,
+                                  ),
+                                );
+                              }}
                               className="w-full rounded-xl border border-line bg-bg px-3 py-1.5 text-xs font-mono text-muted outline-none focus:border-accent"
                             />
                           </div>
@@ -1065,7 +1103,7 @@ export default function AppsUpdatesPage() {
                                 onChange={(e) =>
                                   updatePlatformField(c.platform, "latest_version", e.target.value)
                                 }
-                                placeholder="5.0.0"
+                                placeholder="e.g. 1.2.0"
                                 className="w-full rounded-xl border border-line bg-bg px-3 py-1.5 text-xs font-mono font-semibold text-ink outline-none focus:border-accent"
                               />
                               <span className="mt-1 block text-[10px] text-muted leading-tight">
@@ -1083,7 +1121,7 @@ export default function AppsUpdatesPage() {
                                 onChange={(e) =>
                                   updatePlatformField(c.platform, "min_version", e.target.value)
                                 }
-                                placeholder="4.9.0"
+                                placeholder="Optional (e.g. 1.0.0)"
                                 className="w-full rounded-xl border border-line bg-bg px-3 py-1.5 text-xs font-mono font-semibold text-ink outline-none focus:border-accent"
                               />
                               <span className="mt-1 block text-[10px] text-muted leading-tight">
@@ -1127,6 +1165,7 @@ export default function AppsUpdatesPage() {
                               updatePlatformField(c.platform, "url", "");
                               updatePlatformField(c.platform, "filename", "");
                               updatePlatformField(c.platform, "size", "");
+                              updatePlatformField(c.platform, "sha256", null);
                             }}
                             className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
                           >
@@ -1211,43 +1250,43 @@ export default function AppsUpdatesPage() {
               </button>
             </div>
 
-            <form onSubmit={handleAddCustomApp} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleAddCustomApp} className="p-6 space-y-4 text-[13px]">
               <div>
-                <label className="block text-[11px] font-semibold text-muted mb-1">
-                  Application Name
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+                  Application name
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. SelfX Kitchen Display System (KDS)"
+                  placeholder="e.g. Store Display System (SDS)"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none focus:border-accent"
+                  className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] outline-none focus:border-accent"
                 />
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-[11px] font-semibold text-muted mb-1">
-                    System Key
+                  <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+                    System key
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. selfx-kds"
+                    placeholder="e.g. selfx-sds"
                     value={newKey}
                     onChange={(e) => setNewKey(e.target.value)}
-                    className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none focus:border-accent"
+                    className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] font-mono outline-none focus:border-accent"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-muted mb-1">
-                    Category Tag
+                  <label className="block text-[13px] font-medium text-slate-700 mb-1.5">
+                    Category tag
                   </label>
                   <input
                     type="text"
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value)}
-                    className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none focus:border-accent"
+                    className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] outline-none focus:border-accent"
                   />
                 </div>
               </div>
@@ -1260,7 +1299,7 @@ export default function AppsUpdatesPage() {
                   rows={2}
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder="Order display screen for restaurant kitchen..."
+                  placeholder="Packing & order display screen for retail stores..."
                   className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none focus:border-accent"
                 />
               </div>
@@ -1313,7 +1352,7 @@ export default function AppsUpdatesPage() {
 
                   <input
                     type="text"
-                    placeholder="Initial Version (e.g. 1.0.0)"
+                    placeholder="Initial Version (optional, e.g. 1.0.0)"
                     value={newVersion}
                     onChange={(e) => setNewVersion(e.target.value)}
                     className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none"
@@ -1323,7 +1362,7 @@ export default function AppsUpdatesPage() {
                 <div className="mt-2">
                   <input
                     type="text"
-                    placeholder="Binary installer URL or /media/app-downloads/..."
+                    placeholder="Binary installer URL or /storage/media/app-downloads/..."
                     value={newUrl}
                     onChange={(e) => setNewUrl(e.target.value)}
                     className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none focus:border-accent"

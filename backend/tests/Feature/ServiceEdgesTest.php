@@ -44,6 +44,7 @@ class ServiceEdgesTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 3]],
@@ -53,7 +54,7 @@ class ServiceEdgesTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertCreated();
         $this->getJson('/api/v1/notifications')->assertOk()

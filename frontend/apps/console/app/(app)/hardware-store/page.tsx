@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { DatePicker, notify } from "@selfx/ui";
 import {
   Cpu,
   Monitor,
@@ -12,7 +13,6 @@ import {
   RotateCcw,
   CheckCircle2,
   Calendar,
-  Sparkles,
   CreditCard,
   Building2,
   Layers,
@@ -104,7 +104,6 @@ export default function HardwareMarketplacePage() {
     pincode: "",
   });
   const [submittingOrder, setSubmittingOrder] = useState(false);
-  const [orderSuccess, setOrderSuccess] = useState<any>(null);
 
   // Demo form
   const [demoForm, setDemoForm] = useState({
@@ -116,7 +115,6 @@ export default function HardwareMarketplacePage() {
     notes: "",
   });
   const [submittingDemo, setSubmittingDemo] = useState(false);
-  const [demoSuccessMsg, setDemoSuccessMsg] = useState<string | null>(null);
 
   // RMA form
   const [rmaForm, setRmaForm] = useState({
@@ -125,7 +123,6 @@ export default function HardwareMarketplacePage() {
     serial_number: "",
   });
   const [submittingRma, setSubmittingRma] = useState(false);
-  const [rmaSuccessMsg, setRmaSuccessMsg] = useState<string | null>(null);
 
   async function loadStoreProfile() {
     try {
@@ -211,17 +208,16 @@ export default function HardwareMarketplacePage() {
       });
       const confirmJson = await confirmRes.json();
       if (confirmJson.data) {
-        setOrderSuccess({
-          order_number: confirmJson.data.order_number,
-          product_name: product.name,
-          type,
-          amount_paise: session.amount_paise,
-        });
+        notify.success(
+          `Order #${confirmJson.data.order_number} confirmed! Your ${type === "rent" ? "monthly rental lease" : "purchase"} of ${product.name} is booked.`,
+        );
         setCheckoutModal(null);
         loadMyDevices();
+      } else {
+        notify.error(confirmJson?.error?.message || confirmJson?.message || "Order confirmation failed.");
       }
     } catch (err: any) {
-      alert(err.message || "Error processing payment");
+      notify.error(err.message || "Error processing payment");
     } finally {
       setSubmittingOrder(false);
     }
@@ -230,6 +226,10 @@ export default function HardwareMarketplacePage() {
   async function handleBookDemo(e: React.FormEvent) {
     e.preventDefault();
     if (!demoModal) return;
+    if (!demoForm.demo_date) {
+      notify.error("Please select a preferred date.");
+      return;
+    }
     setSubmittingDemo(true);
     try {
       const res = await fetch("/api/v1/tenant/hardware/book-demo", {
@@ -247,15 +247,14 @@ export default function HardwareMarketplacePage() {
         }),
       });
       const json = await res.json();
-      if (json.data) {
-        setDemoSuccessMsg(json.data.message);
-        setTimeout(() => {
-          setDemoModal(null);
-          setDemoSuccessMsg(null);
-        }, 3000);
+      if (res.ok && json.data) {
+        notify.success(json.data.message || "Hardware demo scheduled! Our specialist will reach out.");
+        setDemoModal(null);
+      } else {
+        notify.error(json?.error?.message || json?.message || "Failed to schedule demo.");
       }
-    } catch (e) {
-      alert("Failed to schedule demo.");
+    } catch {
+      notify.error("Failed to schedule demo.");
     } finally {
       setSubmittingDemo(false);
     }
@@ -278,16 +277,15 @@ export default function HardwareMarketplacePage() {
         }),
       });
       const json = await res.json();
-      if (json.data) {
-        setRmaSuccessMsg("Warranty claim / RMA ticket registered! Courier pickup scheduled.");
-        setTimeout(() => {
-          setRmaModal(null);
-          setRmaSuccessMsg(null);
-          loadMyDevices();
-        }, 3000);
+      if (res.ok && json.data) {
+        notify.success("Warranty claim / RMA ticket registered! Courier pickup scheduled.");
+        setRmaModal(null);
+        loadMyDevices();
+      } else {
+        notify.error(json?.error?.message || json?.message || "Error submitting RMA");
       }
-    } catch (err) {
-      alert("Error submitting RMA");
+    } catch {
+      notify.error("Error submitting RMA");
     } finally {
       setSubmittingRma(false);
     }
@@ -306,7 +304,7 @@ export default function HardwareMarketplacePage() {
         <div className="relative z-10 max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-1 text-xs font-semibold text-indigo-300 backdrop-blur">
           
-            <span>Official SelfX First-Party Retail Hardware Hub</span>
+            <span>Official First-Party Retail Hardware Hub</span>
           </div>
           <h1 className="text-3xl font-bold tracking-tight sm:text-3xl text-white">
             Equip Your Stores with World-Class Hardware.
@@ -359,31 +357,6 @@ export default function HardwareMarketplacePage() {
         </div>
       </div>
 
-      {orderSuccess && (
-        <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900 shadow-sm animate-in fade-in">
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700">
-              <CheckCircle2 className="h-6 w-6" />
-            </div>
-            <div>
-              <p className="font-bold text-emerald-950">
-                Congratulations! Order #{orderSuccess.order_number} confirmed.
-              </p>
-              <p className="text-xs text-emerald-700">
-                Your {orderSuccess.type === "rent" ? "monthly rental lease" : "purchase"} of{" "}
-                <strong>{orderSuccess.product_name}</strong> is booked. Our dispatch team is preparing courier delivery.
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() => setOrderSuccess(null)}
-            className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-100"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-      )}
-
       {activeTab === "catalog" && (
         <div className="space-y-6">
           {/* Category Filter & Search */}
@@ -393,7 +366,7 @@ export default function HardwareMarketplacePage() {
                 <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Search SelfX Hardware..."
+                  placeholder="Search Retail Hardware..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-4 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
@@ -545,7 +518,7 @@ export default function HardwareMarketplacePage() {
                 <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
                   {search || categoryFilter !== "all"
                     ? "Try adjusting your search query or switching categories."
-                    : "Hardware products (Self-ordering Kiosks, POS Terminals, Thermal Printers, Scanners) uploaded by SelfX Platform SuperAdmin will appear here for buying and rental."}
+                    : "Hardware products (Self-ordering Kiosks, POS Terminals, Thermal Printers, Scanners) uploaded by Platform SuperAdmin will appear here for buying and rental."}
                 </p>
               </div>
             )}
@@ -656,7 +629,7 @@ export default function HardwareMarketplacePage() {
                           onClick={() => setActiveTab("catalog")}
                           className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
                         >
-                          Browse SelfX Hardware Catalog
+                          Browse Hardware Catalog
                         </button>
                       </td>
                     </tr>
@@ -815,25 +788,19 @@ export default function HardwareMarketplacePage() {
               </button>
             </div>
 
-            {demoSuccessMsg ? (
-              <div className="py-8 text-center space-y-2">
-                <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
-                <p className="font-bold text-slate-900">{demoSuccessMsg}</p>
-                <p className="text-xs text-slate-500">Our hardware specialist will call to coordinate.</p>
-              </div>
-            ) : (
               <form onSubmit={handleBookDemo} className="mt-4 space-y-4">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
                       Preferred Date
                     </label>
-                    <input
-                      type="date"
-                      required
+                    <DatePicker
                       value={demoForm.demo_date}
-                      onChange={(e) => setDemoForm({ ...demoForm, demo_date: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                      onChange={(iso) => setDemoForm({ ...demoForm, demo_date: iso })}
+                      placeholder="Select preferred date"
+                      allowClear={false}
+                      className="mt-1"
+                      triggerClassName="h-9 text-xs"
                     />
                   </div>
                   <div>
@@ -928,7 +895,6 @@ export default function HardwareMarketplacePage() {
                   </button>
                 </div>
               </form>
-            )}
           </div>
         </div>
       )}
@@ -949,13 +915,6 @@ export default function HardwareMarketplacePage() {
               </button>
             </div>
 
-            {rmaSuccessMsg ? (
-              <div className="py-8 text-center space-y-2">
-                <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
-                <p className="font-bold text-slate-900">{rmaSuccessMsg}</p>
-                <p className="text-xs text-slate-500">Our courier partner will arrive for pickup within 24 hours.</p>
-              </div>
-            ) : (
               <form onSubmit={handleSubmitRma} className="mt-4 space-y-4">
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
@@ -1016,7 +975,6 @@ export default function HardwareMarketplacePage() {
                   </button>
                 </div>
               </form>
-            )}
           </div>
         </div>
       )}

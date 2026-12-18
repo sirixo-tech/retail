@@ -1,117 +1,163 @@
 "use client";
 
-import { AppShell, type NavGroup } from "@selfx/ui";
+import { AppShell, initObservability, setObservabilityContext, useBrandConfig, type NavGroup } from "@selfx/ui";
 import {
   Activity,
   AlertCircle,
   Bell,
   BookOpen,
   Building2,
+  Code2,
+  Coins,
   Cpu,
   CreditCard,
   Database,
+  Download,
   FileText,
+  Globe,
   HeartPulse,
+  KeyRound,
   Landmark,
+  Languages,
   Layers,
   LayoutDashboard,
+  LifeBuoy,
+  Link2,
   Mail,
   MessageSquare,
-  MessageSquareCode,
   Package,
   PieChart,
   Receipt,
-  Server,
   Settings,
   Shield,
+  SlidersHorizontal,
   Store,
-  Terminal,
-  Code2,
-  Download,
-  Smartphone,
   UserCheck,
 } from "lucide-react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, resolveConsolePath } from "../lib/api";
 import { AdminAiWidget } from "./admin-ai-widget";
 
 const groups: NavGroup[] = [
-  { label: "Main", items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }] },
+  { label: "Main", items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true }] },
   {
-    label: "Management",
+    label: "Platform",
     items: [
-      { href: "/tenants", label: "Tenants", icon: Store },
-      { href: "/organizations", label: "Organizations", icon: Building2 },
-      { href: "/plans", label: "Plans", icon: Layers },
-      { href: "/subscriptions", label: "Subscriptions", icon: Receipt },
-      { href: "/reminders", label: "Reminders", icon: Bell },
-      { href: "/super-admins", label: "Super Admins", icon: Shield },
+      {
+        href: "/tenants",
+        label: "Accounts",
+        icon: Store,
+        children: [
+          { href: "/tenants", label: "Stores", icon: Store },
+          { href: "/organizations", label: "Organizations", icon: Building2 },
+          { href: "/staff", label: "Staff", icon: UserCheck },
+          { href: "/roles", label: "Roles", icon: Shield },
+        ],
+      },
+      { href: "/orders", label: "Orders", icon: Package },
+      {
+        href: "/plans",
+        label: "Billing",
+        icon: Receipt,
+        children: [
+          { href: "/plans", label: "Plans", icon: Layers },
+          { href: "/subscriptions", label: "Subscriptions", icon: Receipt },
+          { href: "/payment-links", label: "Payment links", icon: Link2 },
+          { href: "/payments-overview", label: "Payments overview", icon: PieChart },
+          { href: "/transactions", label: "Transactions", icon: Activity },
+          { href: "/pending-payments", label: "Pending payments", icon: AlertCircle },
+          { href: "/invoices", label: "Invoices", icon: FileText },
+          { href: "/gateways", label: "Payment gateways", icon: CreditCard },
+        ],
+      },
+      {
+        href: "/catalog",
+        label: "Catalog",
+        icon: Package,
+        children: [
+          { href: "/catalog", label: "Products", icon: Package },
+          { href: "/hardware", label: "Hardware", icon: Cpu },
+        ],
+      },
     ],
   },
   {
-    label: "Catalog & Hardware",
+    label: "Operations",
     items: [
-      { href: "/catalog", label: "Products", icon: Package },
-      { href: "/hardware", label: "SelfX Hardware", icon: Cpu },
+      {
+        href: "/health",
+        label: "Monitoring",
+        icon: HeartPulse,
+        children: [
+          { href: "/health", label: "Logs & system health", icon: HeartPulse },
+          { href: "/impersonation-logs", label: "Impersonation logs", icon: UserCheck },
+          { href: "/backups", label: "Database backups & DR", icon: Database },
+          { href: "/queue-monitoring", label: "Queue & workers", icon: Cpu },
+        ],
+      },
+      { href: "/support", label: "Support Tickets", icon: LifeBuoy },
+      { href: "/how-it-works", label: "How it works", icon: BookOpen },
     ],
   },
   {
-    label: "Payments",
+    label: "Setup",
     items: [
-      { href: "/payments-overview", label: "Overview", icon: PieChart },
-      { href: "/transactions", label: "Transactions", icon: Activity },
-      { href: "/pending-payments", label: "Pending Payments", icon: AlertCircle },
-      { href: "/invoices", label: "Invoices", icon: FileText },
-    ],
-  },
-  {
-    label: "Help",
-    items: [{ href: "/how-it-works", label: "How It Works", icon: BookOpen }],
-  },
-  {
-    label: "Monitoring",
-    items: [
-      { href: "/health", label: "Logs & System Health", icon: HeartPulse },
-      { href: "/impersonation-logs", label: "Impersonation Logs", icon: UserCheck },
-    ],
-  },
-  {
-    label: "Settings",
-    items: [
-      { href: "/ai-settings", label: "AI & LLM Gateway", icon: Cpu },
-      { href: "/general-settings", label: "General Settings", icon: Settings },
-      { href: "/push-notifications", label: "Push Notifications", icon: Bell },
-      { href: "/legal", label: "Legal Entity", icon: Landmark },
-      { href: "/email-templates", label: "Email Templates", icon: Mail },
-      { href: "/sms-templates", label: "SMS Templates", icon: MessageSquareCode },
-      { href: "/mail-settings", label: "Mail Settings", icon: Server },
-      { href: "/sms-settings", label: "SMS Settings", icon: MessageSquare },
-      { href: "/gateways", label: "Payment Gateways", icon: CreditCard },
-      { href: "/whatsapp-settings", label: "WhatsApp Settings", icon: MessageSquare },
-    ],
-  },
-  {
-    label: "Operations & DR",
-    items: [
-      { href: "/backups", label: "Database Backups & DR", icon: Database },
-      { href: "/queue-monitoring", label: "Queue & Workers", icon: Cpu },
-    ],
-  },
-  {
-    label: "System",
-    items: [
-      { href: "/apps-updates", label: "Apps & Updates", icon: Download },
-      { href: "/docs/api", label: "API Documentation", icon: Code2, target: "_blank" },
+      {
+        href: "/general-settings",
+        label: "Settings",
+        icon: Settings,
+        children: [
+          { href: "/general-settings", label: "General settings", icon: Settings },
+          { href: "/modules", label: "Business Modules", icon: SlidersHorizontal },
+          { href: "/landing-cms", label: "Landing page CMS", icon: Globe },
+          { href: "/ai-settings", label: "AI Settings", icon: Cpu },
+          { href: "/push-notifications", label: "Push notifications", icon: Bell },
+          { href: "/google-login", label: "Google login", icon: Shield },
+          { href: "/legal", label: "Legal entity", icon: Landmark },
+          { href: "/mail-settings", label: "Mail settings", icon: Mail },
+          { href: "/sms-settings", label: "SMS settings", icon: MessageSquare },
+          { href: "/whatsapp-settings", label: "WhatsApp settings", icon: MessageSquare },
+        ],
+      },
+      {
+        href: "/apps-updates",
+        label: "System",
+        icon: Download,
+        children: [
+          { href: "/apps-updates", label: "Apps & updates", icon: Download },
+          { href: "/license", label: "License & White-Label", icon: KeyRound },
+          { href: "/docs/api", label: "Developer hub", icon: Code2 },
+        ],
+      },
+      {
+        href: "/currencies",
+        label: "Localization",
+        icon: Globe,
+        children: [
+          { href: "/currencies", label: "Currencies", icon: Coins },
+          { href: "/languages", label: "Languages", icon: Languages },
+        ],
+      },
     ],
   },
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const brand = useBrandConfig();
   const [userName, setUserName] = useState("Super Admin");
   const [authState, setAuthState] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
   const [platformLogo, setPlatformLogo] = useState<string>("/superadmin/logo.png");
+
+  useEffect(() => {
+    initObservability({ app: "admin" });
+  }, []);
+
+  useEffect(() => {
+    setObservabilityContext({ app: "admin", route: pathname });
+  }, [pathname]);
 
   useEffect(() => {
     function normalizeLogo(url: string | null) {
@@ -124,6 +170,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
     const stored = window.localStorage.getItem("selfx.logo");
     if (stored) setPlatformLogo(normalizeLogo(stored));
+
+    // Hydrate persisted platform logo from backend settings so uploads persist across browsers
+    api<{ data?: { branding?: { logo_url?: string } } }>("/api/v1/platform/settings")
+      .then((res) => {
+        const remoteLogo = res?.data?.branding?.logo_url;
+        if (remoteLogo && typeof remoteLogo === "string") {
+          window.localStorage.setItem("selfx.logo", remoteLogo);
+          setPlatformLogo(normalizeLogo(remoteLogo));
+        }
+      })
+      .catch(() => {});
 
     function onLogoChange(e: Event) {
       const custom = e as CustomEvent<string>;
@@ -144,22 +201,20 @@ export function AdminShell({ children }: { children: ReactNode }) {
         if (!active) return;
         if (res.data?.kind && res.data.kind !== "platform") {
           setAuthState("unauthenticated");
-          const loginTarget = window.location.pathname.startsWith("/superadmin")
-            ? "/superadmin/login?error=platform_required"
-            : "/login?error=platform_required";
-          window.location.replace(loginTarget);
+          window.location.replace(resolveConsolePath("/login?error=platform_required"));
           return;
         }
         if (res.data?.name) setUserName(res.data.name);
+        if ((res.data as { must_enable_two_factor?: boolean } | undefined)?.must_enable_two_factor && !window.location.pathname.includes("/profile")) {
+          window.location.replace("/superadmin/profile");
+          return;
+        }
         setAuthState("authenticated");
       })
       .catch(() => {
         if (!active) return;
         setAuthState("unauthenticated");
-        const loginTarget = window.location.pathname.startsWith("/superadmin")
-          ? "/superadmin/login"
-          : "/login";
-        window.location.replace(loginTarget);
+        window.location.replace(resolveConsolePath("/login"));
       });
 
     return () => {
@@ -167,16 +222,59 @@ export function AdminShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const resolvedGroups = useMemo(
+    () =>
+      groups.map((g) => {
+        const withBase = (href: string) =>
+          href.startsWith("http") || href.startsWith("/superadmin")
+            ? href
+            : `/superadmin${href === "/" ? "" : href}`;
+        return {
+          ...g,
+          items: g.items.map((item) => ({
+            ...item,
+            href: withBase(item.href),
+            children: item.children?.map((child) => ({ ...child, href: withBase(child.href) })),
+          })),
+        };
+      }),
+    [],
+  );
+
+  const renderAdminLink = useCallback(
+    (linkProps: {
+      href: string;
+      target?: string;
+      rel?: string;
+      className?: string;
+      title?: string;
+      "aria-label"?: string;
+      onClick?: () => void;
+      children: ReactNode;
+    }) => {
+      const target = linkProps.href.replace(/^\/superadmin(?=\/|$)/, "") || "/";
+      return (
+        <Link
+          href={target}
+          className={linkProps.className}
+          title={linkProps.title}
+          aria-label={linkProps["aria-label"]}
+          onClick={linkProps.onClick}
+        >
+          {linkProps.children}
+        </Link>
+      );
+    },
+    [],
+  );
+
   async function handleLogout() {
     try {
       await api("/api/v1/auth/platform/logout", { method: "POST" });
     } catch {
       // Continue even if network error
     }
-    const loginTarget = window.location.pathname.startsWith("/superadmin")
-      ? "/superadmin/login"
-      : "/login";
-    window.location.replace(loginTarget);
+    window.location.replace(resolveConsolePath("/login"));
   }
 
   if (authState === "checking") {
@@ -200,30 +298,40 @@ export function AdminShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const resolvedGroups = groups.map((g) => ({
-    ...g,
-    items: g.items.map((item) => ({
-      ...item,
-      href: item.href.startsWith("http") || item.href.startsWith("/superadmin")
-        ? item.href
-        : `/superadmin${item.href === "/" ? "" : item.href}`,
-    })),
-  }));
-
   const activePathname = pathname?.startsWith("/superadmin")
     ? pathname
     : `/superadmin${pathname === "/" ? "" : pathname}`;
 
   return (
     <AppShell
-      product="SelfX"
-      logoUrl={platformLogo}
+      accent="orange"
+      storageKeyPrefix="admin"
+      showGroupHeaders={true}
+      showChildCounts={true}
+      showSidebarLogout={true}
+      showSidebarClock={false}
+      product={brand.short_name || brand.app_name}
+      logoUrl={brand.logo_light_url || platformLogo}
+      logoWidthPx={140}
       groups={resolvedGroups}
+      renderLink={renderAdminLink}
       pathname={activePathname}
       user={{ name: userName, role: "Platform" }}
       onLogout={handleLogout}
+      profileHref="/superadmin/profile"
+      manageLanguagesHref="/superadmin/languages"
+      manageLanguagesLabel="Manage languages"
+      locationSlot={
+        <div className="inline-flex w-full items-center gap-2 rounded-xl border border-accent/20 bg-accent-soft px-3 py-1.5 text-[12.5px] font-semibold text-accent-strong">
+          <Shield size={13} className="shrink-0 text-accent" />
+          <span className="truncate">Platform admin</span>
+        </div>
+      }
     >
       {children}
+      <footer className="mt-8 border-t border-line/60 pt-4 pb-6 text-center text-[11.5px] text-faint">
+        © {new Date().getFullYear()} {brand.legal_name}. All rights reserved.
+      </footer>
       <AdminAiWidget />
     </AppShell>
   );

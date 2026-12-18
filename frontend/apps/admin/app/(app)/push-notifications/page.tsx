@@ -1,22 +1,18 @@
 "use client";
 
-import { Badge, Button } from "@selfx/ui";
+import { ErrorStateBanner, notify } from "@selfx/ui";
 import {
-  AlertCircle,
   Bell,
-  CheckCircle2,
-  Copy,
-  Info,
   KeyRound,
   RefreshCw,
   Save,
   Send,
   ShieldCheck,
   Smartphone,
-  Terminal,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { useCallback, useEffect, useState } from "react";
+import { api, extractApiError } from "../../lib/api";
+import { AdminPageHeader, AdminSaveBar } from "../admin-ui";
 
 interface PushSettings {
   id?: string;
@@ -67,43 +63,40 @@ export default function PushNotificationsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError(null);
+      const res = await api<{ data: PushSettings }>("/api/v1/platform/push-notifications");
+      if (res.data) {
+        setSettings((prev) => ({
+          ...prev,
+          ...res.data,
+          pos_android_app_id: res.data.pos_android_app_id ?? "com.selfx.pos.terminal",
+          pos_ios_app_id: res.data.pos_ios_app_id ?? "com.selfx.pos.terminal",
+          kiosk_android_app_id: res.data.kiosk_android_app_id ?? "com.selfx.kiosk",
+          kiosk_ios_app_id: res.data.kiosk_ios_app_id ?? "com.selfx.kiosk",
+          customer_android_app_id: res.data.customer_android_app_id ?? "com.selfx.customer",
+          customer_ios_app_id: res.data.customer_ios_app_id ?? "com.selfx.customer",
+        }));
+      }
+    } catch (err: unknown) {
+      setLoadError(extractApiError(err, "Failed to load push notification configuration."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    async function load() {
-      try {
-        setLoading(true);
-        const res = await api<{ data: PushSettings }>("/api/v1/platform/push-notifications");
-        if (res.data) {
-          setSettings((prev) => ({
-            ...prev,
-            ...res.data,
-            pos_android_app_id: res.data.pos_android_app_id ?? "com.selfx.pos.terminal",
-            pos_ios_app_id: res.data.pos_ios_app_id ?? "com.selfx.pos.terminal",
-            kiosk_android_app_id: res.data.kiosk_android_app_id ?? "com.selfx.kiosk",
-            kiosk_ios_app_id: res.data.kiosk_ios_app_id ?? "com.selfx.kiosk",
-            customer_android_app_id: res.data.customer_android_app_id ?? "com.selfx.customer",
-            customer_ios_app_id: res.data.customer_ios_app_id ?? "com.selfx.customer",
-          }));
-        }
-      } catch (err: any) {
-        setMessage({
-          type: "error",
-          text: err?.error?.message ?? "Failed to load push notification configuration.",
-        });
-      } finally {
-        setLoading(false);
-      }
-    }
     void load();
-  }, []);
+  }, [load]);
 
   async function handleSave(e?: React.FormEvent) {
     if (e) e.preventDefault();
     try {
       setSaving(true);
-      setMessage(null);
       const res = await api<{ data: PushSettings }>("/api/v1/platform/push-notifications", {
         method: "PUT",
         body: JSON.stringify(settings),
@@ -111,12 +104,9 @@ export default function PushNotificationsPage() {
       if (res.data) {
         setSettings(res.data);
       }
-      setMessage({ type: "success", text: "Push notification configuration saved successfully!" });
+      notify.success("Push notification configuration saved successfully!");
     } catch (err: any) {
-      setMessage({
-        type: "error",
-        text: err?.error?.message ?? "Failed to save push settings.",
-      });
+      notify.error(err?.error?.message ?? "Failed to save push settings.");
     } finally {
       setSaving(false);
     }
@@ -125,7 +115,6 @@ export default function PushNotificationsPage() {
   async function handleTest() {
     try {
       setTesting(true);
-      setTestResult(null);
       const res = await api<{ data: TestResult }>("/api/v1/platform/push-notifications/test", {
         method: "POST",
         body: JSON.stringify({
@@ -134,12 +123,10 @@ export default function PushNotificationsPage() {
           project_id: settings.project_id,
         }),
       });
-      setTestResult(res.data);
-      setMessage({ type: "success", text: res.data.message ?? "Test connection succeeded!" });
+      const projectMeta = res.data?.project_id ? ` (Project: ${res.data.project_id})` : "";
+      notify.success((res.data?.message ?? "Push notification connection test succeeded!") + projectMeta);
     } catch (err: any) {
-      const errMsg = err?.error?.message ?? "Push notification connection test failed.";
-      setTestResult({ success: false, message: errMsg });
-      setMessage({ type: "error", text: errMsg });
+      notify.error(err?.error?.message ?? "Push notification connection test failed.");
     } finally {
       setTesting(false);
     }
@@ -159,66 +146,69 @@ export default function PushNotificationsPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-16">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-5">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600">
-              <Bell className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Push notifications</h1>
-              <p className="text-xs text-slate-500">
-                Configure Firebase Cloud Messaging (FCM) credentials for Web Push, Android POS, Kiosk, and Customer apps.
-              </p>
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <Button
+      <AdminPageHeader
+        icon={Bell}
+        iconClass="bg-indigo-600 text-white"
+        title="Push notifications"
+        subtitle="Configure Firebase Cloud Messaging (FCM) credentials for Web Push, Android POS, Kiosk, and Customer apps."
+        pills={
+          <>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                isClientsReady
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {isClientsReady ? "Web/app clients ready" : "Clients pending setup"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                isServerReady
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-rose-200 bg-rose-50 text-rose-700"
+              }`}
+            >
+              {isServerReady ? "Cloud dispatch ready" : "Service key missing"}
+            </span>
+          </>
+        }
+        actions={
+          <button
+            type="button"
             onClick={() => void handleSave()}
             disabled={saving}
-            className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white shadow-sm"
+            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-4 text-[13.5px] font-semibold text-accent-ink shadow-sm transition hover:opacity-95 disabled:opacity-60"
           >
             {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             Save changes
-          </Button>
-        </div>
-      </div>
-
-      {/* Notifications banner */}
-      {message && (
-        <div
-          className={`flex items-center justify-between rounded-xl border p-4 text-xs font-medium ${
-            message.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {message.type === "success" ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            ) : (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            )}
-            <span>{message.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            className="text-slate-400 hover:text-slate-600"
-          >
-            ✕
           </button>
-        </div>
+        }
+      />
+
+      {loadError && (
+        <ErrorStateBanner
+          title="Could not load push notification settings"
+          message={loadError.message}
+          code={loadError.code}
+          requestId={loadError.requestId}
+          onRetry={() => void load()}
+          retrying={loading}
+        />
       )}
 
       {/* Overview Status Cards */}
       <div className="grid gap-4 sm:grid-cols-2">
         {/* Card 1 */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-start justify-between">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              WEB &amp; APP CLIENTS
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#eef2ff] text-[#4f46e5]">
+                <Smartphone className="h-4 w-4 text-[#4f46e5]" />
+              </div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                WEB &amp; APP CLIENTS
+              </div>
             </div>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -240,7 +230,7 @@ export default function PushNotificationsPage() {
               )}
             </span>
           </div>
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-2.5 text-xs text-slate-500">
             Configuration keys used by apps and storefront to initialize FCM.
           </p>
           <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
@@ -255,9 +245,14 @@ export default function PushNotificationsPage() {
 
         {/* Card 2 */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-start justify-between">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              PUSH SENDING
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#ecfdf5] text-[#059669]">
+                <Send className="h-4 w-4 text-[#059669]" />
+              </div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                PUSH SENDING
+              </div>
             </div>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -279,7 +274,7 @@ export default function PushNotificationsPage() {
               )}
             </span>
           </div>
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-2.5 text-xs text-slate-500">
             Server credentials used to dispatch notifications from cloud.
           </p>
           <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
@@ -296,156 +291,164 @@ export default function PushNotificationsPage() {
       {/* Main Settings Form */}
       <form onSubmit={handleSave} className="space-y-6">
         {/* Section 1: Firebase Web App */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-bold text-slate-900">Firebase web app</h2>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+          <div className="mb-5 flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-[15.5px] font-semibold text-slate-900">Firebase web app</h2>
+              <p className="text-[13px] text-slate-500 mt-0.5">
+                Used by POS, Storefront, and PWA clients to register device push tokens.
+              </p>
+            </div>
           </div>
-          <p className="mb-5 text-xs text-slate-500">
-            Used by POS, Storefront, and PWA clients to register device push tokens.
-          </p>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Web API key</label>
+              <label className="block text-[13px] font-medium text-slate-700">Web API key</label>
               <input
                 type="text"
                 value={settings.web_api_key ?? ""}
                 onChange={(e) => setSettings({ ...settings, web_api_key: e.target.value })}
                 placeholder="AIzaSyA..."
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Auth domain</label>
+              <label className="block text-[13px] font-medium text-slate-700">Auth domain</label>
               <input
                 type="text"
                 value={settings.auth_domain ?? ""}
                 onChange={(e) => setSettings({ ...settings, auth_domain: e.target.value })}
                 placeholder="project-id.firebaseapp.com"
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Project ID</label>
+              <label className="block text-[13px] font-medium text-slate-700">Project ID</label>
               <input
                 type="text"
                 value={settings.project_id ?? ""}
                 onChange={(e) => setSettings({ ...settings, project_id: e.target.value })}
                 placeholder="selfx-pos-platform"
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">App ID</label>
+              <label className="block text-[13px] font-medium text-slate-700">App ID</label>
               <input
                 type="text"
                 value={settings.app_id ?? ""}
                 onChange={(e) => setSettings({ ...settings, app_id: e.target.value })}
                 placeholder="1:1234567890:web:abcdef"
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">Messaging sender ID</label>
+              <label className="block text-[13px] font-medium text-slate-700">Messaging sender ID</label>
               <input
                 type="text"
                 value={settings.messaging_sender_id ?? ""}
                 onChange={(e) => setSettings({ ...settings, messaging_sender_id: e.target.value })}
                 placeholder="123456789012"
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
             </div>
           </div>
         </div>
 
         {/* Section 2: Android & iOS apps */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 flex items-center gap-2">
-            <Smartphone className="h-4 w-4 text-emerald-600" />
-            <h2 className="text-sm font-bold text-slate-900">Android &amp; iOS apps</h2>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+          <div className="mb-5 flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+              <Smartphone className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-[15.5px] font-semibold text-slate-900">Android &amp; iOS apps</h2>
+              <p className="text-[13px] text-slate-500 mt-0.5">
+                Application package names and bundle identifiers registered in Firebase Console.
+              </p>
+            </div>
           </div>
-          <p className="mb-5 text-xs text-slate-500">
-            Application package names and bundle identifiers registered in Firebase Console.
-          </p>
 
           <div className="space-y-4">
             {/* POS Apps */}
-            <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
-              <div className="mb-2 text-xs font-semibold text-slate-700">SelfX POS Terminal App</div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-4">
+              <div className="mb-2.5 text-[13.5px] font-semibold text-slate-800">POS Terminal App</div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">Android package name</label>
+                  <label className="block text-[12px] font-medium text-slate-500">Android package name</label>
                   <input
                     type="text"
                     value={settings.pos_android_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, pos_android_app_id: e.target.value })}
                     placeholder="com.selfx.pos.terminal"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">iOS bundle ID</label>
+                  <label className="block text-[12px] font-medium text-slate-500">iOS bundle ID</label>
                   <input
                     type="text"
                     value={settings.pos_ios_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, pos_ios_app_id: e.target.value })}
                     placeholder="com.selfx.pos.terminal"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
             {/* Kiosk Apps */}
-            <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
-              <div className="mb-2 text-xs font-semibold text-slate-700">SelfX Self-Checkout Kiosk</div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-4">
+              <div className="mb-2.5 text-[13.5px] font-semibold text-slate-800">Self-Checkout Kiosk</div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">Android package name</label>
+                  <label className="block text-[12px] font-medium text-slate-500">Android package name</label>
                   <input
                     type="text"
                     value={settings.kiosk_android_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, kiosk_android_app_id: e.target.value })}
                     placeholder="com.selfx.kiosk"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">iOS bundle ID</label>
+                  <label className="block text-[12px] font-medium text-slate-500">iOS bundle ID</label>
                   <input
                     type="text"
                     value={settings.kiosk_ios_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, kiosk_ios_app_id: e.target.value })}
                     placeholder="com.selfx.kiosk"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
             </div>
 
             {/* Customer Storefront Apps */}
-            <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
-              <div className="mb-2 text-xs font-semibold text-slate-700">Customer Mobile App</div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-4">
+              <div className="mb-2.5 text-[13.5px] font-semibold text-slate-800">Customer Mobile App</div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">Android package name</label>
+                  <label className="block text-[12px] font-medium text-slate-500">Android package name</label>
                   <input
                     type="text"
                     value={settings.customer_android_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, customer_android_app_id: e.target.value })}
                     placeholder="com.selfx.customer"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500">iOS bundle ID</label>
+                  <label className="block text-[12px] font-medium text-slate-500">iOS bundle ID</label>
                   <input
                     type="text"
                     value={settings.customer_ios_app_id ?? ""}
                     onChange={(e) => setSettings({ ...settings, customer_ios_app_id: e.target.value })}
                     placeholder="com.selfx.customer"
-                    className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
@@ -454,43 +457,47 @@ export default function PushNotificationsPage() {
         </div>
 
         {/* Section 3: Cloud Messaging (FCM Server & Web Push) */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-purple-600" />
-              <h2 className="text-sm font-bold text-slate-900">Cloud Messaging (FCM Server &amp; Web Push)</h2>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-[15.5px] font-semibold text-slate-900">Cloud Messaging (FCM Server &amp; Web Push)</h2>
+                <p className="text-[13px] text-slate-500 mt-0.5">
+                  Server credentials and VAPID key used to sign web push tokens and dispatch FCM messages from backend workers.
+                </p>
+              </div>
             </div>
             <button
               type="button"
               onClick={() => void handleTest()}
               disabled={testing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13px] font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
             >
               {testing ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
               Test connection
             </button>
           </div>
-          <p className="mb-5 text-xs text-slate-500">
-            Server credentials and VAPID key used to sign web push tokens and dispatch FCM messages from backend workers.
-          </p>
 
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Web Push VAPID key</label>
+              <label className="block text-[13px] font-medium text-slate-700">Web Push VAPID key</label>
               <input
                 type="text"
                 value={settings.vapid_key ?? ""}
                 onChange={(e) => setSettings({ ...settings, vapid_key: e.target.value })}
                 placeholder="BMx9_W4A..."
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] text-slate-400">
+              <span className="mt-1 block text-[12px] text-slate-400">
                 Found in Firebase Console &gt; Project Settings &gt; Cloud Messaging &gt; Web configuration.
               </span>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-[13px] font-medium text-slate-700">
                 Firebase Service Account JSON (Private key)
               </label>
               <textarea
@@ -498,51 +505,24 @@ export default function PushNotificationsPage() {
                 value={settings.service_account_json ?? ""}
                 onChange={(e) => setSettings({ ...settings, service_account_json: e.target.value })}
                 placeholder='{"type": "service_account", "project_id": "selfx-pos", "private_key_id": "...", "private_key": "...", "client_email": "..."}'
-                className="mt-1 w-full rounded-lg border border-slate-200 p-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 p-3 font-mono text-[13px] text-slate-900 focus:border-accent focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] text-slate-400">
+              <span className="mt-1 block text-[12px] text-slate-400">
                 Generate in Firebase Console &gt; Project Settings &gt; Service accounts &gt; Generate new private key.
               </span>
             </div>
-
-            {testResult && (
-              <div
-                className={`rounded-xl border p-4 text-xs ${
-                  testResult.success
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-                    : "border-rose-200 bg-rose-50 text-rose-900"
-                }`}
-              >
-                <div className="flex items-center gap-2 font-semibold">
-                  {testResult.success ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <AlertCircle className="h-4 w-4 text-rose-600" />
-                  )}
-                  {testResult.success ? "Connection Test Successful" : "Connection Test Failed"}
-                </div>
-                <div className="mt-1.5 text-xs">{testResult.message}</div>
-                {testResult.client_email && (
-                  <div className="mt-1 text-[11px] font-mono text-slate-500">
-                    Client: {testResult.client_email} | Project: {testResult.project_id}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
         {/* Action Row */}
-        <div className="flex items-center justify-end gap-3 pt-2">
-          <Button
-            type="submit"
-            disabled={saving}
-            className="flex items-center gap-2 bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Save changes
-          </Button>
-        </div>
+        <AdminSaveBar
+          icon={Bell}
+          title="Push notification credentials"
+          subtitle="Updates Firebase Web/App config and server dispatch credentials"
+          saving={saving}
+          label="Save changes"
+          submit
+        />
       </form>
     </div>
   );

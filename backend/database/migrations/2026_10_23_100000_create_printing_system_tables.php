@@ -9,7 +9,7 @@ return new class extends Migration
     public function up(): void
     {
         // 1. Document Templates
-        if (!Schema::hasTable('document_templates')) {
+        if (! Schema::hasTable('document_templates')) {
             Schema::create('document_templates', function (Blueprint $table) {
                 $table->uuid('id')->primary();
                 $table->uuid('tenant_id')->nullable();
@@ -27,7 +27,7 @@ return new class extends Migration
         }
 
         // 2. Template Versions (Append-only audit trail)
-        if (!Schema::hasTable('document_template_versions')) {
+        if (! Schema::hasTable('document_template_versions')) {
             Schema::create('document_template_versions', function (Blueprint $table) {
                 $table->uuid('id')->primary();
                 $table->uuid('template_id');
@@ -41,7 +41,7 @@ return new class extends Migration
         }
 
         // 3. Hardware Printers
-        if (!Schema::hasTable('printers')) {
+        if (! Schema::hasTable('printers')) {
             Schema::create('printers', function (Blueprint $table) {
                 $table->uuid('id')->primary();
                 $table->uuid('tenant_id');
@@ -63,7 +63,7 @@ return new class extends Migration
         }
 
         // 4. Print Profiles (Routing configuration)
-        if (!Schema::hasTable('print_profiles')) {
+        if (! Schema::hasTable('print_profiles')) {
             Schema::create('print_profiles', function (Blueprint $table) {
                 $table->uuid('id')->primary();
                 $table->uuid('store_id');
@@ -82,7 +82,7 @@ return new class extends Migration
         }
 
         // 5. Pairing Sessions (4-digit security code pairing)
-        if (!Schema::hasTable('pairing_sessions')) {
+        if (! Schema::hasTable('pairing_sessions')) {
             Schema::create('pairing_sessions', function (Blueprint $table) {
                 $table->uuid('id')->primary();
                 $table->string('code', 10);
@@ -101,19 +101,19 @@ return new class extends Migration
 
         // 6. Extend print_jobs table
         Schema::table('print_jobs', function (Blueprint $table) {
-            if (!Schema::hasColumn('print_jobs', 'command_plan')) {
+            if (! Schema::hasColumn('print_jobs', 'command_plan')) {
                 $table->json('command_plan')->nullable();
             }
-            if (!Schema::hasColumn('print_jobs', 'purpose')) {
+            if (! Schema::hasColumn('print_jobs', 'purpose')) {
                 $table->string('purpose', 20)->default('sale');
             }
-            if (!Schema::hasColumn('print_jobs', 'failure_reason')) {
+            if (! Schema::hasColumn('print_jobs', 'failure_reason')) {
                 $table->string('failure_reason')->nullable();
             }
-            if (!Schema::hasColumn('print_jobs', 'acknowledged_at')) {
+            if (! Schema::hasColumn('print_jobs', 'acknowledged_at')) {
                 $table->timestamp('acknowledged_at')->nullable();
             }
-            if (!Schema::hasColumn('print_jobs', 'retry_count')) {
+            if (! Schema::hasColumn('print_jobs', 'retry_count')) {
                 $table->integer('retry_count')->default(0);
             }
         });

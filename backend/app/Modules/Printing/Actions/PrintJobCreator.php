@@ -2,15 +2,17 @@
 
 namespace App\Modules\Printing\Actions;
 
-use App\Modules\Printing\Data\CommandPlan;
+use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Printing\Enums\DocumentKind;
 use App\Modules\Printing\Enums\PrintJobStatus;
 use App\Modules\Printing\Models\Printer;
 use App\Modules\Printing\Models\PrintJob;
 use App\Modules\Printing\Services\PrintProfileService;
+use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Printing\Services\TemplateCompiler;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 
@@ -36,7 +38,7 @@ class PrintJobCreator
         }
         $sale = $saleQuery->first();
 
-        if (!$sale) {
+        if (! $sale) {
             throw new InvalidArgumentException("Sale not found: {$saleId}");
         }
 
@@ -52,7 +54,7 @@ class PrintJobCreator
             ->where('id', $storeId)
             ->first();
 
-        if (!$store) {
+        if (! $store) {
             throw new InvalidArgumentException("Store not found: {$storeId}");
         }
 
@@ -72,7 +74,7 @@ class PrintJobCreator
 
         // Load customer if exists
         $customer = null;
-        if (!empty($sale->customer_id)) {
+        if (! empty($sale->customer_id)) {
             $customer = DB::table('customers')->where('id', $sale->customer_id)->first();
         }
 
@@ -82,8 +84,28 @@ class PrintJobCreator
         // Get print profile for this store and receipt document kind
         $profile = $this->profileService->getProfile($storeId, DocumentKind::RECEIPT);
 
+        // Resolve target printer row for full connection metadata
+        $printerModel = null;
+        if (! empty($profile?->printer_id)) {
+            $printerModel = Printer::withoutGlobalScopes()
+                ->where('id', $profile->printer_id)
+                ->where('store_id', $storeId)
+                ->whereNull('deleted_at')
+                ->first();
+        }
+        if (! $printerModel) {
+            $printerModel = Printer::withoutGlobalScopes()
+                ->where('store_id', $storeId)
+                ->whereNull('deleted_at')
+                ->where('is_active', true)
+                ->orderByDesc('is_pos_receipt')
+                ->orderByDesc('is_default')
+                ->first();
+        }
+
         // Determine driver and locale
-        $driverName = $profile?->driver_name ?? 'escpos';
+        $driverName = $profile?->driver_name
+            ?? ($printerModel && strtolower((string) $printerModel->transport) === 'browser_dialog' ? 'system' : ($printerModel?->driver ?? 'escpos'));
         $locale = $store->default_locale ?? 'en';
 
         // Compile template
@@ -95,23 +117,40 @@ class PrintJobCreator
             $driverName
         );
 
+        $planArray = $commandPlan->toArray();
+        $resolvedPrinterId = $printerModel ? (string) $printerModel->id : null;
+        if ($printerModel) {
+            $planArray = $this->enrichPlanWithPrinter($planArray, $printerModel);
+        }
+
         // Determine drawer setting
         $openDrawer = $drawer !== null ? $drawer : $this->shouldOpenDrawer($sale, $payments, $profile);
 
         // Create print job
-        $printJob = new PrintJob();
+        $printJob = new PrintJob;
         $printJob->id = (string) Str::uuid7();
         $printJob->tenant_id = $tenantId;
         $printJob->store_id = $storeId;
         $printJob->kind = DocumentKind::RECEIPT->value;
         $printJob->sale_id = $saleId;
-        $printJob->command_plan = $commandPlan->toArray();
+        if (Schema::hasColumn('print_jobs', 'printer_id')) {
+            $printJob->printer_id = $resolvedPrinterId;
+        }
+        if (Schema::hasColumn('print_jobs', 'sequence')) {
+            $printJob->sequence = 1;
+        }
+        if (Schema::hasColumn('print_jobs', 'trigger_source')) {
+            $printJob->trigger_source = $purpose === 'reprint' ? 'manual_reprint' : 'pos_sale';
+        }
+        $printJob->command_plan = $planArray;
         $printJob->cut = $cut !== null ? $cut : ($profile?->cut_mode ?? 'partial');
         $printJob->drawer = $openDrawer;
         $printJob->status = PrintJobStatus::QUEUED->value;
         $printJob->purpose = $purpose;
         $printJob->retry_count = 0;
         $printJob->save();
+
+        ReceiptDispatch::notifyStoreQueue($storeId);
 
         return $printJob;
     }
@@ -124,7 +163,7 @@ class PrintJobCreator
         $tenantId = $this->tenantContext->id();
 
         $store = DB::table('stores')->where('id', $storeId)->first();
-        if (!$store) {
+        if (! $store) {
             throw new InvalidArgumentException("Store not found: {$storeId}");
         }
 
@@ -138,9 +177,21 @@ class PrintJobCreator
         $driverName = $printer?->driver ?? 'escpos';
         $locale = $store->default_locale ?? 'en';
 
-        // Retrieve fixture data
+        // Retrieve fixture structure and hydrate with real store profile metadata
         $fixtureData = $this->compiler->getRepository()->getFixtureData(DocumentKind::RECEIPT);
-        $fixtureData['store_name'] = $store->name ?? $fixtureData['store_name'];
+        $storeSettings = is_string($store->settings ?? null)
+            ? (json_decode((string) $store->settings, true) ?? [])
+            : (is_array($store->settings ?? null) ? $store->settings : []);
+        $printerSettings = is_array($storeSettings['printer'] ?? null) ? $storeSettings['printer'] : [];
+        $fixtureData['store_name'] = $store->name ?? '';
+        $fixtureData['store_address'] = $store->address_line ?? '';
+        $fixtureData['store_city'] = $store->city ?? '';
+        $fixtureData['store_phone'] = $store->phone ?? '';
+        $fixtureData['gstin'] = $store->gstin ?? '';
+        $fixtureData['store_tagline'] = (string) ($printerSettings['headerTagline'] ?? '');
+        $fixtureData['fssai'] = (string) ($printerSettings['headerFssai'] ?? '');
+        $fixtureData['drug_lic'] = (string) ($printerSettings['headerDrugLic'] ?? '');
+        $fixtureData['created_at'] = OrderNumberGenerator::formatStoreTimestamp($store, now());
 
         // Compile template with fixture data
         $commandPlan = $this->compiler->compile(
@@ -151,14 +202,28 @@ class PrintJobCreator
             $driverName
         );
 
+        $planArray = $commandPlan->toArray();
+        if ($printer) {
+            $planArray = $this->enrichPlanWithPrinter($planArray, $printer);
+        }
+
         // Create test print job
-        $printJob = new PrintJob();
+        $printJob = new PrintJob;
         $printJob->id = (string) Str::uuid7();
         $printJob->tenant_id = $tenantId;
         $printJob->store_id = $storeId;
         $printJob->kind = DocumentKind::RECEIPT->value;
         $printJob->sale_id = null;
-        $printJob->command_plan = $commandPlan->toArray();
+        if (Schema::hasColumn('print_jobs', 'printer_id')) {
+            $printJob->printer_id = $printer ? (string) $printer->id : null;
+        }
+        if (Schema::hasColumn('print_jobs', 'sequence')) {
+            $printJob->sequence = 1;
+        }
+        if (Schema::hasColumn('print_jobs', 'trigger_source')) {
+            $printJob->trigger_source = 'test_print';
+        }
+        $printJob->command_plan = $planArray;
         $printJob->cut = 'partial';
         $printJob->drawer = false;
         $printJob->status = PrintJobStatus::QUEUED->value;
@@ -166,7 +231,44 @@ class PrintJobCreator
         $printJob->retry_count = 0;
         $printJob->save();
 
+        ReceiptDispatch::notifyStoreQueue($storeId);
+
         return $printJob;
+    }
+
+    /**
+     * @param  array<string, mixed>  $planArray
+     * @return array<string, mixed>
+     */
+    private function enrichPlanWithPrinter(array $planArray, Printer $printer): array
+    {
+        $planArray['printer_id'] = (string) $printer->id;
+        $meta = is_array($planArray['metadata'] ?? null) ? $planArray['metadata'] : [];
+        $params = is_array($printer->connection_params) ? $printer->connection_params : [];
+        $rawWidth = (string) ($params['paper_width'] ?? $params['paper_mm'] ?? '80');
+        $paperWidthMm = str_contains($rawWidth, '58') ? 58 : (str_contains(strtolower($rawWidth), 'a4') || $rawWidth === '210' ? 210 : 80);
+
+        $meta['printer_id'] = (string) $printer->id;
+        $meta['printer_name'] = $printer->name;
+        $meta['printer_transport'] = $printer->transport;
+        $meta['paper_width_mm'] = $paperWidthMm;
+
+        $ip = trim((string) ($params['ip'] ?? $params['host'] ?? ''));
+        if ($ip !== '') {
+            $meta['printer_ip'] = $ip;
+            $meta['printer_port'] = (string) ($params['port'] ?? '9100');
+        }
+        $devicePath = trim((string) ($params['device_path'] ?? $params['usb_path'] ?? $params['serial_port'] ?? ''));
+        if ($devicePath !== '') {
+            $meta['device_path'] = $devicePath;
+        }
+        $spoolerName = trim((string) ($params['spooler_name'] ?? $params['queue_name'] ?? $params['os_printer'] ?? ''));
+        if ($spoolerName !== '') {
+            $meta['spooler_name'] = $spoolerName;
+        }
+        $planArray['metadata'] = $meta;
+
+        return $planArray;
     }
 
     /**
@@ -185,8 +287,8 @@ class PrintJobCreator
             $changePaise += (int) ($payment->change_paise ?? 0);
         }
 
-        $primaryPaymentMethod = !empty($paymentMethodsList) ? $paymentMethodsList[0] : 'Cash';
-        $paymentMethodSummary = !empty($paymentMethodsList) ? implode(', ', array_unique($paymentMethodsList)) : 'Cash';
+        $primaryPaymentMethod = ! empty($paymentMethodsList) ? $paymentMethodsList[0] : 'Cash';
+        $paymentMethodSummary = ! empty($paymentMethodsList) ? implode(', ', array_unique($paymentMethodsList)) : 'Cash';
 
         $lineItems = [];
         $taxTable = [];
@@ -210,7 +312,7 @@ class PrintJobCreator
 
             $rate = ((int) ($line->gst_bps ?? 0)) / 100;
             $rateKey = (string) $rate;
-            if (!isset($taxTable[$rateKey])) {
+            if (! isset($taxTable[$rateKey])) {
                 $taxTable[$rateKey] = [
                     'rate' => $rate,
                     'taxable' => 0,
@@ -232,15 +334,19 @@ class PrintJobCreator
             ->where('direction', 'earn')
             ->value('points');
 
+        $rawToken = isset($sale->token_number) && $sale->token_number !== null ? (int) $sale->token_number : null;
+        $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $sale->number ?? null);
+
         return [
-            'store_name' => $store->name ?? 'Retail Store',
-            'store_city' => $store->city ?? 'Bangalore',
-            'store_address' => $store->address ?? '',
+            'store_name' => $store->name ?? '',
+            'store_city' => $store->city ?? '',
+            'store_address' => $store->address_line ?? ($store->address ?? ''),
             'store_phone' => $store->phone ?? '',
             'gstin' => $store->gstin ?? '',
             'sale_number' => $sale->number ?? $sale->id,
             'invoice_number' => $sale->number ?? $sale->id,
-            'created_at' => $sale->created_at ?? now()->toIso8601String(),
+            'token_number' => $tokenDisplay,
+            'created_at' => OrderNumberGenerator::formatStoreTimestamp($store, $sale->created_at ?? now()),
             'subtotal_paise' => (int) ($sale->subtotal_paise ?? 0),
             'discount_paise' => (int) ($sale->discount_paise ?? 0),
             'cgst_paise' => (int) ($sale->cgst_paise ?? 0),
@@ -267,7 +373,7 @@ class PrintJobCreator
      */
     private function shouldOpenDrawer(object $sale, $payments, ?object $profile): bool
     {
-        if (!$profile || empty($profile->open_drawer_on)) {
+        if (! $profile || empty($profile->open_drawer_on)) {
             return false;
         }
 

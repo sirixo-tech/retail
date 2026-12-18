@@ -16,6 +16,7 @@ class ImplementationPlanFeaturesTest extends TestCase
     use RefreshDatabase;
 
     private string $storeId;
+
     private string $tenantId;
 
     protected function setUp(): void

@@ -1,0 +1,143 @@
+# ==============================================================================
+# SelfX Retail — Dedicated Licensed Edition Docker Compose Stack (W7.2)
+# ==============================================================================
+# Single-client isolated deployment with offline-verifiable Ed25519 license key,
+# client-owned domain, PostgreSQL 16, Redis 7, Nginx + PHP-FPM 8.3, and Next.js apps.
+# Release channels: RELEASE_TAG=stable | lts | vX.Y.Z
+# ==============================================================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-retail_licensed}
+      POSTGRES_USER: ${DB_USERNAME:-retail}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-retail} -d ${DB_DATABASE:-retail_licensed}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.backend
+    image: ghcr.io/sirixo-tech/retail-backend:${RELEASE_TAG:-stable}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${APP_KEY:?Set APP_KEY}
+      APP_DEPLOYMENT_MODE: licensed
+      APP_RELEASE_CHANNEL: ${APP_RELEASE_CHANNEL:-stable}
+      APP_URL: https://${BRAND_PRIMARY_DOMAIN:?Set BRAND_PRIMARY_DOMAIN}
+      BRAND_APP_NAME: ${BRAND_APP_NAME:?Set BRAND_APP_NAME}
+      BRAND_SHORT_NAME: ${BRAND_SHORT_NAME:-Retail}
+      BRAND_PRIMARY_DOMAIN: ${BRAND_PRIMARY_DOMAIN:?Set BRAND_PRIMARY_DOMAIN}
+      BRAND_STOREFRONT_DOMAIN: ${BRAND_STOREFRONT_DOMAIN:-${BRAND_PRIMARY_DOMAIN}}
+      BRAND_SUPPORT_EMAIL: ${BRAND_SUPPORT_EMAIL:-support@example.com}
+      BRAND_POWERED_BY_VISIBLE: "false"
+      SELFX_LICENSE_PUBLIC_KEY: ${SELFX_LICENSE_PUBLIC_KEY:?Set SELFX_LICENSE_PUBLIC_KEY}
+      SELFX_LICENSE_KEY: ${SELFX_LICENSE_KEY:?Set SELFX_LICENSE_KEY}
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: ${DB_DATABASE:-retail_licensed}
+      DB_USERNAME: ${DB_USERNAME:-retail}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      CACHE_STORE: redis
+      SESSION_DRIVER: redis
+      QUEUE_CONNECTION: redis
+      QUEUE_AFTER_COMMIT: "true"
+      REDIS_HOST: redis
+      REDIS_QUEUE_RETRY_AFTER: "360"
+      HEALTH_REQUIRED: "database,redis,queue,storage"
+    volumes:
+      - backend_storage:/var/www/backend/storage
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  worker:
+    image: ghcr.io/sirixo-tech/retail-backend:${RELEASE_TAG:-stable}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    command: ["php", "artisan", "queue:work", "redis", "--queue=printing,default,notifications,integrations,ai,exports", "--sleep=2", "--tries=3", "--timeout=300"]
+    volumes:
+      - backend_storage:/var/www/backend/storage
+    env_file:
+      - .env.licensed
+
+  scheduler:
+    image: ghcr.io/sirixo-tech/retail-backend:${RELEASE_TAG:-stable}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    command: ["php", "artisan", "schedule:work"]
+    volumes:
+      - backend_storage:/var/www/backend/storage
+    env_file:
+      - .env.licensed
+
+  console:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        APP_NAME: console
+        INTERNAL_API_URL: http://backend:8080
+        INTERNAL_STOREFRONT_URL: http://storefront:3003
+    image: ghcr.io/sirixo-tech/retail-console:${RELEASE_TAG:-stable}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      INTERNAL_API_URL: http://backend:8080
+      INTERNAL_STOREFRONT_URL: http://storefront:3003
+    ports:
+      - "127.0.0.1:3002:3002"
+
+  storefront:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        APP_NAME: storefront
+        INTERNAL_API_URL: http://backend:8080
+    image: ghcr.io/sirixo-tech/retail-storefront:${RELEASE_TAG:-stable}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NODE_ENV: production
+      PORT: 3003
+      INTERNAL_API_URL: http://backend:8080
+    ports:
+      - "127.0.0.1:3003:3003"
+
+volumes:
+  pg_data:
+  redis_data:
+  backend_storage:

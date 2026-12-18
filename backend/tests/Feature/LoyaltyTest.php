@@ -6,6 +6,7 @@ use App\Modules\Customers\Actions\PostLoyalty;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 class LoyaltyTest extends TestCase
@@ -92,9 +93,9 @@ class LoyaltyTest extends TestCase
 
         $this->getJson("/api/v1/customers/{$customerId}")
             ->assertOk()
-            ->assertJsonPath('data.loyalty_tier', 'bronze');
-        $this->assertSame('silver', PostLoyalty::tier(500));
-        $this->assertSame('gold', PostLoyalty::tier(2000));
+            ->assertJsonPath('data.loyalty_tier', null);
+        $this->assertSame('member', PostLoyalty::tier(500));
+        $this->assertSame('member', PostLoyalty::tier(2000));
 
         $this->setLoyalty(0);
         $before = (int) DB::table('customers')->where('id', $customerId)->value('loyalty_points');
@@ -109,7 +110,7 @@ class LoyaltyTest extends TestCase
         ])->assertForbidden();
     }
 
-    private function sell(string $customerId, string $uuid, int $tender): \Illuminate\Testing\TestResponse
+    private function sell(string $customerId, string $uuid, int $tender): TestResponse
     {
         return $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => $uuid,

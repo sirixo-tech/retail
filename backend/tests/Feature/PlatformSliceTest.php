@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -46,20 +47,37 @@ class PlatformSliceTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
         ])->assertOk();
         $itemId = (string) DB::table('store_items')->value('id');
 
-        $this->postJson('/api/v1/customers', ['name' => 'Meera', 'phone' => '9876543210'])->assertCreated();
-        $this->assertStringContainsString('"Meera",9876543210', $this->get('/api/v1/customers/export')->assertOk()->getContent());
+        $custResp = $this->postJson('/api/v1/customers', ['name' => 'Meera', 'phone' => '9876543210'])->assertCreated();
+        $this->assertStringContainsString('Meera,9876543210', $this->get('/api/v1/customers/export')->assertOk()->getContent());
 
-        $this->postJson('/api/v1/public/stores/annapurna/favourites', [
-            'phone' => '9876543210',
-            'store_item_id' => $itemId,
-        ])->assertOk();
-        $this->getJson('/api/v1/public/stores/annapurna/favourites?phone=9876543210')
+        // Unauthenticated wishlist requests must be rejected (no IDOR)
+        $this->getJson('/api/v1/public/stores/annapurna/favourites?phone=9876543210')->assertStatus(401);
+        $this->postJson('/api/v1/public/stores/annapurna/favourites', ['store_item_id' => $itemId])->assertStatus(401);
+
+        $custAuth = app(StorefrontCustomerAuthService::class);
+        $tenantId = (string) DB::table('stores')->where('id', $storeId)->value('tenant_id');
+        $custToken = $custAuth->issueSession($tenantId, $storeId, (string) $custResp->json('data.id'), 'otp');
+
+        $this->withHeader('X-Customer-Session-Token', $custToken)
+            ->postJson('/api/v1/public/stores/annapurna/favourites', ['store_item_id' => $itemId])
+            ->assertOk();
+        $this->withHeader('X-Customer-Session-Token', $custToken)
+            ->getJson('/api/v1/public/stores/annapurna/favourites')
+            ->assertOk()
+            ->assertJsonPath('data.0', $itemId);
+        $this->withHeader('X-Customer-Session-Token', $custToken)
+            ->deleteJson("/api/v1/public/stores/annapurna/favourites/{$itemId}")
+            ->assertOk()
+            ->assertJsonPath('data.removed', true);
+        $this->withHeader('X-Customer-Session-Token', $custToken)
+            ->postJson('/api/v1/public/stores/annapurna/favourites/sync', ['store_item_ids' => [$itemId]])
             ->assertOk()
             ->assertJsonPath('data.0', $itemId);
 
@@ -116,7 +134,7 @@ class PlatformSliceTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertStatus(422)->assertJsonPath('error.code', 'entitlement.limit_exceeded');
     }

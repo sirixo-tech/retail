@@ -32,6 +32,7 @@ class GatewayTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
 
         $this->patchJson('/api/v1/gateways/cod', ['status' => 'disabled'])->assertOk();
         $this->postJson('/api/v1/auth/staff/logout')->assertOk();

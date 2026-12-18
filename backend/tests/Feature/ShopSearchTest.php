@@ -37,6 +37,7 @@ class ShopSearchTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [
@@ -79,7 +80,7 @@ class ShopSearchTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $riceItem, 'qty' => 1]],
         ])->assertStatus(422)->assertJsonPath('error.code', 'conflict.closed');
         $this->getJson('/api/v1/public/stores/annapurna')

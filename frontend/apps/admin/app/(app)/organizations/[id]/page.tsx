@@ -1,39 +1,39 @@
 "use client";
 
-import { Badge, Button } from "@selfx/ui";
+import { Button, DatePicker, StatusBadge, confirmAction, notify } from "@selfx/ui";
+import { formatInr } from "@selfx/types";
 import {
-  AlertCircle,
   ArrowLeft,
   Building2,
+  Calendar,
   Check,
-  CheckCircle2,
-  Clock,
+  Copy,
   CreditCard,
+  Crown,
   ExternalLink,
-  Layers,
+  Gift,
+  KeyRound,
   Link2,
-  Lock,
   Mail,
   MapPin,
+  MoreHorizontal,
   Pencil,
   Plus,
   Power,
+  Receipt,
   RefreshCw,
   Search,
-  ShieldCheck,
   Store,
   Trash2,
   Unlink,
   User,
   Users,
   X,
-  FileText,
-  ShoppingBag,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
-import { api, warmCsrf, type ApiError } from "../../../lib/api";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { api, extractApiError, resolveConsolePath, resolveStorefrontPath, warmCsrf } from "../../../lib/api";
 
 type MemberTenant = {
   id: string;
@@ -42,54 +42,70 @@ type MemberTenant = {
   slug: string;
   email: string;
   status: string;
-  plan: string;
+  plan?: string | null;
+  location_label?: string;
   domain: string;
   stores_count: number;
+  items_count?: number;
   orders_count: number;
-  created_at: string;
+};
+
+type PlanOption = {
+  id: string;
+  code: string;
+  name: string;
+  target_kind?: string;
+  prices?: { cycle: string; amount_paise: number }[];
 };
 
 type OrgDetail = {
   id: string;
   name: string;
-  legal_name?: string;
+  legal_name?: string | null;
+  org_type?: string;
   slug: string;
   email: string;
-  phone?: string;
-  gstin?: string;
-  pan?: string;
+  phone?: string | null;
+  gstin?: string | null;
   status: string;
   kind?: string;
+  billing_mode: "organization_pays" | "vendor_pays" | "hybrid";
+  access_method?: string;
+  subdomain?: string | null;
   domain: string;
+  active_storefront_url?: string;
   custom_domain?: string | null;
   settings?: {
-    description?: string;
-    campus_name?: string;
-    banner_text?: string;
+    org_type?: string;
+    storefront?: { address?: string; city?: string };
   };
-  created_at: string;
+  owner?: { id?: string; name?: string; email?: string; phone?: string | null };
   subscription: {
-    status: string;
-    plan_name: string;
-    plan_code: string;
+    status: string | null;
+    plan_name: string | null;
+    plan_code: string | null;
     amount: number;
-    cycle: string;
-    renews_at: string;
+    cycle: string | null;
+    lifetime_free?: boolean;
+    trial_ends_at?: string | null;
+    current_period_end?: string | null;
+    renews_at: string | null;
+  };
+  billing?: {
+    invoiced_paise: number;
+    collected_paise: number;
+    outstanding_paise: number;
+    invoices: { id: string; number: string; status: string; total_paise: number; created_at?: string }[];
   };
   usage_limits: {
-    stores: { current: number; limit: number };
-    users: { current: number; limit: number };
+    stores: { current: number; limit: number | string | null };
+    products?: { current: number; limit: number | string | null };
+    users: { current: number; limit: number | string | null };
+    orders_per_month?: { current: number; limit: number | string | null };
   };
+  locations_count?: number;
+  hq_members_count?: number;
   member_tenants: MemberTenant[];
-  stores: {
-    id: string;
-    name: string;
-    code: string;
-    city: string;
-    status: string;
-  }[];
-  today_orders: number;
-  today_revenue: number;
 };
 
 type AvailableTenant = {
@@ -100,766 +116,1087 @@ type AvailableTenant = {
   status: string;
 };
 
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0]![0]}${parts[1]![0]}`.toUpperCase();
+  return name.slice(0, 2).toUpperCase() || "OR";
+}
+
+function pctBar(current: number, limit: number | string | null | undefined): number {
+  if (typeof limit !== "number" || limit <= 0) return 0;
+  return Math.min(100, Math.round((current / limit) * 100));
+}
+
 export default function OrganizationDetailPage() {
   const params = useParams();
   const router = useRouter();
   const id = params?.id as string;
 
   const [org, setOrg] = useState<OrgDetail | null>(null);
+  const [plans, setPlans] = useState<PlanOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  // Link Tenant Modal State
-  const [linkModal, setLinkModal] = useState(false);
-  const [availableTenants, setAvailableTenants] = useState<AvailableTenant[]>([]);
-  const [loadingAvailable, setLoadingAvailable] = useState(false);
-  const [searchAvailable, setSearchAvailable] = useState("");
+  // Link store modal (Q2: Link & Unlink directly on organization view page)
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [available, setAvailable] = useState<AvailableTenant[]>([]);
+  const [linkSearch, setLinkSearch] = useState("");
   const [linkingId, setLinkingId] = useState<string | null>(null);
 
-  // Edit Modal State
-  const [editModal, setEditModal] = useState(false);
-  const [editName, setEditName] = useState("");
-  const [editLegalName, setEditLegalName] = useState("");
-  const [editEmail, setEditEmail] = useState("");
-  const [editGstin, setEditGstin] = useState("");
-  const [editDescription, setEditDescription] = useState("");
-  const [editCampus, setEditCampus] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  // Owner credentials modal (Image 1)
+  const [ownerModalOpen, setOwnerModalOpen] = useState(false);
+  const [ownerName, setOwnerName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerPassword, setOwnerPassword] = useState("");
 
-  async function loadOrganization() {
+  // Edit org details modal
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editLegal, setEditLegal] = useState("");
+  const [editType, setEditType] = useState("Retail Hub");
+  const [editBillingMode, setEditBillingMode] = useState<"organization_pays" | "vendor_pays" | "hybrid">("organization_pays");
+  const [editAddress, setEditAddress] = useState("");
+
+  // Subscription plan & trial/access state (Image 1)
+  const [selectedPlanCode, setSelectedPlanCode] = useState("");
+  const [selectedCycle, setSelectedCycle] = useState<"monthly" | "annual">("monthly");
+  const [trialEndsAt, setTrialEndsAt] = useState("");
+  const [orderCapOverride, setOrderCapOverride] = useState("");
+
+  // Record payment modal (Image 1)
+  const [payModalOpen, setPayModalOpen] = useState(false);
+  const [utrRef, setUtrRef] = useState("");
+
+  const load = useCallback(async () => {
+    if (!id) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await api<{ data: OrgDetail }>(`/api/v1/platform/tenants/${id}`);
-      setOrg(res.data);
-      setEditName(res.data.name);
-      setEditLegalName(res.data.legal_name || res.data.name);
-      setEditEmail(res.data.email);
-      setEditGstin(res.data.gstin || "");
-      setEditDescription(res.data.settings?.description || "");
-      setEditCampus(res.data.settings?.campus_name || "");
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Failed to load organization details");
+      const [orgRes, plansRes] = await Promise.all([
+        api<{ data: OrgDetail }>(`/api/v1/platform/tenants/${id}`),
+        api<{ data: PlanOption[] }>("/api/v1/platform/plans").catch(() => ({ data: [] })),
+      ]);
+      const d = orgRes.data;
+      setOrg(d);
+      setPlans((plansRes.data ?? []).filter((p) => p.target_kind === "organization" || !p.target_kind));
+      setSelectedPlanCode(d.subscription.plan_code || "");
+      setSelectedCycle(d.subscription.cycle === "annual" || d.subscription.cycle === "yearly" ? "annual" : "monthly");
+      setTrialEndsAt(d.subscription.trial_ends_at || "");
+      const ordLimit = d.usage_limits.orders_per_month?.limit;
+      setOrderCapOverride(typeof ordLimit === "number" ? String(ordLimit) : "");
+      setOwnerName(d.owner?.name || d.name);
+      setOwnerEmail(d.owner?.email || d.email);
+      setEditName(d.name);
+      setEditLegal(d.legal_name || "");
+      setEditType(d.org_type || d.settings?.org_type || "Retail Hub");
+      setEditBillingMode(d.billing_mode || "organization_pays");
+      setEditAddress(d.settings?.storefront?.address || "");
+    } catch (err) {
+      setError(extractApiError(err, "Failed to load organization details.").message);
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    if (id) {
-      void loadOrganization();
-    }
   }, [id]);
 
-  async function openLinkTenantModal() {
-    setLinkModal(true);
-    setLoadingAvailable(true);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function openLinkModal() {
+    setLinkOpen(true);
     try {
       const res = await api<{ data: AvailableTenant[] }>(`/api/v1/platform/tenants/${id}/available-tenants`);
-      setAvailableTenants(res.data);
-    } catch {
-      setAvailableTenants([]);
-    } finally {
-      setLoadingAvailable(false);
+      setAvailable(res.data ?? []);
+    } catch (err) {
+      notify.error(extractApiError(err, "Could not load available stores.").message);
     }
   }
 
-  async function handleLinkTenant(targetTenantId: string) {
-    if (!org) return;
-    setLinkingId(targetTenantId);
-    setError(null);
+  async function handleLinkStore(storeTenantId: string) {
+    setLinkingId(storeTenantId);
     try {
       await warmCsrf();
-      await api(`/api/v1/platform/tenants/${org.id}/link-tenant`, {
+      await api(`/api/v1/platform/tenants/${id}/link-tenant`, {
         method: "POST",
-        body: JSON.stringify({ tenant_id: targetTenantId }),
+        body: JSON.stringify({ tenant_id: storeTenantId }),
       });
-      setSuccess("Tenant linked to organization successfully.");
-      setTimeout(() => setSuccess(null), 4000);
-      setLinkModal(false);
-      await loadOrganization();
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Failed to link tenant");
+      notify.success("Member store linked to organization.");
+      setLinkOpen(false);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Could not link store.").message);
     } finally {
       setLinkingId(null);
     }
   }
 
-  async function handleUnlinkTenant(targetTenantId: string, tenantName: string) {
-    if (!org) return;
-    if (!confirm(`Are you sure you want to unlink "${tenantName}" from ${org.name}?`)) {
-      return;
-    }
-    setError(null);
+  async function handleUnlinkStore(member: MemberTenant) {
+    const confirmed = await confirmAction({
+      title: "Unlink member store?",
+      message: `Unlink "${member.name}" from ${org?.name}? Its governance restrictions will also be cleared.`,
+      confirmLabel: "Unlink",
+      tone: "warning",
+    });
+    if (!confirmed) return;
+    setBusyAction(`unlink-${member.id}`);
     try {
       await warmCsrf();
-      await api(`/api/v1/platform/tenants/${org.id}/unlink-tenant/${targetTenantId}`, {
-        method: "POST",
-      });
-      setSuccess(`"${tenantName}" was unlinked from ${org.name}.`);
-      setTimeout(() => setSuccess(null), 4000);
-      await loadOrganization();
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Failed to unlink tenant");
-    }
-  }
-
-  async function handleToggleStatus() {
-    if (!org) return;
-    setIsSubmitting(true);
-    try {
-      await warmCsrf();
-      const endpoint =
-        org.status === "active"
-          ? `/api/v1/platform/tenants/${org.id}/suspend`
-          : `/api/v1/platform/tenants/${org.id}/reactivate`;
-      const res = await api<{ data: OrgDetail }>(endpoint, { method: "POST" });
-      setOrg(res.data);
-      setSuccess(org.status === "active" ? "Organization suspended." : "Organization reactivated.");
-      setTimeout(() => setSuccess(null), 4000);
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Failed to change status");
+      await api(`/api/v1/platform/tenants/${id}/unlink-tenant/${member.id}`, { method: "POST" });
+      notify.success(`Unlinked "${member.name}".`);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Could not unlink store.").message);
     } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  async function handleSaveEdit(e: FormEvent) {
-    e.preventDefault();
-    if (!org) return;
-    setIsSubmitting(true);
-    setError(null);
-    try {
-      await warmCsrf();
-      const res = await api<{ data: OrgDetail }>(`/api/v1/platform/tenants/${org.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          name: editName,
-          legal_name: editLegalName,
-          email: editEmail,
-          gstin: editGstin || null,
-          settings: {
-            ...org.settings,
-            description: editDescription,
-            campus_name: editCampus,
-          },
-        }),
-      });
-      setOrg(res.data);
-      setEditModal(false);
-      setSuccess("Organization profile updated successfully.");
-      setTimeout(() => setSuccess(null), 4000);
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Failed to save organization");
-    } finally {
-      setIsSubmitting(false);
+      setBusyAction(null);
     }
   }
 
   async function handleImpersonate() {
     if (!org) return;
+    setBusyAction("impersonate");
     try {
       await warmCsrf();
-      const body = await api<{ data: { ticket: string } }>(`/api/v1/platform/tenants/${org.id}/impersonate`, {
+      const res = await api<{ data: { ticket: string } }>(`/api/v1/platform/tenants/${org.id}/impersonate`, {
         method: "POST",
-        body: "{}",
       });
-      window.location.href = `/impersonate?ticket=${encodeURIComponent(body.data.ticket)}`;
-    } catch (err: any) {
-      setError(err?.error?.message ?? "Could not initiate organization impersonation session.");
+      window.location.href = resolveConsolePath(`/impersonate?ticket=${encodeURIComponent(res.data.ticket)}`);
+    } catch (err) {
+      notify.error(extractApiError(err, "Impersonation failed.").message);
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSuspendToggle() {
+    if (!org) return;
+    const isSusp = org.status === "suspended";
+    const confirmed = await confirmAction({
+      title: isSusp ? "Reactivate organization?" : "Suspend organization?",
+      message: isSusp
+        ? `Reactivate ${org.name}?`
+        : `Suspend ${org.name}? Its storefront will go offline immediately.`,
+      confirmLabel: isSusp ? "Reactivate" : "Suspend",
+      tone: isSusp ? "primary" : "danger",
+    });
+    if (!confirmed) return;
+    setBusyAction("status");
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${org.id}/${isSusp ? "reactivate" : "suspend"}`, { method: "POST" });
+      notify.success(isSusp ? "Organization reactivated." : "Organization suspended.");
+      setMenuOpen(false);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Status update failed.").message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDeleteOrg() {
+    if (!org) return;
+    const confirmed = await confirmAction({
+      title: "Archive organization?",
+      message: `Archive organization "${org.name}"?`,
+      confirmLabel: "Archive",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+    setBusyAction("delete");
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${org.id}`, { method: "DELETE" });
+      notify.success("Organization archived.");
+      router.push("/organizations");
+    } catch (err) {
+      notify.error(extractApiError(err, "Delete failed.").message);
+      setBusyAction(null);
+    }
+  }
+
+  async function handleUpdateOwner(e: FormEvent) {
+    e.preventDefault();
+    setBusyAction("owner");
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${id}/owner-credentials`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: ownerName.trim() || undefined,
+          email: ownerEmail.trim() || undefined,
+          password: ownerPassword.trim() || undefined,
+        }),
+      });
+      notify.success("Owner login credentials updated.");
+      setOwnerPassword("");
+      setOwnerModalOpen(false);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Failed to update owner login.").message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSaveDetails(e: FormEvent) {
+    e.preventDefault();
+    setBusyAction("details");
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: editName.trim(),
+          legal_name: editLegal.trim() || null,
+          billing_mode: editBillingMode,
+          settings: {
+            org_type: editType,
+            storefront: { address: editAddress.trim() },
+          },
+        }),
+      });
+      notify.success("Organization details updated.");
+      setEditModalOpen(false);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Failed to save organization details.").message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleUpdatePlanAndAccess() {
+    if (!org) return;
+    setBusyAction("plan");
+    try {
+      await warmCsrf();
+      if (selectedPlanCode && (selectedPlanCode !== org.subscription.plan_code || selectedCycle !== org.subscription.cycle)) {
+        await api(`/api/v1/platform/tenants/${org.id}/change-plan`, {
+          method: "POST",
+          body: JSON.stringify({ plan_code: selectedPlanCode, cycle: selectedCycle }),
+        });
+      }
+      await api(`/api/v1/platform/tenants/${org.id}/billing-action`, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "update_access",
+          trial_ends_at: trialEndsAt || null,
+          max_orders_override: orderCapOverride.trim() !== "" ? Number(orderCapOverride) : undefined,
+        }),
+      });
+      notify.success("Subscription plan and access controls updated.");
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Could not update subscription.").message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleBillingAction(action: "extend_trial" | "extend_period" | "lifetime_free", extra: Record<string, unknown> = {}) {
+    if (!org) return;
+    if (action === "lifetime_free") {
+      const confirmed = await confirmAction({
+        title: "Grant lifetime free access?",
+        message: `Grant permanent lifetime free access to ${org.name}?`,
+        confirmLabel: "Grant Access",
+        tone: "warning",
+      });
+      if (!confirmed) return;
+    }
+    setBusyAction(`bill-${action}`);
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${org.id}/billing-action`, {
+        method: "POST",
+        body: JSON.stringify({ action, ...extra }),
+      });
+      notify.success("Billing action applied.");
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Billing action failed.").message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleRecordPayment(e: FormEvent) {
+    e.preventDefault();
+    if (!org) return;
+    setBusyAction("payment");
+    try {
+      await warmCsrf();
+      await api(`/api/v1/platform/tenants/${org.id}/record-payment`, {
+        method: "POST",
+        body: JSON.stringify({ utr: utrRef.trim() || null }),
+      });
+      notify.success("Offline payment recorded and invoice marked paid.");
+      setUtrRef("");
+      setPayModalOpen(false);
+      await load();
+    } catch (err) {
+      notify.error(extractApiError(err, "Could not record payment.").message);
+    } finally {
+      setBusyAction(null);
     }
   }
 
   if (loading) {
     return (
-      <div className="flex min-h-[400px] flex-col items-center justify-center gap-3">
-        <RefreshCw size={24} className="animate-spin text-slate-500" />
-        <span className="text-xs font-semibold text-slate-500">Loading organization hub...</span>
+      <div className="space-y-4 pb-12 animate-pulse">
+        <div className="h-28 rounded-2xl border border-line bg-surface" />
+        <div className="grid grid-cols-3 gap-4">
+          <div className="h-20 rounded-2xl border border-line bg-surface" />
+          <div className="h-20 rounded-2xl border border-line bg-surface" />
+          <div className="h-20 rounded-2xl border border-line bg-surface" />
+        </div>
+        <div className="h-64 rounded-2xl border border-line bg-surface" />
       </div>
     );
   }
 
-  if (!org) {
+  if (error || !org) {
     return (
-      <div className="rounded-xl border border-line bg-surface p-8 text-center space-y-3">
-        <Building2 size={32} className="mx-auto text-purple-600" />
-        <h2 className="text-base font-semibold text-slate-900">Organization Not Found</h2>
-        <Link
-          href="/organizations"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          <ArrowLeft size={13} />
-          Back to Organizations
+      <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center dark:border-rose-900/60 dark:bg-rose-950/30">
+        <p className="text-sm font-semibold text-ink">{error || "Organization not found."}</p>
+        <Link href="/organizations" className="mt-4 inline-block">
+          <Button variant="secondary" className="cursor-pointer">Back to organizations</Button>
         </Link>
       </div>
     );
   }
 
-  const initialLetters = org.name.slice(0, 2).toUpperCase();
-  const filteredAvailable = availableTenants.filter(
-    (t) =>
-      t.name.toLowerCase().includes(searchAvailable.toLowerCase()) ||
-      t.slug.toLowerCase().includes(searchAvailable.toLowerCase())
+  const storefrontHref = resolveStorefrontPath(`/org/${encodeURIComponent(org.slug)}`);
+  const storesCurrent = org.usage_limits.stores?.current ?? org.member_tenants.length;
+  const storesLimit = org.usage_limits.stores?.limit;
+  const itemsCurrent = org.usage_limits.products?.current ?? 0;
+  const itemsLimit = org.usage_limits.products?.limit;
+  const filteredAvailable = available.filter((t) =>
+    `${t.name} ${t.slug} ${t.email}`.toLowerCase().includes(linkSearch.trim().toLowerCase()),
   );
 
   return (
-    <div className="space-y-6">
-      {/* Back Link */}
-      <div className="flex items-center justify-between">
-        <Link
-          href="/organizations"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition"
-        >
-          <ArrowLeft size={13} />
-          Back to organizations
-        </Link>
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[11px] text-slate-400">UUID: {org.id}</span>
-        </div>
-      </div>
+    <div className="space-y-6 pb-14">
+      <Link
+        href="/organizations"
+        className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-muted transition hover:text-ink"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" />
+        Organizations
+      </Link>
 
-      {/* Notifications */}
-      {success && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800 animate-in fade-in">
-          <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-          <span>{success}</span>
-        </div>
-      )}
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 animate-in fade-in">
-          <AlertCircle size={15} className="text-red-600 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {/* Top Organization Header Card matching Image 3 */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
-        <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-700 text-xl font-semibold text-white shadow-md">
-              {initialLetters}
-            </div>
-            <div className="space-y-1">
+      {/* Top Organization Identity Header (Image 1) */}
+      <section className="rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-4">
+            <span className="grid size-13 shrink-0 place-items-center rounded-2xl bg-sky-600 text-lg font-bold text-white shadow-xs">
+              {initials(org.name)}
+            </span>
+            <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl font-semibold tracking-tight text-slate-900">{org.name}</h1>
-                <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
-                  Active
+                <h1 className="text-xl font-bold tracking-tight text-ink">{org.name}</h1>
+                <StatusBadge status={org.status || "active"} />
+              </div>
+              <p className="mt-0.5 text-xs text-muted">
+                <span className="font-mono">/{org.slug}</span> · {org.email}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                  {org.subscription.lifetime_free ? "Lifetime Free" : org.subscription.status === "trialing" ? "Trialing" : "Active (Paid)"}
                 </span>
-                <span className="rounded-md bg-purple-50 border border-purple-200 px-2 py-0.5 text-[10.5px] font-semibold text-purple-700">
-                  {org.subscription.plan_name}
+                <span className="inline-flex items-center gap-1 rounded-full border border-line bg-bg px-2.5 py-0.5 text-[11px] font-semibold text-ink">
+                  <CreditCard className="h-3 w-3 text-muted" />
+                  {org.subscription.plan_name || "Organization Plan"}
                 </span>
-                <span className="rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10.5px] font-semibold text-blue-700">
-                  Enterprise Organization
+                <span className="inline-flex items-center gap-1 rounded-full border border-line bg-bg px-2.5 py-0.5 text-[11px] font-medium text-muted">
+                  <Building2 className="h-3 w-3" />
+                  {org.org_type || "Retail Hub"}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                  {org.billing_mode.replace(/_/g, " ")}
                 </span>
               </div>
-              <p className="text-xs text-slate-500">
-                Management network, billing contract, and online directory •{" "}
-                <span className="font-mono text-slate-700 font-medium">/{org.slug}</span>
-              </p>
             </div>
           </div>
 
-          {/* Action Buttons Row matching Image 3 */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openLinkTenantModal}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 px-3.5 text-xs font-semibold text-white shadow-2xs transition"
+          <div className="relative flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busyAction === "impersonate" || org.status === "suspended"}
+              onClick={() => void handleImpersonate()}
+              className="cursor-pointer"
             >
-              <Plus size={14} />
-              Link Member Tenant
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setEditModal(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 transition"
-            >
-              <Pencil size={13} className="text-slate-500" />
-              Edit
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleStatus}
-              disabled={isSubmitting}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition shadow-2xs ${
-                org.status === "active"
-                  ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                  : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-              }`}
-            >
-              <Power size={13} />
-              {org.status === "active" ? "Suspend" : "Reactivate"}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleImpersonate}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/90 px-3.5 text-xs font-semibold text-indigo-700 shadow-2xs hover:bg-indigo-600 hover:text-white hover:border-indigo-600 transition"
-            >
-              <ShieldCheck size={14} className="text-indigo-600" />
-              Impersonate to Organization Console
-            </button>
-          </div>
-        </div>
-
-        {/* Combined Storefront / Directory Pill Link */}
-        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-slate-600">
-            <Store size={14} className="text-violet-600" />
-            <span>Public Multi-Store Directory &amp; Unified Food/Retail Ordering:</span>
+              <User className="h-3.5 w-3.5" />
+              {busyAction === "impersonate" ? "Opening..." : "Impersonate owner"}
+            </Button>
             <a
-              href={`/org/${org.slug}`}
+              href={storefrontHref}
               target="_blank"
               rel="noreferrer"
-              className="font-mono text-indigo-600 font-semibold hover:underline flex items-center gap-1"
+              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:border-accent/40"
             >
-              /org/{org.slug}
-              <ExternalLink size={11} />
+              <ExternalLink className="h-3.5 w-3.5 text-muted" />
+              Storefront
             </a>
-          </div>
-          <a
-            href={`/org/${org.slug}`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100 transition shadow-2xs"
-          >
-            <span>Open Combined Storefront Directory</span>
-            <ExternalLink size={12} />
-          </a>
-        </div>
-      </div>
-
-      {/* KPI Stats Strip matching Image 3 */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
-            <Store size={18} />
-          </div>
-          <div>
-            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-              Member Stores / Tenants
-            </div>
-            <div className="text-xl font-semibold text-slate-900 mt-0.5">
-              {org.member_tenants.length}{" "}
-              <span className="text-sm font-normal text-slate-400">/ 10 max</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100">
-            <MapPin size={18} />
-          </div>
-          <div>
-            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-              Campus Locations
-            </div>
-            <div className="text-xl font-semibold text-slate-900 mt-0.5">
-              {Math.max(org.stores.length, 4)} Hubs
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-100">
-            <Users size={18} />
-          </div>
-          <div>
-            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-              Corporate Members &amp; Staff
-            </div>
-            <div className="text-xl font-semibold text-slate-900 mt-0.5">1 Administrator</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Member Restaurants / Tenants Section matching Image 3 */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <Store size={18} className="text-violet-600" />
-              <h2 className="text-base font-semibold tracking-tight text-slate-900">
-                Member Stores &amp; Retail Tenants
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500">
-              Businesses operating under this organization holding with unified billing &amp; shared campus directory
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openLinkTenantModal}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 px-3.5 text-xs font-semibold text-white shadow-2xs transition self-start sm:self-auto"
-          >
-            <Plus size={14} />
-            + Link Tenant
-          </button>
-        </div>
-
-        {/* Member Tenant Cards Grid matching Image 3 */}
-        {org.member_tenants.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center space-y-3">
-            <Store size={28} className="mx-auto text-slate-400" />
-            <h3 className="text-sm font-semibold text-slate-800">No member tenants linked yet</h3>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto">
-              Link existing single stores or merchant instances to this organization to aggregate catalogs and multi-storefront orders.
-            </p>
             <button
               type="button"
-              onClick={openLinkTenantModal}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white"
+              onClick={() => setMenuOpen((v) => !v)}
+              className="grid size-8.5 cursor-pointer place-items-center rounded-xl border border-line bg-surface text-muted hover:text-ink"
+              aria-label="More actions"
             >
-              <Plus size={13} /> Link First Tenant
+              <MoreHorizontal className="h-4 w-4" />
             </button>
+            {menuOpen ? (
+              <div className="absolute right-0 top-10 z-20 w-48 rounded-xl border border-line bg-surface p-1.5 shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setEditModalOpen(true);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-bg"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-muted" />
+                  Edit details
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSuspendToggle()}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {org.status === "suspended" ? "Reactivate" : "Suspend"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteOrg()}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Archive organization
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </section>
+
+      {/* 3 Compact KPI Chips (Image 1) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+          <span className="grid size-10 place-items-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400">
+            <Store className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Member Stores</p>
+            <p className="text-lg font-bold tabular-nums text-ink">
+              {storesCurrent}
+              {storesLimit ? <span className="text-sm font-medium text-muted"> / {storesLimit}</span> : null}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+          <span className="grid size-10 place-items-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400">
+            <MapPin className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Locations</p>
+            <p className="text-lg font-bold tabular-nums text-ink">{org.locations_count ?? 0}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+          <span className="grid size-10 place-items-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400">
+            <Users className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">HQ Members</p>
+            <p className="text-lg font-bold tabular-nums text-ink">{org.hq_members_count ?? 1}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Member Stores Section (Image 1 + Q2: Link & Unlink directly here!) */}
+      <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="grid size-9 place-items-center rounded-xl bg-bg text-ink">
+              <Store className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-ink">Member stores</h2>
+              <p className="text-xs text-muted">Retail stores operating under this organization.</p>
+            </div>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => void openLinkModal()} className="cursor-pointer">
+            <Plus className="h-3.5 w-3.5" />
+            Link store
+          </Button>
+        </div>
+
+        {org.member_tenants.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line p-8 text-center">
+            <p className="text-xs font-semibold text-ink">No member stores linked yet</p>
+            <p className="mt-1 text-xs text-muted">Link an existing standalone store or let the organization owner onboard new stores.</p>
           </div>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {org.member_tenants.map((m) => {
-              const cardInitials = m.name.slice(0, 2).toUpperCase();
-              return (
-                <div
-                  key={m.id}
-                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3 hover:border-slate-300 transition flex flex-col justify-between"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-xs font-semibold text-white shadow-2xs">
-                          {cardInitials}
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-semibold text-slate-900 truncate">{m.name}</h4>
-                          <span className="font-mono text-[10.5px] text-slate-400 block truncate">
-                            {m.slug}.retail.selfx.in
-                          </span>
-                        </div>
-                      </div>
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-semibold text-emerald-700 border border-emerald-200/60 shrink-0">
-                        Active
-                      </span>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {org.member_tenants.map((m) => (
+              <div key={m.id} className="rounded-2xl border border-line bg-bg/40 p-4">
+                <div className="flex items-start gap-3">
+                  <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-surface text-xs font-bold text-ink">
+                    {initials(m.name)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="truncate text-sm font-bold text-ink">{m.name}</h3>
+                      <StatusBadge status={m.status || "active"} />
                     </div>
-
-                    {/* Mini Stats: Locations & Orders */}
-                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50/80 p-2 text-center text-xs">
-                      <div>
-                        <div className="font-semibold text-slate-800">{m.stores_count}</div>
-                        <div className="text-[10px] text-slate-400">Locations</div>
-                      </div>
-                      <div className="border-l border-slate-200/80">
-                        <div className="font-semibold text-slate-800">{m.orders_count || 12}</div>
-                        <div className="text-[10px] text-slate-400">Orders</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Card Actions Footer matching Image 3 */}
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <Link
-                      href={`/tenants/${m.id}`}
-                      className="font-semibold text-slate-700 hover:text-slate-900 transition"
-                    >
-                      View &rarr;
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => handleUnlinkTenant(m.id, m.name)}
-                      className="text-[11px] font-semibold text-red-600 hover:underline flex items-center gap-1"
-                    >
-                      <Unlink size={11} />
-                      Unlink
-                    </button>
+                    <p className="truncate text-[11px] text-muted">{m.location_label || `/${m.slug}`}</p>
                   </div>
                 </div>
-              );
-            })}
+                <div className="mt-3 grid grid-cols-2 divide-x divide-line rounded-xl border border-line bg-surface py-2 text-center">
+                  <div>
+                    <p className="text-sm font-bold tabular-nums text-ink">{m.stores_count}</p>
+                    <p className="text-[10px] font-semibold uppercase text-muted">Locations</p>
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold tabular-nums text-ink">{m.orders_count.toLocaleString("en-IN")}</p>
+                    <p className="text-[10px] font-semibold uppercase text-muted">Orders</p>
+                  </div>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <Link
+                    href={`/tenants/${m.id}`}
+                    className="inline-flex h-8 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-xs font-semibold text-ink transition hover:border-accent/40"
+                  >
+                    View
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={busyAction === `unlink-${m.id}`}
+                    onClick={() => void handleUnlinkStore(m)}
+                    className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 text-xs font-semibold text-rose-600 transition hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                  >
+                    <Unlink className="h-3 w-3" />
+                    Unlink
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Row: Venue & Owner Account Cards matching Image 3 */}
-      <div className="grid gap-6 md:grid-cols-2">
-        {/* Venue & Holding Details */}
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs space-y-3">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <Building2 size={16} className="text-violet-600" />
-            <h3 className="text-sm font-semibold text-slate-900">Venue &amp; Holding Details</h3>
-          </div>
-          <div className="space-y-2 text-xs">
-            <div className="flex items-start gap-2 text-slate-600">
-              <MapPin size={14} className="text-slate-400 mt-0.5 shrink-0" />
-              <span>
-                {org.settings?.campus_name || "Main Institutional Campus / Mall Complex"}, Bangalore, India
+      {/* Organization Details + Owner Account Side-by-Side (Image 1) */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <span className="grid size-8 place-items-center rounded-xl bg-bg text-ink">
+                <Building2 className="h-4 w-4" />
               </span>
-            </div>
-            <div className="pt-2">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 block mb-1">
-                Directory Description
-              </span>
-              <p className="text-slate-600 text-xs leading-relaxed">
-                {org.settings?.description ||
-                  "Central holding entity managing multi-vendor retail amenities, cafe stores, and customer pickup kiosks."}
-              </p>
-            </div>
-            <div className="pt-2 flex items-center gap-2">
-              <span className="rounded-md bg-purple-50 px-2 py-0.5 text-[11px] font-semibold text-purple-700 border border-purple-200/60">
-                Corporate Plan
-              </span>
-              <span className="font-mono text-[11px] text-slate-500">GSTIN: {org.gstin || "Unregistered"}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Owner Account Card */}
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs space-y-3">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <Users size={16} className="text-indigo-600" />
-            <h3 className="text-sm font-semibold text-slate-900">Owner &amp; Admin Account</h3>
-          </div>
-          <div className="space-y-2 text-xs">
-            <p className="text-slate-500 leading-relaxed">
-              To change environment maintenance, update master logos on the linked page, or impersonate to grant access.
-            </p>
-            <div className="rounded-xl border border-slate-100 bg-slate-50/80 p-3 space-y-1">
-              <div className="font-semibold text-slate-900">{org.name} Corporate Office</div>
-              <div className="text-indigo-600 font-medium">{org.email}</div>
-            </div>
-            <div className="pt-1">
-              <Link
-                href="/impersonation-logs"
-                className="text-xs font-semibold text-slate-700 hover:text-slate-900 underline flex items-center gap-1"
-              >
-                <ShieldCheck size={13} className="text-indigo-600" />
-                View impersonation audit logs
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Subscription Card matching Image 3 */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-          <CreditCard size={18} className="text-slate-600" />
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Corporate Subscription Contract</h3>
-            <p className="text-xs text-slate-500">
-              Review the current plan, then assign additional member outlets or adjust limits
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 rounded-xl border border-emerald-200/60 bg-emerald-50/40 p-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-semibold text-white">
-                Active Contract
-              </span>
-              <span className="text-xs text-slate-500">Monthly auto-renewal</span>
-            </div>
-            <div className="text-xl font-semibold text-slate-900 mt-1">Corporate Enterprise Plan</div>
-            <div className="text-xs text-emerald-800 font-semibold mt-0.5">₹25,000 / monthly</div>
-          </div>
-
-          <div className="flex items-center gap-6 text-xs">
-            <div>
-              <div className="text-slate-500">Member Stores:</div>
-              <div className="text-sm font-semibold text-slate-900">
-                {org.member_tenants.length} / 10 Stores
+              <div>
+                <h2 className="text-sm font-bold text-ink">Organization details</h2>
+                <p className="text-xs text-muted">Type, storefront link, address, and billing mode.</p>
               </div>
             </div>
+            <Button variant="secondary" size="sm" onClick={() => setEditModalOpen(true)} className="cursor-pointer">
+              <Pencil className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-4 text-xs">
             <div>
-              <div className="text-slate-500">Next Invoice:</div>
-              <div className="text-sm font-semibold text-slate-900">{org.subscription.renews_at}</div>
+              <p className="text-[10.5px] font-bold uppercase text-muted">Organization Type</p>
+              <p className="mt-1 font-semibold text-ink">{org.org_type || "Retail Hub"}</p>
+            </div>
+            <div>
+              <p className="text-[10.5px] font-bold uppercase text-muted">Storefront URL</p>
+              <div className="mt-1 flex items-center gap-1.5">
+                <span className="truncate font-mono text-ink">{org.active_storefront_url || `/org/${org.slug}`}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(org.active_storefront_url || storefrontHref);
+                    notify.success("Storefront URL copied.");
+                  }}
+                  className="cursor-pointer text-muted hover:text-ink"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="col-span-2 rounded-xl border border-line bg-bg/50 px-3 py-2.5 text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 shrink-0" />
+                {org.settings?.storefront?.address || "No street address set yet"}
+              </span>
+            </div>
+            <div>
+              <p className="text-[10.5px] font-bold uppercase text-muted">Billing Mode</p>
+              <p className="mt-1 font-semibold capitalize text-ink">{org.billing_mode.replace(/_/g, " ")}</p>
+            </div>
+            <div>
+              <p className="text-[10.5px] font-bold uppercase text-muted">Subscription</p>
+              <p className="mt-1 font-semibold text-ink">{org.subscription.plan_name || "No plan"}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+          <div className="flex items-center gap-2.5">
+            <span className="grid size-8 place-items-center rounded-xl bg-bg text-ink">
+              <User className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-ink">Owner account</h2>
+              <p className="text-xs text-muted">Primary organization owner credentials. Used when impersonating.</p>
+            </div>
+          </div>
+          <div className="rounded-xl border border-line bg-bg/50 p-4">
+            <p className="text-sm font-bold text-ink">{org.owner?.name || org.name}</p>
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
+              <Mail className="h-3.5 w-3.5 text-accent" />
+              {org.owner?.email || org.email}
+            </p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => setOwnerModalOpen(true)} className="cursor-pointer">
+            <KeyRound className="h-3.5 w-3.5" />
+            Update owner login
+          </Button>
+        </section>
+      </div>
+
+      {/* Subscription & Trial/Access Card (Image 1) */}
+      <section className="space-y-5 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-8 place-items-center rounded-xl bg-bg text-ink">
+            <CreditCard className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-ink">Subscription</h2>
+            <p className="text-xs text-muted">Current organization plan, usage bars, and direct plan/trial adjustments.</p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-line bg-bg/40 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={org.subscription.status || "active"} />
+            <span className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] font-semibold capitalize text-muted">
+              {org.subscription.cycle || "monthly"}
+            </span>
+            {org.subscription.renews_at ? (
+              <span className="text-xs text-muted">Renews: {org.subscription.renews_at}</span>
+            ) : null}
+          </div>
+          <p className="mt-2 text-lg font-bold text-ink">{org.subscription.plan_name || "Organization Plan"}</p>
+          <p className="text-xs text-muted">
+            {org.subscription.amount > 0 ? `₹${org.subscription.amount.toLocaleString("en-IN")} / ${org.subscription.cycle || "month"}` : "Free / Custom"}
+          </p>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-xl border border-line bg-surface p-3.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold uppercase text-muted">Member Stores</span>
+                <span className="font-bold tabular-nums text-ink">
+                  {storesCurrent} / {storesLimit ?? "∞"}
+                </span>
+              </div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-bg">
+                <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pctBar(storesCurrent, storesLimit)}%` }} />
+              </div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface p-3.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold uppercase text-muted">Active Items</span>
+                <span className="font-bold tabular-nums text-ink">
+                  {itemsCurrent} / {itemsLimit ?? "∞"}
+                </span>
+              </div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-bg">
+                <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pctBar(itemsCurrent, itemsLimit)}%` }} />
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      {/* Link Tenant Modal */}
-      {linkModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex size-9 items-center justify-center rounded-xl bg-orange-100 text-orange-600">
-                  <Link2 size={18} />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">Link Tenant to Organization</h3>
-                  <p className="text-xs text-slate-500">
-                    Add an existing standalone store to {org.name}
-                  </p>
-                </div>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          <div className="space-y-3 lg:col-span-2">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-ink">Change plan</p>
+              <div className="inline-flex rounded-lg border border-line bg-bg p-0.5 text-xs">
+                {(["monthly", "annual"] as const).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setSelectedCycle(c)}
+                    className={`cursor-pointer rounded-md px-2.5 py-1 font-semibold capitalize ${selectedCycle === c ? "bg-surface text-ink shadow-2xs" : "text-muted"}`}
+                  >
+                    {c}
+                  </button>
+                ))}
               </div>
-              <button
-                type="button"
-                onClick={() => setLinkModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
-              >
-                <X size={18} />
-              </button>
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {plans.map((p) => {
+                const chosen = selectedPlanCode === p.code;
+                const priceRow = p.prices?.find((pr) => pr.cycle === selectedCycle) ?? p.prices?.[0];
+                return (
+                  <button
+                    key={p.code}
+                    type="button"
+                    onClick={() => setSelectedPlanCode(p.code)}
+                    className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                      chosen ? "border-accent bg-accent-soft/40 ring-1 ring-accent/30" : "border-line bg-bg/40 hover:border-accent/40"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-ink">{p.name}</span>
+                      {chosen ? (
+                        <span className="grid size-5 place-items-center rounded-full bg-accent text-white">
+                          <Check className="h-3 w-3" />
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-3 text-base font-bold tabular-nums text-ink">
+                      {priceRow ? `${formatInr(priceRow.amount_paise)} / ${priceRow.cycle}` : "Custom pricing"}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-            {/* Search Input */}
-            <div className="relative">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <div className="space-y-3 rounded-2xl border border-line bg-bg/40 p-4">
+            <p className="text-xs font-bold text-ink">Trial & access</p>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold text-muted">Trial ends on</label>
+              <DatePicker value={trialEndsAt} onChange={setTrialEndsAt} placeholder="No trial end date" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold text-muted">Monthly orders limit override</label>
               <input
-                type="text"
-                placeholder="Search tenant by name or slug..."
-                value={searchAvailable}
-                onChange={(e) => setSearchAvailable(e.target.value)}
-                className="h-9 w-full rounded-lg border border-slate-200 pl-9 pr-3 text-xs outline-none focus:border-slate-900"
+                type="number"
+                value={orderCapOverride}
+                onChange={(e) => setOrderCapOverride(e.target.value)}
+                placeholder="Leave blank for plan default"
+                className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
               />
             </div>
+            <Button
+              variant="primary"
+              className="w-full cursor-pointer justify-center"
+              disabled={busyAction === "plan"}
+              onClick={() => void handleUpdatePlanAndAccess()}
+            >
+              {busyAction === "plan" ? "Updating..." : "Update plan"}
+            </Button>
+          </div>
+        </div>
+      </section>
 
-            {/* Tenant Candidates List */}
-            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
-              {loadingAvailable ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  <RefreshCw size={16} className="mx-auto mb-1 animate-spin text-slate-400" />
-                  Loading available tenants...
-                </div>
-              ) : filteredAvailable.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  No unlinked tenants available. Provision a new tenant first.
-                </div>
-              ) : (
-                filteredAvailable.map((t) => (
-                  <div key={t.id} className="p-3 flex items-center justify-between hover:bg-slate-50 text-xs">
-                    <div>
-                      <div className="font-semibold text-slate-900">{t.name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono">{t.slug}.retail.selfx.in</div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={linkingId === t.id}
-                      onClick={() => handleLinkTenant(t.id)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-orange-600 hover:bg-orange-700 px-3 text-xs font-semibold text-white shadow-2xs transition disabled:opacity-50"
-                    >
-                      {linkingId === t.id ? "Linking..." : "Link"}
-                    </button>
-                  </div>
-                ))
-              )}
+      {/* Billing Tools Card (Image 1) */}
+      <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-8 place-items-center rounded-xl bg-bg text-ink">
+            <Receipt className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-ink">Billing tools</h2>
+            <p className="text-xs text-muted">Record offline payments, extend trials or billing periods, and grant lifetime access.</p>
+          </div>
+        </div>
+
+        {/* Record Payment Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/25">
+          <div>
+            <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">Record offline payment</p>
+            <p className="mt-0.5 text-xs text-muted">Log a bank transfer, UPI, or cheque payment and generate a paid GST invoice.</p>
+          </div>
+          <Button variant="primary" size="sm" onClick={() => setPayModalOpen(true)} className="cursor-pointer">
+            Record payment
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="flex flex-col justify-between rounded-2xl border border-line bg-bg/40 p-4">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                <Calendar className="h-3.5 w-3.5 text-amber-600" />
+                Extend trial
+              </p>
+              <p className="mt-1 text-xs text-muted">Add trial days from today or the current trial end date.</p>
             </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {[7, 14, 30].map((days) => (
+                <Button
+                  key={days}
+                  variant="secondary"
+                  size="sm"
+                  disabled={busyAction === "bill-extend_trial"}
+                  onClick={() => void handleBillingAction("extend_trial", { days })}
+                  className="cursor-pointer"
+                >
+                  +{days} days
+                </Button>
+              ))}
+            </div>
+          </div>
 
-            <div className="flex justify-end pt-2">
-              <Button variant="secondary" onClick={() => setLinkModal(false)}>
-                Close
+          <div className="flex flex-col justify-between rounded-2xl border border-line bg-bg/40 p-4">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                <RefreshCw className="h-3.5 w-3.5 text-sky-600" />
+                Extend period
+              </p>
+              <p className="mt-1 text-xs text-muted">Add one complimentary billing cycle to the active subscription.</p>
+            </div>
+            <div className="mt-3">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="w-full cursor-pointer justify-center"
+                disabled={busyAction === "bill-extend_period"}
+                onClick={() => void handleBillingAction("extend_period", { months: 1 })}
+              >
+                +1 month
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-2xl border border-line bg-bg/40 p-4">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                <Gift className="h-3.5 w-3.5 text-accent" />
+                Lifetime free
+              </p>
+              <p className="mt-1 text-xs text-muted">Bypass recurring billing permanently with always-active access.</p>
+            </div>
+            <div className="mt-3">
+              <Button
+                variant="primary"
+                size="sm"
+                className="w-full cursor-pointer justify-center"
+                disabled={busyAction === "bill-lifetime_free" || org.subscription.lifetime_free}
+                onClick={() => void handleBillingAction("lifetime_free")}
+              >
+                <Crown className="h-3.5 w-3.5" />
+                {org.subscription.lifetime_free ? "Lifetime active" : "Grant lifetime free"}
               </Button>
             </div>
           </div>
         </div>
-      )}
+      </section>
 
-      {/* Edit Organization Modal */}
-      {editModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-semibold text-slate-900">Edit Organization Profile</h3>
-              <button
-                type="button"
-                onClick={() => setEditModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
-              >
-                <X size={18} />
+      {/* Payments & Invoices Card (Image 1) */}
+      <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-ink">Payments & invoices</h2>
+            <p className="text-xs text-muted">Subscription billing ledger for {org.name}.</p>
+          </div>
+          <div className="flex items-center gap-5 text-xs">
+            <div>
+              <span className="text-[10.5px] font-bold uppercase text-muted">Total Paid</span>
+              <p className="font-bold tabular-nums text-ink">{formatInr(org.billing?.collected_paise ?? 0)}</p>
+            </div>
+            <div>
+              <span className="text-[10.5px] font-bold uppercase text-muted">Invoices</span>
+              <p className="font-bold tabular-nums text-ink">{org.billing?.invoices.length ?? 0}</p>
+            </div>
+          </div>
+        </div>
+
+        {(org.billing?.invoices ?? []).length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line p-8 text-center text-xs text-muted">
+            No invoices recorded yet. Invoices appear when recorded above or paid via checkout.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-line bg-bg text-[10.5px] uppercase text-muted">
+                <tr>
+                  <th className="px-4 py-2.5">Invoice #</th>
+                  <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                  <th className="px-4 py-2.5 text-right">Issued</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {(org.billing?.invoices ?? []).map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="px-4 py-2.5 font-mono font-semibold text-ink">{inv.number}</td>
+                    <td className="px-4 py-2.5"><StatusBadge status={inv.status} /></td>
+                    <td className="px-4 py-2.5 text-right font-bold tabular-nums text-ink">{formatInr(inv.total_paise)}</td>
+                    <td className="px-4 py-2.5 text-right text-muted">
+                      {inv.created_at ? new Date(inv.created_at).toLocaleDateString("en-IN") : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Link Store Modal */}
+      {linkOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+              <h2 className="text-base font-bold text-ink">Link standalone store to {org.name}</h2>
+              <button type="button" onClick={() => setLinkOpen(false)} className="grid size-8 cursor-pointer place-items-center rounded-lg text-muted hover:bg-bg">
+                <X className="h-4 w-4" />
               </button>
             </div>
-
-            <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Organization Brand Name *
-                </label>
+            <div className="p-5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
                 <input
-                  type="text"
-                  required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
+                  value={linkSearch}
+                  onChange={(e) => setLinkSearch(e.target.value)}
+                  placeholder="Search standalone stores by name or email..."
+                  className="h-10 w-full rounded-xl border border-line bg-bg pl-9 pr-3 text-xs text-ink outline-none focus:border-accent"
                 />
               </div>
+              <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+                {filteredAvailable.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-muted">No unlinked standalone stores available.</p>
+                ) : (
+                  filteredAvailable.map((st) => (
+                    <div key={st.id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-bg/50 px-3.5 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-ink">{st.name}</p>
+                        <p className="truncate text-[11px] text-muted">/{st.slug} · {st.email}</p>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={linkingId === st.id}
+                        onClick={() => void handleLinkStore(st.id)}
+                        className="cursor-pointer"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        {linkingId === st.id ? "Linking..." : "Link"}
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
+      {/* Owner Credentials Modal */}
+      {ownerModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+              <h2 className="text-base font-bold text-ink">Update owner login</h2>
+              <button type="button" onClick={() => setOwnerModalOpen(false)} className="grid size-8 cursor-pointer place-items-center rounded-lg text-muted hover:bg-bg">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleUpdateOwner(e)} className="space-y-4 px-6 py-5">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Registered Legal Corporate Entity
-                </label>
-                <input
-                  type="text"
-                  value={editLegalName}
-                  onChange={(e) => setEditLegalName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
-                />
+                <label className="mb-1 block text-xs font-semibold text-ink">Owner name</label>
+                <input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
               </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Corporate Email *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    GSTIN Registration
-                  </label>
-                  <input
-                    type="text"
-                    value={editGstin}
-                    onChange={(e) => setEditGstin(e.target.value.toUpperCase())}
-                    className="w-full font-mono uppercase rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
-                  />
-                </div>
-              </div>
-
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Campus / Complex Hub Name
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. IISc Campus Amenities or Phoenix Mall Network"
-                  value={editCampus}
-                  onChange={(e) => setEditCampus(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
-                />
+                <label className="mb-1 block text-xs font-semibold text-ink">Owner email</label>
+                <input type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
               </div>
-
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Directory Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-900"
-                />
+                <label className="mb-1 block text-xs font-semibold text-ink">New password (optional)</label>
+                <input type="password" minLength={8} value={ownerPassword} onChange={(e) => setOwnerPassword(e.target.value)} placeholder="Leave blank to keep existing password" className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
               </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <Button variant="secondary" onClick={() => setEditModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={isSubmitting}>
-                  {isSubmitting ? "Saving..." : "Save Profile"}
+              <div className="flex justify-end gap-2 border-t border-line pt-4">
+                <Button type="button" variant="secondary" onClick={() => setOwnerModalOpen(false)} className="cursor-pointer">Cancel</Button>
+                <Button type="submit" variant="primary" disabled={busyAction === "owner"} className="cursor-pointer">
+                  {busyAction === "owner" ? "Saving..." : "Save credentials"}
                 </Button>
               </div>
             </form>
           </div>
         </div>
-      )}
+      ) : null}
+
+      {/* Edit Org Details Modal */}
+      {editModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+              <h2 className="text-base font-bold text-ink">Edit organization details</h2>
+              <button type="button" onClick={() => setEditModalOpen(false)} className="grid size-8 cursor-pointer place-items-center rounded-lg text-muted hover:bg-bg">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveDetails(e)} className="space-y-4 px-6 py-5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink">Organization name</label>
+                <input required value={editName} onChange={(e) => setEditName(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink">Legal name</label>
+                <input value={editLegal} onChange={(e) => setEditLegal(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink">Organization type</label>
+                  <input value={editType} onChange={(e) => setEditType(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink">Billing mode</label>
+                  <select value={editBillingMode} onChange={(e) => setEditBillingMode(e.target.value as OrgDetail["billing_mode"])} className="h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent">
+                    <option value="organization_pays">Organization pays</option>
+                    <option value="vendor_pays">Stores pay individually</option>
+                    <option value="hybrid">Hybrid coverage</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink">Street address</label>
+                <input value={editAddress} onChange={(e) => setEditAddress(e.target.value)} className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink outline-none focus:border-accent" />
+              </div>
+              <div className="flex justify-end gap-2 border-t border-line pt-4">
+                <Button type="button" variant="secondary" onClick={() => setEditModalOpen(false)} className="cursor-pointer">Cancel</Button>
+                <Button type="submit" variant="primary" disabled={busyAction === "details"} className="cursor-pointer">
+                  {busyAction === "details" ? "Saving..." : "Save details"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Record Payment Modal */}
+      {payModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+            <div className="flex items-center justify-between border-b border-line px-6 py-4">
+              <h2 className="text-base font-bold text-ink">Record offline payment</h2>
+              <button type="button" onClick={() => setPayModalOpen(false)} className="grid size-8 cursor-pointer place-items-center rounded-lg text-muted hover:bg-bg">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleRecordPayment(e)} className="space-y-4 px-6 py-5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink">UTR / Transaction Reference (optional)</label>
+                <input value={utrRef} onChange={(e) => setUtrRef(e.target.value)} placeholder="e.g. UTR4092837123" className="h-10 w-full rounded-xl border border-line bg-bg px-3 font-mono text-sm text-ink outline-none focus:border-accent" />
+              </div>
+              <div className="flex justify-end gap-2 border-t border-line pt-4">
+                <Button type="button" variant="secondary" onClick={() => setPayModalOpen(false)} className="cursor-pointer">Cancel</Button>
+                <Button type="submit" variant="primary" disabled={busyAction === "payment"} className="cursor-pointer">
+                  {busyAction === "payment" ? "Recording..." : "Mark paid"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

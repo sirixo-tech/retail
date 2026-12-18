@@ -1,7 +1,8 @@
 "use client";
 
 import { Phone, Send, X } from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSmartPoll } from "../lib/use-smart-poll";
 
 type ChatMessage = {
   id: string;
@@ -34,24 +35,31 @@ export function DeliveryChatModal({
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!isOpen || !orderNumber) return;
-    let stop = false;
-    const load = async () => {
+  const loadMessages = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!orderNumber) return;
       const res = await fetch(`/api/v1/public/orders/messages?number=${encodeURIComponent(orderNumber)}`, {
         headers: { Accept: "application/json" },
+        signal,
       });
+      if (!res.ok) return false;
       const body = await res.json().catch(() => null);
-      if (stop || !res.ok) return;
       setMessages(Array.isArray(body?.data?.messages) ? body.data.messages : []);
+      return true;
+    },
+    [orderNumber],
+  );
+
+  useSmartPoll(loadMessages, 3000, { enabled: isOpen && Boolean(orderNumber) });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
     };
-    void load();
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [isOpen, orderNumber]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (isOpen) endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -85,8 +93,18 @@ export function DeliveryChatModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
-      <div className="flex h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:h-[640px] sm:rounded-3xl">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Chat with ${partnerName}`}
+        className="flex h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:h-[640px] sm:rounded-3xl"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-900 text-sm font-semibold text-white">

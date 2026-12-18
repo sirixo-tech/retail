@@ -2,16 +2,25 @@
 
 namespace App\Modules\Identity\Actions;
 
-use App\Modules\Identity\Http\Controllers\StaffController;
+use App\Modules\Catalog\Support\SharedCatalogStatus;
 use App\Modules\Identity\Models\User;
+use App\Modules\Identity\Support\PermissionCatalog;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Identity\Support\Totp;
-use App\Modules\Tenancy\Models\Store;
+use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
+use App\Support\BusinessModules;
+use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 class LoginUser
 {
@@ -68,30 +77,94 @@ class LoginUser
         ?string $terminalId = null,
         ?string $terminalPin = null
     ): JsonResponse {
+        $security = PlatformConfig::all()['security'] ?? [];
+        $maxAttempts = max(3, (int) ($security['max_login_attempts'] ?? 10));
+        $lockMinutes = max(1, (int) ($security['lockout_duration_minutes'] ?? 60));
+        $normalizedIdentifier = trim($email);
+        $isEmail = str_contains($normalizedIdentifier, '@');
+        $lookupKey = $isEmail ? strtolower($normalizedIdentifier) : PhoneNumber::digits($normalizedIdentifier);
+
         $failures = DB::table('login_attempts')
-            ->where('email', $email)
+            ->where('email', $lookupKey !== '' ? $lookupKey : $normalizedIdentifier)
             ->where('succeeded', false)
-            ->where('created_at', '>=', now()->subHour())
+            ->where('created_at', '>=', now()->subMinutes($lockMinutes))
             ->count();
 
-        if ($failures >= 10) {
-            return ApiResponse::error('auth.locked', 'Too many attempts. Try again in an hour.', 423);
+        if ($failures >= $maxAttempts) {
+            return ApiResponse::error('auth.locked', "Too many attempts. Try again in {$lockMinutes} minutes.", 423);
         }
 
-        $user = User::query()->where('email', $email)->where('kind', $kind)->first();
+        $user = $this->findUserByIdentifier($normalizedIdentifier, $kind);
         $passwordOk = $user && $user->password && Hash::check($password, $user->password);
 
         if (! $user || ! $passwordOk) {
             $altKind = $kind === 'staff' ? 'platform' : 'staff';
-            $altUser = User::query()->where('email', $email)->where('kind', $altKind)->first();
+            $altUser = $this->findUserByIdentifier($normalizedIdentifier, $altKind);
             if ($altUser && $altUser->password && Hash::check($password, $altUser->password)) {
-                return $this->attempt($email, $password, $ip, $altKind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
+                return $this->attempt($normalizedIdentifier, $password, $ip, $altKind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
+            }
+        }
+
+        // FLOW-04 / ARCH-001: Resolve tenant auth policy & lockout even on single-login without slug
+        $policyTenantId = null;
+        if ($user && $kind === 'staff') {
+            $policyTenantId = app(TenantContext::class)->withoutTenantScope(function () use ($user, $slug, $storeId, $branchId): ?string {
+                if ($slug) {
+                    $bySlug = DB::table('tenants')->whereRaw('LOWER(slug) = ?', [strtolower($slug)])->value('id');
+                    if ($bySlug) {
+                        return (string) $bySlug;
+                    }
+                }
+                if ($branchId) {
+                    $byBranch = DB::table('stores')->where('id', $branchId)->value('tenant_id');
+                    if ($byBranch) {
+                        return (string) $byBranch;
+                    }
+                }
+                if ($storeId) {
+                    $byStore = DB::table('stores')->where('id', $storeId)->value('tenant_id')
+                        ?: DB::table('tenants')->where('id', $storeId)->value('id');
+                    if ($byStore) {
+                        return (string) $byStore;
+                    }
+                }
+                $firstTenant = DB::table('staff_profiles')
+                    ->where('user_id', $user->id)
+                    ->where('status', 'active')
+                    ->orderBy('created_at')
+                    ->value('tenant_id');
+
+                return $firstTenant ? (string) $firstTenant : null;
+            });
+
+            if ($policyTenantId !== null) {
+                $policy = TenantSettings::forTenant($policyTenantId)['auth_policy'] ?? [];
+                if (($policy['staff_email_password'] ?? true) === false) {
+                    return ApiResponse::error('auth.method_disabled', 'Password sign-in is disabled by store login policy.', 403);
+                }
+                $lockKey = 'tenant_login_lock:'.$policyTenantId.':'.strtolower($normalizedIdentifier);
+                $failKey = 'tenant_login_fail:'.$policyTenantId.':'.strtolower($normalizedIdentifier);
+                if (Cache::has($lockKey)) {
+                    return ApiResponse::error('auth.locked', 'Account temporarily locked due to too many failed login attempts. Try again later.', 429);
+                }
+                if (! $passwordOk) {
+                    $tenantMaxAttempts = max(3, (int) ($policy['max_failed_login_attempts'] ?? 5));
+                    $tenantLockMins = max(1, (int) ($policy['lockout_minutes'] ?? 15));
+                    $tenantFails = (int) Cache::get($failKey, 0) + 1;
+                    Cache::put($failKey, $tenantFails, now()->addMinutes($tenantLockMins));
+                    if ($tenantFails >= $tenantMaxAttempts) {
+                        Cache::put($lockKey, true, now()->addMinutes($tenantLockMins));
+                    }
+                } else {
+                    Cache::forget($failKey);
+                    Cache::forget($lockKey);
+                }
             }
         }
 
         if (! $passwordOk || ! $user) {
             DB::table('login_attempts')->insert([
-                'email' => $email,
+                'email' => $lookupKey !== '' ? $lookupKey : $normalizedIdentifier,
                 'ip' => $ip,
                 'succeeded' => false,
                 'created_at' => now(),
@@ -102,6 +175,15 @@ class LoginUser
 
         if ($user->status !== 'active') {
             return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+        }
+
+        // FLOW-02: Enforce email verification from DB `users.email_verified_at` (not Cache-only)
+        if (PlatformConfig::signup()['require_email_verification'] && $user->kind === 'staff') {
+            $needsVerify = (bool) Cache::get('signup_needs_verify:'.$user->id)
+                || (Schema::hasColumn('users', 'email_verified_at') && $user->email_verified_at === null);
+            if ($needsVerify) {
+                return ApiResponse::error('auth.email_unverified', 'Confirm your email before signing in. Open the verification message we sent.', 403);
+            }
         }
 
         return $this->establish($user, $ip, $kind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
@@ -120,124 +202,222 @@ class LoginUser
         $email = (string) $user->email;
 
         if ($kind === 'staff') {
-            $profiles = DB::table('staff_profiles')
-                ->join('tenants', 'tenants.id', '=', 'staff_profiles.tenant_id')
-                ->where('staff_profiles.user_id', $user->id)
-                ->whereNull('tenants.deleted_at')
-                ->where('tenants.status', '!=', 'suspended')
-                ->select([
-                    'staff_profiles.tenant_id',
-                    'tenants.name as tenant_name',
-                    'tenants.slug as tenant_slug',
-                    'tenants.kind as tenant_kind',
-                ])
-                ->get();
+            $tenantContext = app(TenantContext::class);
 
-            if ($profiles->isEmpty()) {
-                return ApiResponse::error('auth.invalid_credentials', 'No active store associated with this account.', 401);
-            }
+            // ARCH-001: Wrap pre-tenant staff_profiles/stores/franchises lookups in withoutTenantScope()
+            $preAuth = $tenantContext->withoutTenantScope(function () use ($user, $branchId, $storeId, $slug, $terminalId, $terminalPin) {
+                $profiles = DB::table('staff_profiles')
+                    ->join('tenants', 'tenants.id', '=', 'staff_profiles.tenant_id')
+                    ->where('staff_profiles.user_id', $user->id)
+                    ->whereNull('tenants.deleted_at')
+                    ->where('tenants.status', '!=', 'suspended')
+                    ->select([
+                        'staff_profiles.tenant_id',
+                        'tenants.name as tenant_name',
+                        'tenants.slug as tenant_slug',
+                        'tenants.kind as tenant_kind',
+                    ])
+                    ->get();
 
-            $selectedTenantId = null;
-            $selectedStoreId = null;
-
-            // 1. Check explicit branch_id first
-            if ($branchId) {
-                $branchRow = DB::table('stores')
-                    ->where(fn ($q) => $q->where('id', $branchId)->orWhere('code', strtoupper($branchId)))
-                    ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
-                    ->first();
-                if ($branchRow) {
-                    $selectedTenantId = $branchRow->tenant_id;
-                    $selectedStoreId = $branchRow->id;
+                if ($profiles->isEmpty()) {
+                    return ApiResponse::error('auth.invalid_credentials', 'No active store associated with this account.', 401);
                 }
-            }
 
-            // 2. Check store_id (can be either a branch UUID in `stores` OR a tenant UUID in `tenants`)
-            if (! $selectedTenantId && $storeId) {
-                $store = DB::table('stores')->where('id', $storeId)->first();
-                if ($store && $profiles->contains('tenant_id', $store->tenant_id)) {
-                    $selectedTenantId = $store->tenant_id;
-                    $selectedStoreId = $store->id;
-                } elseif ($profiles->contains('tenant_id', $storeId)) {
-                    $selectedTenantId = $storeId;
-                }
-            }
+                $selectedTenantId = null;
+                $selectedStoreId = null;
 
-            // 3. Fallback to slug if provided
-            if (! $selectedTenantId && $slug) {
-                $matchedProfile = $profiles->firstWhere('tenant_slug', strtolower($slug));
-                if ($matchedProfile) {
-                    $selectedTenantId = $matchedProfile->tenant_id;
-                } else {
-                    $st = DB::table('stores')
-                        ->where('public_slug', strtolower($slug))
+                // 1. Check explicit branch_id first
+                if ($branchId) {
+                    $branchRow = DB::table('stores')
+                        ->where(fn ($q) => $q->where('id', $branchId)->orWhere('code', strtoupper($branchId)))
                         ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
                         ->first();
-                    if ($st) {
-                        $selectedTenantId = $st->tenant_id;
-                        $selectedStoreId = $st->id;
+                    if ($branchRow) {
+                        $selectedTenantId = $branchRow->tenant_id;
+                        $selectedStoreId = $branchRow->id;
                     }
                 }
-            }
 
-            $stores = DB::table('stores')
-                ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
-                ->whereNull('deleted_at')
-                ->where('status', 'active')
-                ->orderByDesc('is_default')
-                ->orderBy('name')
-                ->get(['id', 'tenant_id', 'name', 'code', 'public_slug', 'city', 'address_line', 'is_default']);
-
-            if ($selectedTenantId && ! $selectedStoreId) {
-                $tenantBranches = $stores->where('tenant_id', $selectedTenantId)->values();
-                $defaultBranch = $tenantBranches->firstWhere('is_default', 1) ?? $tenantBranches->first();
-                $selectedStoreId = $defaultBranch?->id;
-            }
-
-            $explicitBranchChosen = (bool) ($branchId || ($storeId && DB::table('stores')->where('id', $storeId)->exists()));
-
-            if (! $selectedTenantId) {
-                if ($stores->count() === 1) {
-                    $first = $stores->first();
-                    $selectedTenantId = $first->tenant_id;
-                    $selectedStoreId = $first->id;
-                } else {
-                    $defaultBranch = $stores->firstWhere('is_default', 1) ?? $stores->first();
-                    $selectedTenantId = $defaultBranch->tenant_id;
-                    $selectedStoreId = $defaultBranch->id;
-                }
-            }
-
-            if (! $selectedTenantId) {
-                return ApiResponse::error('auth.invalid_credentials', 'Those details do not match.', 401);
-            }
-
-            $selectedTerminalId = null;
-            if ($terminalId && $selectedStoreId) {
-                $counter = DB::table('counters')
-                    ->where('store_id', $selectedStoreId)
-                    ->where(fn ($q) => $q->where('id', $terminalId)->orWhere('code', strtoupper($terminalId)))
-                    ->first();
-                if (! $counter) {
-                    return ApiResponse::error('resource.not_found', 'Terminal not found for this branch.', 404);
-                }
-                if (! empty($counter->pin_hash)) {
-                    if (! $terminalPin || ! Hash::check($terminalPin, (string) $counter->pin_hash)) {
-                        return ApiResponse::error('auth.invalid_pin', 'Valid terminal PIN required for this device.', 401);
+                // 2. Check store_id (can be either a branch UUID in `stores` OR a tenant UUID in `tenants`)
+                if (! $selectedTenantId && $storeId) {
+                    $store = DB::table('stores')->where('id', $storeId)->first();
+                    if ($store && $profiles->contains('tenant_id', $store->tenant_id)) {
+                        $selectedTenantId = $store->tenant_id;
+                        $selectedStoreId = $store->id;
+                    } elseif ($profiles->contains('tenant_id', $storeId)) {
+                        $selectedTenantId = $storeId;
                     }
                 }
-                $selectedTerminalId = $counter->id;
+
+                // 3. Fallback to slug if provided
+                if (! $selectedTenantId && $slug) {
+                    $matchedProfile = $profiles->firstWhere('tenant_slug', strtolower($slug));
+                    if ($matchedProfile) {
+                        $selectedTenantId = $matchedProfile->tenant_id;
+                    } else {
+                        $st = DB::table('stores')
+                            ->where('public_slug', strtolower($slug))
+                            ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
+                            ->first();
+                        if ($st) {
+                            $selectedTenantId = $st->tenant_id;
+                            $selectedStoreId = $st->id;
+                        }
+                    }
+                }
+
+                // Franchise partner accounts belong strictly to the Franchise Portal, never Tenant Console login
+                $pinnedFranchise = $this->resolvePinnedFranchise($user->id, $selectedTenantId);
+                if ($pinnedFranchise) {
+                    return ApiResponse::error(
+                        'auth.franchise_portal_only',
+                        'Franchise partner accounts are separate from the Tenant Console. Please sign in at /franchise-portal.',
+                        403
+                    );
+                }
+
+                $franchiseStoreIds = DB::table('franchises')
+                    ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
+                    ->whereNotNull('store_id')
+                    ->pluck('store_id')
+                    ->map(fn ($id) => (string) $id)
+                    ->all();
+
+                if ($selectedStoreId && in_array((string) $selectedStoreId, $franchiseStoreIds, true)) {
+                    $selectedStoreId = null;
+                }
+
+                $resolver = app(PermissionResolver::class);
+                $assignedByTenant = [];
+                foreach ($profiles->pluck('tenant_id')->unique() as $profileTenantId) {
+                    $assignedByTenant[(string) $profileTenantId] = $resolver->assignedStoreIds(
+                        (string) $user->id,
+                        (string) $profileTenantId,
+                        false,
+                    );
+                }
+
+                $stores = DB::table('stores')
+                    ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
+                    ->when(! empty($franchiseStoreIds), fn ($q) => $q->whereNotIn('id', $franchiseStoreIds))
+                    ->whereNull('deleted_at')
+                    ->where('status', 'active')
+                    ->orderByDesc('is_default')
+                    ->orderBy('name')
+                    ->get(['id', 'tenant_id', 'name', 'code', 'public_slug', 'city', 'address_line', 'is_default', 'location_role'])
+                    ->filter(static function ($s) use ($assignedByTenant): bool {
+                        $allowed = $assignedByTenant[(string) $s->tenant_id] ?? null;
+
+                        return $allowed === null || in_array((string) $s->id, $allowed, true);
+                    })
+                    ->values();
+
+                if ($selectedTenantId) {
+                    $allowedForSelected = $assignedByTenant[(string) $selectedTenantId] ?? null;
+                    if ($allowedForSelected !== null && $selectedStoreId && ! in_array((string) $selectedStoreId, $allowedForSelected, true)) {
+                        $selectedStoreId = null;
+                    }
+                }
+
+                if ($stores->isEmpty()) {
+                    return ApiResponse::error('permission.branch_denied', 'No active assigned branch or warehouse found for this account.', 403);
+                }
+
+                if ($selectedTenantId && ! $selectedStoreId) {
+                    $tenantBranches = $stores->where('tenant_id', $selectedTenantId)->values();
+                    $allowedForSelected = $assignedByTenant[(string) $selectedTenantId] ?? null;
+                    if ($allowedForSelected !== null) {
+                        $firstAssigned = $tenantBranches->firstWhere('id', $allowedForSelected[0]) ?? $tenantBranches->first();
+                        $selectedStoreId = $firstAssigned?->id;
+                    } else {
+                        $defaultBranch = $tenantBranches->firstWhere('is_default', 1) ?? $tenantBranches->first();
+                        $selectedStoreId = $defaultBranch?->id;
+                    }
+                }
+
+                $explicitBranchChosen = (bool) ($pinnedFranchise || $branchId || ($storeId && DB::table('stores')->where('id', $storeId)->exists()));
+
+                if (! $selectedTenantId) {
+                    if ($stores->count() === 1) {
+                        $first = $stores->first();
+                        $selectedTenantId = $first->tenant_id;
+                        $selectedStoreId = $first->id;
+                    } else {
+                        $firstBranch = $stores->first();
+                        $allowedForFirst = $assignedByTenant[(string) $firstBranch->tenant_id] ?? null;
+                        if ($allowedForFirst !== null) {
+                            $picked = $stores->firstWhere('id', $allowedForFirst[0]) ?? $firstBranch;
+                            $selectedTenantId = $picked->tenant_id;
+                            $selectedStoreId = $picked->id;
+                        } else {
+                            $defaultBranch = $stores->firstWhere('is_default', 1) ?? $firstBranch;
+                            $selectedTenantId = $defaultBranch->tenant_id;
+                            $selectedStoreId = $defaultBranch->id;
+                        }
+                    }
+                }
+
+                if (! $selectedTenantId) {
+                    return ApiResponse::error('auth.invalid_credentials', 'Those details do not match.', 401);
+                }
+
+                $selectedTenantStatus = DB::table('tenants')->where('id', $selectedTenantId)->value('status');
+                if ($selectedTenantStatus === 'pending_approval') {
+                    return ApiResponse::error('auth.pending_approval', 'This store is waiting for platform approval.', 403);
+                }
+
+                $selectedTerminalId = null;
+                if ($terminalId && $selectedStoreId) {
+                    $counter = DB::table('counters')
+                        ->where('store_id', $selectedStoreId)
+                        ->where(fn ($q) => $q->where('id', $terminalId)->orWhere('code', strtoupper($terminalId)))
+                        ->first();
+                    if (! $counter) {
+                        return ApiResponse::error('resource.not_found', 'Terminal not found for this branch.', 404);
+                    }
+                    if (! empty($counter->pin_hash)) {
+                        if (! $terminalPin || ! Hash::check($terminalPin, (string) $counter->pin_hash)) {
+                            return ApiResponse::error('auth.invalid_pin', 'Valid terminal PIN required for this device.', 401);
+                        }
+                    }
+                    $selectedTerminalId = $counter->id;
+                }
+
+                return [
+                    'selectedTenantId' => (string) $selectedTenantId,
+                    'selectedStoreId' => $selectedStoreId ? (string) $selectedStoreId : null,
+                    'selectedTerminalId' => $selectedTerminalId ? (string) $selectedTerminalId : null,
+                    'explicitBranchChosen' => $explicitBranchChosen,
+                    'storesCount' => $stores->count(),
+                ];
+            });
+
+            if ($preAuth instanceof JsonResponse) {
+                return $preAuth;
             }
 
+            $selectedTenantId = $preAuth['selectedTenantId'];
+            $selectedStoreId = $preAuth['selectedStoreId'];
+            $selectedTerminalId = $preAuth['selectedTerminalId'];
+            $explicitBranchChosen = $preAuth['explicitBranchChosen'];
+            $storesCount = $preAuth['storesCount'];
+
+            $tenantContext->setTenantId($selectedTenantId);
+
+            session()->forget('impersonating_franchise_id');
             session([
                 'tenant_id' => $selectedTenantId,
+                'store_id' => $selectedStoreId,
                 'active_store_id' => $selectedStoreId,
                 'active_terminal_id' => $selectedTerminalId,
             ]);
 
-            if (! $explicitBranchChosen && $stores->count() > 1 && ! $user->two_factor_confirmed_at) {
+            if (! $explicitBranchChosen && $storesCount > 1 && ! $user->two_factor_confirmed_at) {
                 Auth::login($user);
                 session()->regenerate();
+                // FLOW-04 / SEC-25: Complete auth.started_at, enforceSingleSession, and require_two_factor on multi-branch logins too
+                session(['auth.started_at' => now()->toIso8601String()]);
+                $this->enforceSingleSession($user);
                 DB::table('login_attempts')->insert([
                     'email' => $email,
                     'ip' => $ip,
@@ -246,6 +426,11 @@ class LoginUser
                 ]);
 
                 $profileData = $this->profile($user);
+                $policy = TenantSettings::forTenant($selectedTenantId)['auth_policy'] ?? [];
+                if (($policy['require_two_factor'] ?? false) === true) {
+                    session(['auth.must_setup_2fa' => true]);
+                    $profileData['require_two_factor_setup'] = true;
+                }
 
                 return ApiResponse::ok(array_merge($profileData, [
                     'require_branch_selection' => true,
@@ -268,13 +453,20 @@ class LoginUser
         }
 
         if ($user->two_factor_confirmed_at) {
-            session(['two_factor.pending_user_id' => $user->id]);
+            session([
+                'two_factor.pending_user_id' => $user->id,
+                'two_factor.pending_ip' => $ip,
+                'two_factor.pending_expires_at' => now()->addMinutes(5)->timestamp,
+                'two_factor.pending_attempts' => 0,
+            ]);
 
             return ApiResponse::ok(['two_factor' => true]);
         }
 
         Auth::login($user);
         session()->regenerate();
+        session(['auth.started_at' => now()->toIso8601String()]);
+        $this->enforceSingleSession($user);
         DB::table('login_attempts')->insert([
             'email' => $email,
             'ip' => $ip,
@@ -282,22 +474,138 @@ class LoginUser
             'created_at' => now(),
         ]);
 
-        return ApiResponse::ok($this->profile($user));
+        $profile = $this->profile($user);
+        if ($kind === 'staff' && ! $user->two_factor_confirmed_at) {
+            $activeTenantId = (string) (session('tenant_id') ?? '');
+            if ($activeTenantId !== '') {
+                $policy = TenantSettings::forTenant($activeTenantId)['auth_policy'] ?? [];
+                if (($policy['require_two_factor'] ?? false) === true) {
+                    session(['auth.must_setup_2fa' => true]);
+                    $profile['require_two_factor_setup'] = true;
+                }
+            }
+        }
+
+        return ApiResponse::ok($profile);
     }
 
     public function challenge(string $code): JsonResponse
     {
         $userId = session('two_factor.pending_user_id');
-        $user = $userId ? User::query()->find($userId) : null;
-        if (! $user || ! $user->two_factor_secret || ! Totp::verify($user->two_factor_secret, $code)) {
+        $expiresAt = (int) (session('two_factor.pending_expires_at') ?? 0);
+        $attempts = (int) (session('two_factor.pending_attempts') ?? 0);
+
+        if (! $userId || ($expiresAt > 0 && time() > $expiresAt)) {
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+            return ApiResponse::error('auth.expired', 'Two-factor challenge expired. Sign in again.', 401);
+        }
+        if ($attempts >= 5) {
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+            return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
+        }
+
+        $user = User::query()->find($userId);
+        $rawSecret = null;
+        if ($user && $user->two_factor_secret) {
+            try {
+                $rawSecret = Crypt::decryptString((string) $user->two_factor_secret);
+            } catch (\Throwable) {
+                // Legacy plaintext fallback
+                $rawSecret = (string) $user->two_factor_secret;
+            }
+        }
+        if (! $user || ! $rawSecret || ! Totp::verify($rawSecret, $code, (string) $user->id)) {
+            $nextAttempts = $attempts + 1;
+            session(['two_factor.pending_attempts' => $nextAttempts]);
+            if ($nextAttempts >= 5) {
+                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+                return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
+            }
+
             return ApiResponse::error('auth.invalid_code', 'That code is not valid.', 401);
         }
 
-        session()->forget('two_factor.pending_user_id');
+        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'auth.must_setup_2fa']);
         Auth::login($user);
         session()->regenerate();
+        session(['auth.started_at' => now()->toIso8601String()]);
+        $this->enforceSingleSession($user);
 
         return ApiResponse::ok($this->profile($user));
+    }
+
+    public function challengeRecovery(string $code): JsonResponse
+    {
+        $userId = session('two_factor.pending_user_id');
+        $expiresAt = (int) (session('two_factor.pending_expires_at') ?? 0);
+        $attempts = (int) (session('two_factor.pending_attempts') ?? 0);
+
+        if (! $userId || ($expiresAt > 0 && time() > $expiresAt)) {
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+            return ApiResponse::error('auth.expired', 'Two-factor challenge expired. Sign in again.', 401);
+        }
+        if ($attempts >= 5) {
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+            return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
+        }
+
+        $user = User::query()->find($userId);
+        $normalized = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $code) ?? '');
+        if (! $user || strlen($normalized) < 8) {
+            session(['two_factor.pending_attempts' => $attempts + 1]);
+
+            return ApiResponse::error('auth.invalid_code', 'That recovery code is not valid.', 401);
+        }
+        $rows = DB::table('two_factor_recovery_codes')->where('user_id', $user->id)->whereNull('used_at')->get();
+        $match = $rows->first(fn ($row) => Hash::check($normalized, (string) $row->code_hash));
+        if (! $match) {
+            $nextAttempts = $attempts + 1;
+            session(['two_factor.pending_attempts' => $nextAttempts]);
+            if ($nextAttempts >= 5) {
+                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+
+                return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
+            }
+
+            return ApiResponse::error('auth.invalid_code', 'That recovery code is not valid.', 401);
+        }
+        DB::table('two_factor_recovery_codes')->where('id', $match->id)->update(['used_at' => now(), 'updated_at' => now()]);
+        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'auth.must_setup_2fa']);
+        Auth::login($user);
+        session()->regenerate();
+        session(['auth.started_at' => now()->toIso8601String()]);
+        $this->enforceSingleSession($user);
+
+        return ApiResponse::ok($this->profile($user));
+    }
+
+    private function enforceSingleSession(User $user): void
+    {
+        $forceSingle = ! empty(PlatformConfig::all()['security']['force_single_session']);
+        $tenantId = (string) (session('tenant_id') ?? '');
+        if (! $forceSingle && $tenantId !== '') {
+            $policy = TenantSettings::forTenant($tenantId)['auth_policy'] ?? [];
+            if (($policy['allow_concurrent_sessions'] ?? true) === false) {
+                $forceSingle = true;
+            }
+        }
+        if (! $forceSingle) {
+            return;
+        }
+        if (Schema::hasTable('sessions')) {
+            DB::table('sessions')->where('user_id', $user->id)->where('id', '!=', session()->getId())->delete();
+        }
+        if (Schema::hasTable('personal_access_tokens')) {
+            DB::table('personal_access_tokens')
+                ->where('tokenable_id', (string) $user->id)
+                ->where('tokenable_type', User::class)
+                ->delete();
+        }
     }
 
     public function switchStore(string $branchOrStoreId, ?string $terminalId = null, ?string $pin = null): JsonResponse
@@ -322,6 +630,22 @@ class LoginUser
             if ($store->tenant_id !== $tenantId && ! $allowedTenants->contains($store->tenant_id)) {
                 return ApiResponse::error('auth.forbidden', 'Branch does not belong to this store account.', 403);
             }
+            $pinnedFranchise = $user ? $this->resolvePinnedFranchise($user->id, $store->tenant_id) : null;
+            if ($pinnedFranchise && $store->id !== $pinnedFranchise->store_id) {
+                return ApiResponse::error('auth.forbidden', 'Franchise partners can only operate their assigned franchise branch.', 403);
+            }
+            if (! $pinnedFranchise && DB::table('franchises')->where('store_id', $store->id)->exists()) {
+                return ApiResponse::error('auth.forbidden', 'Franchise outlets are separate partner portals and cannot be selected as a tenant branch.', 403);
+            }
+            $isImpersonating = (bool) session('impersonator_id');
+            if ($user && ! app(PermissionResolver::class)->canAccessStore((string) $user->id, (string) $store->tenant_id, (string) $store->id, $isImpersonating)) {
+                return ApiResponse::error(
+                    'permission.branch_denied',
+                    'You do not have permission to switch to this branch or warehouse.',
+                    403,
+                    ['store_id' => (string) $store->id],
+                );
+            }
         }
 
         $selectedTerminalId = null;
@@ -341,6 +665,7 @@ class LoginUser
 
         session([
             'tenant_id' => $store->tenant_id,
+            'store_id' => $store->id,
             'active_store_id' => $store->id,
             'active_terminal_id' => $selectedTerminalId,
         ]);
@@ -363,6 +688,18 @@ class LoginUser
             return ApiResponse::error('resource.not_found', 'Terminal not found.', 404);
         }
 
+        if ($user && $user->kind !== 'platform') {
+            $isImpersonating = (bool) session('impersonator_id');
+            if (! app(PermissionResolver::class)->canAccessStore((string) $user->id, (string) $counter->tenant_id, (string) $counter->store_id, $isImpersonating)) {
+                return ApiResponse::error(
+                    'permission.branch_denied',
+                    'You do not have permission to access terminals on this branch.',
+                    403,
+                    ['store_id' => (string) $counter->store_id],
+                );
+            }
+        }
+
         if (! empty($counter->pin_hash)) {
             if (! $pin || ! Hash::check($pin, (string) $counter->pin_hash)) {
                 return ApiResponse::error('auth.invalid_pin', 'That terminal PIN is not valid.', 401);
@@ -371,6 +708,7 @@ class LoginUser
 
         session([
             'tenant_id' => $counter->tenant_id,
+            'store_id' => $counter->store_id,
             'active_store_id' => $counter->store_id,
             'active_terminal_id' => $counter->id,
         ]);
@@ -384,7 +722,7 @@ class LoginUser
     public function profile(User $user): array
     {
         $tenantId = session('tenant_id');
-        $activeStoreId = session('active_store_id');
+        $activeStoreId = session('active_store_id') ?: session('store_id');
         $activeTerminalId = session('active_terminal_id');
 
         if (! $tenantId && $user->kind === 'platform') {
@@ -395,19 +733,73 @@ class LoginUser
             }
         }
 
+        $pinnedFranchise = $user->kind === 'staff'
+            ? $this->resolvePinnedFranchise($user->id, $tenantId)
+            : null;
+        if ($pinnedFranchise) {
+            $tenantId = $pinnedFranchise->tenant_id;
+            $activeStoreId = $pinnedFranchise->store_id;
+            session([
+                'tenant_id' => $tenantId,
+                'store_id' => $activeStoreId,
+                'active_store_id' => $activeStoreId,
+            ]);
+        }
+
         $tenant = null;
         if ($tenantId) {
             $tenant = DB::table('tenants')->where('id', $tenantId)->first();
         }
 
+        $franchiseStoreIds = [];
+        if ($tenantId) {
+            $franchiseStoreIds = DB::table('franchises')
+                ->where('tenant_id', $tenantId)
+                ->whereNotNull('store_id')
+                ->pluck('store_id')
+                ->map(fn ($id) => (string) $id)
+                ->all();
+        }
+
+        $resolver = app(PermissionResolver::class);
+        $isImpersonating = (bool) session('impersonator_id');
+        $assignedStoreIds = ($tenantId && $user->kind !== 'platform')
+            ? $resolver->assignedStoreIds((string) $user->id, (string) $tenantId, $isImpersonating)
+            : null;
+
+        if ($assignedStoreIds !== null && $activeStoreId && ! in_array((string) $activeStoreId, $assignedStoreIds, true)) {
+            $activeStoreId = null;
+        }
+
         $store = null;
         if ($tenantId) {
-            if ($activeStoreId) {
-                $store = DB::table('stores')->where('id', $activeStoreId)->where('tenant_id', $tenantId)->first();
+            if ($activeStoreId && ($pinnedFranchise || ! in_array((string) $activeStoreId, $franchiseStoreIds, true))) {
+                $store = DB::table('stores')
+                    ->where('id', $activeStoreId)
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->first();
             }
             if (! $store) {
-                $store = DB::table('stores')->where('tenant_id', $tenantId)->where('is_default', true)->first()
-                    ?? DB::table('stores')->where('tenant_id', $tenantId)->first();
+                $baseStoreQ = DB::table('stores')
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->when(! $pinnedFranchise && ! empty($franchiseStoreIds), fn ($q) => $q->whereNotIn('id', $franchiseStoreIds))
+                    ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('id', $assignedStoreIds));
+
+                if ($assignedStoreIds !== null) {
+                    $store = (clone $baseStoreQ)->where('id', $assignedStoreIds[0])->first()
+                        ?? (clone $baseStoreQ)->orderBy('name')->first();
+                } else {
+                    $store = (clone $baseStoreQ)->where('is_default', true)->first()
+                        ?? (clone $baseStoreQ)->first();
+                }
+            }
+            if ($store && $assignedStoreIds !== null && (string) session('active_store_id') !== (string) $store->id) {
+                session([
+                    'store_id' => $store->id,
+                    'active_store_id' => $store->id,
+                ]);
             }
         }
 
@@ -416,7 +808,7 @@ class LoginUser
             if ($store) {
                 $tenantId = $store->tenant_id;
                 $activeStoreId = $store->id;
-                session(['tenant_id' => $tenantId, 'active_store_id' => $activeStoreId]);
+                session(['tenant_id' => $tenantId, 'store_id' => $activeStoreId, 'active_store_id' => $activeStoreId]);
                 $tenant = DB::table('tenants')->where('id', $tenantId)->first();
             }
         }
@@ -430,8 +822,16 @@ class LoginUser
         if ($tenantId && $user->kind !== 'platform') {
             $storeRowsQuery->where('tenant_id', $tenantId);
         }
+        if ($pinnedFranchise) {
+            $storeRowsQuery->where('id', $pinnedFranchise->store_id);
+        } elseif (! empty($franchiseStoreIds)) {
+            $storeRowsQuery->whereNotIn('id', $franchiseStoreIds);
+        }
+        if ($assignedStoreIds !== null) {
+            $storeRowsQuery->whereIn('id', $assignedStoreIds);
+        }
 
-        $storeRows = $storeRowsQuery->get(['id', 'tenant_id', 'name', 'code', 'public_slug', 'city', 'address_line', 'is_default']);
+        $storeRows = $storeRowsQuery->get(['id', 'tenant_id', 'name', 'code', 'public_slug', 'city', 'address_line', 'is_default', 'location_role', 'warehouse_type']);
         $countersByStore = DB::table('counters')
             ->whereIn('store_id', $storeRows->pluck('id'))
             ->orderBy('code')
@@ -462,6 +862,8 @@ class LoginUser
                 'city' => $s->city,
                 'address' => $s->address_line,
                 'is_default' => (bool) $s->is_default,
+                'location_role' => $s->location_role ?? 'store',
+                'warehouse_type' => $s->warehouse_type ?? null,
                 'terminals' => $branchTerminals,
             ];
         })->all();
@@ -481,129 +883,88 @@ class LoginUser
 
         $role = null;
         $hasPosPin = false;
+        $resolver = app(PermissionResolver::class);
         if ($tenantId) {
-            $role = DB::table('model_has_roles')
-                ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-                ->where('model_has_roles.model_id', $user->id)
-                ->where('model_has_roles.tenant_id', $tenantId)
-                ->value('roles.name');
-
-            if (! $role && $user->kind === 'tenant') {
-                $role = 'owner';
-            }
+            $role = $resolver->roleForUser((string) $user->id, (string) $tenantId);
 
             $staffPin = DB::table('staff_profiles')
                 ->where('user_id', $user->id)
                 ->where('tenant_id', $tenantId)
                 ->value('pin_hash');
             $hasPosPin = ! empty($staffPin);
-        }
 
-        $effectiveRole = $role ?? ($user->kind === 'platform' ? 'platform' : ($user->kind === 'tenant' ? 'owner' : 'cashier'));
-
-        if ($user->kind === 'platform' || $effectiveRole === 'platform' || $effectiveRole === 'owner') {
-            $permissions = [
-                '*',
-                'pos.sell', 'pos.discount', 'pos.returns', 'pos.void', 'pos.shift', 'pos.access', 'pos.refund', 'pos.open_close_shift', 'pos.cash_movement',
-                'catalog.view', 'catalog.manage', 'products.manage', 'products.view', 'products.create', 'products.edit', 'products.delete', 'products.import_export', 'products.price_override',
-                'inventory.view', 'inventory.adjust', 'inventory.manage', 'inventory.adjust_stock', 'inventory.stock_count', 'inventory.transfers',
-                'purchases.manage', 'purchases.view', 'purchases.create_grn', 'purchases.returns', 'purchases.pay_supplier',
-                'orders.manage', 'orders.delivery', 'orders.view', 'orders.manage_status', 'orders.assign_delivery',
-                'storefront.manage', 'kiosk.manage', 'kiosk.validate_qr',
-                'customers.view', 'customers.khata', 'customers.edit', 'customers.manage_khata', 'customers.manage_loyalty',
-                'staff.manage', 'staff.view', 'staff.roles_permissions', 'staff.attendance',
-                'reports.view', 'reports.sales', 'reports.inventory', 'reports.profit_loss', 'reports.tax_gst', 'reports.export',
-                'settings.manage', 'settings.store', 'settings.gateways', 'settings.printer', 'settings.billing',
-            ];
+            $permissions = $resolver->permissionsForUser(
+                (string) $user->id,
+                (string) $tenantId,
+                $store?->id ? (string) $store->id : null,
+                (bool) session('impersonator_id'),
+            );
+        } elseif ($user->kind === 'platform') {
+            $role = 'platform';
+            $permissions = PermissionCatalog::expandAliases(array_merge(['*'], PermissionCatalog::allKeys()));
         } else {
-            // Retrieve tenant-configured role permissions if customized
-            $configuredPerms = null;
-            if ($store && is_array($store->settings['role_permissions'] ?? null)) {
-                $configuredPerms = $store->settings['role_permissions'][$effectiveRole] ?? null;
-            }
-            if (! $configuredPerms && $tenantId) {
-                $defaultStore = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
-                if ($defaultStore && is_array($defaultStore->settings['role_permissions'] ?? null)) {
-                    $configuredPerms = $defaultStore->settings['role_permissions'][$effectiveRole] ?? null;
-                }
-            }
-
-            if (is_array($configuredPerms) && ! empty($configuredPerms)) {
-                $rawPerms = $configuredPerms;
-            } else {
-                $rawPerms = StaffController::DEFAULT_ROLE_PERMISSIONS[$effectiveRole] ?? [
-                    'pos.sell', 'pos.access', 'catalog.view', 'products.view', 'orders.manage', 'orders.view', 'customers.view',
-                ];
-            }
-            if ($effectiveRole === 'delivery') {
-                foreach (['orders.delivery', 'delivery.dashboard', 'delivery.chat', 'delivery.settings'] as $extra) {
-                    $rawPerms[] = $extra;
-                }
-            }
-
-            // Expand reciprocal aliases for frontend and backend compatibility
-            $expanded = [];
-            foreach ($rawPerms as $perm) {
-                $expanded[] = $perm;
-                if ($perm === 'pos.sell' || $perm === 'pos.access') {
-                    $expanded[] = 'pos.sell';
-                    $expanded[] = 'pos.access';
-                }
-                if ($perm === 'catalog.view' || $perm === 'products.view') {
-                    $expanded[] = 'catalog.view';
-                    $expanded[] = 'products.view';
-                }
-                if ($perm === 'catalog.manage' || $perm === 'products.manage') {
-                    $expanded[] = 'catalog.manage';
-                    $expanded[] = 'products.manage';
-                    $expanded[] = 'products.create';
-                    $expanded[] = 'products.edit';
-                }
-                if ($perm === 'inventory.adjust' || $perm === 'inventory.manage') {
-                    $expanded[] = 'inventory.adjust';
-                    $expanded[] = 'inventory.manage';
-                    $expanded[] = 'inventory.adjust_stock';
-                }
-                if ($perm === 'purchases.manage' || $perm === 'purchases.view') {
-                    $expanded[] = 'purchases.manage';
-                    $expanded[] = 'purchases.view';
-                    $expanded[] = 'purchases.create_grn';
-                }
-                if ($perm === 'orders.manage' || $perm === 'orders.view') {
-                    $expanded[] = 'orders.manage';
-                    $expanded[] = 'orders.view';
-                    $expanded[] = 'orders.manage_status';
-                }
-                if ($perm === 'reports.view' || $perm === 'reports.sales') {
-                    $expanded[] = 'reports.view';
-                    $expanded[] = 'reports.sales';
-                }
-                if ($perm === 'settings.manage' || $perm === 'settings.store') {
-                    $expanded[] = 'settings.manage';
-                    $expanded[] = 'settings.store';
-                }
-            }
-            $permissions = array_values(array_unique($expanded));
+            $permissions = [];
         }
 
         $planFeatures = [];
         if ($tenantId) {
-            $sub = DB::table('subscriptions')->where('tenant_id', $tenantId)->first();
-            if ($sub) {
-                $planFeatures = DB::table('plan_features')
-                    ->join('features', 'features.id', '=', 'plan_features.feature_id')
-                    ->where('plan_features.plan_id', $sub->plan_id)
-                    ->pluck('plan_features.value', 'features.key')
+            $entitlement = app(Entitlement::class);
+            $billingCtx = $entitlement->billingContext((string) $tenantId);
+            $planFeatures = app(TenantContext::class)->withoutTenantScope(function () use ($tenantId, $entitlement, $billingCtx) {
+                $features = [];
+                $vendorPlanId = $entitlement->activePlanId((string) $tenantId);
+                if ($vendorPlanId) {
+                    $features = DB::table('plan_features')
+                        ->join('features', 'features.id', '=', 'plan_features.feature_id')
+                        ->where('plan_features.plan_id', $vendorPlanId)
+                        ->pluck('plan_features.value', 'features.key')
+                        ->map(fn ($v) => (int) $v)
+                        ->all();
+                }
+
+                if (! empty($billingCtx['organization_id']) && $billingCtx['tenant_kind'] !== 'organization') {
+                    $orgPlanId = $entitlement->activePlanId((string) $billingCtx['organization_id']);
+                    if ($orgPlanId) {
+                        $orgFeatures = DB::table('plan_features')
+                            ->join('features', 'features.id', '=', 'plan_features.feature_id')
+                            ->where('plan_features.plan_id', $orgPlanId)
+                            ->pluck('plan_features.value', 'features.key')
+                            ->map(fn ($v) => (int) $v)
+                            ->all();
+
+                        if ($billingCtx['effective_mode'] === 'organization_pays') {
+                            $features = $orgFeatures;
+                            $features['limit.stores'] = $entitlement->value((string) $tenantId, 'limit.stores');
+                        } elseif ($billingCtx['effective_mode'] === 'hybrid' && $billingCtx['is_tenant_covered']) {
+                            $covered = $billingCtx['covered_features'];
+                            foreach ($orgFeatures as $k => $v) {
+                                if (empty($covered) || in_array($k, $covered, true)) {
+                                    $cur = (int) ($features[$k] ?? 0);
+                                    $features[$k] = ($v < 0 || $cur < 0) ? -1 : max($cur, (int) $v);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                $overrides = DB::table('tenant_feature_overrides')
+                    ->join('features', 'features.id', '=', 'tenant_feature_overrides.feature_id')
+                    ->where('tenant_feature_overrides.tenant_id', $tenantId)
+                    ->pluck('tenant_feature_overrides.value', 'features.key')
                     ->map(fn ($v) => (int) $v)
                     ->all();
-            }
-            $overrides = DB::table('tenant_feature_overrides')
-                ->join('features', 'features.id', '=', 'tenant_feature_overrides.feature_id')
-                ->where('tenant_feature_overrides.tenant_id', $tenantId)
-                ->pluck('tenant_feature_overrides.value', 'features.key')
-                ->map(fn ($v) => (int) $v)
-                ->all();
-            $planFeatures = array_merge($planFeatures, $overrides);
+
+                return array_merge($features, $overrides);
+            });
+        }
+
+        $supplierRow = null;
+        if ($user->kind !== 'platform' && Schema::hasColumn('suppliers', 'user_id')) {
+            $supplierRow = DB::table('suppliers')
+                ->where('user_id', $user->id)
+                ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+                ->whereNull('deleted_at')
+                ->first(['id', 'name', 'supplier_code']);
         }
 
         return [
@@ -612,16 +973,26 @@ class LoginUser
             'email' => $user->email,
             'kind' => $user->kind,
             'must_change_password' => $user->must_change_password,
+            'phone' => $user->phone_e164,
+            'is_supplier' => $supplierRow !== null,
+            'supplier_id' => $supplierRow ? (string) $supplierRow->id : null,
+            'supplier_name' => $supplierRow ? (string) $supplierRow->name : null,
+            'supplier_code' => $supplierRow ? (string) ($supplierRow->supplier_code ?? '') : null,
+            'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
+            'must_enable_two_factor' => ! empty((PlatformConfig::all()['security']['enforce_2fa'] ?? false)) && $user->two_factor_confirmed_at === null,
+            'logo_url' => $this->logoFor($user, $tenant),
+            'logo_dark_url' => $this->darkLogoFor($user, $tenant),
+            'logo_width_px' => $this->logoWidthFor($user, $tenant),
+            'show_store_name_with_logo' => $this->showStoreNameFor($user, $tenant),
             'locale' => $user->locale,
             'theme' => $user->theme,
             'role' => $role,
             'is_super_admin' => $user->kind === 'platform',
-            'token' => session()->getId(),
-            'session_id' => session()->getId(),
-            'token_type' => 'Bearer',
-            'abilities' => ['*'],
             'store_id' => $tenant?->id,
             'branch_id' => $store?->id,
+            'active_store_id' => $store?->id,
+            'assigned_store_ids' => $assignedStoreIds,
+            'is_location_scoped' => $assignedStoreIds !== null,
             'terminal_id' => $currentTerminal['id'] ?? null,
             'user' => [
                 'id' => $user->id,
@@ -663,6 +1034,8 @@ class LoginUser
                 'city' => $store->city,
                 'address' => $store->address_line,
                 'is_default' => (bool) $store->is_default,
+                'location_role' => ($store->location_role ?? 'store') === 'dark_store' ? 'warehouse' : ($store->location_role ?: 'store'),
+                'warehouse_type' => $store->warehouse_type ?? null,
             ] : null,
             'current_branch' => $store ? [
                 'id' => $store->id,
@@ -674,6 +1047,8 @@ class LoginUser
                 'city' => $store->city,
                 'address' => $store->address_line,
                 'is_default' => (bool) $store->is_default,
+                'location_role' => ($store->location_role ?? 'store') === 'dark_store' ? 'warehouse' : ($store->location_role ?: 'store'),
+                'warehouse_type' => $store->warehouse_type ?? null,
             ] : null,
             'current_terminal' => $currentTerminal,
             'stores' => $allStores,
@@ -682,6 +1057,148 @@ class LoginUser
             'terminals' => $activeBranchTerminals,
             'permissions' => $permissions,
             'plan_features' => $planFeatures,
+            'business_modules' => $tenantId
+                ? BusinessModules::effectiveForTenant((string) $tenantId)
+                : BusinessModules::globalStates(),
+            'shared_catalog_enabled' => SharedCatalogStatus::isEnabled(),
+            'is_franchisee' => $pinnedFranchise !== null,
+            'franchise' => $pinnedFranchise ? [
+                'id' => $pinnedFranchise->id,
+                'franchise_code' => $pinnedFranchise->franchise_code,
+                'store_id' => $pinnedFranchise->store_id,
+                'status' => $pinnedFranchise->status,
+                'owner_name' => $pinnedFranchise->owner_name,
+                'owner_email' => $pinnedFranchise->owner_email,
+                'territory_name' => $pinnedFranchise->territory_name,
+            ] : null,
+            'franchise_access_policy' => $this->resolveFranchiseAccessPolicy($tenant),
         ];
+    }
+
+    /**
+     * Franchise takers are strictly scoped to the dedicated Franchise Taker Portal (/franchise-portal).
+     *
+     * @return array{portal_mandatory: bool, store_console_enabled: bool, pos_enabled: bool, online_store_enabled: bool}
+     */
+    public function resolveFranchiseAccessPolicy(?object $tenant): array
+    {
+        return [
+            'portal_mandatory' => true,
+            'store_console_enabled' => false,
+            'pos_enabled' => false,
+            'online_store_enabled' => false,
+        ];
+    }
+
+    private function logoFor(User $user, ?object $tenant): ?string
+    {
+        if ($user->kind === 'platform') {
+            $url = PlatformConfig::all()['branding']['logo_url'] ?? null;
+
+            return is_string($url) && $url !== '' ? $url : null;
+        }
+        $raw = $tenant->settings ?? null;
+        $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
+
+        return is_array($settings) && is_string($settings['logo_url'] ?? null) && $settings['logo_url'] !== ''
+            ? $settings['logo_url']
+            : null;
+    }
+
+    private function darkLogoFor(User $user, ?object $tenant): ?string
+    {
+        if ($user->kind === 'platform') {
+            return null;
+        }
+        $raw = $tenant->settings ?? null;
+        $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
+
+        return is_array($settings) && is_string($settings['logo_dark_url'] ?? null) && $settings['logo_dark_url'] !== ''
+            ? $settings['logo_dark_url']
+            : null;
+    }
+
+    private function logoWidthFor(User $user, ?object $tenant): int
+    {
+        if ($user->kind === 'platform') {
+            return 40;
+        }
+        $raw = $tenant->settings ?? null;
+        $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
+        $w = (int) ($settings['logo_width_px'] ?? 40);
+
+        return max(24, min(360, $w));
+    }
+
+    private function showStoreNameFor(User $user, ?object $tenant): bool
+    {
+        if ($user->kind === 'platform') {
+            return true;
+        }
+        $raw = $tenant->settings ?? null;
+        $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
+
+        return ($settings['show_store_name_with_logo'] ?? true) !== false;
+    }
+
+    private function findUserByIdentifier(string $identifier, string $kind): ?User
+    {
+        $trimmed = trim($identifier);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (str_contains($trimmed, '@')) {
+            return User::query()
+                ->whereRaw('LOWER(email) = ?', [strtolower($trimmed)])
+                ->where('kind', $kind)
+                ->first();
+        }
+
+        $digits = PhoneNumber::digits($trimmed);
+        if (strlen($digits) < 7) {
+            return null;
+        }
+        $e164 = '+91'.substr($digits, -10);
+
+        $direct = User::query()
+            ->where('kind', $kind)
+            ->where(function ($q) use ($trimmed, $digits, $e164): void {
+                $q->where('phone_e164', $e164)
+                    ->orWhere('phone_e164', $digits)
+                    ->orWhere('phone_e164', $trimmed);
+            })
+            ->first();
+        if ($direct) {
+            return $direct;
+        }
+
+        return User::query()
+            ->where('kind', $kind)
+            ->whereNotNull('phone_e164')
+            ->get()
+            ->first(fn (User $u) => PhoneNumber::digits((string) $u->phone_e164) === $digits);
+    }
+
+    private function resolvePinnedFranchise(string $userId, ?string $tenantId = null): ?object
+    {
+        $franchise = DB::table('franchises')
+            ->where('franchise_user_id', $userId)
+            ->where('status', '!=', 'suspended')
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->first();
+
+        if (! $franchise) {
+            return null;
+        }
+
+        // Main tenant owners must never be pinned or redirected into the franchisee portal
+        $isTenantOwner = DB::table('model_has_roles')
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('model_has_roles.model_id', $userId)
+            ->where('model_has_roles.tenant_id', $franchise->tenant_id)
+            ->where('roles.name', 'owner')
+            ->exists();
+
+        return $isTenantOwner ? null : $franchise;
     }
 }

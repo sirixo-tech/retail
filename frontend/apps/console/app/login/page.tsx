@@ -1,17 +1,24 @@
 "use client";
 
+import { AnimatePresence, motion } from "framer-motion";
 import {
+  ArrowLeft,
   ArrowRight,
+  Barcode,
   Building2,
   ChevronRight,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Globe,
   Lock,
   Mail,
   MapPin,
   RefreshCw,
+  Send,
+  ShieldCheck,
   Store,
+  Truck,
   User,
   Phone,
   ShoppingBag,
@@ -19,13 +26,17 @@ import {
   Monitor,
   Tablet,
   KeyRound,
+  Wifi,
 } from "lucide-react";
+import Link from "next/link";
 import { useState, useEffect, useRef, type FormEvent } from "react";
+import { GoogleSignInButton, notify, useBrandConfig } from "@selfx/ui";
 import {
   sendFirebaseOtp,
   humanizeFirebaseError,
   type FirebaseConfirmationResult,
 } from "../lib/firebase-phone";
+import styles from "./login.module.css";
 
 type TerminalOption = {
   id: string;
@@ -53,8 +64,60 @@ type BranchOption = {
   terminals?: TerminalOption[];
 };
 
+function resolveSuperAdminHomeUrl(): string {
+  const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  if (isLocal) {
+    return `${window.location.protocol}//${window.location.hostname}:3001/superadmin/`;
+  }
+  if (window.location.origin.includes("app.")) {
+    return window.location.origin.replace("app.", "admin.") + "/";
+  }
+  return "/superadmin/";
+}
+
+function computePasswordStrength(password: string): {
+  score: number;
+  label: string;
+  barColor: string;
+  textColor: string;
+} {
+  if (!password) {
+    return { score: 0, label: "", barColor: "#e5e7eb", textColor: "#6f6258" };
+  }
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password)) score += 1;
+  if (/[^A-Za-z0-9]/.test(password) || password.length >= 12) score += 1;
+  if (score <= 1) return { score: 1, label: "Weak", barColor: "#ef4444", textColor: "#dc2626" };
+  if (score === 2) return { score: 2, label: "Fair", barColor: "#f59e0b", textColor: "#d97706" };
+  if (score === 3) return { score: 3, label: "Good", barColor: "#3b82f6", textColor: "#2563eb" };
+  return { score: 4, label: "Strong", barColor: "#10b981", textColor: "#059669" };
+}
+
 export default function LoginPage() {
-  const [error, setError] = useState<string | null>(null);
+  const brand = useBrandConfig();
+  const brandLogoSrc = brand.logo_dark_url || brand.logo_light_url || "/logo.png";
+  const brandInitial = (brand.short_name?.[0] || brand.app_name?.[0] || "R").toUpperCase();
+  const setError = (msg: string | null) => {
+    if (msg) notify.error(msg);
+  };
+  const [authView, setAuthView] = useState<"login" | "forgot" | "reset">("login");
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetConfirm, setResetConfirm] = useState("");
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [emailValue, setEmailValue] = useState("");
@@ -62,6 +125,17 @@ export default function LoginPage() {
   const [showDirectSlug, setShowDirectSlug] = useState(false);
   const [slugValue, setSlugValue] = useState("");
   const [branchIdValue, setBranchIdValue] = useState("");
+  const [twoFactor, setTwoFactor] = useState(false);
+  const [authCode, setAuthCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [showcaseSlide, setShowcaseSlide] = useState<number>(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setShowcaseSlide((prev) => (prev + 1) % 3);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     // Invalidate any stale service worker caches on login mount
@@ -77,11 +151,52 @@ export default function LoginPage() {
       });
     }
 
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("error") === "platform_required") {
+      setError("Platform administrator sign-in required. Sign in with a Super Admin account to access Platform Admin.");
+      return;
+    }
+
     let active = true;
     fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } })
-      .then((r) => {
+      .then(async (r) => {
         if (active && r.ok) {
+          const payload = (await r.json().catch(() => null)) as {
+            data?: {
+              kind?: string;
+              role?: string;
+              permissions?: string[];
+              is_supplier?: boolean;
+              is_franchisee?: boolean;
+              franchise_access_policy?: { store_console_enabled?: boolean };
+            };
+          } | null;
+          if (payload?.data?.kind === "platform") {
+            window.location.replace(resolveSuperAdminHomeUrl());
+            return;
+          }
+          const isMainOwner =
+            Boolean(payload?.data?.permissions?.includes("*")) ||
+            String(payload?.data?.role ?? "").toLowerCase() === "owner";
+          if (!isMainOwner && payload?.data?.is_supplier) {
+            window.location.replace("/suppliers/dashboard");
+            return;
+          }
+          if (payload?.data?.is_franchisee && payload?.data?.franchise_access_policy?.store_console_enabled === false) {
+            window.location.replace("/franchise-portal");
+            return;
+          }
           window.location.replace("/");
+          return;
+        }
+        if (active && r.status === 403) {
+          const pRes = await fetch("/api/v1/auth/platform/me", { credentials: "include", headers: { Accept: "application/json" } }).catch(() => null);
+          if (active && pRes && pRes.ok) {
+            const pPayload = (await pRes.json().catch(() => null)) as { data?: { kind?: string } } | null;
+            if (pPayload?.data?.kind === "platform") {
+              window.location.replace(resolveSuperAdminHomeUrl());
+            }
+          }
         }
       })
       .catch(() => {});
@@ -103,7 +218,9 @@ export default function LoginPage() {
 
   // Tab Mode & Registration State
   const [mode, setMode] = useState<"signin" | "register">("signin");
-  const [regSuccess, setRegSuccess] = useState<string | null>(null);
+  const setRegSuccess = (msg: string | null) => {
+    if (msg) notify.success(msg);
+  };
   const [businessName, setBusinessName] = useState("");
   const [regSlug, setRegSlug] = useState("");
   const [ownerName, setOwnerName] = useState("");
@@ -112,7 +229,8 @@ export default function LoginPage() {
   const [regPassword, setRegPassword] = useState("");
   const [storeType, setStoreType] = useState("Supermarket & Grocery");
   const [regSubmitting, setRegSubmitting] = useState(false);
-  const [methods, setMethods] = useState({ email_password: true, phone_otp: true });
+  const [methods, setMethods] = useState({ email_password: true, phone_otp: true, allow_registration: true });
+  const [landingEnabled, setLandingEnabled] = useState(true);
   const [signMethod, setSignMethod] = useState<"email" | "phone">("email");
   const [loginPhone, setLoginPhone] = useState("");
   const [loginOtp, setLoginOtp] = useState("");
@@ -129,14 +247,83 @@ export default function LoginPage() {
   const [regOtpVerified, setRegOtpVerified] = useState(false);
 
   useEffect(() => {
+    const verifyToken = new URLSearchParams(window.location.search).get("verify");
+    if (!verifyToken) return;
+    void (async () => {
+      await fetch("/api/v1/platform/plans", { credentials: "include" });
+      const csrf = decodeURIComponent(
+        document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+      );
+      return fetch("/api/v1/auth/email/verify", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf },
+        body: JSON.stringify({ token: verifyToken }),
+      });
+    })()
+      .then((response) => response.json().then((body) => ({ ok: response.ok, body })))
+      .then(({ ok, body }) => {
+        if (ok) {
+          setRegSuccess(body?.data?.message ?? "Email confirmed. You can sign in.");
+          setMode("signin");
+        } else {
+          setError(body?.error?.message ?? "This verification link is no longer valid.");
+        }
+        window.history.replaceState({}, "", "/login");
+      })
+      .catch(() => setError("Could not confirm that email."));
+  }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [resendCooldown]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedView = params.get("view");
+    const requestedEmail = params.get("email")?.trim() ?? "";
+    const requestedToken = params.get("token")?.trim() ?? "";
+    if (requestedView === "forgot") {
+      setAuthView("forgot");
+      if (requestedEmail) setForgotEmail(requestedEmail);
+    } else if (requestedView === "reset") {
+      setAuthView("reset");
+      if (requestedEmail) setResetEmail(requestedEmail);
+      if (requestedToken) setResetToken(requestedToken);
+    }
+
+    const requestedMode = params.get("mode");
+    const requestedStore = params.get("store")?.trim();
+    if (requestedMode === "register") {
+      setMode("register");
+    }
+    if (requestedStore) {
+      handleBusinessNameChange(requestedStore);
+    }
+
     fetch("/api/v1/public/auth/methods", { headers: { Accept: "application/json" } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((body: { data?: { email_password?: boolean; phone_otp?: boolean } } | null) => {
+      .then((body: { data?: { email_password?: boolean; phone_otp?: boolean; allow_registration?: boolean } } | null) => {
         if (!body?.data) return;
         const emailOn = body.data.email_password !== false;
         const phoneOn = body.data.phone_otp !== false;
-        setMethods({ email_password: emailOn, phone_otp: phoneOn });
+        const allowRegistration = body.data.allow_registration !== false;
+        setMethods({ email_password: emailOn, phone_otp: phoneOn, allow_registration: allowRegistration });
         if (!emailOn && phoneOn) setSignMethod("phone");
+        if (!allowRegistration) setMode("signin");
+      })
+      .catch(() => {});
+
+    fetch("/api/v1/public/landing-cms", { headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { data?: { landing_cms?: { enabled?: boolean } } } | null) => {
+        if (body?.data?.landing_cms) {
+          setLandingEnabled(body.data.landing_cms.enabled !== false);
+        }
       })
       .catch(() => {});
   }, []);
@@ -285,10 +472,13 @@ export default function LoginPage() {
         return;
       }
 
-      setRegSuccess("Store workspace created successfully! Launching your store...");
-      setTimeout(() => {
-        window.location.href = "/";
-      }, 900);
+      const held = Boolean(body?.data?.verification_required || body?.data?.approval_required);
+      setRegSuccess(body?.data?.message ?? "Store workspace created successfully.");
+      if (!held) {
+        setTimeout(() => {
+          window.location.href = "/";
+        }, 900);
+      }
     } catch {
       setError("Unable to connect to registration server. Please try again.");
     } finally {
@@ -319,7 +509,8 @@ export default function LoginPage() {
           "X-XSRF-TOKEN": token,
         },
         body: JSON.stringify({
-          email: emailValue,
+          identifier: emailValue.trim(),
+          email: emailValue.trim(),
           password: passwordValue,
           store_id: slugValue ? slugValue.trim() : undefined,
           branch_id: branchIdValue ? branchIdValue.trim() : undefined,
@@ -328,7 +519,11 @@ export default function LoginPage() {
       });
 
       if (!response.ok) {
-        setError("Those details do not match any active store account. Please check your email and password.");
+        const errBody = await response.json().catch(() => null);
+        setError(
+          errBody?.error?.message ??
+            "Those details do not match any active account. Please check your email/mobile number and password.",
+        );
         return;
       }
 
@@ -339,22 +534,56 @@ export default function LoginPage() {
           store_id?: string;
           branch_id?: string;
           require_branch_selection?: boolean;
+          is_supplier?: boolean;
+          is_franchisee?: boolean;
+          franchise_access_policy?: {
+            store_console_enabled?: boolean;
+            pos_enabled?: boolean;
+            online_store_enabled?: boolean;
+          };
           branches?: BranchOption[];
           stores?: BranchOption[];
           terminals?: TerminalOption[];
-          profile?: { name?: string; kind?: string; branches?: BranchOption[]; stores?: BranchOption[] };
+          permissions?: string[];
+          role?: string;
+          profile?: {
+            name?: string;
+            kind?: string;
+            role?: string;
+            permissions?: string[];
+            is_supplier?: boolean;
+            is_franchisee?: boolean;
+            franchise_access_policy?: { store_console_enabled?: boolean };
+            branches?: BranchOption[];
+            stores?: BranchOption[];
+          };
         };
       };
 
+      if (body.data && "two_factor" in body.data && (body.data as { two_factor?: boolean }).two_factor) {
+        setTwoFactor(true);
+        return;
+      }
+
       const userKind = body.data?.kind || body.data?.profile?.kind;
       if (userKind === "platform") {
-        const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-        const adminUrl = isLocal
-          ? `${window.location.protocol}//${window.location.hostname}:3001/superadmin/`
-          : window.location.origin.includes("app.")
-            ? window.location.origin.replace("app.", "admin.") + "/"
-            : "/superadmin/";
-        window.location.href = adminUrl;
+        window.location.href = resolveSuperAdminHomeUrl();
+        return;
+      }
+
+      const perms: string[] = body.data?.permissions ?? body.data?.profile?.permissions ?? [];
+      const isMainOwner = perms.includes("*") || String(body.data?.role ?? body.data?.profile?.role ?? "").toLowerCase() === "owner";
+      const isSupplierUser = !isMainOwner && Boolean(body.data?.is_supplier ?? body.data?.profile?.is_supplier);
+      if (isSupplierUser) {
+        window.location.href = "/suppliers/dashboard";
+        return;
+      }
+      const isFranchiseeUser = !isMainOwner && Boolean(body.data?.is_franchisee ?? body.data?.profile?.is_franchisee);
+      const franchiseConsoleAllowed =
+        (body.data?.franchise_access_policy?.store_console_enabled ??
+          body.data?.profile?.franchise_access_policy?.store_console_enabled) !== false;
+      if (isFranchiseeUser && !franchiseConsoleAllowed) {
+        window.location.href = "/franchise-portal";
         return;
       }
 
@@ -460,7 +689,7 @@ export default function LoginPage() {
       }
 
       if (terminal.kind === "kiosk") {
-        window.location.href = "/kiosks";
+        setError("Kiosk terminals run on the dedicated Self-Ordering Kiosk App. Pair the device from Console → Kiosks.");
       } else {
         window.location.href = "/pos";
       }
@@ -564,6 +793,18 @@ export default function LoginPage() {
         }
       }
 
+      const userKind = body?.data?.kind || body?.data?.profile?.kind;
+      if (userKind === "platform") {
+        window.location.href = resolveSuperAdminHomeUrl();
+        return;
+      }
+      const otpPerms: string[] = body?.data?.permissions ?? body?.data?.profile?.permissions ?? [];
+      const otpOwner = otpPerms.includes("*") || String(body?.data?.role ?? body?.data?.profile?.role ?? "").toLowerCase() === "owner";
+      if (!otpOwner && Boolean(body?.data?.is_supplier ?? body?.data?.profile?.is_supplier)) {
+        window.location.href = "/suppliers/dashboard";
+        return;
+      }
+
       const returnedBranches = body.data?.branches ?? body.data?.stores ?? body.data?.profile?.branches ?? [];
       if (returnedBranches.length > 0) {
         setBranches(returnedBranches);
@@ -579,424 +820,1063 @@ export default function LoginPage() {
     }
   }
 
+  async function submitSecondFactor(event: FormEvent) {
+    event.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const token = decodeURIComponent(document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "");
+      const response = await fetch("/api/v1/auth/staff/two-factor/challenge", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": token },
+        body: JSON.stringify(useRecovery ? { recovery_code: authCode } : { code: authCode }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(body?.error?.message || "That code is not valid.");
+        return;
+      }
+      const userKind = body?.data?.kind || body?.data?.profile?.kind;
+      if (userKind === "platform") {
+        window.location.href = resolveSuperAdminHomeUrl();
+        return;
+      }
+      if (Boolean(body?.data?.is_supplier ?? body?.data?.profile?.is_supplier)) {
+        window.location.href = "/suppliers/dashboard";
+        return;
+      }
+      window.location.href = "/";
+    } catch {
+      setError("Unable to check that code.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function sendResetLinkRequest(targetEmail: string) {
+    const cleanEmail = targetEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setForgotError("Enter a valid registered email address.");
+      return;
+    }
+    setForgotSubmitting(true);
+    setForgotError(null);
+    try {
+      await fetch("/api/v1/platform/plans", { credentials: "include" }).catch(() => {});
+      const token = decodeURIComponent(
+        document.cookie
+          .split("; ")
+          .find((row) => row.startsWith("XSRF-TOKEN="))
+          ?.slice("XSRF-TOKEN=".length) ?? "",
+      );
+      const response = await fetch("/api/v1/auth/forgot-password", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          ...(token ? { "X-XSRF-TOKEN": token } : {}),
+        },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      const body = (await response.json().catch(() => null)) as {
+        data?: { message?: string };
+        error?: { message?: string };
+        message?: string;
+      } | null;
+      if (!response.ok) {
+        const msg = body?.error?.message ?? body?.message ?? "Unable to send reset link right now.";
+        setForgotError(msg);
+        notify.error(msg);
+        return;
+      }
+      setForgotEmail(cleanEmail);
+      setForgotSent(true);
+      setResendCooldown(60);
+      notify.success(body?.data?.message ?? "If an account exists for that email, a reset link has been sent.");
+    } catch {
+      const msg = "Unable to connect to the server. Please try again.";
+      setForgotError(msg);
+      notify.error(msg);
+    } finally {
+      setForgotSubmitting(false);
+    }
+  }
+
+  async function handleForgotSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await sendResetLinkRequest(forgotEmail);
+  }
+
+  async function handleResetSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setResetError(null);
+    const cleanEmail = resetEmail.trim().toLowerCase();
+    const cleanToken = resetToken.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setResetError("Enter the email address for your account.");
+      return;
+    }
+    if (!cleanToken) {
+      setResetError("Enter the password reset token from your email.");
+      return;
+    }
+    if (resetPassword.length < 8) {
+      setResetError("Password must be at least 8 characters long.");
+      return;
+    }
+    if (resetPassword !== resetConfirm) {
+      setResetError("Passwords do not match.");
+      return;
+    }
+    setResetSubmitting(true);
+    try {
+      await fetch("/api/v1/platform/plans", { credentials: "include" }).catch(() => {});
+      const csrfToken = decodeURIComponent(
+        document.cookie
+          .split("; ")
+          .find((row) => row.startsWith("XSRF-TOKEN="))
+          ?.slice("XSRF-TOKEN=".length) ?? "",
+      );
+      const response = await fetch("/api/v1/auth/reset-password", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          ...(csrfToken ? { "X-XSRF-TOKEN": csrfToken } : {}),
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          token: cleanToken,
+          password: resetPassword,
+          password_confirmation: resetConfirm,
+        }),
+      });
+      const body = (await response.json().catch(() => null)) as {
+        data?: { message?: string };
+        error?: { message?: string };
+        message?: string;
+      } | null;
+      if (!response.ok) {
+        const msg = body?.error?.message ?? body?.message ?? "This reset token is invalid or has expired.";
+        setResetError(msg);
+        notify.error(msg);
+        return;
+      }
+      notify.success(body?.data?.message ?? "Password updated! Sign in with your new credentials.");
+      setEmailValue(cleanEmail);
+      setPasswordValue("");
+      setResetPassword("");
+      setResetConfirm("");
+      setResetToken("");
+      setResetError(null);
+      setMode("signin");
+      setSignMethod("email");
+      setAuthView("login");
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", "/login");
+      }
+    } catch {
+      const msg = "Unable to connect to the server. Please try again.";
+      setResetError(msg);
+      notify.error(msg);
+    } finally {
+      setResetSubmitting(false);
+    }
+  }
+
+  const resetStrength = computePasswordStrength(resetPassword);
+
+  if (twoFactor) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-bg px-4">
+        <form onSubmit={submitSecondFactor} className="w-full max-w-sm space-y-4 rounded-2xl border border-line bg-surface p-6">
+          <h1 className="text-lg font-semibold text-ink">Authenticator code</h1>
+          <p className="text-xs text-muted">{useRecovery ? "Enter one unused recovery code." : "Enter the 6-digit code from your authenticator app."}</p>
+          <input value={authCode} onChange={(event) => setAuthCode(event.target.value)} className="h-11 w-full rounded-xl border border-line px-3 text-sm" />
+          <button type="submit" disabled={loading} className="h-11 w-full rounded-xl bg-accent text-sm font-semibold text-white">{loading ? "Checking..." : "Continue"}</button>
+          <button type="button" onClick={() => { setUseRecovery((value) => !value); setAuthCode(""); }} className="text-xs font-semibold text-muted">{useRecovery ? "Use an authenticator code" : "Use a recovery code"}</button>
+        </form>
+      </main>
+    );
+  }
+
+  const showcaseItems = [
+    { id: 0, code: "01", label: "Counter POS", statValue: "< 35ms", statLabel: "Barcode Scan Speed" },
+    { id: 1, code: "02", label: "FIFO & GST", statValue: "GSTR + Tally", statLabel: "FIFO batches with one-click exports" },
+    { id: 2, code: "03", label: "Live Delivery", statValue: "Live", statLabel: "Real-time Driver App dispatch" },
+  ] as const;
+  const activeShowcase = showcaseItems[showcaseSlide] ?? showcaseItems[0];
+
   return (
-    <main className="grid min-h-screen grid-cols-1 bg-[#f8fafc] lg:grid-cols-12" data-accent="violet">
-      {/* Left Plain Solid Color Panel with Heading */}
-      <section className="hidden flex-col justify-between bg-[#0f172a] p-14 text-white lg:col-span-6 lg:flex xl:col-span-6">
-        <div className="flex items-center gap-3">
-          <img
-            src="/logo.png"
-            alt="SelfX Retail"
-            className="h-10 w-auto max-w-[210px] rounded-lg bg-white/95 p-1.5 object-contain shadow-xs"
-          />
+    <main className={styles.shell}>
+      {/* Left Hero Panel */}
+      <section className={styles.hero} aria-label={`${brand.app_name} platform overview`}>
+        <div className={styles.heroCircles} aria-hidden="true">
+          <div className={styles.heroCircle1} />
+          <div className={styles.heroCircle2} />
+          <div className={styles.heroCircle3} />
         </div>
 
-        <div className="my-auto max-w-md space-y-3">
-          <h2 className="text-3xl font-semibold leading-tight tracking-tight text-white">
-            Store &amp; POS Management Console
+        {/* Top: Platform Brand Logo */}
+        <div className={styles.heroTop}>
+          {landingEnabled ? (
+            <Link href="/welcome" className={styles.brandLink} aria-label={brand.app_name}>
+              <img src={brandLogoSrc} alt={brand.app_name} className={styles.brandLogo} />
+            </Link>
+          ) : (
+            <div className={styles.brandLink} aria-label={brand.app_name}>
+              <img src={brandLogoSrc} alt={brand.app_name} className={styles.brandLogo} />
+            </div>
+          )}
+        </div>
+
+        {/* Middle: Status Badge + Headline + Description + Feature Tabs */}
+        <div className={styles.heroMiddle}>
+          <span className={styles.statusBadge}>
+            <span className={styles.statusDot} aria-hidden="true" />
+            Cloud &amp; Offline POS Operational
+          </span>
+
+          <h2 className={styles.heroHeadline}>
+            Store &amp; POS <span className={styles.heroHeadlineAccent}>Management</span> Console
           </h2>
-          <p className="text-sm font-normal text-slate-400">
-            Enterprise cloud point of sale, real-time inventory journal, multi-branch operations, and customer
-            storefront.
+
+          <p className={styles.heroDescription}>
+            High-speed counter billing, FIFO batch inventory, GSTR &amp; Tally exports, live online storefront, and Driver App delivery dispatch.
           </p>
+
+          <div className={styles.featurePanel}>
+            <div className={styles.featureTabs} role="tablist" aria-label="Platform capabilities">
+              {showcaseItems.map((tab) => {
+                const active = showcaseSlide === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setShowcaseSlide(tab.id)}
+                    className={`${styles.featureTab} ${active ? styles.featureTabActive : ""}`}
+                  >
+                    <span className={styles.featureTabIndex}>{tab.code}</span>
+                    <span className={styles.featureTabLabel}>{tab.label}</span>
+                    <span className={styles.featureTabProgressTrack} aria-hidden="true">
+                      {active ? <span key={`prog-${showcaseSlide}`} className={styles.featureTabProgressFill} /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className={styles.statRow} role="tabpanel">
+              <span className={styles.statValue}>{activeShowcase.statValue}</span>
+              <span className={styles.statLabel}>{activeShowcase.statLabel}</span>
+            </div>
+          </div>
         </div>
 
-        <div className="text-xs font-medium text-slate-500">
-          © 2026 SelfX Retail Platform. All rights reserved.
-        </div>
+        {/* Bottom: Footer */}
+        <footer className={styles.heroFooter}>
+          <span>© {new Date().getFullYear()} {brand.legal_name}. All rights reserved.</span>
+          {landingEnabled ? (
+            <Link href="/welcome" className={styles.heroFooterLink}>
+              Explore Platform Overview →
+            </Link>
+          ) : null}
+        </footer>
       </section>
 
-      {/* Right Sign-In / Branch Selector Form */}
-      <section className="flex flex-col justify-center px-6 py-12 sm:px-12 lg:col-span-6 xl:col-span-6">
-        <div className="mx-auto w-full max-w-[420px]">
-          {/* Mobile Top Brand */}
-          <div className="mb-6 flex items-center gap-2.5 lg:hidden">
-            <img
-              src="/logo.png"
-              alt="SelfX Store Console"
-              className="h-9 w-auto max-w-[190px] object-contain"
-            />
+      {/* Right White Panel & Card (Light Mode Only) */}
+      <section className={styles.rightPanel}>
+        <div className={styles.card}>
+          {/* Top Tilted Orange Brand Badge */}
+          <div className={styles.logoBadge} aria-hidden="true">
+            {brandInitial}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs">
-            {/* Step 3: Terminal Selection (POS Counter / Kiosk / Console) + PIN Verification */}
-            {activeBranchForTerminals ? (
-              <div className="space-y-4">
-                <div>
-                  <div className="inline-flex size-9 items-center justify-center rounded-xl bg-purple-100 text-purple-700 mb-3">
-                    <Monitor size={18} />
-                  </div>
-                  <h1 className="text-xl font-semibold tracking-tight text-slate-900">Select Terminal</h1>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Branch <span className="font-semibold text-slate-800">{activeBranchForTerminals.name}</span>{" "}
-                    <span className="font-mono text-[10px] text-slate-400">
-                      (Branch ID: {(activeBranchForTerminals.branch_id ?? activeBranchForTerminals.id).slice(0, 12)}…)
-                    </span>
-                  </p>
-                </div>
+          {/* Step 3: Terminal Selection (POS Counter / Kiosk / Console) + PIN Verification */}
+          {activeBranchForTerminals ? (
+            <div className="space-y-4">
+              <div>
+                <h1 className={styles.cardHeading} style={{ marginTop: 0 }}>Select Terminal</h1>
+                <p className={styles.cardHelper}>
+                  Branch <strong style={{ color: "#1c1410" }}>{activeBranchForTerminals.name}</strong>{" "}
+                  <span style={{ fontFamily: "var(--font-login-mono), monospace", fontSize: "11px" }}>
+                    (Branch ID: {(activeBranchForTerminals.branch_id ?? activeBranchForTerminals.id).slice(0, 12)}…)
+                  </span>
+                </p>
+              </div>
 
-                {error ? (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700">
-                    {error}
-                  </div>
-                ) : null}
-
-                {selectedTerminal ? (
-                  <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <KeyRound size={15} className="text-purple-700" />
-                        <span className="text-xs font-semibold text-slate-900">
-                          Enter PIN for {selectedTerminal.name} ({selectedTerminal.code})
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTerminal(null);
-                          setError(null);
-                        }}
-                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
-                      >
-                        Change terminal
-                      </button>
+              {selectedTerminal ? (
+                <div className="space-y-3 rounded-3xl border border-[#ebe5df] bg-[#faf8f6] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <KeyRound size={16} style={{ color: "#ea5b1e" }} />
+                      <span className={styles.label}>
+                        Enter PIN for {selectedTerminal.name} ({selectedTerminal.code})
+                      </span>
                     </div>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={terminalPinInput}
-                      onChange={(e) => setTerminalPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                      placeholder="4 to 6 digit Terminal PIN"
-                      className="num h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-center font-mono text-base tracking-widest text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      disabled={switchingBranch || terminalPinInput.length < 4}
-                      onClick={() => void handleSelectTerminal(selectedTerminal, terminalPinInput)}
-                      className="flex h-10 w-full items-center justify-center rounded-xl bg-slate-900 text-xs font-semibold text-white disabled:opacity-60"
-                    >
-                      {switchingBranch ? "Verifying PIN..." : "Unlock & Launch Terminal"}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
                     <button
                       type="button"
                       onClick={() => {
-                        window.location.href = "/";
+                        setSelectedTerminal(null);
+                        setError(null);
                       }}
-                      className="w-full text-left rounded-xl border border-slate-200 bg-white p-3.5 hover:border-purple-500 hover:bg-purple-50/30 flex items-center justify-between"
+                      className={styles.optionalToggle}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="flex size-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-                          <Store size={15} />
-                        </div>
-                        <div>
-                          <div className="text-xs font-semibold text-slate-900">Store Management Console</div>
-                          <div className="text-[11px] text-slate-500">Inventory, purchases, reports &amp; settings</div>
-                        </div>
-                      </div>
-                      <ChevronRight size={16} className="text-slate-400" />
+                      Change terminal
                     </button>
-
-                    {terminals.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        disabled={switchingBranch}
-                        onClick={() => void handleSelectTerminal(t)}
-                        className="w-full text-left rounded-xl border border-slate-200 bg-white p-3.5 hover:border-purple-500 hover:bg-purple-50/30 flex items-center justify-between"
-                      >
-                        <div className="flex items-center gap-3 min-w-0 pr-2">
-                          <div
-                            className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
-                              t.kind === "kiosk"
-                                ? "bg-orange-50 text-[#ea580c]"
-                                : "bg-purple-50 text-purple-700"
-                            }`}
-                          >
-                            {t.kind === "kiosk" ? <Tablet size={15} /> : <Monitor size={15} />}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-semibold text-slate-900 truncate">{t.name}</span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                                {t.code}
-                              </span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-slate-600">
-                                {t.kind === "kiosk" ? "Kiosk" : "POS"}
-                              </span>
-                              {t.has_pin ? (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-700">
-                                  <Lock size={9} /> PIN
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="mt-0.5 font-mono text-[10px] text-slate-400 truncate">
-                              Terminal ID: {(t.terminal_id ?? t.id).slice(0, 14)}…
-                            </div>
-                          </div>
-                        </div>
-                        <ChevronRight size={16} className="text-slate-400 shrink-0" />
-                      </button>
-                    ))}
                   </div>
-                )}
-
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                  <div className={styles.inputWrap}>
+                    <Lock className={styles.inputIcon} />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={terminalPinInput}
+                      onChange={(e) => setTerminalPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                      placeholder="4-digit Terminal PIN"
+                      className={styles.input}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={switchingBranch || terminalPinInput.length !== 4}
+                    onClick={() => void handleSelectTerminal(selectedTerminal, terminalPinInput)}
+                    className={styles.primaryBtn}
+                  >
+                    {switchingBranch ? "Verifying PIN..." : "Unlock & Launch Terminal"}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveBranchForTerminals(null);
-                      setSelectedTerminal(null);
-                      setError(null);
+                      window.location.href = "/";
                     }}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    className="w-full text-left rounded-2xl border border-[#ebe5df] bg-[#faf8f6] p-3.5 hover:border-[#ea5b1e] hover:bg-white flex items-center justify-between transition cursor-pointer"
                   >
-                    ← Back to branches
-                  </button>
-                  <a href="/" className="text-xs font-semibold text-purple-600 hover:underline">
-                    Open Dashboard →
-                  </a>
-                </div>
-              </div>
-            ) : branches.length > 0 ? (
-              <div className="space-y-5">
-                <div>
-                  <div className="inline-flex size-9 items-center justify-center rounded-xl bg-purple-100 text-purple-700 mb-3">
-                    <Building2 size={18} />
-                  </div>
-                  <h1 className="text-xl font-semibold tracking-tight text-slate-900">Select Branch</h1>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {userName ? `Welcome, ${userName}. ` : ""}Select a registered branch to pick your POS or Kiosk terminal:
-                  </p>
-                  {activeStoreIdDisplay ? (
-                    <div className="mt-1.5 font-mono text-[10px] text-slate-400">
-                      Store ID: {activeStoreIdDisplay}
+                    <div className="flex items-center gap-3">
+                      <div className="flex size-9 items-center justify-center rounded-xl bg-white border border-[#ebe5df] text-[#1c1410]">
+                        <Store size={16} />
+                      </div>
+                      <div>
+                        <div className="text-[13px] font-bold text-[#1c1410]">Store Management Console</div>
+                        <div className="text-[12px] text-[#6f6258]">Inventory, purchases, reports &amp; settings</div>
+                      </div>
                     </div>
-                  ) : null}
-                </div>
+                    <ChevronRight size={16} className="text-[#6f6258]" />
+                  </button>
 
-                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-                  {branches.map((b) => (
+                  {terminals.map((t) => (
                     <button
-                      key={b.id}
+                      key={t.id}
                       type="button"
                       disabled={switchingBranch}
-                      onClick={() => void handleSelectBranch(b)}
-                      className={`w-full text-left rounded-xl border p-3.5 transition-all cursor-pointer flex items-center justify-between ${
-                        selectedBranchId === b.id
-                          ? "border-purple-600 bg-purple-50/60 ring-1 ring-purple-600"
-                          : "border-slate-200 bg-white hover:border-slate-400 hover:bg-slate-50/70"
-                      }`}
+                      onClick={() => void handleSelectTerminal(t)}
+                      className="w-full text-left rounded-2xl border border-[#ebe5df] bg-[#faf8f6] p-3.5 hover:border-[#ea5b1e] hover:bg-white flex items-center justify-between transition cursor-pointer"
                     >
-                      <div className="min-w-0 pr-3">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-slate-900 truncate">{b.name}</span>
-                          {b.is_default ? (
-                            <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9.5px] font-semibold text-emerald-800">
-                              Default
+                      <div className="flex items-center gap-3 min-w-0 pr-2">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white border border-[#ebe5df] text-[#ea5b1e]">
+                          {t.kind === "kiosk" ? <Tablet size={16} /> : <Monitor size={16} />}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[13px] font-bold text-[#1c1410] truncate">{t.name}</span>
+                            <span className="rounded bg-white border border-[#ebe5df] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#6f6258]">
+                              {t.code}
                             </span>
-                          ) : null}
-                          <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-slate-600">
-                            {b.code}
-                          </span>
-                        </div>
-                        <div className="mt-1 font-mono text-[10px] text-slate-400 truncate">
-                          Branch ID: {(b.branch_id ?? b.id).slice(0, 18)}…
-                        </div>
-                        {b.address || b.city ? (
-                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 truncate">
-                            <MapPin size={11} className="shrink-0 text-slate-400" />
-                            <span>{[b.address, b.city].filter(Boolean).join(", ")}</span>
+                            <span className="rounded bg-white border border-[#ebe5df] px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[#6f6258]">
+                              {t.kind === "kiosk" ? "Kiosk" : "POS"}
+                            </span>
+                            {t.has_pin ? (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-orange-50 px-1.5 py-0.5 text-[9.5px] font-bold text-[#ea5b1e]">
+                                <Lock size={9} /> PIN
+                              </span>
+                            ) : null}
                           </div>
-                        ) : null}
+                          <div className="mt-0.5 font-mono text-[10px] text-[#6f6258] truncate">
+                            Terminal ID: {(t.terminal_id ?? t.id).slice(0, 14)}…
+                          </div>
+                        </div>
                       </div>
-
-                      <div className="shrink-0">
-                        {switchingBranch && selectedBranchId === b.id ? (
-                          <RefreshCw size={15} className="animate-spin text-purple-600" />
-                        ) : (
-                          <ChevronRight size={16} className="text-slate-400" />
-                        )}
-                      </div>
+                      <ChevronRight size={16} className="text-[#6f6258] shrink-0" />
                     </button>
                   ))}
                 </div>
+              )}
 
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBranches([]);
-                      setSelectedBranchId(null);
-                    }}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                  >
-                    ← Back to credentials
-                  </button>
-
-                  <a
-                    href="/"
-                    className="text-xs font-semibold text-purple-600 hover:underline cursor-pointer"
-                  >
-                    Continue to Console →
-                  </a>
-                </div>
+              <div className="pt-3 border-t border-[#ebe5df] flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveBranchForTerminals(null);
+                    setSelectedTerminal(null);
+                    setError(null);
+                  }}
+                  className={styles.optionalToggle}
+                >
+                  ← Back to branches
+                </button>
+                <a href="/" className={styles.bottomLink} style={{ fontSize: "13px" }}>
+                  Open Dashboard →
+                </a>
               </div>
-            ) : (
+            </div>
+          ) : branches.length > 0 ? (
+            <div className="space-y-5">
               <div>
-                {/* Mode Selector Tabs */}
-                <div className="flex rounded-xl bg-slate-100 p-1 mb-6 border border-slate-200">
+                <h1 className={styles.cardHeading} style={{ marginTop: 0 }}>Select Branch</h1>
+                <p className={styles.cardHelper}>
+                  {userName ? `Welcome, ${userName}. ` : ""}Select a registered branch to pick your POS or Kiosk terminal:
+                </p>
+                {activeStoreIdDisplay ? (
+                  <div className="mt-1.5 font-mono text-[11px] text-[#6f6258]">
+                    Store ID: {activeStoreIdDisplay}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+                {branches.map((b) => (
                   <button
+                    key={b.id}
                     type="button"
-                    onClick={() => {
-                      setMode("signin");
-                      setError(null);
-                      setRegSuccess(null);
-                    }}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                      mode === "signin"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-500 hover:text-slate-900"
+                    disabled={switchingBranch}
+                    onClick={() => void handleSelectBranch(b)}
+                    className={`w-full text-left rounded-2xl border p-3.5 transition-all cursor-pointer flex items-center justify-between ${
+                      selectedBranchId === b.id
+                        ? "border-[#ea5b1e] bg-orange-50/50"
+                        : "border-[#ebe5df] bg-[#faf8f6] hover:border-[#ea5b1e] hover:bg-white"
                     }`}
                   >
-                    Sign In
+                    <div className="min-w-0 pr-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-bold text-[#1c1410] truncate">{b.name}</span>
+                        {b.is_default ? (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            Default
+                          </span>
+                        ) : null}
+                        <span className="rounded bg-white border border-[#ebe5df] px-1.5 py-0.5 font-mono text-[10px] text-[#6f6258]">
+                          {b.code}
+                        </span>
+                      </div>
+                      <div className="mt-1 font-mono text-[10.5px] text-[#6f6258] truncate">
+                        Branch ID: {(b.branch_id ?? b.id).slice(0, 18)}…
+                      </div>
+                      {b.address || b.city ? (
+                        <div className="mt-0.5 flex items-center gap-1 text-[11.5px] text-[#6f6258] truncate">
+                          <MapPin size={11} className="shrink-0" />
+                          <span>{[b.address, b.city].filter(Boolean).join(", ")}</span>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="shrink-0">
+                      {switchingBranch && selectedBranchId === b.id ? (
+                        <RefreshCw size={15} className="animate-spin text-[#ea5b1e]" />
+                      ) : (
+                        <ChevronRight size={16} className="text-[#6f6258]" />
+                      )}
+                    </div>
                   </button>
+                ))}
+              </div>
+
+              <div className="pt-3 border-t border-[#ebe5df] flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBranches([]);
+                    setSelectedBranchId(null);
+                  }}
+                  className={styles.optionalToggle}
+                >
+                  ← Back to credentials
+                </button>
+                <a href="/" className={styles.bottomLink} style={{ fontSize: "13px" }}>
+                  Continue to Console →
+                </a>
+              </div>
+            </div>
+          ) : (
+            <AnimatePresence mode="wait">
+              {authView === "forgot" ? (
+                <motion.div
+                  key="auth-forgot"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.18, ease: "easeOut" }}
+                >
                   <button
                     type="button"
+                    onClick={() => {
+                      setAuthView("login");
+                      setForgotError(null);
+                      if (typeof window !== "undefined") {
+                        window.history.replaceState({}, "", "/login");
+                      }
+                    }}
+                    className={`${styles.optionalToggle} inline-flex items-center gap-1.5`}
+                  >
+                    <ArrowLeft size={14} />
+                    <span>Back to Sign In</span>
+                  </button>
+
+                  <h1 className={styles.cardHeading}>Reset your password</h1>
+                  <p className={styles.cardHelper}>
+                    Enter your registered work email and we&apos;ll send a secure 30-minute reset link.
+                  </p>
+
+                  {forgotSent ? (
+                    <div className="mt-5 space-y-4">
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 space-y-2">
+                        <div className="flex items-start gap-2.5">
+                          <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600" />
+                          <div className="space-y-1">
+                            <p className="text-[13.5px] font-bold text-[#1c1410]">Reset link sent!</p>
+                            <p className="text-[12px] leading-relaxed text-[#6f6258]">
+                              If an account matches{" "}
+                              <strong className="text-[#1c1410]">{forgotEmail}</strong>, check your inbox or spam folder for your password reset link.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetEmail(forgotEmail);
+                          setResetError(null);
+                          setAuthView("reset");
+                        }}
+                        className={styles.primaryBtn}
+                      >
+                        <KeyRound size={16} />
+                        <span>I have a reset code / token</span>
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={forgotSubmitting || resendCooldown > 0}
+                          onClick={() => void sendResetLinkRequest(forgotEmail)}
+                          className={`${styles.showHideBtn} disabled:opacity-50 disabled:cursor-not-allowed`}
+                        >
+                          {forgotSubmitting
+                            ? "Resending..."
+                            : resendCooldown > 0
+                              ? `Resend link in ${resendCooldown}s`
+                              : "Resend reset link"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotSent(false);
+                            setForgotError(null);
+                          }}
+                          className={styles.optionalToggle}
+                        >
+                          Use different email
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleForgotSubmit} className="mt-5 space-y-3.5">
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="forgot-email-inline">
+                          Work Email Address
+                        </label>
+                        <div className={styles.inputWrap}>
+                          <Mail className={styles.inputIcon} />
+                          <input
+                            id="forgot-email-inline"
+                            type="email"
+                            autoComplete="email"
+                            required
+                            value={forgotEmail}
+                            onChange={(e) => {
+                              setForgotEmail(e.target.value);
+                              if (forgotError) setForgotError(null);
+                            }}
+                            placeholder="owner@store.com"
+                            className={styles.input}
+                          />
+                        </div>
+                      </div>
+
+                      {forgotError ? (
+                        <div role="alert" className={styles.errorBanner} style={{ marginTop: 0 }}>
+                          {forgotError}
+                        </div>
+                      ) : null}
+
+                      <div className="pt-1">
+                        <button
+                          type="submit"
+                          disabled={forgotSubmitting}
+                          className={styles.primaryBtn}
+                        >
+                          {forgotSubmitting ? (
+                            <>
+                              <RefreshCw size={16} className="animate-spin" />
+                              <span>Sending reset link...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Send size={15} />
+                              <span>Send Reset Link</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className={styles.bottomLinkWrap}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (forgotEmail.trim()) setResetEmail(forgotEmail.trim());
+                            setResetError(null);
+                            setAuthView("reset");
+                          }}
+                          className={styles.bottomLink}
+                        >
+                          Already have a reset code / token? Enter it here →
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </motion.div>
+              ) : authView === "reset" ? (
+                <motion.div
+                  key="auth-reset"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.18, ease: "easeOut" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthView("login");
+                      setResetError(null);
+                      if (typeof window !== "undefined") {
+                        window.history.replaceState({}, "", "/login");
+                      }
+                    }}
+                    className={`${styles.optionalToggle} inline-flex items-center gap-1.5`}
+                  >
+                    <ArrowLeft size={14} />
+                    <span>Back to Sign In</span>
+                  </button>
+
+                  <h1 className={styles.cardHeading}>Set a new password</h1>
+                  <p className={styles.cardHelper}>
+                    Updating your password signs out all other active sessions and API tokens.
+                  </p>
+
+                  <form onSubmit={handleResetSubmit} className="mt-4 space-y-3">
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reset-email-inline">
+                        Email Address
+                      </label>
+                      <div className={styles.inputWrap}>
+                        <Mail className={styles.inputIcon} />
+                        <input
+                          id="reset-email-inline"
+                          type="email"
+                          autoComplete="email"
+                          required
+                          value={resetEmail}
+                          onChange={(e) => {
+                            setResetEmail(e.target.value);
+                            if (resetError) setResetError(null);
+                          }}
+                          placeholder="owner@store.com"
+                          className={styles.input}
+                        />
+                      </div>
+                    </div>
+
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reset-token-inline">
+                        Reset Token / Code
+                      </label>
+                      <div className={styles.inputWrap}>
+                        <KeyRound className={styles.inputIcon} />
+                        <input
+                          id="reset-token-inline"
+                          type="text"
+                          required
+                          value={resetToken}
+                          onChange={(e) => {
+                            setResetToken(e.target.value);
+                            if (resetError) setResetError(null);
+                          }}
+                          placeholder="Paste token from reset email"
+                          className={styles.input}
+                          style={{ fontFamily: "var(--font-login-mono), monospace", fontSize: "12.5px" }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className={styles.fieldGroup}>
+                      <div className={styles.labelRow}>
+                        <label className={styles.label} htmlFor="reset-password-inline">
+                          New Password
+                        </label>
+                        {resetStrength.label ? (
+                          <span style={{ fontSize: "11px", fontWeight: 700, color: resetStrength.textColor }}>
+                            {resetStrength.label}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className={styles.inputWrap}>
+                        <Lock className={styles.inputIcon} />
+                        <input
+                          id="reset-password-inline"
+                          type={showResetPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          required
+                          minLength={8}
+                          value={resetPassword}
+                          onChange={(e) => {
+                            setResetPassword(e.target.value);
+                            if (resetError) setResetError(null);
+                          }}
+                          placeholder="At least 8 characters"
+                          className={styles.input}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showResetPassword ? "Hide new password" : "Show new password"}
+                          onClick={() => setShowResetPassword((prev) => !prev)}
+                          className="shrink-0 text-[#6f6258] hover:text-[#1c1410] cursor-pointer"
+                        >
+                          {showResetPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                      {resetPassword ? (
+                        <div className="mt-1 grid grid-cols-4 gap-1" aria-label="Password strength">
+                          {[1, 2, 3, 4].map((segment) => (
+                            <span
+                              key={segment}
+                              className="h-1.5 rounded-full transition-colors duration-200"
+                              style={{
+                                backgroundColor:
+                                  segment <= resetStrength.score ? resetStrength.barColor : "#ebe5df",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reset-confirm-inline">
+                        Confirm New Password
+                      </label>
+                      <div className={styles.inputWrap}>
+                        <ShieldCheck className={styles.inputIcon} />
+                        <input
+                          id="reset-confirm-inline"
+                          type={showResetConfirm ? "text" : "password"}
+                          autoComplete="new-password"
+                          required
+                          minLength={8}
+                          value={resetConfirm}
+                          onChange={(e) => {
+                            setResetConfirm(e.target.value);
+                            if (resetError) setResetError(null);
+                          }}
+                          placeholder="Re-enter your new password"
+                          className={styles.input}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showResetConfirm ? "Hide confirmation password" : "Show confirmation password"}
+                          onClick={() => setShowResetConfirm((prev) => !prev)}
+                          className="shrink-0 text-[#6f6258] hover:text-[#1c1410] cursor-pointer"
+                        >
+                          {showResetConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {resetError ? (
+                      <div role="alert" className={styles.errorBanner} style={{ marginTop: 0 }}>
+                        {resetError}
+                      </div>
+                    ) : null}
+
+                    <div className="pt-1">
+                      <button
+                        type="submit"
+                        disabled={resetSubmitting}
+                        className={styles.primaryBtn}
+                      >
+                        {resetSubmitting ? (
+                          <>
+                            <RefreshCw size={16} className="animate-spin" />
+                            <span>Updating password...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Update Password</span>
+                            <ArrowRight size={17} />
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className={styles.bottomLinkWrap}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (resetEmail.trim()) setForgotEmail(resetEmail.trim());
+                          setForgotSent(false);
+                          setForgotError(null);
+                          setAuthView("forgot");
+                        }}
+                        className={styles.bottomLink}
+                      >
+                        Need a new reset link? Request one →
+                      </button>
+                    </div>
+                  </form>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="auth-login"
+                  initial={{ opacity: 0, x: -16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 16 }}
+                  transition={{ duration: 0.18, ease: "easeOut" }}
+                >
+                  {/* Top Tabs: Sign In / Create Account */}
+              <div className={styles.segmented} role="tablist" aria-label="Authentication mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "signin"}
+                  onClick={() => {
+                    setMode("signin");
+                    setError(null);
+                    setRegSuccess(null);
+                  }}
+                  className={`${styles.segmentedBtn} ${mode === "signin" ? styles.segmentedBtnActive : ""}`}
+                >
+                  Sign In
+                </button>
+                {methods.allow_registration ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === "register"}
                     onClick={() => {
                       setMode("register");
                       setError(null);
                       setRegSuccess(null);
                     }}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                      mode === "register"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-500 hover:text-slate-900"
-                    }`}
+                    className={`${styles.segmentedBtn} ${mode === "register" ? styles.segmentedBtnActive : ""}`}
                   >
                     Create Account
                   </button>
-                </div>
-
-                {/* Notifications */}
-                {error ? (
-                  <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700">
-                    {error}
-                  </div>
                 ) : null}
-                {regSuccess ? (
-                  <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span>{regSuccess}</span>
-                  </div>
-                ) : null}
+              </div>
 
-                {mode === "signin" ? (
-                  /* Step 1: Email & Password Sign In */
-                  <div>
-                    <div>
-                      <h1 className="text-xl font-semibold tracking-tight text-slate-900">Sign in to store</h1>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Enter your staff credentials. Your registered store &amp; branch will load automatically.
-                      </p>
+              {mode === "signin" ? (
+                <div>
+                  <h1 className={styles.cardHeading}>Sign in to store</h1>
+                  <p className={styles.cardHelper}>
+                    Enter your staff credentials. Your registered store &amp; branch will load automatically.
+                  </p>
+
+                  {/* Email / Mobile Toggle */}
+                  {methods.email_password && methods.phone_otp ? (
+                    <div className={styles.segmented} style={{ marginTop: "16px" }} role="tablist" aria-label="Sign in method">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={signMethod === "email"}
+                        onClick={() => setSignMethod("email")}
+                        className={`${styles.segmentedBtn} ${signMethod === "email" ? styles.segmentedBtnActive : ""}`}
+                      >
+                        Email
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={signMethod === "phone"}
+                        onClick={() => setSignMethod("phone")}
+                        className={`${styles.segmentedBtn} ${signMethod === "phone" ? styles.segmentedBtnActive : ""}`}
+                      >
+                        Mobile
+                      </button>
                     </div>
-                    {methods.email_password && methods.phone_otp ? (
-                      <div className="mt-4 flex rounded-lg bg-slate-100 p-1">
-                        <button type="button" onClick={() => setSignMethod("email")} className={`flex-1 rounded-md py-1.5 text-xs font-semibold ${signMethod === "email" ? "bg-white text-slate-900" : "text-slate-500"}`}>Email</button>
-                        <button type="button" onClick={() => setSignMethod("phone")} className={`flex-1 rounded-md py-1.5 text-xs font-semibold ${signMethod === "phone" ? "bg-white text-slate-900" : "text-slate-500"}`}>Mobile</button>
-                      </div>
-                    ) : null}
+                  ) : null}
 
-                    {signMethod === "phone" && methods.phone_otp ? (
-                      <form onSubmit={loginOtpSent ? verifyLoginCode : sendLoginCode} className="mt-6 space-y-4">
-                        <label className="block text-xs font-semibold text-slate-700">
+                  {signMethod === "phone" && methods.phone_otp ? (
+                    <form onSubmit={loginOtpSent ? verifyLoginCode : sendLoginCode} className="mt-4 space-y-3">
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="login-phone">
                           Mobile number
+                        </label>
+                        <div className={styles.inputWrap}>
+                          <Phone className={styles.inputIcon} />
                           <input
+                            id="login-phone"
                             value={loginPhone}
                             onChange={(e) => setLoginPhone(e.target.value)}
                             autoComplete="off"
                             inputMode="tel"
-                            className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-slate-900"
+                            className={styles.input}
                             placeholder="e.g. 9876543210"
                           />
-                        </label>
+                        </div>
+                      </div>
 
-                        {/* reCAPTCHA Container for Firebase Phone Auth */}
-                        <div id="staff-recaptcha" className="my-1" />
+                      {/* reCAPTCHA Container for Firebase Phone Auth */}
+                      <div id="staff-recaptcha" className="my-1" />
 
-                        {loginOtpSent ? (
-                          <div className="space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-700">
+                      {loginOtpSent ? (
+                        <div className="space-y-2">
+                          <div className={styles.fieldGroup}>
+                            <label className={styles.label} htmlFor="login-otp">
                               Verification Code
+                            </label>
+                            <div className={styles.inputWrap}>
+                              <Lock className={styles.inputIcon} />
                               <input
+                                id="login-otp"
                                 value={loginOtp}
                                 onChange={(e) => setLoginOtp(e.target.value)}
                                 autoComplete="one-time-code"
                                 inputMode="numeric"
                                 maxLength={6}
-                                className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-slate-900"
+                                className={styles.input}
                                 placeholder="Enter 6-digit code"
                               />
-                            </label>
-                            <div className="flex items-center justify-between text-[11px] text-slate-500">
-                              <span>Code sent to {loginPhone}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setLoginOtpSent(false);
-                                  setLoginOtp("");
-                                }}
-                                className="font-semibold text-purple-700 hover:underline cursor-pointer"
-                              >
-                                Change number / Resend
-                              </button>
                             </div>
                           </div>
-                        ) : null}
-                        {devCode ? <p className="text-xs text-slate-500">SMS is not connected on this machine. The code is {devCode}.</p> : null}
-                        <button type="submit" disabled={loading || (loginOtpSent ? loginOtp.trim().length < 6 : loginPhone.replace(/\D/g, "").length < 10)} className="flex h-11 w-full items-center justify-center rounded-xl bg-slate-900 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer">
-                          {loading ? "Please wait..." : loginOtpSent ? "Verify & Sign In" : "Send 6-Digit Code"}
-                        </button>
-                      </form>
-                    ) : (
-                    <form onSubmit={onSubmit} className="mt-6 space-y-4">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700" htmlFor="email">
-                          Email address
+                          <div className="flex items-center justify-between text-xs text-[#6f6258]">
+                            <span>Code sent to {loginPhone}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLoginOtpSent(false);
+                                setLoginOtp("");
+                              }}
+                              className={styles.showHideBtn}
+                            >
+                              Change number / Resend
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {devCode ? (
+                        <p className="text-xs text-[#6f6258]">
+                          SMS is not connected on this machine. The code is {devCode}.
+                        </p>
+                      ) : null}
+
+                      <button
+                        type="submit"
+                        disabled={loading || (loginOtpSent ? loginOtp.trim().length < 6 : loginPhone.replace(/\D/g, "").length < 10)}
+                        className={styles.primaryBtn}
+                      >
+                        {loading ? (
+                          <>
+                            <RefreshCw size={16} className="animate-spin" />
+                            Please wait...
+                          </>
+                        ) : loginOtpSent ? (
+                          <>
+                            Verify &amp; Sign In
+                            <ArrowRight size={17} />
+                          </>
+                        ) : (
+                          <>
+                            Send 6-Digit Code
+                            <ArrowRight size={17} />
+                          </>
+                        )}
+                      </button>
+
+                      {methods.allow_registration ? (
+                        <div className={styles.bottomLinkWrap}>
+                          <button
+                            type="button"
+                            onClick={() => setMode("register")}
+                            className={styles.bottomLink}
+                          >
+                            Don&apos;t have a workspace? Create your store account →
+                          </button>
+                        </div>
+                      ) : null}
+                    </form>
+                  ) : (
+                    <form onSubmit={onSubmit} className="mt-4 space-y-3">
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="email">
+                          Email or Mobile Number
                         </label>
-                        <div className="relative mt-1.5 flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 focus-within:border-slate-900 focus-within:bg-white">
-                          <Mail className="h-4 w-4 shrink-0 text-slate-400" />
+                        <div className={styles.inputWrap}>
+                          <Mail className={styles.inputIcon} />
                           <input
                             id="email"
                             name="email"
-                            type="email"
+                            type="text"
+                            autoComplete="username"
                             required
                             value={emailValue}
                             onChange={(e) => setEmailValue(e.target.value)}
-                            placeholder="you@store.com"
-                            className="h-full w-full bg-transparent pl-2.5 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
+                            placeholder="you@store.com or 9876543210"
+                            className={styles.input}
                           />
                         </div>
                       </div>
 
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <label className="block text-xs font-semibold text-slate-700" htmlFor="password">
+                      <div className={styles.fieldGroup}>
+                        <div className={styles.labelRow}>
+                          <label className={styles.label} htmlFor="password">
                             Password
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                          >
-                            {showPassword ? "Hide" : "Show"}
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (emailValue.includes("@")) {
+                                  setForgotEmail(emailValue.trim());
+                                }
+                                setForgotSent(false);
+                                setForgotError(null);
+                                setAuthView("forgot");
+                              }}
+                              className="text-xs font-semibold text-[#ea5b1e] hover:underline cursor-pointer"
+                            >
+                              Forgot password?
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={showPassword}
+                              aria-label={showPassword ? "Hide password" : "Show password"}
+                              onClick={() => setShowPassword(!showPassword)}
+                              className={styles.showHideBtn}
+                            >
+                              {showPassword ? "Hide" : "Show"}
+                            </button>
+                          </div>
                         </div>
-                        <div className="relative mt-1.5 flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 focus-within:border-slate-900 focus-within:bg-white">
-                          <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                        <div className={styles.inputWrap}>
+                          <Lock className={styles.inputIcon} />
                           <input
                             id="password"
                             name="password"
@@ -1004,26 +1884,26 @@ export default function LoginPage() {
                             required
                             value={passwordValue}
                             onChange={(e) => setPasswordValue(e.target.value)}
-                            placeholder="••••••••"
-                            className="h-full w-full bg-transparent pl-2.5 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
+                            placeholder="Enter your password"
+                            className={styles.input}
                           />
                         </div>
                       </div>
 
                       {/* Optional Store ID & Branch ID Override */}
-                      <div className="pt-1">
+                      <div>
                         {!showDirectSlug ? (
                           <button
                             type="button"
                             onClick={() => setShowDirectSlug(true)}
-                            className="text-[11px] font-semibold text-slate-500 hover:text-purple-600 cursor-pointer"
+                            className={styles.optionalToggle}
                           >
                             + Specify Store ID or Branch ID (Optional)
                           </button>
                         ) : (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <label className="text-[11px] font-semibold text-slate-600" htmlFor="slug">
+                          <div className="space-y-2.5 pt-1">
+                            <div className={styles.labelRow}>
+                              <label className={styles.label} htmlFor="slug">
                                 Store ID &amp; Branch ID (Optional)
                               </label>
                               <button
@@ -1033,286 +1913,322 @@ export default function LoginPage() {
                                   setSlugValue("");
                                   setBranchIdValue("");
                                 }}
-                                className="text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                                className={styles.optionalToggle}
                               >
                                 Clear
                               </button>
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
-                              <input
-                                id="slug"
-                                name="store_id"
-                                value={slugValue}
-                                onChange={(e) => setSlugValue(e.target.value)}
-                                placeholder="Store ID (UUID)"
-                                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 outline-none"
-                              />
-                              <input
-                                id="branch_id"
-                                name="branch_id"
-                                value={branchIdValue}
-                                onChange={(e) => setBranchIdValue(e.target.value)}
-                                placeholder="Branch ID / Code"
-                                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 outline-none"
-                              />
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div className={styles.inputWrap}>
+                                <Store className={styles.inputIcon} />
+                                <input
+                                  id="slug"
+                                  name="store_id"
+                                  value={slugValue}
+                                  onChange={(e) => setSlugValue(e.target.value)}
+                                  placeholder="Store ID"
+                                  className={styles.input}
+                                />
+                              </div>
+                              <div className={styles.inputWrap}>
+                                <Store className={styles.inputIcon} />
+                                <input
+                                  id="branch_id"
+                                  name="branch_id"
+                                  value={branchIdValue}
+                                  onChange={(e) => setBranchIdValue(e.target.value)}
+                                  placeholder="Branch ID"
+                                  className={styles.input}
+                                />
+                              </div>
                             </div>
                           </div>
                         )}
                       </div>
 
-                      <button
-                        type="submit"
-                        disabled={loading}
-                        className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 focus:outline-hidden disabled:opacity-70 cursor-pointer"
-                      >
-                        {loading ? (
-                          <>
-                            <RefreshCw size={14} className="animate-spin" />
-                            Verifying credentials...
-                          </>
-                        ) : (
-                          <>
-                            Sign in to console
-                            <ArrowRight className="h-4 w-4" />
-                          </>
-                        )}
-                      </button>
-
-                      <div className="text-center pt-2">
+                      <div className="pt-1">
                         <button
-                          type="button"
-                          onClick={() => setMode("register")}
-                          className="text-xs font-semibold text-purple-600 hover:underline cursor-pointer"
+                          type="submit"
+                          disabled={loading}
+                          className={styles.primaryBtn}
                         >
-                          Don&apos;t have a workspace? Create your store account →
+                          {loading ? (
+                            <>
+                              <RefreshCw size={16} className="animate-spin" />
+                              Verifying credentials...
+                            </>
+                          ) : (
+                            <>
+                              Sign in to console
+                              <ArrowRight size={17} />
+                            </>
+                          )}
                         </button>
                       </div>
+
+                      <GoogleSignInButton
+                        scope="staff"
+                        onSuccess={(payload) => {
+                          if (payload?.two_factor) {
+                            setTwoFactor(true);
+                            return;
+                          }
+                          const userKind = payload?.kind || payload?.profile?.kind;
+                          if (userKind === "platform") {
+                            window.location.href = resolveSuperAdminHomeUrl();
+                            return;
+                          }
+                          window.location.replace("/");
+                        }}
+                      />
+
+                      {methods.allow_registration ? (
+                        <div className={styles.bottomLinkWrap}>
+                          <button
+                            type="button"
+                            onClick={() => setMode("register")}
+                            className={styles.bottomLink}
+                          >
+                            Don&apos;t have a workspace? Create your store account →
+                          </button>
+                        </div>
+                      ) : null}
                     </form>
-                    )}
-                  </div>
-                ) : (
-                  /* Step 2: Create Account / Registration Flow */
-                  <div>
-                    <div>
-                      <h1 className="text-xl font-semibold tracking-tight text-slate-900">Create store account</h1>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Launch your retail merchant workspace, registers, and inventory in seconds.
-                      </p>
+                  )}
+                </div>
+              ) : (
+                /* Create Account / Registration Flow (existing fields & handlers preserved) */
+                <div>
+                  <h1 className={styles.cardHeading}>Create store account</h1>
+                  <p className={styles.cardHelper}>
+                    Launch your retail merchant workspace, registers, and inventory in seconds.
+                  </p>
+
+                  <form onSubmit={onRegister} className="mt-5 space-y-3.5">
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reg-business">
+                        Business / Store Name *
+                      </label>
+                      <div className={styles.inputWrap}>
+                        <Store className={styles.inputIcon} />
+                        <input
+                          id="reg-business"
+                          type="text"
+                          required
+                          value={businessName}
+                          onChange={(e) => handleBusinessNameChange(e.target.value)}
+                          placeholder="e.g. Apex Hypermarket"
+                          className={styles.input}
+                        />
+                      </div>
                     </div>
 
-                    <form onSubmit={onRegister} className="mt-5 space-y-3.5">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700">
-                          Business / Store Name *
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reg-slug">
+                        Store Subdomain Address
+                      </label>
+                      <div className={styles.subdomainWrap}>
+                        <input
+                          id="reg-slug"
+                          type="text"
+                          required
+                          value={regSlug}
+                          onChange={(e) => setRegSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+                          placeholder="apex-hypermarket"
+                          className={styles.input}
+                          style={{ fontFamily: "var(--font-login-mono), monospace", fontSize: "13px" }}
+                        />
+                        <span className={styles.subdomainSuffix}>.retail.selfx.in</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="reg-owner">
+                          Owner Full Name *
                         </label>
-                        <div className="relative mt-1 flex h-10 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3 focus-within:border-slate-900 focus-within:bg-white">
-                          <Store className="h-4 w-4 shrink-0 text-slate-400" />
+                        <div className={styles.inputWrap}>
+                          <User className={styles.inputIcon} />
                           <input
+                            id="reg-owner"
                             type="text"
                             required
-                            value={businessName}
-                            onChange={(e) => handleBusinessNameChange(e.target.value)}
-                            placeholder="e.g. Apex Hypermarket"
-                            className="h-full w-full bg-transparent pl-2.5 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
+                            value={ownerName}
+                            onChange={(e) => setOwnerName(e.target.value)}
+                            placeholder="e.g. Ananya Shah"
+                            className={styles.input}
                           />
                         </div>
                       </div>
 
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700">
-                          Store Subdomain Address
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="reg-phone">
+                          Phone Number
                         </label>
-                        <div className="mt-1 flex h-10 items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60 focus-within:border-slate-900 focus-within:bg-white">
+                        <div className={styles.inputWrap}>
+                          <Phone className={styles.inputIcon} />
                           <input
-                            type="text"
-                            required
-                            value={regSlug}
-                            onChange={(e) => setRegSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                            placeholder="apex-hypermarket"
-                            className="h-full flex-1 bg-transparent px-3 text-xs font-mono font-medium text-slate-900 outline-none placeholder:text-slate-400"
-                          />
-                          <span className="border-l border-slate-200 bg-slate-100 px-3 text-[11px] font-mono font-semibold text-slate-500 flex items-center h-full">
-                            .retail.selfx.in
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Owner Full Name *
-                          </label>
-                          <div className="relative mt-1 flex h-10 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3 focus-within:border-slate-900 focus-within:bg-white">
-                            <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <input
-                              type="text"
-                              required
-                              value={ownerName}
-                              onChange={(e) => setOwnerName(e.target.value)}
-                              placeholder="e.g. Ananya Shah"
-                              className="h-full w-full bg-transparent pl-2 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Phone Number
-                          </label>
-                          <div className="relative mt-1 flex h-10 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3 focus-within:border-slate-900 focus-within:bg-white">
-                            <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <input
-                              type="tel"
-                              value={phone}
-                              onChange={(e) => setPhone(e.target.value)}
-                              placeholder="+91 98765 43210"
-                              className="h-full w-full bg-transparent pl-2 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
-                            />
-                          </div>
-                          {methods.phone_otp ? (
-                            <div className="mt-2 space-y-2">
-                              {/* reCAPTCHA Container for Registration Firebase Phone Auth */}
-                              <div id="reg-recaptcha" className="my-1" />
-
-                              {regOtpVerified ? (
-                                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                                  <span>Phone verified (+91 {phone.replace(/\D/g, "").slice(-10)})</span>
-                                </div>
-                              ) : !regOtpSent ? (
-                                <button
-                                  type="button"
-                                  disabled={regOtpSending || phone.replace(/\D/g, "").length < 10}
-                                  onClick={() => void sendRegCode()}
-                                  className="text-[11px] font-semibold text-purple-700 hover:text-purple-900 disabled:opacity-50 cursor-pointer"
-                                >
-                                  {regOtpSending ? "Sending verification code..." : "Send code to this number"}
-                                </button>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  <div className="flex gap-2">
-                                    <input
-                                      value={regOtp}
-                                      onChange={(e) => setRegOtp(e.target.value)}
-                                      inputMode="numeric"
-                                      maxLength={6}
-                                      placeholder="6-digit code"
-                                      className="h-9 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-slate-900"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={regSubmitting || regOtp.trim().length < 6}
-                                      onClick={() => void verifyRegCode()}
-                                      className="h-9 rounded-lg bg-purple-700 px-3 text-xs font-semibold text-white transition hover:bg-purple-800 disabled:opacity-50 cursor-pointer"
-                                    >
-                                      {regSubmitting ? "Verifying..." : "Verify Code"}
-                                    </button>
-                                  </div>
-                                  <div className="flex items-center justify-between text-[10px]">
-                                    <span className="text-slate-400">Code expires in 10 minutes</span>
-                                    <button
-                                      type="button"
-                                      disabled={regOtpSending}
-                                      onClick={() => void sendRegCode()}
-                                      className="text-slate-500 hover:text-purple-700 underline cursor-pointer"
-                                    >
-                                      Resend code
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700">
-                          Work Email Address *
-                        </label>
-                        <div className="relative mt-1 flex h-10 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3 focus-within:border-slate-900 focus-within:bg-white">
-                          <Mail className="h-4 w-4 shrink-0 text-slate-400" />
-                          <input
-                            type="email"
-                            required
-                            value={regEmail}
-                            onChange={(e) => setRegEmail(e.target.value)}
-                            placeholder="owner@store.com"
-                            className="h-full w-full bg-transparent pl-2.5 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
+                            id="reg-phone"
+                            type="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="+91 98765 43210"
+                            className={styles.input}
                           />
                         </div>
                       </div>
+                    </div>
 
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Account Password *
-                          </label>
-                          <div className="relative mt-1 flex h-10 items-center rounded-xl border border-slate-200 bg-slate-50/60 px-3 focus-within:border-slate-900 focus-within:bg-white">
-                            <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <input
-                              type="password"
-                              required
-                              minLength={8}
-                              value={regPassword}
-                              onChange={(e) => setRegPassword(e.target.value)}
-                              placeholder="••••••••"
-                              className="h-full w-full bg-transparent pl-2 text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400"
-                            />
+                    {methods.phone_otp ? (
+                      <div className="space-y-2">
+                        <div id="reg-recaptcha" className="my-1" />
+
+                        {regOtpVerified ? (
+                          <div className={styles.successBanner} style={{ marginTop: 0 }}>
+                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            <span>Phone verified (+91 {phone.replace(/\D/g, "").slice(-10)})</span>
                           </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Retail Sector
-                          </label>
-                          <select
-                            value={storeType}
-                            onChange={(e) => setStoreType(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
+                        ) : !regOtpSent ? (
+                          <button
+                            type="button"
+                            disabled={regOtpSending || phone.replace(/\D/g, "").length < 10}
+                            onClick={() => void sendRegCode()}
+                            className={styles.showHideBtn}
                           >
-                            <option value="Supermarket & Grocery">Supermarket &amp; Grocery</option>
-                            <option value="Apparel & Fashion">Apparel &amp; Fashion</option>
-                            <option value="Electronics & Mobile">Electronics &amp; Mobile</option>
-                            <option value="Pharmacy & Health">Pharmacy &amp; Health</option>
-                            <option value="General Retail">General Retail</option>
-                          </select>
+                            {regOtpSending ? "Sending verification code..." : "Send code to this number"}
+                          </button>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="flex gap-2">
+                              <div className={styles.inputWrap} style={{ flex: 1, height: "46px" }}>
+                                <input
+                                  value={regOtp}
+                                  onChange={(e) => setRegOtp(e.target.value)}
+                                  inputMode="numeric"
+                                  maxLength={6}
+                                  placeholder="6-digit code"
+                                  className={styles.input}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={regSubmitting || regOtp.trim().length < 6}
+                                onClick={() => void verifyRegCode()}
+                                className={styles.primaryBtn}
+                                style={{ width: "auto", height: "46px", padding: "0 18px", fontSize: "13px" }}
+                              >
+                                {regSubmitting ? "Verifying..." : "Verify"}
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between text-xs text-[#6f6258]">
+                              <span>Code expires in 10 minutes</span>
+                              <button
+                                type="button"
+                                disabled={regOtpSending}
+                                onClick={() => void sendRegCode()}
+                                className={styles.showHideBtn}
+                              >
+                                Resend code
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    <div className={styles.fieldGroup}>
+                      <label className={styles.label} htmlFor="reg-email">
+                        Work Email Address *
+                      </label>
+                      <div className={styles.inputWrap}>
+                        <Mail className={styles.inputIcon} />
+                        <input
+                          id="reg-email"
+                          type="email"
+                          required
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          placeholder="owner@store.com"
+                          className={styles.input}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="reg-password">
+                          Account Password *
+                        </label>
+                        <div className={styles.inputWrap}>
+                          <Lock className={styles.inputIcon} />
+                          <input
+                            id="reg-password"
+                            type="password"
+                            required
+                            minLength={8}
+                            value={regPassword}
+                            onChange={(e) => setRegPassword(e.target.value)}
+                            placeholder="Min 8 characters"
+                            className={styles.input}
+                          />
                         </div>
                       </div>
 
+                      <div className={styles.fieldGroup}>
+                        <label className={styles.label} htmlFor="reg-sector">
+                          Retail Sector
+                        </label>
+                        <select
+                          id="reg-sector"
+                          value={storeType}
+                          onChange={(e) => setStoreType(e.target.value)}
+                          className={styles.selectInput}
+                        >
+                          <option value="Supermarket & Grocery">Supermarket &amp; Grocery</option>
+                          <option value="Apparel & Fashion">Apparel &amp; Fashion</option>
+                          <option value="Electronics & Mobile">Electronics &amp; Mobile</option>
+                          <option value="Pharmacy & Health">Pharmacy &amp; Health</option>
+                          <option value="General Retail">General Retail</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="pt-1">
                       <button
                         type="submit"
                         disabled={regSubmitting}
-                        className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 focus:outline-hidden disabled:opacity-70 cursor-pointer"
+                        className={styles.primaryBtn}
                       >
                         {regSubmitting ? (
                           <>
-                            <RefreshCw size={14} className="animate-spin" />
+                            <RefreshCw size={16} className="animate-spin" />
                             Provisioning store workspace...
                           </>
                         ) : (
                           <>
                             Create Store Account
-                            <ArrowRight className="h-4 w-4" />
+                            <ArrowRight size={17} />
                           </>
                         )}
                       </button>
+                    </div>
 
-                      <div className="text-center pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setMode("signin")}
-                          className="text-xs font-semibold text-purple-600 hover:underline cursor-pointer"
-                        >
-                          Already have an account? Sign in →
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                    <div className={styles.bottomLinkWrap}>
+                      <button
+                        type="button"
+                        onClick={() => setMode("signin")}
+                        className={styles.bottomLink}
+                      >
+                        Already have an account? Sign in →
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          )}
         </div>
       </section>
     </main>

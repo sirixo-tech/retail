@@ -17,9 +17,11 @@ class RlsHelper
         'sales',
         'sale_lines',
         'orders',
-        'order_items',
+        'order_fulfillments',
+        'order_lines',
         'customers',
         'customer_addresses',
+        'customer_sessions',
         'customer_favourites',
         'customer_feedback',
         'customer_segments',
@@ -36,6 +38,7 @@ class RlsHelper
         'pairing_sessions',
         'document_templates',
         'coupons',
+        'coupon_redemptions',
         'payments',
         'payment_gateways',
         'subscriptions',
@@ -72,6 +75,111 @@ class RlsHelper
         'e_invoices',
         'stock_alerts',
         'stock_batches',
+        'warehouse_departments',
+        'warehouse_department_routes',
+        'legal_entities',
+        'goods_receipts',
+        'warehouse_bins',
+        'warehouse_bin_balances',
+        'putaway_movements',
+        'stock_condition_buckets',
+        'purchase_requisitions',
+        'purchase_requisition_lines',
+        'supplier_quotations',
+        'supplier_quotation_lines',
+        'approval_requests',
+        'warehouse_checklists',
+        'supplier_products',
+        'hrm_companies',
+        'hrm_departments',
+        'hrm_designations',
+        'hrm_office_shifts',
+        'hrm_employees',
+        'hrm_leave_types',
+        'hrm_leave_requests',
+        'hrm_holidays',
+        'hrm_payrolls',
+        'hrm_contracts',
+        'support_tickets',
+        'support_ticket_messages',
+        'tenant_module_overrides',
+        'customer_portal_payments',
+        'order_returns',
+        'order_return_lines',
+        'accounting_postings',
+        'ai_bulk_jobs',
+        'ai_generated_media',
+        'ai_report_runs',
+        'ai_saved_reports',
+        'ai_usage_logs',
+        'billing_reminders',
+        'cms_pages',
+        'daily_order_numbers',
+        'daily_token_numbers',
+        'delivery_messages',
+        'delivery_partner_settings',
+        'delivery_time_slots',
+        'delivery_slot_exceptions',
+        'email_suppressions',
+        'expense_categories',
+        'expenses',
+        'franchise_maintenance_logs',
+        'franchise_payments',
+        'franchise_plans',
+        'franchises',
+        'integration_logs',
+        'marketing_campaigns',
+        'marketing_segments',
+        'marketing_templates',
+        'offline_sales',
+        'opening_stock_imports',
+        'opening_stock_import_rows',
+        'price_lists',
+        'product_license_keys',
+        'purchase_order_status_logs',
+        'purchase_rfq_suppliers',
+        'purchase_rfqs',
+        'push_device_tokens',
+        'rider_earnings_ledger',
+        'selfx_hardware_orders',
+        'size_guides',
+        'storefronts',
+        'supplier_invoices',
+        'supplier_return_replacements',
+        'tenant_integrations',
+        'time_slots',
+        'warehouse_locations',
+        'warehouse_store_links',
+        'organization_locations',
+        'organization_banners',
+        'organization_kiosks',
+        'organization_kiosk_slides',
+        'terminal_connection_events',
+        'customer_wallets',
+        'wallet_transactions',
+        'roles',
+        'model_has_roles',
+        'billing_payment_links',
+        'idempotency_keys',
+        'impersonation_tickets',
+        'marketing_automations',
+        'marketing_automation_logs',
+        'marketing_campaign_recipients',
+        'phone_otps',
+        'portal_otp_codes',
+        'sessions',
+        'shelf_replenishment_tasks',
+        'shelf_stock_locations',
+        'vendors',
+        'vendor_payments',
+        'vendor_catalog_requests',
+        'tenant_import_jobs',
+        'fleet_vehicles',
+        'fleet_trips',
+        'fleet_trip_stops',
+        'fleet_telemetry_logs',
+        'recommendation_rules',
+        'customer_deletion_requests',
     ];
 
     /**
@@ -83,6 +191,11 @@ class RlsHelper
         'cms_pages',
         'roles',
         'model_has_roles',
+        'support_tickets',
+        'support_ticket_messages',
+        'ai_usage_logs',
+        'email_suppressions',
+        'push_device_tokens',
     ];
 
     public static function enableRls(string $table, bool $allowNullTenant = false): void
@@ -91,33 +204,53 @@ class RlsHelper
             return;
         }
 
-        if (! Schema::hasTable($table)) {
+        if (! Schema::hasTable($table) || ! Schema::hasColumn($table, 'tenant_id')) {
             return;
         }
 
         DB::statement("ALTER TABLE \"{$table}\" ENABLE ROW LEVEL SECURITY;");
+        DB::statement("ALTER TABLE \"{$table}\" FORCE ROW LEVEL SECURITY;");
         DB::statement("DROP POLICY IF EXISTS tenant_isolation_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_select_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_insert_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_update_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_delete_policy ON \"{$table}\";");
 
-        $condition = "NULLIF(current_setting('app.bypass_rls', true), 'off') = 'on' "
-                   . "OR \"tenant_id\" = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid";
-
-        if ($allowNullTenant) {
-            $condition .= " OR \"tenant_id\" IS NULL";
-        }
-
-        $checkCondition = "NULLIF(current_setting('app.bypass_rls', true), 'off') = 'on' "
-                        . "OR \"tenant_id\" = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid";
+        $strictCondition = "NULLIF(current_setting('app.bypass_rls', true), 'off') = 'on' "
+                         ."OR \"tenant_id\" = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid";
 
         if ($allowNullTenant) {
-            $checkCondition .= " OR \"tenant_id\" IS NULL";
-        }
+            $selectCondition = $strictCondition.' OR "tenant_id" IS NULL';
 
-        DB::statement("
-            CREATE POLICY tenant_isolation_policy ON \"{$table}\"
-            FOR ALL
-            USING ({$condition})
-            WITH CHECK ({$checkCondition});
-        ");
+            DB::statement("
+                CREATE POLICY tenant_isolation_select_policy ON \"{$table}\"
+                FOR SELECT
+                USING ({$selectCondition});
+            ");
+            DB::statement("
+                CREATE POLICY tenant_isolation_insert_policy ON \"{$table}\"
+                FOR INSERT
+                WITH CHECK ({$strictCondition});
+            ");
+            DB::statement("
+                CREATE POLICY tenant_isolation_update_policy ON \"{$table}\"
+                FOR UPDATE
+                USING ({$strictCondition})
+                WITH CHECK ({$strictCondition});
+            ");
+            DB::statement("
+                CREATE POLICY tenant_isolation_delete_policy ON \"{$table}\"
+                FOR DELETE
+                USING ({$strictCondition});
+            ");
+        } else {
+            DB::statement("
+                CREATE POLICY tenant_isolation_policy ON \"{$table}\"
+                FOR ALL
+                USING ({$strictCondition})
+                WITH CHECK ({$strictCondition});
+            ");
+        }
     }
 
     public static function disableRls(string $table): void
@@ -131,6 +264,10 @@ class RlsHelper
         }
 
         DB::statement("DROP POLICY IF EXISTS tenant_isolation_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_select_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_insert_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_update_policy ON \"{$table}\";");
+        DB::statement("DROP POLICY IF EXISTS tenant_isolation_delete_policy ON \"{$table}\";");
         DB::statement("ALTER TABLE \"{$table}\" DISABLE ROW LEVEL SECURITY;");
     }
 

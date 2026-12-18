@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 class Customer extends Model
 {
-    use HasUuids, SoftDeletes, BelongsToTenant;
+    use BelongsToTenant, HasUuids, SoftDeletes;
 
     public $incrementing = false;
 
@@ -18,7 +18,19 @@ class Customer extends Model
 
     protected $table = 'customers';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tenant_id',
+        'name',
+        'phone_e164',
+        'email',
+        'gstin',
+        'khata_balance_paise',
+        'credit_limit_paise',
+        'loyalty_points',
+        'loyalty_enrolled_at',
+        'portal_password_hash',
+        'google_sub',
+    ];
 
     public function newUniqueId(): string
     {

@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 class Shift extends Model
 {
-    use HasUuids, BelongsToTenant;
+    use BelongsToTenant, HasUuids;
 
     public $incrementing = false;
 
@@ -17,7 +17,18 @@ class Shift extends Model
 
     protected $table = 'shifts';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tenant_id',
+        'store_id',
+        'counter_id',
+        'user_id',
+        'opened_at',
+        'closed_at',
+        'opening_cash_paise',
+        'expected_cash_paise',
+        'actual_cash_paise',
+        'status',
+    ];
 
     public function newUniqueId(): string
     {

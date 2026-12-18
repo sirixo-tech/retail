@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 class Subscription extends Model
 {
-    use HasUuids, BelongsToTenant;
+    use BelongsToTenant, HasUuids;
 
     public $incrementing = false;
 
@@ -44,5 +44,10 @@ class Subscription extends Model
     public function plan(): BelongsTo
     {
         return $this->belongsTo(Plan::class);
+    }
+
+    public function planPrice(): BelongsTo
+    {
+        return $this->belongsTo(PlanPrice::class);
     }
 }

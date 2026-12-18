@@ -3,15 +3,43 @@
 namespace App\Modules\Notifications\Http\Controllers;
 
 use App\Support\ApiResponse;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class NotificationController
 {
+    private function resolveTenantId(Request $request): string
+    {
+        $fromToken = (string) ($request->attributes->get('token_tenant_id') ?? '');
+        if ($fromToken !== '') {
+            return $fromToken;
+        }
+        if ($request->hasSession()) {
+            $fromSession = (string) ($request->session()->get('tenant_id') ?? '');
+            if ($fromSession !== '') {
+                return $fromSession;
+            }
+        }
+        $fromCtx = (string) (app(TenantContext::class)->id() ?? '');
+        if ($fromCtx !== '') {
+            return $fromCtx;
+        }
+        $user = $request->user();
+        if ($user && ! empty($user->tenant_id)) {
+            return (string) $user->tenant_id;
+        }
+
+        return '';
+    }
+
     public function index(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'No active store workspace.', 401);
+        }
 
         $channel = $request->query('channel');
         $status = $request->query('status');
@@ -77,7 +105,10 @@ class NotificationController
 
     public function destroy(Request $request, string $id): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'No active store workspace.', 401);
+        }
         $deleted = DB::table('notification_logs')
             ->where('tenant_id', $tenantId)
             ->where('id', $id)
@@ -92,7 +123,10 @@ class NotificationController
 
     public function clearAll(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'No active store workspace.', 401);
+        }
         $deleted = DB::table('notification_logs')
             ->where('tenant_id', $tenantId)
             ->delete();

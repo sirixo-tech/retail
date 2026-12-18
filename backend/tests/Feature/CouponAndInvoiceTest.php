@@ -44,6 +44,7 @@ class CouponAndInvoiceTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
@@ -66,7 +67,7 @@ class CouponAndInvoiceTest extends TestCase
         $placed = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'coupon_code' => 'welcome10',
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertCreated();
@@ -76,7 +77,7 @@ class CouponAndInvoiceTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'coupon_code' => 'welcome10',
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertStatus(422)->assertJsonPath('error.message', 'That coupon has been used up.');
@@ -84,7 +85,7 @@ class CouponAndInvoiceTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'coupon_code' => 'old',
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertStatus(422)->assertJsonPath('error.message', 'That coupon has expired.');
@@ -93,8 +94,9 @@ class CouponAndInvoiceTest extends TestCase
         $invoiceId = $invoice->json('data.id');
         $this->assertTrue((bool) $invoice->json('data.specimen'));
         $specimen = $this->get("/api/v1/billing/invoices/{$invoiceId}/pdf")->assertOk();
-        $this->assertStringContainsString('%PDF', $specimen->getContent());
-        $this->assertStringContainsString('SPECIMEN', $specimen->getContent());
+        $specimenPdf = str_replace("\x00", '', (string) $specimen->getContent());
+        $this->assertStringContainsString('%PDF', $specimenPdf);
+        $this->assertStringContainsString('SPECIMEN', $specimenPdf);
 
         $this->postJson('/api/v1/auth/staff/logout')->assertOk();
         $this->postJson('/api/v1/auth/platform/login', [
@@ -118,9 +120,21 @@ class CouponAndInvoiceTest extends TestCase
             'password' => 'second-pass-1',
             'slug' => 'annapurna',
         ])->assertOk();
-        $clear = $this->get("/api/v1/billing/invoices/{$invoiceId}/pdf")->assertOk();
-        $this->assertStringNotContainsString('SPECIMEN', $clear->getContent());
-        $this->assertStringContainsString('36AABCU9603R1ZM', $clear->getContent());
+        // Historical specimen invoice preserves its issuance state; next billing period invoice reflects GSTIN without SPECIMEN
+        $stillSpecimen = $this->get("/api/v1/billing/invoices/{$invoiceId}/pdf")->assertOk();
+        $this->assertStringContainsString('SPECIMEN', str_replace("\x00", '', (string) $stillSpecimen->getContent()));
+
+        DB::table('subscriptions')->update([
+            'current_period_start' => now()->addMonth(),
+            'current_period_end' => now()->addMonths(2),
+        ]);
+        $newInvoice = $this->postJson('/api/v1/billing/invoices')->assertCreated();
+        $this->assertFalse((bool) $newInvoice->json('data.specimen'));
+        $newInvoiceId = $newInvoice->json('data.id');
+        $clear = $this->get("/api/v1/billing/invoices/{$newInvoiceId}/pdf")->assertOk();
+        $clearPdf = str_replace("\x00", '', (string) $clear->getContent());
+        $this->assertStringNotContainsString('SPECIMEN', $clearPdf);
+        $this->assertStringContainsString('36AABCU9603R1ZM', $clearPdf);
         $this->assertFalse((bool) $this->getJson('/api/v1/billing/invoices')->json('data.0.specimen'));
     }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Chart, KpiCard, PageHeader } from "@selfx/ui";
+import { Chart, DateRangePicker, ErrorStateBanner, KpiCard, PageHeader } from "@selfx/ui";
 import { formatCount, formatInr } from "@selfx/types";
 import type { EChartsCoreOption } from "echarts";
 import {
@@ -25,8 +25,77 @@ import {
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OrganizationDashboard } from "./organization-dashboard";
+
+type DashboardRangePreset = "today" | "yesterday" | "7d" | "30d" | "this_month" | "custom";
+
+const PRESET_OPTIONS: Array<{ id: DashboardRangePreset; label: string }> = [
+  { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
+  { id: "7d", label: "Last 7 Days" },
+  { id: "30d", label: "Last 30 Days" },
+  { id: "this_month", label: "This Month" },
+  { id: "custom", label: "Custom" },
+];
+
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function computePresetRange(preset: Exclude<DashboardRangePreset, "custom">): { from: string; to: string } {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const end = toIsoDate(now);
+  if (preset === "today") {
+    return { from: end, to: end };
+  }
+  if (preset === "yesterday") {
+    const y = new Date(now);
+    y.setDate(now.getDate() - 1);
+    const iso = toIsoDate(y);
+    return { from: iso, to: iso };
+  }
+  if (preset === "7d") {
+    const s = new Date(now);
+    s.setDate(now.getDate() - 6);
+    return { from: toIsoDate(s), to: end };
+  }
+  if (preset === "30d") {
+    const s = new Date(now);
+    s.setDate(now.getDate() - 29);
+    return { from: toIsoDate(s), to: end };
+  }
+  const s = new Date(now.getFullYear(), now.getMonth(), 1);
+  return { from: toIsoDate(s), to: end };
+}
+
+function countRangeDays(from: string, to: string, fallbackDays: number): number {
+  if (!from || !to) return Math.max(1, fallbackDays);
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return Math.max(1, fallbackDays);
+  const start = new Date(fy, fm - 1, fd).getTime();
+  const end = new Date(ty, tm - 1, td).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return Math.max(1, fallbackDays);
+  return Math.round((end - start) / 86_400_000) + 1;
+}
+
+function formatShortDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return new Date(y, m - 1, d).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
+
+function formatShortRange(from: string, to: string): string {
+  if (!from && !to) return "Last 7 Days";
+  if (from && (!to || from === to)) return formatShortDate(from);
+  if (from && to) return `${formatShortDate(from)} – ${formatShortDate(to)}`;
+  return formatShortDate(to);
+}
 
 type Day = { date?: string; label: string; sales_paise: number; purchases_paise: number };
 type Dash = {
@@ -119,56 +188,200 @@ function getPaymentMeta(method: string) {
 
 export default function DashboardPage() {
   const [dash, setDash] = useState<Dash | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [who, setWho] = useState<{ name: string; store: string }>({ name: "there", store: "this store" });
   const [isOrg, setIsOrg] = useState(false);
   const [orgData, setOrgData] = useState<any | null>(null);
+  const [orgError, setOrgError] = useState<string | null>(null);
+  const [staffReady, setStaffReady] = useState(false);
 
-  const loadDashboard = useCallback(async () => {
+  const [preset, setPreset] = useState<DashboardRangePreset>("7d");
+  const [range, setRange] = useState<{ from: string; to: string }>(() => computePresetRange("7d"));
+  const activeFetchRef = useRef<AbortController | null>(null);
+  const hasLoadedDashRef = useRef(false);
+
+  const loadOrgOverview = useCallback(async () => {
     setLoading(true);
+    setOrgError(null);
     try {
-      const [me, response] = await Promise.all([
-        fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/reports/dashboard", { credentials: "include", headers: { Accept: "application/json" } }),
-      ]);
-      if (me.ok) {
-        const body = (await me.json()) as {
-          data?: {
-            name?: string;
-            store?: { name?: string };
-            tenant?: { name?: string; slug?: string; kind?: string };
-          };
-        };
-        setWho({ name: body.data?.name ?? "there", store: body.data?.store?.name ?? "this store" });
-        if (body.data?.tenant?.kind === "organization") {
-          setIsOrg(true);
-          try {
-            const orgRes = await fetch("/api/v1/organization/overview", {
-              credentials: "include",
-              headers: { Accept: "application/json" },
-            });
-            if (orgRes.ok) {
-              const orgJson = await orgRes.json();
-              setOrgData(orgJson.data);
-            }
-          } catch {}
-        }
+      const orgRes = await fetch("/api/v1/organization/overview", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (orgRes.ok) {
+        const orgJson = await orgRes.json();
+        setOrgData(orgJson.data);
+      } else {
+        const errJson = await orgRes.json().catch(() => null);
+        setOrgError(errJson?.error?.message || "Failed to load organization overview.");
       }
-      if (response.status === 401 || response.status === 403) {
-        window.location.href = "/login";
-        return;
-      }
-      if (response.ok) {
-        setDash(((await response.json()) as { data: Dash }).data);
-      }
+    } catch {
+      setOrgError("Unable to reach the organization dashboard service.");
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const fetchMetrics = useCallback(async (targetRange: { from: string; to: string }) => {
+    activeFetchRef.current?.abort();
+    const controller = new AbortController();
+    activeFetchRef.current = controller;
+
+    if (hasLoadedDashRef.current) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setDashboardError(null);
+
+    try {
+      const params = new URLSearchParams();
+      if (targetRange.from) params.set("from", targetRange.from);
+      if (targetRange.to) params.set("to", targetRange.to);
+      const url = `/api/v1/reports/dashboard${params.toString() ? `?${params.toString()}` : ""}`;
+
+      const response = await fetch(url, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (response.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      if (response.status === 403) {
+        const errJson = (await response.json().catch(() => null)) as {
+          error?: { message?: string };
+          message?: string;
+        } | null;
+        setDashboardError(
+          errJson?.error?.message ||
+            errJson?.message ||
+            "You don't have permission to view dashboard metrics. Contact your store owner if you need access.",
+        );
+        return;
+      }
+      if (response.ok) {
+        setDash(((await response.json()) as { data: Dash }).data);
+        hasLoadedDashRef.current = true;
+      } else {
+        const errJson = await response.json().catch(() => null);
+        setDashboardError(
+          errJson?.error?.message || errJson?.message || `Failed to load dashboard metrics (HTTP ${response.status}).`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setDashboardError("Unable to reach the dashboard service. Check your connection and try again.");
+    } finally {
+      if (activeFetchRef.current === controller) {
+        activeFetchRef.current = null;
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
-    void loadDashboard();
-  }, [loadDashboard]);
+    let active = true;
+    setLoading(true);
+    setDashboardError(null);
+    setOrgError(null);
+
+    void fetch("/api/v1/auth/staff/me", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (me) => {
+        if (!active) return;
+        if (me.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
+        if (me.status === 403) {
+          const errJson = (await me.json().catch(() => null)) as {
+            error?: { code?: string; message?: string };
+            message?: string;
+          } | null;
+          setDashboardError(
+            errJson?.error?.message ||
+              errJson?.message ||
+              "You don't have permission to view this section. Contact your store owner if you need access.",
+          );
+          setLoading(false);
+          return;
+        }
+        if (me.ok) {
+          const body = (await me.json()) as {
+            data?: {
+              name?: string;
+              store?: { name?: string };
+              tenant?: { name?: string; slug?: string; kind?: string };
+            };
+          };
+          setWho({ name: body.data?.name ?? "there", store: body.data?.store?.name ?? "this store" });
+          if (body.data?.tenant?.kind === "organization") {
+            setIsOrg(true);
+            setStaffReady(true);
+            void loadOrgOverview();
+            return;
+          }
+        }
+        setStaffReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setDashboardError("Unable to reach the dashboard service. Check your connection and try again.");
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      activeFetchRef.current?.abort();
+    };
+  }, [loadOrgOverview]);
+
+  useEffect(() => {
+    if (!staffReady || isOrg) return;
+    if (!range.from || !range.to) return;
+    void fetchMetrics(range);
+  }, [staffReady, isOrg, range, fetchMetrics]);
+
+  const loadDashboard = useCallback(async () => {
+    if (isOrg) {
+      await loadOrgOverview();
+      return;
+    }
+    await fetchMetrics(range);
+  }, [isOrg, loadOrgOverview, fetchMetrics, range]);
+
+  const handlePresetChange = useCallback((nextPreset: DashboardRangePreset) => {
+    setPreset(nextPreset);
+    if (nextPreset !== "custom") {
+      setRange(computePresetRange(nextPreset));
+    }
+  }, []);
+
+  const handleCustomRangeChange = useCallback((next: { from: string; to: string }) => {
+    if (!next.from && !next.to) {
+      setPreset("7d");
+      setRange(computePresetRange("7d"));
+      return;
+    }
+    const from = next.from || next.to;
+    const to = next.to || next.from;
+    setPreset("custom");
+    setRange({ from, to });
+  }, []);
+
+  const daysCount = useMemo(() => {
+    if (dash?.days && dash.days.length > 0) return dash.days.length;
+    return countRangeDays(range.from, range.to, 7);
+  }, [dash?.days, range.from, range.to]);
+
+  const isBusy = loading || refreshing;
 
   const barsOption = useMemo<EChartsCoreOption>(() => {
     const days = dash?.days ?? [];
@@ -251,7 +464,7 @@ export default function DashboardPage() {
       },
       series: [
         {
-          name: "Sent",
+          name: "Purchase Invoices",
           type: "line",
           smooth: 0.42,
           symbol: "circle",
@@ -274,7 +487,7 @@ export default function DashboardPage() {
           data: days.map((day) => Number((day.purchases_paise / 100).toFixed(2))),
         },
         {
-          name: "Received",
+          name: "Sales Revenue",
           type: "line",
           smooth: 0.42,
           symbol: "circle",
@@ -301,9 +514,13 @@ export default function DashboardPage() {
     };
   }, [dash]);
 
-  const topCustomersPieOption = useMemo<EChartsCoreOption>(() => {
+  const hasTopCustomers = useMemo(() => {
     const customers = dash?.customers ?? [];
-    const hasData = customers.length > 0 && customers.some((c) => c.total_paise > 0);
+    return customers.length > 0 && customers.some((c) => c.total_paise > 0);
+  }, [dash]);
+
+  const topCustomersPieOption = useMemo<EChartsCoreOption>(() => {
+    const customers = (dash?.customers ?? []).filter((c) => c.total_paise > 0);
     return {
       color: ["#5b5ce2", "#14b8e4", "#f59e0b", "#ec4899", "#10b981"],
       tooltip: {
@@ -311,7 +528,10 @@ export default function DashboardPage() {
         backgroundColor: "#1e293b",
         borderWidth: 0,
         textStyle: { color: "#f8fafc", fontSize: 12 },
-        formatter: "{b}: ₹{c} ({d}%)",
+        formatter: (params: unknown) => {
+          const p = params as { name?: string; value?: number; percent?: number };
+          return `${p.name ?? ""}: ${formatInr(Math.round((Number(p.value) || 0) * 100))} (${p.percent ?? 0}%)`;
+        },
       },
       legend: {
         bottom: 0,
@@ -341,12 +561,10 @@ export default function DashboardPage() {
             fontSize: 11,
           },
           labelLine: { show: false },
-          data: hasData
-            ? customers.map((row) => ({
-                name: row.name,
-                value: Number((row.total_paise / 100).toFixed(2)),
-              }))
-            : [{ name: "walk-in-customer", value: 100 }],
+          data: customers.map((row) => ({
+            name: row.name,
+            value: Number((row.total_paise / 100).toFixed(2)),
+          })),
         },
       ],
       animationDuration: 420,
@@ -377,7 +595,7 @@ export default function DashboardPage() {
   }, [dash]);
 
   if (isOrg) {
-    return <OrganizationDashboard data={orgData} />;
+    return <OrganizationDashboard data={orgData} error={orgError} loading={loading} onRefresh={loadDashboard} />;
   }
 
   const hour = new Date().getHours();
@@ -387,24 +605,63 @@ export default function DashboardPage() {
     <div className="space-y-6 pb-8">
       <PageHeader
         title={`${greeting}, ${who.name}`}
-        description={`Live store analytics & financial telemetry from ${who.store}.`}
+        description={`Live store analytics & financial telemetry from ${who.store} · ${formatShortRange(range.from, range.to)}.`}
         aside={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div
+              role="group"
+              aria-label="Dashboard date range"
+              className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-line bg-surface p-1 shadow-2xs"
+            >
+              <Calendar size={14} className="mx-1.5 shrink-0 text-accent" />
+              {PRESET_OPTIONS.map((opt) => {
+                const active = preset === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handlePresetChange(opt.id)}
+                    className={`h-7 cursor-pointer rounded-lg px-2.5 text-[12px] font-medium transition ${
+                      active
+                        ? "bg-accent text-accent-ink shadow-2xs"
+                        : "text-muted hover:bg-surface-muted hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {preset === "custom" ? (
+              <DateRangePicker
+                from={range.from}
+                to={range.to}
+                onChange={handleCustomRangeChange}
+                placeholder="Pick date range"
+                className="w-[235px]"
+              />
+            ) : null}
             <button
               type="button"
               onClick={() => void loadDashboard()}
-              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-line bg-surface px-3 text-[13px] font-medium text-ink transition hover:bg-bg"
+              disabled={isBusy}
+              className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3 text-[13px] font-medium text-ink shadow-2xs transition hover:bg-surface-muted disabled:opacity-60"
             >
-              <RefreshCw size={14} className={loading ? "animate-spin text-accent" : "text-muted"} />
-              Refresh
+              <RefreshCw size={14} className={isBusy ? "animate-spin text-accent" : "text-muted"} />
+              <span>{refreshing ? "Updating…" : "Refresh"}</span>
             </button>
-            <span className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-line bg-surface px-3 text-[13px] text-muted">
-              <Calendar size={15} />
-              Last 7 Days & Today
-            </span>
           </div>
         }
       />
+
+      {dashboardError ? (
+        <ErrorStateBanner
+          title="Could not load dashboard"
+          message={dashboardError}
+          onRetry={() => void loadDashboard()}
+          retrying={isBusy}
+        />
+      ) : null}
 
       {/* Quick Actions Banner (Image 2 Top Row) */}
       <section className="grid gap-4 sm:grid-cols-3">
@@ -448,13 +705,13 @@ export default function DashboardPage() {
         </Link>
       </section>
 
-      {/* Primary KPI Row (Image 2 style) */}
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Primary KPI Row (Dashboard keeps full KPI cards) */}
+      <section className={`grid gap-4 sm:grid-cols-2 xl:grid-cols-4 transition-opacity duration-200 ${refreshing ? "opacity-75" : "opacity-100"}`}>
         <KpiCard
           icon={ShoppingCart}
           value={formatInr(dash?.sales_paise ?? 0)}
           label="Sales"
-          action="Counter and online"
+          action="Selected period"
           badgeBg="#ede9fe"
           iconColor="#7c3aed"
         />
@@ -462,7 +719,7 @@ export default function DashboardPage() {
           icon={ShoppingBag}
           value={formatInr(dash?.purchases_paise ?? 0)}
           label="Purchases"
-          action="Goods received"
+          action="Selected period"
           badgeBg="#e0e7ff"
           iconColor="#4338ca"
         />
@@ -470,7 +727,7 @@ export default function DashboardPage() {
           icon={RotateCcw}
           value={formatInr(dash?.returns_paise ?? 0)}
           label="Sales return"
-          action={`${dash?.return_bills ?? 0} bills`}
+          action={`${dash?.return_bills ?? 0} bills · Selected period`}
           badgeBg="#ffedd5"
           iconColor="#ea580c"
         />
@@ -478,7 +735,7 @@ export default function DashboardPage() {
           icon={Wallet}
           value={formatInr(dash?.sales_due_paise ?? 0)}
           label="Sales due"
-          action="Khata & pending"
+          action="Live snapshot"
           badgeBg="#fee2e2"
           iconColor="#e11d48"
         />
@@ -486,7 +743,7 @@ export default function DashboardPage() {
           icon={Receipt}
           value={formatInr(dash?.purchase_due_paise ?? 0)}
           label="Purchase due"
-          action="Suppliers"
+          action="Live snapshot"
           badgeBg="#fef3c7"
           iconColor="#d97706"
         />
@@ -494,7 +751,7 @@ export default function DashboardPage() {
           icon={Receipt}
           value={formatCount(dash?.bills ?? 0)}
           label="Invoices"
-          action="Today"
+          action="Selected period"
           badgeBg="#ede9fe"
           iconColor="#6366f1"
         />
@@ -502,7 +759,7 @@ export default function DashboardPage() {
           icon={TrendingUp}
           value={formatInr(dash?.profit_paise ?? 0)}
           label="After returns"
-          action="Net sales revenue"
+          action="Selected period"
           badgeBg="#dcfce7"
           iconColor="#16a34a"
         />
@@ -510,20 +767,20 @@ export default function DashboardPage() {
           icon={Boxes}
           value={formatInr(dash?.stock_retail_paise ?? 0)}
           label="Inventory retail"
-          action="Current stock value"
+          action="Live snapshot"
           badgeBg="#e0f2fe"
           iconColor="#0284c7"
         />
       </section>
 
       {/* Image 2 Section: 2x2 Analytics Grid */}
-      <section className="grid gap-5 xl:grid-cols-2">
-        {/* Card 1: Payment Sent & Received */}
+      <section className={`grid gap-5 xl:grid-cols-2 transition-opacity duration-200 ${refreshing ? "opacity-75" : "opacity-100"}`}>
+        {/* Card 1: Sales Revenue & Purchase Invoices */}
         <article className="rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h2 className="text-[16px] font-semibold text-ink">Payment Sent & Received</h2>
-              <p className="text-[12px] text-muted">7-day cashflow movement across sales & purchases</p>
+              <h2 className="text-[16px] font-semibold text-ink">Sales Revenue &amp; Purchase Invoices</h2>
+              <p className="text-[12px] text-muted">{`${daysCount}-day trend across sales revenue & purchase invoices`}</p>
             </div>
           </div>
           <Chart option={paymentSentReceivedOption} height={290} />
@@ -534,10 +791,19 @@ export default function DashboardPage() {
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h2 className="text-[16px] font-semibold text-ink">Top Customers</h2>
-              <p className="text-[12px] text-muted">Revenue share by top purchasing customers</p>
+              <p className="text-[12px] text-muted">Revenue share by top purchasing customers · Selected period</p>
             </div>
           </div>
-          <Chart option={topCustomersPieOption} height={290} />
+          {hasTopCustomers ? (
+            <Chart option={topCustomersPieOption} height={290} />
+          ) : (
+            <div className="flex h-[290px] flex-col items-center justify-center rounded-[12px] border border-dashed border-line px-4 text-center text-[13px] text-muted">
+              <p className="font-medium text-ink/80">No customer sales in this period yet</p>
+              <p className="mt-1 text-[12px] text-muted">
+                Top purchasing customers will appear here once sales are recorded.
+              </p>
+            </div>
+          )}
         </article>
 
         {/* Card 3: Sales by Payment */}
@@ -545,7 +811,7 @@ export default function DashboardPage() {
           <div className="mb-5 flex items-center justify-between">
             <div>
               <h2 className="text-[16px] font-semibold text-ink">Sales by Payment</h2>
-              <p className="text-[12px] text-muted">Breakdown by tender method</p>
+              <p className="text-[12px] text-muted">Breakdown by tender method · Selected period</p>
             </div>
           </div>
           <div className="space-y-4">
@@ -591,7 +857,7 @@ export default function DashboardPage() {
           <div className="mb-5 flex items-center justify-between">
             <div>
               <h2 className="text-[16px] font-semibold text-ink">Stock Value</h2>
-              <p className="text-[12px] text-muted">Live warehouse valuation by pricing tier</p>
+              <p className="text-[12px] text-muted">Live snapshot · Warehouse valuation by pricing tier</p>
             </div>
           </div>
           <div className="space-y-4">
@@ -647,11 +913,14 @@ export default function DashboardPage() {
       </section>
 
       {/* Image 3 Section: Stock Alert + Top Selling Products */}
-      <section className="grid gap-5 xl:grid-cols-2">
+      <section className={`grid gap-5 xl:grid-cols-2 transition-opacity duration-200 ${refreshing ? "opacity-75" : "opacity-100"}`}>
         {/* Stock Alert Card */}
         <article className="rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[16px] font-semibold text-ink">Stock Alert</h2>
+            <div>
+              <h2 className="text-[16px] font-semibold text-ink">Stock Alert</h2>
+              <p className="text-[12px] text-muted">Live snapshot · Low stock items</p>
+            </div>
             <Link
               href="/inventory"
               className="rounded-[8px] px-2.5 py-1 text-[13px] font-semibold text-indigo-600 transition hover:bg-indigo-50"
@@ -709,7 +978,10 @@ export default function DashboardPage() {
         {/* Top Selling Products Card */}
         <article className="rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[16px] font-semibold text-ink">Top Selling Products</h2>
+            <div>
+              <h2 className="text-[16px] font-semibold text-ink">Top Selling Products</h2>
+              <p className="text-[12px] text-muted">Selected period</p>
+            </div>
             <Link
               href="/products"
               className="rounded-[8px] px-2.5 py-1 text-[13px] font-semibold text-indigo-600 transition hover:bg-indigo-50"
@@ -767,20 +1039,23 @@ export default function DashboardPage() {
       </section>
 
       {/* Sales vs Purchases Bar Chart */}
-      <article className="rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
+      <article className={`rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)] transition-opacity duration-200 ${refreshing ? "opacity-75" : "opacity-100"}`}>
         <div className="mb-3 flex items-center justify-between">
           <div>
             <h2 className="text-[16px] font-semibold text-ink">Sales & Purchases Comparison</h2>
-            <p className="text-[12px] text-muted">Daily revenue vs inventory procurement (last 7 days)</p>
+            <p className="text-[12px] text-muted">{`Daily revenue vs inventory procurement (${daysCount}-day trend)`}</p>
           </div>
         </div>
         <Chart option={barsOption} height={270} />
       </article>
 
       {/* Image 3 Bottom Section: Recent Sales Table */}
-      <article className="rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)]">
+      <article className={`rounded-[16px] border border-line bg-surface p-6 shadow-[0_2px_8px_rgba(15,23,42,0.03)] transition-opacity duration-200 ${refreshing ? "opacity-75" : "opacity-100"}`}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold text-ink">Recent Sales</h2>
+          <div>
+            <h2 className="text-[16px] font-semibold text-ink">Recent Sales</h2>
+            <p className="text-[12px] text-muted">Selected period</p>
+          </div>
           <Link
             href="/orders"
             className="rounded-[8px] px-2.5 py-1 text-[13px] font-semibold text-indigo-600 transition hover:bg-indigo-50"

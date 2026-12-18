@@ -316,7 +316,7 @@ class TemplateRepository
 
     private function synthesizeDefault(string $kind, string $locale): DocumentTemplate
     {
-        $template = new DocumentTemplate();
+        $template = new DocumentTemplate;
         $template->id = (string) Str::uuid7();
         $template->tenant_id = null;
         $template->kind = $kind;

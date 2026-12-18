@@ -15,8 +15,8 @@ class PrintDriverRegistry
 
     public function __construct()
     {
-        $this->register(new EscposDriver());
-        $this->register(new SystemDriver());
+        $this->register(new EscposDriver);
+        $this->register(new SystemDriver);
     }
 
     public function register(PrintDriver $driver): void

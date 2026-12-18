@@ -2,4 +2,6 @@
 
 import { ProductWorkspace } from "../page";
 
-export default function Page() { return <ProductWorkspace view="brands" />; }
+export default function Page() {
+  return <ProductWorkspace view="brands" />;
+}

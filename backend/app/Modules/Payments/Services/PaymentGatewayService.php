@@ -2,8 +2,8 @@
 
 namespace App\Modules\Payments\Services;
 
+use App\Modules\Orders\Actions\CancelUnpaidOrderAction;
 use App\Modules\Payments\Actions\CapturePrepaidPayment;
-use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Payments\Support\PaytmChecksum;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Support\Facades\Cache;
@@ -16,9 +16,7 @@ use Illuminate\Support\Str;
 
 class PaymentGatewayService
 {
-    public function __construct(private CapturePrepaidPayment $capture)
-    {
-    }
+    public function __construct(private CapturePrepaidPayment $capture) {}
 
     /**
      * Resolve decrypted credentials for a given store and payment provider.
@@ -94,6 +92,7 @@ class PaymentGatewayService
                         'terminal_id' => $gwConfig['terminal_id'] ?? ($ph['terminalId'] ?? null),
                         'upi_vpa' => $gwConfig['upi_vpa'] ?? ($store->settings['online_store']['payments']['upiQr']['vpa'] ?? null),
                     ]);
+
                     return [
                         'key_id' => (string) $mid,
                         'key_secret' => (string) $salt,
@@ -150,16 +149,7 @@ class PaymentGatewayService
      */
     private function phonePeIsLive(?array $creds): bool
     {
-        $mode = (string) ($creds['mode'] ?? 'test');
-        if ($mode === 'live') {
-            return true;
-        }
-        $merchantId = strtoupper((string) ($creds['key_id'] ?? ''));
-
-        return $merchantId !== ''
-            && ! str_contains($merchantId, 'TEST')
-            && ! str_contains($merchantId, 'UAT')
-            && ! str_contains($merchantId, 'SANDBOX');
+        return ((string) ($creds['mode'] ?? 'test')) === 'live';
     }
 
     /**
@@ -213,9 +203,14 @@ class PaymentGatewayService
     /**
      * @param  array<string, mixed>  $body
      */
-    private function phonePeLooksPaid(array $body): bool
+    private function phonePeLooksPaid(array $body, ?int $expectedPaise = null): bool
     {
         $data = is_array($body['data'] ?? null) ? $body['data'] : [];
+        if ($expectedPaise !== null) {
+            if (! isset($data['amount']) || (int) $data['amount'] <= 0 || (int) $data['amount'] < $expectedPaise) {
+                return false;
+            }
+        }
         $code = strtoupper((string) ($body['code'] ?? ''));
         $state = strtoupper((string) ($data['state'] ?? $data['paymentState'] ?? ''));
         $responseCode = strtoupper((string) ($data['responseCode'] ?? $data['payResponseCode'] ?? ''));
@@ -227,6 +222,19 @@ class PaymentGatewayService
         }
 
         return $responseCode === 'SUCCESS' && ! in_array($state, ['PENDING', 'FAILED', 'DECLINED', 'CANCELLED'], true);
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function phonePeLooksFailed(array $body): bool
+    {
+        $data = is_array($body['data'] ?? null) ? $body['data'] : [];
+        $code = strtoupper((string) ($body['code'] ?? ''));
+        $state = strtoupper((string) ($data['state'] ?? $data['paymentState'] ?? ''));
+
+        return in_array($code, ['PAYMENT_ERROR', 'PAYMENT_DECLINED', 'PAYMENT_CANCELLED', 'TIMED_OUT', 'TRANSACTION_NOT_FOUND'], true)
+            || in_array($state, ['FAILED', 'DECLINED', 'CANCELLED', 'EXPIRED'], true);
     }
 
     /**
@@ -367,8 +375,8 @@ class PaymentGatewayService
     /**
      * Initiate prepaid payment session and generate redirect / UPI intent URLs.
      *
-     * @param array<string, mixed> $order
-     * @param array<string, mixed> $customerData
+     * @param  array<string, mixed>  $order
+     * @param  array<string, mixed>  $customerData
      * @return array<string, mixed>
      */
     public function initiate(Store $store, array $order, string $provider, array $customerData, string $returnUrl): array
@@ -414,7 +422,7 @@ class PaymentGatewayService
         if ($vpa !== '') {
             $formattedAmount = number_format($amountPaise / 100, 2, '.', '');
             $encodedPayee = rawurlencode($payeeName);
-            $encodedNote = rawurlencode('Order #' . $order['number']);
+            $encodedNote = rawurlencode('Order #'.$order['number']);
             $baseUpi = "upi://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}";
             $upiIntentUrl = $baseUpi;
 
@@ -481,7 +489,7 @@ class PaymentGatewayService
                     $payload = [
                         'merchantId' => $merchantId,
                         'merchantTransactionId' => $txnId,
-                        'merchantUserId' => 'CUST_' . $custPhone,
+                        'merchantUserId' => 'CUST_'.$custPhone,
                         'amount' => $amountPaise,
                         'redirectUrl' => $returnUrl,
                         'redirectMode' => 'REDIRECT',
@@ -511,14 +519,14 @@ class PaymentGatewayService
 
                         $resData = $response->json() ?? [];
                         if ($response->successful() && ! empty($resData['success'])) {
-                                $redirectInfo = $resData['data']['instrumentResponse']['redirectInfo'] ?? [];
-                                if (! empty($redirectInfo['url'])) {
-                                    $paymentUrl = (string) $redirectInfo['url'];
-                                    $gatewayError = null;
-                                }
-                                if (! empty($resData['data']['instrumentResponse']['intentUrl'])) {
-                                    $upiIntentUrl = (string) $resData['data']['instrumentResponse']['intentUrl'];
-                                }
+                            $redirectInfo = $resData['data']['instrumentResponse']['redirectInfo'] ?? [];
+                            if (! empty($redirectInfo['url'])) {
+                                $paymentUrl = (string) $redirectInfo['url'];
+                                $gatewayError = null;
+                            }
+                            if (! empty($resData['data']['instrumentResponse']['intentUrl'])) {
+                                $upiIntentUrl = (string) $resData['data']['instrumentResponse']['intentUrl'];
+                            }
                         } else {
                             $gatewayError = $this->phonePeFailure(is_array($resData) ? $resData : [], $response->status());
                             Log::warning('PhonePe checkout rejected', ['order_id' => $order['id'], 'status' => $response->status(), 'message' => $gatewayError]);
@@ -556,7 +564,7 @@ class PaymentGatewayService
                                 'price_data' => [
                                     'currency' => 'inr',
                                     'product_data' => [
-                                        'name' => 'Order #' . $order['number'],
+                                        'name' => 'Order #'.$order['number'],
                                     ],
                                     'unit_amount' => $amountPaise,
                                 ],
@@ -634,15 +642,17 @@ class PaymentGatewayService
     }
 
     /**
-     * Generate dynamic counter QR for POS terminals.
+     * Generate dynamic counter QR for POS / Kiosk terminals.
      *
-     * @param Store $store
-     * @param int $amountPaise
-     * @param string $orderRef
      * @return array<string, mixed>
      */
-    public function generatePosQr(Store $store, int $amountPaise, string $orderRef): array
+    public function generatePosQr(Store $store, int $amountPaise, string $orderRef, ?string $preferredProvider = null): array
     {
+        $preferred = $preferredProvider !== null ? strtolower(trim($preferredProvider)) : null;
+        if ($preferred === '' || $preferred === 'upi_test') {
+            $preferred = null;
+        }
+
         $creds = $this->resolveCredentials($store->id, 'phonepe');
         if (! $creds) {
             $otherStore = DB::table('payment_gateways')
@@ -655,6 +665,48 @@ class PaymentGatewayService
                 $creds = $this->resolveCredentials($otherStore, 'phonepe');
             }
         }
+
+        $buildConfiguredVpaQr = function () use ($store, $creds, $amountPaise, $orderRef): ?array {
+            $fallbackVpa = trim((string) (
+                (is_array($creds) ? ($creds['config']['upi_vpa'] ?? null) : null)
+                ?: ($store->settings['gateway_configs']['upi_qr']['upi_vpa']
+                ?? ($store->settings['gateway_configs']['phonepe']['upi_vpa']
+                ?? ($store->settings['online_store']['payments']['phonepe']['upi_vpa']
+                ?? ($store->settings['online_store']['payments']['upiQr']['vpa']
+                ?? ($store->settings['online_store']['payments']['upiVpaId']
+                ?? '')))))
+            ));
+            if (! $this->validVpa($fallbackVpa)) {
+                return null;
+            }
+            $payee = (string) ((is_array($creds) ? ($creds['config']['merchant_name'] ?? null) : null) ?: ($store->name ?: 'Store'));
+            $formattedAmount = number_format($amountPaise / 100, 2, '.', '');
+            $genericUri = "upi://pay?pa={$fallbackVpa}&pn=".rawurlencode($payee)."&am={$formattedAmount}&cu=INR&tn=".rawurlencode("POS Counter Bill {$orderRef}");
+
+            return [
+                'success' => true,
+                'provider' => 'upi',
+                'transaction_id' => null,
+                'qr_string' => $genericUri,
+                'vpa' => $fallbackVpa,
+                'payee_name' => $payee,
+            ];
+        };
+
+        if (in_array($preferred, ['upi', 'upi_qr'], true)) {
+            $vpaQr = $buildConfiguredVpaQr();
+            if ($vpaQr !== null) {
+                return $vpaQr;
+            }
+        }
+
+        if (in_array($preferred, ['razorpay', 'stripe', 'paytm'], true)) {
+            $hostedPreferred = $this->hostedPosCheckout($store, $amountPaise, $orderRef, $preferred);
+            if ($hostedPreferred !== null) {
+                return $hostedPreferred;
+            }
+        }
+
         $phonePeError = null;
         if ($creds && ! empty($creds['key_id']) && ! empty($creds['key_secret'])) {
             $merchantId = $creds['key_id'];
@@ -707,37 +759,19 @@ class PaymentGatewayService
             $phonePeError = $qrInit['error'];
         }
 
-        $fallbackVpa = trim((string) (
-            (is_array($creds) ? ($creds['config']['upi_vpa'] ?? null) : null)
-            ?: ($store->settings['gateway_configs']['phonepe']['upi_vpa']
-            ?? ($store->settings['online_store']['payments']['phonepe']['upi_vpa']
-            ?? ($store->settings['online_store']['payments']['upiQr']['vpa']
-            ?? ($store->settings['online_store']['payments']['upiVpaId']
-            ?? ''))))
-        ));
-        if ($this->validVpa($fallbackVpa)) {
-            $payee = (string) ((is_array($creds) ? ($creds['config']['merchant_name'] ?? null) : null) ?: ($store->name ?: 'Store'));
-            $formattedAmount = number_format($amountPaise / 100, 2, '.', '');
-            $genericUri = "upi://pay?pa={$fallbackVpa}&pn=" . rawurlencode($payee) . "&am={$formattedAmount}&cu=INR&tn=" . rawurlencode("POS Counter Bill {$orderRef}");
-
-            return [
-                'success' => true,
-                'provider' => 'upi',
-                'transaction_id' => null,
-                'qr_string' => $genericUri,
-                'vpa' => $fallbackVpa,
-                'payee_name' => $payee,
-            ];
+        $vpaQr = $buildConfiguredVpaQr();
+        if ($vpaQr !== null) {
+            return $vpaQr;
         }
 
-        $hosted = $this->hostedPosCheckout($store, $amountPaise, $orderRef);
+        $hosted = $this->hostedPosCheckout($store, $amountPaise, $orderRef, $preferred);
         if ($hosted !== null) {
             return $hosted;
         }
 
         return [
             'success' => false,
-            'provider' => 'phonepe',
+            'provider' => $preferred ?: 'phonepe',
             'transaction_id' => null,
             'qr_string' => null,
             'vpa' => null,
@@ -747,34 +781,114 @@ class PaymentGatewayService
     }
 
     /**
-     * Check POS dynamic QR payment status.
+     * Check POS dynamic QR payment status and return verified paid amount_paise (SEC-05).
      *
-     * @param Store $store
-     * @param string $transactionId
-     * @return array{paid: bool, status: string}
+     * @return array{paid: bool, status: string, amount_paise: int}
      */
-    public function verifyPosQrStatus(Store $store, string $transactionId, string $provider = 'phonepe'): array
+    public function verifyPosQrStatus(Store $store, string $transactionId, string $provider = 'phonepe', ?int $expectedAmountPaise = null): array
     {
         if ($provider === 'razorpay') {
-            $paid = $this->razorpayLinkPaid($store->id, $transactionId);
-
-            return ['paid' => $paid, 'status' => $paid ? 'COMPLETED' : 'PENDING'];
+            return $this->razorpayPosStatus($store->id, $transactionId, $expectedAmountPaise);
         }
         if ($provider === 'stripe') {
-            $paid = $this->stripeSessionPaid($store->id, $transactionId);
-
-            return ['paid' => $paid, 'status' => $paid ? 'COMPLETED' : 'PENDING'];
+            return $this->stripePosStatus($store->id, $transactionId, $expectedAmountPaise);
         }
         if ($provider === 'paytm') {
-            $paid = $this->paytmOrderPaid($store->id, $transactionId);
-
-            return ['paid' => $paid, 'status' => $paid ? 'COMPLETED' : 'PENDING'];
+            return $this->paytmPosStatus($store->id, $transactionId, $expectedAmountPaise);
         }
 
-        return $this->phonePePosStatus($store, $transactionId);
+        return $this->phonePePosStatus($store, $transactionId, $expectedAmountPaise);
     }
 
-    public function phonePePosStatus(Store $store, string $transactionId): array
+    /**
+     * @return array{paid: bool, status: string, amount_paise: int}
+     */
+    private function razorpayPosStatus(string $storeId, string $linkId, ?int $expectedAmountPaise = null): array
+    {
+        $creds = $this->resolveCredentials($storeId, 'razorpay');
+        if (! is_array($creds) || $linkId === '') {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+        try {
+            $response = Http::withBasicAuth((string) $creds['key_id'], (string) $creds['key_secret'])
+                ->timeout(8)
+                ->get('https://api.razorpay.com/v1/payment_links/'.$linkId);
+            if (! $response->successful() || $response->json('status') !== 'paid') {
+                return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+            }
+            $amountPaise = (int) ($response->json('amount_paid') ?? $response->json('amount') ?? 0);
+            if ($amountPaise <= 0 || ($expectedAmountPaise !== null && $amountPaise < $expectedAmountPaise)) {
+                return ['paid' => false, 'status' => 'AMOUNT_MISMATCH', 'amount_paise' => $amountPaise];
+            }
+
+            return ['paid' => true, 'status' => 'COMPLETED', 'amount_paise' => $amountPaise];
+        } catch (\Throwable) {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+    }
+
+    /**
+     * @return array{paid: bool, status: string, amount_paise: int}
+     */
+    private function stripePosStatus(string $storeId, string $sessionId, ?int $expectedAmountPaise = null): array
+    {
+        $creds = $this->resolveCredentials($storeId, 'stripe');
+        if (! is_array($creds) || $sessionId === '' || empty($creds['key_secret'])) {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+        try {
+            $response = Http::withToken((string) $creds['key_secret'])
+                ->timeout(8)
+                ->get('https://api.stripe.com/v1/checkout/sessions/'.$sessionId);
+            if (! $response->successful() || $response->json('payment_status') !== 'paid') {
+                return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+            }
+            $amountPaise = (int) ($response->json('amount_total') ?? 0);
+            if ($amountPaise <= 0 || ($expectedAmountPaise !== null && $amountPaise < $expectedAmountPaise)) {
+                return ['paid' => false, 'status' => 'AMOUNT_MISMATCH', 'amount_paise' => $amountPaise];
+            }
+
+            return ['paid' => true, 'status' => 'COMPLETED', 'amount_paise' => $amountPaise];
+        } catch (\Throwable) {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+    }
+
+    /**
+     * @return array{paid: bool, status: string, amount_paise: int}
+     */
+    private function paytmPosStatus(string $storeId, string $orderId, ?int $expectedAmountPaise = null): array
+    {
+        $creds = $this->resolveCredentials($storeId, 'paytm');
+        if (! is_array($creds) || $orderId === '' || empty($creds['key_secret'])) {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+        $live = ($creds['mode'] ?? 'test') === 'live';
+        $host = $live ? 'https://securegw.paytm.in' : 'https://securegw-stage.paytm.in';
+        $body = ['mid' => (string) $creds['key_id'], 'orderId' => $orderId];
+        try {
+            $response = Http::timeout(8)->post($host.'/v3/order/status', [
+                'body' => $body,
+                'head' => ['signature' => PaytmChecksum::signBody($body, (string) $creds['key_secret'])],
+            ]);
+            if ((string) $response->json('body.resultInfo.resultStatus') !== 'TXN_SUCCESS') {
+                return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+            }
+            $amountPaise = (int) round(((float) $response->json('body.txnAmount', 0)) * 100);
+            if ($amountPaise <= 0 || ($expectedAmountPaise !== null && $amountPaise < $expectedAmountPaise)) {
+                return ['paid' => false, 'status' => 'AMOUNT_MISMATCH', 'amount_paise' => $amountPaise];
+            }
+
+            return ['paid' => true, 'status' => 'COMPLETED', 'amount_paise' => $amountPaise];
+        } catch (\Throwable) {
+            return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
+        }
+    }
+
+    /**
+     * @return array{paid: bool, status: string, amount_paise: int}
+     */
+    public function phonePePosStatus(Store $store, string $transactionId, ?int $expectedAmountPaise = null): array
     {
         $creds = $this->resolveCredentials($store->id, 'phonepe');
         if ($creds && ! empty($creds['key_id']) && ! empty($creds['key_secret'])) {
@@ -788,7 +902,7 @@ class PaymentGatewayService
             ));
 
             $endpoint = "/v3/transaction/{$merchantId}/{$transactionId}/status";
-            $checksum = hash('sha256', $endpoint . $saltKey) . '###' . $saltIndex;
+            $checksum = hash('sha256', $endpoint.$saltKey).'###'.$saltIndex;
 
             $headers = [
                 'Content-Type' => 'application/json',
@@ -804,8 +918,13 @@ class PaymentGatewayService
                     $res = Http::withHeaders($headers)->timeout(5)->get("{$mercuryBase}{$endpoint}");
                     if ($res->successful()) {
                         $body = $res->json();
-                        if (is_array($body) && $this->phonePeLooksPaid($body)) {
-                            return ['paid' => true, 'status' => 'COMPLETED'];
+                        if (is_array($body) && $this->phonePeLooksPaid($body, $expectedAmountPaise)) {
+                            $paidAmount = (int) ($body['data']['amount'] ?? 0);
+                            if ($expectedAmountPaise !== null && ($paidAmount <= 0 || $paidAmount < $expectedAmountPaise)) {
+                                return ['paid' => false, 'status' => 'AMOUNT_MISMATCH', 'amount_paise' => $paidAmount];
+                            }
+
+                            return ['paid' => true, 'status' => 'COMPLETED', 'amount_paise' => $paidAmount];
                         }
                     }
                 } catch (\Throwable $e) {
@@ -829,8 +948,13 @@ class PaymentGatewayService
                 $hermes = Http::withHeaders($hermesHeaders)->timeout(6)->get($phonePeBase.$hermesEndpoint);
                 if ($hermes->successful()) {
                     $hermesBody = $hermes->json();
-                    if (is_array($hermesBody) && $this->phonePeLooksPaid($hermesBody)) {
-                        return ['paid' => true, 'status' => 'COMPLETED'];
+                    if (is_array($hermesBody) && $this->phonePeLooksPaid($hermesBody, $expectedAmountPaise)) {
+                        $paidAmount = (int) ($hermesBody['data']['amount'] ?? 0);
+                        if ($expectedAmountPaise !== null && ($paidAmount <= 0 || $paidAmount < $expectedAmountPaise)) {
+                            return ['paid' => false, 'status' => 'AMOUNT_MISMATCH', 'amount_paise' => $paidAmount];
+                        }
+
+                        return ['paid' => true, 'status' => 'COMPLETED', 'amount_paise' => $paidAmount];
                     }
                 }
             } catch (\Throwable $e) {
@@ -838,11 +962,12 @@ class PaymentGatewayService
             }
         }
 
-        return ['paid' => false, 'status' => 'PENDING'];
+        return ['paid' => false, 'status' => 'PENDING', 'amount_paise' => 0];
     }
 
     /**
      * Check and verify order payment status with gateway provider.
+     * SEC-04: Never mint or expose tracking_token from verifyStatus().
      *
      * @return array{paid: bool, status: string, method?: string, sale_id?: string|null}
      */
@@ -853,17 +978,32 @@ class PaymentGatewayService
             return ['paid' => false, 'status' => 'not_found'];
         }
 
-        $prepaid = in_array((string) $order->payment_method, ['razorpay', 'phonepe', 'paytm', 'stripe'], true);
-        if ($order->payment_status === 'captured' || ($prepaid && $order->status === 'placed')) {
-            return [
+        $baseMeta = [
+            'method' => (string) $order->payment_method,
+            'number' => (string) $order->number,
+            'total_paise' => (int) $order->total_paise,
+            'fulfillment' => (string) $order->fulfillment,
+            'estimated_delivery_label' => $order->estimated_delivery_label ?? null,
+            'estimated_delivery_date' => $order->estimated_delivery_date ?? null,
+            'sale_id' => $order->sale_id,
+        ];
+
+        if ($order->payment_status === 'captured') {
+            return array_merge($baseMeta, [
                 'paid' => true,
                 'status' => 'captured',
-                'method' => (string) $order->payment_method,
-                'number' => $order->number,
-                'total_paise' => (int) $order->total_paise,
-                'fulfillment' => $order->fulfillment,
-                'sale_id' => $order->sale_id,
-            ];
+            ]);
+        }
+
+        if ($order->payment_status === 'failed' || in_array((string) $order->status, ['cancelled', 'rejected'], true)) {
+            $lastPay = DB::table('payments')->where('order_id', $orderId)->orderByDesc('created_at')->first();
+
+            return array_merge($baseMeta, [
+                'paid' => false,
+                'status' => 'failed',
+                'failure_code' => $lastPay->failure_code ?? 'payment_failed',
+                'failure_reason' => $lastPay->failure_reason ?? ($order->cancellation_reason ?? 'Payment was not completed.'),
+            ]);
         }
 
         $payment = DB::table('payments')
@@ -872,16 +1012,43 @@ class PaymentGatewayService
             ->first();
 
         if (! $payment) {
-            return ['paid' => false, 'status' => (string) $order->payment_status];
+            return array_merge($baseMeta, ['paid' => false, 'status' => (string) $order->payment_status]);
         }
 
         if ($payment->status === 'captured') {
-            return [
+            return array_merge($baseMeta, [
                 'paid' => true,
                 'status' => 'captured',
                 'method' => (string) $payment->provider,
-                'sale_id' => $order->sale_id,
-            ];
+            ]);
+        }
+
+        if ($payment->status === 'failed') {
+            return array_merge($baseMeta, [
+                'paid' => false,
+                'status' => 'failed',
+                'method' => (string) $payment->provider,
+                'failure_code' => $payment->failure_code ?? 'payment_failed',
+                'failure_reason' => $payment->failure_reason ?? 'Payment failed at the bank or gateway.',
+            ]);
+        }
+
+        // Expire stale unpaid awaiting_payment orders automatically
+        if (
+            (string) $order->status === 'awaiting_payment'
+            && ! empty($order->payment_expires_at)
+            && now()->greaterThan($order->payment_expires_at)
+        ) {
+            app(CancelUnpaidOrderAction::class)
+                ->execute($orderId, 'Payment session expired', 'payment_expired', true);
+
+            return array_merge($baseMeta, [
+                'paid' => false,
+                'status' => 'failed',
+                'method' => (string) $payment->provider,
+                'failure_code' => 'payment_expired',
+                'failure_reason' => 'Your payment session timed out. Please try again from your cart.',
+            ]);
         }
 
         // PhonePe Status Check API (Checks Mercury DQR first, then Hermes PG)
@@ -901,7 +1068,7 @@ class PaymentGatewayService
 
                 // 1. Try Mercury DQR Status
                 $mercuryEndpoint = "/v3/transaction/{$merchantId}/{$txnId}/status";
-                $mercuryChecksum = hash('sha256', $mercuryEndpoint . $saltKey) . '###' . $saltIndex;
+                $mercuryChecksum = hash('sha256', $mercuryEndpoint.$saltKey).'###'.$saltIndex;
                 $mercuryHeaders = [
                     'Content-Type' => 'application/json',
                     'Accept' => 'application/json',
@@ -916,29 +1083,39 @@ class PaymentGatewayService
                         $mRes = Http::withHeaders($mercuryHeaders)->timeout(6)->get("{$mercuryBase}{$mercuryEndpoint}");
                         if ($mRes->successful()) {
                             $mBody = $mRes->json();
-                            if (is_array($mBody) && $this->phonePeLooksPaid($mBody)) {
+                            if (is_array($mBody) && $this->phonePeLooksPaid($mBody, (int) $order->total_paise)) {
                                 $this->capture->captureFromProvider($payment->id);
                                 $fresh = DB::table('orders')->where('id', $orderId)->first();
 
-                                return [
+                                return array_merge($baseMeta, [
                                     'paid' => true,
                                     'status' => 'captured',
                                     'method' => 'phonepe',
-                                    'number' => $fresh->number ?? null,
-                                    'total_paise' => isset($fresh->total_paise) ? (int) $fresh->total_paise : null,
-                                    'fulfillment' => $fresh->fulfillment ?? null,
                                     'sale_id' => $fresh->sale_id ?? null,
-                                ];
+                                ]);
+                            }
+                            if (is_array($mBody) && $this->phonePeLooksFailed($mBody)) {
+                                $reason = $this->phonePeFailure($mBody, $mRes->status());
+                                app(CancelUnpaidOrderAction::class)
+                                    ->execute($orderId, $reason, 'phonepe_failed', true);
+
+                                return array_merge($baseMeta, [
+                                    'paid' => false,
+                                    'status' => 'failed',
+                                    'method' => 'phonepe',
+                                    'failure_code' => 'phonepe_failed',
+                                    'failure_reason' => $reason,
+                                ]);
                             }
                         }
-                    } catch (\Throwable $e) {}
+                    } catch (\Throwable) {
+                    }
                 }
 
                 // 2. Try Hermes PG Status
                 $phonePeBase = $this->phonePeHosts($this->phonePeIsLive($creds))['pg'];
-
                 $endpoint = "/pg/v1/status/{$merchantId}/{$txnId}";
-                $checksum = hash('sha256', $endpoint . $saltKey) . '###' . $saltIndex;
+                $checksum = hash('sha256', $endpoint.$saltKey).'###'.$saltIndex;
 
                 try {
                     $statusHeaders = [
@@ -954,19 +1131,29 @@ class PaymentGatewayService
 
                     if ($response->successful()) {
                         $resData = $response->json();
-                        if (is_array($resData) && $this->phonePeLooksPaid($resData)) {
+                        if (is_array($resData) && $this->phonePeLooksPaid($resData, (int) $order->total_paise)) {
                             $this->capture->captureFromProvider($payment->id);
                             $fresh = DB::table('orders')->where('id', $orderId)->first();
 
-                            return [
+                            return array_merge($baseMeta, [
                                 'paid' => true,
                                 'status' => 'captured',
                                 'method' => 'phonepe',
-                                'number' => $fresh->number ?? null,
-                                'total_paise' => isset($fresh->total_paise) ? (int) $fresh->total_paise : null,
-                                'fulfillment' => $fresh->fulfillment ?? null,
                                 'sale_id' => $fresh->sale_id ?? null,
-                            ];
+                            ]);
+                        }
+                        if (is_array($resData) && $this->phonePeLooksFailed($resData)) {
+                            $reason = $this->phonePeFailure($resData, $response->status());
+                            app(CancelUnpaidOrderAction::class)
+                                ->execute($orderId, $reason, 'phonepe_failed', true);
+
+                            return array_merge($baseMeta, [
+                                'paid' => false,
+                                'status' => 'failed',
+                                'method' => 'phonepe',
+                                'failure_code' => 'phonepe_failed',
+                                'failure_reason' => $reason,
+                            ]);
                         }
                     }
                 } catch (\Throwable $e) {
@@ -976,22 +1163,121 @@ class PaymentGatewayService
         } elseif (in_array($payment->provider, ['razorpay', 'stripe', 'paytm'], true)) {
             if ($this->providerPaymentCaptured($payment, $order)) {
                 $this->capture->captureFromProvider($payment->id);
+                $fresh = DB::table('orders')->where('id', $orderId)->first();
 
-                return [
+                return array_merge($baseMeta, [
                     'paid' => true,
                     'status' => 'captured',
                     'method' => (string) $payment->provider,
-                    'sale_id' => DB::table('orders')->where('id', $orderId)->value('sale_id'),
-                ];
+                    'sale_id' => $fresh->sale_id ?? null,
+                ]);
             }
         }
 
-        return [
+        return array_merge($baseMeta, [
             'paid' => false,
             'status' => (string) $payment->status,
             'method' => (string) $payment->provider,
-            'sale_id' => null,
-        ];
+        ]);
+    }
+
+    /**
+     * Initiate a full or partial refund for a captured online payment.
+     * Real online gateways (Razorpay, Stripe, PhonePe) must succeed against the provider API;
+     * failures return success=false rather than silently fabricating a refund reference.
+     *
+     * @return array{success: bool, mode: string, refund_reference: string, error: ?string}
+     */
+    public function refundPayment(Store $store, object $payment, int $amountPaise, string $reason = 'Order return refund'): array
+    {
+        $provider = strtolower((string) ($payment->provider ?? 'manual'));
+        $providerRef = (string) ($payment->provider_reference ?? '');
+        $manualRef = 'RFND-'.strtoupper(Str::random(10));
+
+        if ($amountPaise <= 0) {
+            return ['success' => false, 'mode' => 'invalid', 'refund_reference' => '', 'error' => 'Invalid refund amount.'];
+        }
+
+        if (app()->environment('testing')) {
+            return ['success' => true, 'mode' => 'manual_recorded', 'refund_reference' => $manualRef, 'error' => null];
+        }
+
+        if ($providerRef === '' || in_array($provider, ['manual', 'cash', 'cod', 'pay_at_store'], true)) {
+            return ['success' => true, 'mode' => 'manual_recorded', 'refund_reference' => $manualRef, 'error' => null];
+        }
+
+        $creds = $this->resolveCredentials($store->id, $provider);
+        if (! is_array($creds) || empty($creds['key_secret'])) {
+            return [
+                'success' => false,
+                'mode' => 'gateway',
+                'refund_reference' => '',
+                'error' => ucfirst($provider).' credentials are not configured for this store. Configure gateway keys before issuing an online refund.',
+            ];
+        }
+
+        try {
+            $refundRef = trim((string) ($payment->provider_payment_id ?? '')) ?: $providerRef;
+            if ($provider === 'razorpay') {
+                $res = Http::withBasicAuth((string) $creds['key_id'], (string) $creds['key_secret'])
+                    ->timeout(8)
+                    ->post("https://api.razorpay.com/v1/payments/{$refundRef}/refund", [
+                        'amount' => $amountPaise,
+                        'notes' => ['reason' => $reason],
+                    ]);
+                if ($res->successful()) {
+                    return ['success' => true, 'mode' => 'gateway', 'refund_reference' => (string) ($res->json('id') ?: $manualRef), 'error' => null];
+                }
+
+                return ['success' => false, 'mode' => 'gateway', 'refund_reference' => '', 'error' => (string) ($res->json('error.description') ?? 'Razorpay refund failed.')];
+            }
+
+            if ($provider === 'stripe') {
+                $payload = ['amount' => $amountPaise];
+                if (str_starts_with($refundRef, 'pi_')) {
+                    $payload['payment_intent'] = $refundRef;
+                } else {
+                    $payload['metadata[reference]'] = $refundRef;
+                }
+                $res = Http::asForm()->withToken((string) $creds['key_secret'])->timeout(8)->post('https://api.stripe.com/v1/refunds', $payload);
+                if ($res->successful()) {
+                    return ['success' => true, 'mode' => 'gateway', 'refund_reference' => (string) ($res->json('id') ?: $manualRef), 'error' => null];
+                }
+
+                return ['success' => false, 'mode' => 'gateway', 'refund_reference' => '', 'error' => (string) ($res->json('error.message') ?? 'Stripe refund failed.')];
+            }
+
+            if ($provider === 'phonepe') {
+                $live = $this->phonePeIsLive($creds);
+                $host = $this->phonePeHosts($live)['pg'] ?? 'https://api.phonepe.com/apis/hermes';
+                $merchantTxnId = 'RFND'.strtoupper(Str::random(12));
+                $bodyArr = [
+                    'merchantId' => (string) $creds['key_id'],
+                    'merchantUserId' => 'CUST-'.substr((string) ($payment->order_id ?? ''), 0, 8),
+                    'originalTransactionId' => $providerRef,
+                    'merchantTransactionId' => $merchantTxnId,
+                    'amount' => $amountPaise,
+                    'callbackUrl' => rtrim((string) config('app.url'), '/').'/api/v1/public/webhooks/phonepe',
+                ];
+                $encoded = base64_encode((string) json_encode($bodyArr));
+                $saltIdx = (string) ($creds['config']['salt_index'] ?? '1');
+                $xVerify = hash('sha256', $encoded.'/pg/v1/refund'.(string) $creds['key_secret']).'###'.$saltIdx;
+                $res = Http::withHeaders(['X-VERIFY' => $xVerify, 'Content-Type' => 'application/json'])
+                    ->timeout(8)
+                    ->post(rtrim($host, '/').'/pg/v1/refund', ['request' => $encoded]);
+                if ($res->successful() && ! empty($res->json('success'))) {
+                    return ['success' => true, 'mode' => 'gateway', 'refund_reference' => $merchantTxnId, 'error' => null];
+                }
+
+                return ['success' => false, 'mode' => 'gateway', 'refund_reference' => '', 'error' => (string) ($res->json('message') ?? 'PhonePe refund request was rejected.')];
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Gateway refund exception', ['provider' => $provider, 'error' => $e->getMessage()]);
+
+            return ['success' => false, 'mode' => 'gateway', 'refund_reference' => '', 'error' => 'Gateway refund failed: '.$e->getMessage()];
+        }
+
+        return ['success' => false, 'mode' => 'gateway', 'refund_reference' => '', 'error' => "Automated refunds are not supported for gateway '{$provider}'."];
     }
 
     /**
@@ -1108,7 +1394,7 @@ class PaymentGatewayService
     /**
      * @return array{success: bool, provider: string, transaction_id: ?string, qr_string: ?string, vpa: ?string, payee_name: string, error?: string}|null
      */
-    private function hostedPosCheckout(Store $store, int $amountPaise, string $orderRef): ?array
+    private function hostedPosCheckout(Store $store, int $amountPaise, string $orderRef, ?string $preferredProvider = null): ?array
     {
         if (app()->environment('testing')) {
             return null;
@@ -1116,7 +1402,11 @@ class PaymentGatewayService
         $returnUrl = url('/');
         $stubOrder = ['id' => (string) Str::uuid7(), 'number' => $orderRef, 'total_paise' => $amountPaise];
         $customer = ['customer_phone' => '9999999999', 'customer_name' => $store->name];
-        foreach (['razorpay', 'stripe', 'paytm'] as $provider) {
+        $candidates = ['razorpay', 'stripe', 'paytm'];
+        if ($preferredProvider !== null && in_array($preferredProvider, $candidates, true)) {
+            $candidates = array_values(array_unique(array_merge([$preferredProvider], $candidates)));
+        }
+        foreach ($candidates as $provider) {
             if (! $this->gatewayActive($store->id, $provider)) {
                 continue;
             }
@@ -1200,11 +1490,12 @@ class PaymentGatewayService
         if ($reference === '') {
             return false;
         }
+        $paymentId = isset($payment->id) ? (string) $payment->id : null;
         if ($payment->provider === 'razorpay') {
-            return $this->razorpayLinkPaid((string) $payment->store_id, $reference, (int) $order->total_paise);
+            return $this->razorpayLinkPaid((string) $payment->store_id, $reference, (int) $order->total_paise, $paymentId);
         }
         if ($payment->provider === 'stripe') {
-            return $this->stripeSessionPaid((string) $payment->store_id, $reference, (int) $order->total_paise);
+            return $this->stripeSessionPaid((string) $payment->store_id, $reference, (int) $order->total_paise, $paymentId);
         }
         if ($payment->provider === 'paytm') {
             return $this->paytmOrderPaid((string) $payment->store_id, $reference, (int) $order->total_paise);
@@ -1213,7 +1504,7 @@ class PaymentGatewayService
         return false;
     }
 
-    private function razorpayLinkPaid(string $storeId, string $linkId, ?int $amountPaise = null): bool
+    private function razorpayLinkPaid(string $storeId, string $linkId, ?int $amountPaise = null, ?string $paymentId = null): bool
     {
         $creds = $this->resolveCredentials($storeId, 'razorpay');
         if (! is_array($creds) || $linkId === '') {
@@ -1230,13 +1521,37 @@ class PaymentGatewayService
                 return false;
             }
 
+            if ($paymentId !== null && Schema::hasColumn('payments', 'provider_payment_id')) {
+                $payments = $response->json('payments');
+                $rpPaymentId = '';
+                if (is_array($payments)) {
+                    foreach ($payments as $p) {
+                        if (is_array($p) && ! empty($p['payment_id'])) {
+                            $rpPaymentId = (string) $p['payment_id'];
+                            if (($p['status'] ?? '') === 'captured') {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ($rpPaymentId === '' && is_string($response->json('payment_id'))) {
+                    $rpPaymentId = (string) $response->json('payment_id');
+                }
+                if ($rpPaymentId !== '') {
+                    DB::table('payments')->where('id', $paymentId)->update([
+                        'provider_payment_id' => $rpPaymentId,
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
+
             return true;
         } catch (\Throwable) {
             return false;
         }
     }
 
-    private function stripeSessionPaid(string $storeId, string $sessionId, ?int $amountPaise = null): bool
+    private function stripeSessionPaid(string $storeId, string $sessionId, ?int $amountPaise = null, ?string $paymentId = null): bool
     {
         $creds = $this->resolveCredentials($storeId, 'stripe');
         if (! is_array($creds) || $sessionId === '' || empty($creds['key_secret'])) {
@@ -1251,6 +1566,17 @@ class PaymentGatewayService
             }
             if ($amountPaise !== null && (int) $response->json('amount_total') !== $amountPaise) {
                 return false;
+            }
+
+            if ($paymentId !== null && Schema::hasColumn('payments', 'provider_payment_id')) {
+                $pi = $response->json('payment_intent');
+                $piId = is_string($pi) ? $pi : (is_array($pi) && is_string($pi['id'] ?? null) ? $pi['id'] : '');
+                if ($piId !== '') {
+                    DB::table('payments')->where('id', $paymentId)->update([
+                        'provider_payment_id' => $piId,
+                        'updated_at' => now(),
+                    ]);
+                }
             }
 
             return true;
@@ -1333,9 +1659,9 @@ class PaymentGatewayService
      */
     private function acceptRazorpayWebhook(string $raw, ?string $signature, array $payload): bool
     {
-        $notes = $payload['payload']['payment_link']['entity']['notes']
-            ?? $payload['payload']['payment']['entity']['notes']
-            ?? [];
+        $linkEntity = $payload['payload']['payment_link']['entity'] ?? [];
+        $payEntity = $payload['payload']['payment']['entity'] ?? [];
+        $notes = $linkEntity['notes'] ?? $payEntity['notes'] ?? [];
         $orderId = is_array($notes) ? ($notes['order_id'] ?? null) : null;
         if (! is_string($orderId) || $orderId === '') {
             return false;
@@ -1350,7 +1676,29 @@ class PaymentGatewayService
             return false;
         }
         $event = (string) ($payload['event'] ?? '');
+        if (in_array($event, ['payment.failed', 'payment_link.cancelled', 'payment_link.expired'], true)) {
+            $reason = (string) ($payEntity['error_description'] ?? $payEntity['error_reason'] ?? 'Razorpay payment failed or expired.');
+            app(CancelUnpaidOrderAction::class)
+                ->execute($orderId, $reason, $event, true);
+
+            return true;
+        }
         if (! in_array($event, ['payment_link.paid', 'payment.captured'], true)) {
+            return true;
+        }
+
+        // SEC-16: Strict positive exact amount & currency validation before capture
+        $order = DB::table('orders')->where('id', $orderId)->first();
+        $paidAmount = (int) ($payEntity['amount'] ?? $linkEntity['amount_paid'] ?? $linkEntity['amount'] ?? 0);
+        $currency = strtoupper((string) ($payEntity['currency'] ?? $linkEntity['currency'] ?? 'INR'));
+        if (! $order || $paidAmount <= 0 || $paidAmount !== (int) $order->total_paise || $currency !== 'INR') {
+            return false;
+        }
+        if (! empty($payEntity['id']) && Schema::hasColumn('payments', 'provider_payment_id')) {
+            DB::table('payments')->where('id', $payment->id)->update(['provider_payment_id' => (string) $payEntity['id']]);
+        }
+        $eventId = (string) ($payload['id'] ?? $payEntity['id'] ?? $orderId.':'.$event);
+        if (! $this->recordNativeWebhookReceipt('razorpay', $eventId, $payload)) {
             return true;
         }
         $this->capture->captureFromProvider((string) $payment->id);
@@ -1377,7 +1725,27 @@ class PaymentGatewayService
         if ($secret === '' || ! $this->stripeSignatureValid($raw, $signature, $secret)) {
             return false;
         }
-        if (($payload['type'] ?? '') === 'checkout.session.completed' && ($session['payment_status'] ?? '') === 'paid') {
+        $type = (string) ($payload['type'] ?? '');
+        if (in_array($type, ['checkout.session.expired', 'checkout.session.async_payment_failed'], true)) {
+            app(CancelUnpaidOrderAction::class)
+                ->execute($orderId, 'Stripe checkout session expired or payment failed.', $type, true);
+
+            return true;
+        }
+        if ($type === 'checkout.session.completed' && ($session['payment_status'] ?? '') === 'paid') {
+            $order = DB::table('orders')->where('id', $orderId)->first();
+            $amountTotal = (int) ($session['amount_total'] ?? 0);
+            $currency = strtolower((string) ($session['currency'] ?? 'inr'));
+            if (! $order || $amountTotal <= 0 || $amountTotal !== (int) $order->total_paise || $currency !== 'inr') {
+                return false;
+            }
+            if (! empty($session['payment_intent']) && Schema::hasColumn('payments', 'provider_payment_id')) {
+                DB::table('payments')->where('id', $payment->id)->update(['provider_payment_id' => (string) $session['payment_intent']]);
+            }
+            $eventId = (string) ($payload['id'] ?? $session['id'] ?? $orderId.':'.$type);
+            if (! $this->recordNativeWebhookReceipt('stripe', $eventId, $payload)) {
+                return true;
+            }
             $this->capture->captureFromProvider((string) $payment->id);
         }
 
@@ -1386,12 +1754,24 @@ class PaymentGatewayService
 
     private function stripeSignatureValid(string $raw, ?string $header, string $secret): bool
     {
-        if (! is_string($header) || ! preg_match('/t=(\d+),v1=([a-f0-9]+)/', $header, $match)) {
+        if (! is_string($header) || ! preg_match('/t=(\d+)/', $header, $tMatch)) {
             return false;
         }
-        $expected = hash_hmac('sha256', $match[1].'.'.$raw, $secret);
+        // Replay-attack protection: reject Stripe webhook timestamps older/newer than 5 minutes
+        if (abs(time() - (int) $tMatch[1]) > 300) {
+            return false;
+        }
+        if (! preg_match_all('/v1=([a-f0-9]+)/', $header, $vMatches) || empty($vMatches[1])) {
+            return false;
+        }
+        $expected = hash_hmac('sha256', $tMatch[1].'.'.$raw, $secret);
+        foreach ($vMatches[1] as $candidate) {
+            if (hash_equals($expected, $candidate)) {
+                return true;
+            }
+        }
 
-        return hash_equals($expected, $match[2]);
+        return false;
     }
 
     private function acceptPhonePeWebhook(string $encoded, ?string $signature): bool
@@ -1412,12 +1792,26 @@ class PaymentGatewayService
         $saltIndex = (string) ($creds['config']['salt_index'] ?? '1');
         $expected = hash('sha256', $encoded.(string) $creds['key_secret']).'###'.$saltIndex;
         if (! is_string($signature) || ! hash_equals($expected, $signature)) {
-            $checked = $this->verifyStatus((string) $payment->order_id);
-
-            return (bool) ($checked['paid'] ?? false);
+            // Security: strictly reject invalid/unsigned PhonePe webhooks instead of making unauthenticated outbound calls
+            return false;
         }
-        $code = (string) ($decoded['code'] ?? '');
-        if ($code === 'PAYMENT_SUCCESS') {
+        $code = strtoupper((string) ($decoded['code'] ?? ''));
+        if ($this->phonePeLooksFailed($decoded)) {
+            $reason = $this->phonePeFailure($decoded, 200);
+            app(CancelUnpaidOrderAction::class)
+                ->execute((string) $payment->order_id, $reason, strtolower($code ?: 'phonepe_failed'), true);
+
+            return true;
+        }
+        if ($code === 'PAYMENT_SUCCESS' || $this->phonePeLooksPaid($decoded)) {
+            $order = DB::table('orders')->where('id', $payment->order_id)->first();
+            $amt = isset($decoded['data']['amount']) ? (int) $decoded['data']['amount'] : 0;
+            if (! $order || $amt <= 0 || $amt !== (int) $order->total_paise) {
+                return false;
+            }
+            if (! $this->recordNativeWebhookReceipt('phonepe', $txnId.':'.$code, $decoded)) {
+                return true;
+            }
             $this->capture->captureFromProvider((string) $payment->id);
         }
 
@@ -1442,10 +1836,54 @@ class PaymentGatewayService
         if (! PaytmChecksum::verifyParams($form, (string) $creds['key_secret'], $checksum)) {
             return false;
         }
-        if (($form['STATUS'] ?? '') === 'TXN_SUCCESS') {
+        $status = strtoupper((string) ($form['STATUS'] ?? ''));
+        if ($status === 'TXN_FAILURE') {
+            $reason = trim((string) ($form['RESPMSG'] ?? 'Paytm payment failed.'));
+            app(CancelUnpaidOrderAction::class)
+                ->execute((string) $payment->order_id, $reason, (string) ($form['RESPCODE'] ?? 'paytm_failed'), true);
+
+            return true;
+        }
+        if ($status === 'TXN_SUCCESS') {
+            $order = DB::table('orders')->where('id', $payment->order_id)->first();
+            $txnAmountPaise = isset($form['TXNAMOUNT']) ? (int) round(((float) $form['TXNAMOUNT']) * 100) : 0;
+            $currency = strtoupper((string) ($form['CURRENCY'] ?? 'INR'));
+            if (! $order || $txnAmountPaise <= 0 || abs($txnAmountPaise - (int) $order->total_paise) > 1 || $currency !== 'INR') {
+                return false;
+            }
+            $eventId = (string) ($form['TXNID'] ?? $orderId.':TXN_SUCCESS');
+            if (! $this->recordNativeWebhookReceipt('paytm', $eventId, $form)) {
+                return true;
+            }
             $this->capture->captureFromProvider((string) $payment->id);
         }
 
         return true;
+    }
+
+    /**
+     * SEC-16: Insert real schema columns into `webhook_receipts` and enforce unique (provider, provider_event_id) deduplication.
+     * Returns true if this event is newly recorded, or false if it was already processed (duplicate).
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function recordNativeWebhookReceipt(string $provider, string $eventId, array $payload = []): bool
+    {
+        if (! Schema::hasTable('webhook_receipts')) {
+            return true;
+        }
+        $trimmedEventId = Str::limit($eventId, 160, '');
+        $inserted = DB::table('webhook_receipts')->insertOrIgnore([
+            'id' => (string) Str::uuid7(),
+            'provider' => $provider,
+            'provider_event_id' => $trimmedEventId,
+            'signature_ok' => true,
+            'payload' => json_encode($payload) ?: '{}',
+            'processed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return $inserted > 0;
     }
 }

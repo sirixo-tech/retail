@@ -15,6 +15,14 @@ use RuntimeException;
 
 class EInvoiceService
 {
+    private const CIRCUIT_FAILURES_KEY = 'cb:gst_irp:failures';
+
+    private const CIRCUIT_OPEN_UNTIL_KEY = 'cb:gst_irp:open_until';
+
+    private const CIRCUIT_FAILURE_THRESHOLD = 5;
+
+    private const CIRCUIT_COOLDOWN_SECONDS = 60;
+
     public function requiresEInvoice(Sale $sale): bool
     {
         if ($sale->total_paise < 50000) {
@@ -39,50 +47,58 @@ class EInvoiceService
             return ['status' => 'not_required'];
         }
 
-        $payload = $this->buildInvoicePayload($sale);
         $config = config('services.gst_portal');
         $env = $config['environment'] ?? 'sandbox';
+        $clientId = trim((string) ($config['client_id'] ?? ''));
+        $canFile = $env === 'production' && $clientId !== '' && $clientId !== 'test_client_id';
+        if (! $canFile) {
+            throw new RuntimeException('einvoice.not_configured');
+        }
 
+        $payload = $this->buildInvoicePayload($sale);
         $irn = null;
         $ackNo = null;
         $ackDate = now();
         $signedQr = null;
 
-        if ($env === 'production' && ! empty($config['client_id']) && $config['client_id'] !== 'test_client_id') {
-            try {
-                $token = Cache::remember('gst_token_' . $sale->tenant_id, 3600 * 5, fn () => $this->authenticate());
-                $url = rtrim($config['production_url'], '/') . '/ei/api/invoice';
-                $response = Http::withToken($token)->timeout(30)->retry(2, 1000)->post($url, $payload);
+        $this->assertCircuitClosed();
 
-                if ($response->successful()) {
-                    $resData = $response->json();
-                    $irn = $resData['Irn'] ?? null;
-                    $ackNo = $resData['AckNo'] ?? null;
-                    $ackDate = isset($resData['AckDt']) ? Carbon::parse($resData['AckDt']) : now();
-                    $signedQr = $resData['SignedQRCode'] ?? null;
-                } else {
-                    throw new RuntimeException('GST Portal E-Invoice rejected: ' . $response->body());
+        try {
+            $token = Cache::remember('gst_token_'.$sale->tenant_id, 3600 * 5, fn () => $this->authenticate());
+            $url = rtrim((string) ($config['production_url'] ?? ''), '/').'/ei/api/invoice';
+            $response = Http::withToken($token)
+                ->connectTimeout(3)
+                ->timeout(15)
+                ->retry(2, 500)
+                ->post($url, $payload);
+
+            if ($response->successful()) {
+                $this->recordCircuitSuccess();
+                $resData = $response->json();
+                $irn = $resData['Irn'] ?? null;
+                $ackNo = $resData['AckNo'] ?? null;
+                $ackDate = isset($resData['AckDt']) ? Carbon::parse($resData['AckDt']) : now();
+                $signedQr = $resData['SignedQRCode'] ?? null;
+            } else {
+                if ($response->serverError()) {
+                    $this->recordCircuitFailure();
                 }
-            } catch (\Throwable $e) {
-                Log::error('E-Invoice live call failed: ' . $e->getMessage());
+                throw new RuntimeException('GST Portal E-Invoice rejected: '.$response->body());
+            }
+        } catch (RuntimeException $e) {
+            if (in_array($e->getMessage(), ['einvoice.not_configured', 'einvoice.circuit_open'], true)) {
                 throw $e;
             }
+            Log::error('E-Invoice live call failed: '.$e->getMessage());
+            throw $e;
+        } catch (\Throwable $e) {
+            $this->recordCircuitFailure();
+            Log::error('E-Invoice live call failed: '.$e->getMessage());
+            throw $e;
         }
 
-        // Mock / Sandbox deterministic fallback for sandbox or dev/test environments
-        if (! $irn) {
-            $rawHash = hash('sha256', ($payload['seller']['gstin'] ?? '29ABCDE1234F1Z5') . $sale->number . now()->timestamp);
-            $irn = strtolower($rawHash);
-            $ackNo = (string) random_int(100000000000, 999999999999);
-            $signedQr = base64_encode(json_encode([
-                'seller_gstin' => $payload['seller']['gstin'] ?? '29ABCDE1234F1Z5',
-                'buyer_gstin' => $sale->customer?->gstin,
-                'doc_no' => $sale->number,
-                'doc_dt' => now()->format('Y-m-d'),
-                'tot_inv_val' => $sale->total_paise / 100,
-                'item_cnt' => $sale->lines()->count(),
-                'irn' => $irn,
-            ]));
+        if (! is_string($irn) || $irn === '') {
+            throw new RuntimeException('E-invoice was not filed. The IRP did not return an IRN.');
         }
 
         DB::table('e_invoices')->updateOrInsert(
@@ -152,16 +168,16 @@ class EInvoiceService
             'seller' => [
                 'legal_name' => $tenant->legal_name ?? $tenant->name ?? 'Retail Store',
                 'trade_name' => $store->name ?? $tenant->name ?? 'Retail Store',
-                'gstin' => $store->gstin ?? $tenant->gstin ?? '29ABCDE1234F1Z5',
+                'gstin' => $store->gstin ?? $tenant?->gstin,
                 'address' => $store->address_line ?? 'Commercial Complex',
-                'city' => $store->city ?? 'Bangalore',
+                'city' => $store->city ?? (config('brand.default_city') ?: ''),
                 'pincode' => $store->pincode ?? '560001',
                 'state_code' => $store->state_code ?? '29',
             ],
             'buyer' => [
                 'legal_name' => $customer?->name ?? 'B2B Client',
                 'gstin' => $customer?->gstin,
-                'address' => 'Customer Registered Office',
+                'address' => $customer?->address_line ?? ($customer?->address ?? null),
                 'state_code' => substr($customer?->gstin ?? '29', 0, 2),
             ],
             'items' => $itemList,
@@ -208,20 +224,78 @@ class EInvoiceService
 
     public function authenticate(): string
     {
+        $this->assertCircuitClosed();
+
         $config = config('services.gst_portal');
-        $url = rtrim($config['production_url'], '/') . '/authenticate';
+        $url = rtrim((string) ($config['production_url'] ?? ''), '/').'/authenticate';
 
-        $response = Http::post($url, [
-            'client_id' => $config['client_id'],
-            'client_secret' => $config['client_secret'],
-            'username' => $config['username'],
-            'password' => $config['password'],
-        ]);
-
-        if ($response->successful()) {
-            return (string) ($response->json('auth_token') ?? 'simulated_token');
+        try {
+            $response = Http::connectTimeout(3)
+                ->timeout(15)
+                ->post($url, [
+                    'client_id' => $config['client_id'],
+                    'client_secret' => $config['client_secret'],
+                    'username' => $config['username'],
+                    'password' => $config['password'],
+                ]);
+        } catch (\Throwable $e) {
+            $this->recordCircuitFailure();
+            throw new RuntimeException('GST IRP authentication request failed: '.$e->getMessage(), 0, $e);
         }
 
-        return 'simulated_gst_auth_token';
+        if ($response->successful() && ! empty($response->json('auth_token'))) {
+            $this->recordCircuitSuccess();
+
+            return (string) $response->json('auth_token');
+        }
+
+        if ($response->serverError()) {
+            $this->recordCircuitFailure();
+        }
+
+        throw new RuntimeException('GST IRP authentication failed. Verify GST Portal client credentials and username/password.');
+    }
+
+    private function assertCircuitClosed(): void
+    {
+        try {
+            $openUntil = (int) Cache::get(self::CIRCUIT_OPEN_UNTIL_KEY, 0);
+            if ($openUntil > time()) {
+                throw new RuntimeException('einvoice.circuit_open');
+            }
+        } catch (RuntimeException $e) {
+            throw $e;
+        } catch (\Throwable) {
+            // If Redis/cache is degraded, fail open rather than blocking invoicing
+        }
+    }
+
+    private function recordCircuitFailure(): void
+    {
+        try {
+            $failures = (int) Cache::get(self::CIRCUIT_FAILURES_KEY, 0) + 1;
+            Cache::put(self::CIRCUIT_FAILURES_KEY, $failures, self::CIRCUIT_COOLDOWN_SECONDS * 2);
+            if ($failures >= self::CIRCUIT_FAILURE_THRESHOLD) {
+                Cache::put(
+                    self::CIRCUIT_OPEN_UNTIL_KEY,
+                    time() + self::CIRCUIT_COOLDOWN_SECONDS,
+                    self::CIRCUIT_COOLDOWN_SECONDS
+                );
+                Log::warning('GST IRP circuit breaker opened due to consecutive upstream failures', [
+                    'failures' => $failures,
+                    'cooldown_seconds' => self::CIRCUIT_COOLDOWN_SECONDS,
+                ]);
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    private function recordCircuitSuccess(): void
+    {
+        try {
+            Cache::forget(self::CIRCUIT_FAILURES_KEY);
+            Cache::forget(self::CIRCUIT_OPEN_UNTIL_KEY);
+        } catch (\Throwable) {
+        }
     }
 }

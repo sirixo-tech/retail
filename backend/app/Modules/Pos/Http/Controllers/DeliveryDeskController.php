@@ -2,10 +2,31 @@
 
 namespace App\Modules\Pos\Http\Controllers;
 
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Fleet\Models\FleetTelemetryLog;
+use App\Modules\Fleet\Models\FleetTrip;
+use App\Modules\Fleet\Models\FleetTripStop;
+use App\Modules\Fleet\Models\FleetVehicle;
+use App\Modules\Fleet\Services\FleetGoogleMapsService;
+use App\Modules\Identity\Http\Controllers\PortalAuthController;
+use App\Modules\Identity\Models\User;
+use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Notifications\StoreOrderNotifier;
+use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\PlatformConfig;
+use App\Support\PortalTokenRevocation;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class DeliveryDeskController
@@ -14,16 +35,31 @@ class DeliveryDeskController
     {
         $data = $request->validate([
             'number' => ['required', 'string', 'max:64'],
+            'tracking_token' => ['nullable', 'string', 'max:128'],
+            'token' => ['nullable', 'string', 'max:128'],
         ]);
-        $order = $this->orderByNumber($data['number']);
+        $order = app(TenantContext::class)->withoutTenantScope(fn () => $this->orderByNumber($data['number']));
         if (! $order) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
 
+        if (! $this->authorizePublicOrderChat($request, $order, $data['tracking_token'] ?? $data['token'] ?? null)) {
+            return ApiResponse::error(
+                'auth.unauthorized',
+                'A valid order tracking token or authenticated customer/driver session is required.',
+                401,
+            );
+        }
+
+        $messages = app(TenantContext::class)->actingAsTenant(
+            (string) $order->tenant_id,
+            fn () => $this->messagesFor((string) $order->id)
+        );
+
         return ApiResponse::ok([
             'order_id' => $order->id,
             'partner_name' => $order->delivery_staff_name,
-            'messages' => $this->messagesFor((string) $order->id),
+            'messages' => $messages,
         ]);
     }
 
@@ -32,18 +68,83 @@ class DeliveryDeskController
         $data = $request->validate([
             'number' => ['required', 'string', 'max:64'],
             'body' => ['required', 'string', 'max:1000'],
+            'tracking_token' => ['nullable', 'string', 'max:128'],
+            'token' => ['nullable', 'string', 'max:128'],
         ]);
-        $order = $this->orderByNumber($data['number']);
+        $order = app(TenantContext::class)->withoutTenantScope(fn () => $this->orderByNumber($data['number']));
         if (! $order) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
+
+        if (! $this->authorizePublicOrderChat($request, $order, $data['tracking_token'] ?? $data['token'] ?? null)) {
+            return ApiResponse::error(
+                'auth.unauthorized',
+                'A valid order tracking token or authenticated customer/driver session is required.',
+                401,
+            );
+        }
+
         $body = trim($data['body']);
         if ($body === '') {
             return ApiResponse::error('validation.failed', 'Write a message first.', 422);
         }
-        $this->insertMessage($order, 'customer', (string) ($order->customer_name ?: 'Customer'), $body);
 
-        return ApiResponse::ok(['messages' => $this->messagesFor((string) $order->id)]);
+        $messages = app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order, $body) {
+            $this->insertMessage($order, 'customer', (string) ($order->customer_name ?: 'Customer'), $body);
+
+            return $this->messagesFor((string) $order->id);
+        });
+
+        return ApiResponse::ok(['messages' => $messages]);
+    }
+
+    /**
+     * Authorize public order chat via HMAC tracking_token, authenticated customer session owning the order,
+     * or authenticated driver session assigned to the order (SEC-18).
+     */
+    private function authorizePublicOrderChat(Request $request, object $order, ?string $inputToken = null): bool
+    {
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        $presentedToken = trim((string) (
+            $inputToken
+            ?? $request->query('tracking_token')
+            ?? $request->query('token')
+            ?? $request->header('X-Order-Tracking-Token')
+            ?? $request->header('X-Order-Token')
+            ?? ''
+        ));
+
+        if ($presentedToken !== '' && $customerAuth->verifyOrderTrackingToken((string) $order->id, (string) $order->tenant_id, $presentedToken)) {
+            return true;
+        }
+
+        $resolvedCustomer = app(TenantContext::class)->actingAsTenant(
+            (string) $order->tenant_id,
+            fn () => $customerAuth->resolveForTenant($request, (string) $order->tenant_id, (string) ($order->store_id ?? ''))
+        );
+        if ($resolvedCustomer && (string) $resolvedCustomer['session']->tenant_id === (string) $order->tenant_id) {
+            $customer = $resolvedCustomer['customer'];
+            if (! empty($order->customer_id) && (string) $order->customer_id === (string) $customer->id) {
+                return true;
+            }
+            $custPhone = $customerAuth->normalizePhone10((string) ($customer->phone_e164 ?? ''));
+            $orderPhone = $customerAuth->normalizePhone10((string) ($order->customer_phone ?? ''));
+            if (strlen($custPhone) === 10 && $custPhone === $orderPhone) {
+                return true;
+            }
+        }
+
+        $resolvedDriver = $this->resolveDriverContext($request);
+        if ($resolvedDriver) {
+            [$driverTenantId, $driverProfile] = $resolvedDriver;
+            if ((string) $driverTenantId === (string) $order->tenant_id
+                && ! empty($order->delivery_staff_id)
+                && (string) $order->delivery_staff_id === (string) $driverProfile->id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function dashboard(Request $request): JsonResponse
@@ -117,7 +218,8 @@ class DeliveryDeskController
         })->sortByDesc(function ($row) {
             $hasMsg = ! empty($row['has_messages']) ? '1' : '0';
             $isLive = in_array($row['status'], ['out_for_delivery', 'ready', 'packing', 'placed'], true) ? '1' : '0';
-            return $hasMsg . '_' . $isLive . '_' . ($row['last_at'] ?? $row['number'] ?? '');
+
+            return $hasMsg.'_'.$isLive.'_'.($row['last_at'] ?? $row['number'] ?? '');
         })->values();
 
         return ApiResponse::ok($threads);
@@ -159,9 +261,27 @@ class DeliveryDeskController
         if (! $tenantId || ! $request->user()) {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
-        $row = DB::table('delivery_partner_settings')->where('user_id', $request->user()->id)->first();
+        $store = $this->resolveActiveStore($request, $tenantId);
+        $storeSettings = $store && ! empty($store->settings)
+            ? (is_string($store->settings) ? (json_decode($store->settings, true) ?: []) : (array) $store->settings)
+            : [];
+        $storePrefs = is_array($storeSettings['delivery_preferences'] ?? null) ? $storeSettings['delivery_preferences'] : null;
 
-        return ApiResponse::ok($this->settingsPayload($row));
+        $row = DB::table('delivery_partner_settings')
+            ->where('tenant_id', $tenantId)
+            ->where('user_id', $request->user()->id)
+            ->first();
+        $payload = $storePrefs !== null
+            ? [
+                'share_phone' => (bool) ($storePrefs['share_phone'] ?? ($row->share_phone ?? true)),
+                'notify_new_order' => (bool) ($storePrefs['notify_new_order'] ?? ($row->notify_new_order ?? true)),
+                'notify_chat' => (bool) ($storePrefs['notify_chat'] ?? ($row->notify_chat ?? true)),
+                'vehicle' => (string) ($storePrefs['vehicle'] ?? ($row->vehicle ?? '')),
+                'note' => $this->sanitizeNote((string) ($storePrefs['note'] ?? ($row->note ?? ''))),
+            ]
+            : $this->settingsPayload($row);
+
+        return ApiResponse::ok($payload);
     }
 
     public function updateSettings(Request $request): JsonResponse
@@ -178,26 +298,2183 @@ class DeliveryDeskController
             'note' => ['nullable', 'string', 'max:240'],
         ]);
         $now = now();
+        $cleanNote = isset($data['note']) ? $this->sanitizeNote((string) $data['note']) : null;
+        $storePrefs = [
+            'share_phone' => (bool) $data['share_phone'],
+            'notify_new_order' => (bool) $data['notify_new_order'],
+            'notify_chat' => (bool) $data['notify_chat'],
+            'vehicle' => $data['vehicle'] ?? null,
+            'note' => $cleanNote !== '' ? $cleanNote : null,
+        ];
+
+        // Persist store-wide delivery preferences inside stores.settings['delivery_preferences']
+        $store = $this->resolveActiveStore($request, $tenantId);
+        if ($store) {
+            $storeSettings = ! empty($store->settings)
+                ? (is_string($store->settings) ? (json_decode($store->settings, true) ?: []) : (array) $store->settings)
+                : [];
+            $storeSettings['delivery_preferences'] = $storePrefs;
+            DB::table('stores')->where('id', $store->id)->update([
+                'settings' => json_encode($storeSettings),
+                'updated_at' => $now,
+            ]);
+        }
+
         DB::table('delivery_partner_settings')->updateOrInsert(
             ['user_id' => $request->user()->id],
             [
                 'tenant_id' => $tenantId,
-                'share_phone' => $data['share_phone'],
-                'notify_new_order' => $data['notify_new_order'],
-                'notify_chat' => $data['notify_chat'],
+                'share_phone' => (bool) $data['share_phone'],
+                'notify_new_order' => (bool) $data['notify_new_order'],
+                'notify_chat' => (bool) $data['notify_chat'],
                 'vehicle' => $data['vehicle'] ?? null,
-                'note' => $data['note'] ?? null,
+                'note' => $cleanNote !== '' ? $cleanNote : null,
                 'updated_at' => $now,
                 'created_at' => $now,
             ],
         );
 
-        return ApiResponse::ok($this->settingsPayload(DB::table('delivery_partner_settings')->where('user_id', $request->user()->id)->first()));
+        $payload = [
+            'share_phone' => (bool) $storePrefs['share_phone'],
+            'notify_new_order' => (bool) $storePrefs['notify_new_order'],
+            'notify_chat' => (bool) $storePrefs['notify_chat'],
+            'vehicle' => (string) ($storePrefs['vehicle'] ?? ''),
+            'note' => (string) ($storePrefs['note'] ?? ''),
+        ];
+
+        return ApiResponse::ok($payload);
+    }
+
+    /**
+     * List all store delivery drivers & their credentials/telemetry.
+     */
+    public function driversList(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        return ApiResponse::ok([
+            'drivers' => $this->buildDriversForTenant($tenantId),
+        ]);
+    }
+
+    /**
+     * Create or update a delivery driver profile & credentials for the Driver PWA.
+     */
+    public function createDriver(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'phone' => ['required', 'string', 'max:32'],
+            'email' => ['nullable', 'email', 'max:160'],
+            'pin' => ['required', 'string', 'min:4', 'max:32'],
+            'vehicle' => ['nullable', 'string', 'max:40'],
+            'vehicle_type' => ['nullable', 'string', 'max:40'],
+            'vehicle_number' => ['nullable', 'string', 'max:40'],
+            'license_number' => ['nullable', 'string', 'max:60'],
+            'note' => ['nullable', 'string', 'max:240'],
+        ]);
+
+        $vehicleType = trim((string) ($data['vehicle_type'] ?? $data['vehicle'] ?? 'Motorcycle')) ?: 'Motorcycle';
+        $vehicleNumber = ! empty($data['vehicle_number']) ? strtoupper(trim((string) $data['vehicle_number'])) : null;
+        $licenseNumber = ! empty($data['license_number']) ? trim((string) $data['license_number']) : null;
+        $cleanNote = ! empty($data['note']) ? $this->sanitizeNote((string) $data['note']) : null;
+
+        $phone = trim($data['phone']);
+        $email = ! empty($data['email']) ? strtolower(trim($data['email'])) : null;
+        if (! $email) {
+            $cleanPhone = preg_replace('/\D+/', '', $phone) ?: Str::random(6);
+            $email = "driver.{$cleanPhone}.".substr($tenantId, 0, 6).'@driver.selfx.local';
+        }
+
+        $now = now();
+        $normalizedPhoneDigits = preg_replace('/\D+/', '', $phone) ?? '';
+        $existingUser = app(TenantContext::class)->withoutTenantScope(function () use ($email, $phone, $normalizedPhoneDigits) {
+            return DB::table('users')
+                ->whereRaw('LOWER(email) = ?', [$email])
+                ->orWhere(function ($q) use ($phone, $normalizedPhoneDigits) {
+                    if ($phone !== '') {
+                        $q->where('phone_e164', $phone);
+                        if (strlen($normalizedPhoneDigits) === 10) {
+                            $q->orWhere('phone_e164', '+91'.$normalizedPhoneDigits)
+                                ->orWhere('phone_e164', $normalizedPhoneDigits);
+                        }
+                    }
+                })
+                ->first();
+        });
+
+        if ($existingUser) {
+            // SEC-01: Never overwrite credentials of a platform user or a user belonging to another tenant.
+            if (($existingUser->kind ?? '') === 'platform') {
+                return ApiResponse::error(
+                    'conflict.account_collision',
+                    'This email or phone number is already registered and cannot be modified.',
+                    409,
+                );
+            }
+
+            $userTenantIds = app(TenantContext::class)->withoutTenantScope(function () use ($existingUser): array {
+                return DB::table('staff_profiles')
+                    ->where('user_id', $existingUser->id)
+                    ->pluck('tenant_id')
+                    ->map(static fn ($t) => (string) $t)
+                    ->unique()
+                    ->values()
+                    ->all();
+            });
+
+            $belongsToOtherTenant = collect($userTenantIds)->contains(fn (string $t) => $t !== (string) $tenantId);
+            $belongsToThisTenant = in_array((string) $tenantId, $userTenantIds, true);
+
+            if ($belongsToOtherTenant || ! $belongsToThisTenant) {
+                return ApiResponse::error(
+                    'conflict.account_collision',
+                    'This email or phone number belongs to an account outside your store.',
+                    409,
+                );
+            }
+
+            // SEC-06: Prevent subordinate staff from overwriting a Tenant Owner's credentials via driver provisioning.
+            $resolver = app(PermissionResolver::class);
+            $targetRole = $resolver->roleForUser((string) $existingUser->id, (string) $tenantId);
+            $actorRole = $request->user() ? $resolver->roleForUser((string) $request->user()->id, (string) $tenantId) : null;
+            if ($targetRole === 'owner' && $actorRole !== 'owner' && ! ($request->user()?->isPlatform())) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'Only a store owner can modify an owner account.',
+                    403,
+                );
+            }
+
+            $userId = (string) $existingUser->id;
+            DB::table('users')->where('id', $userId)->update([
+                'name' => trim($data['name']),
+                'phone_e164' => $phone,
+                'password' => Hash::make($data['pin']),
+                'status' => 'active',
+                'updated_at' => $now,
+            ]);
+            AuditLog::write((string) $tenantId, $request->user()?->id, 'driver.credentials_updated', $userId);
+        } else {
+            $userId = (string) Str::uuid7();
+            DB::table('users')->insert([
+                'id' => $userId,
+                'kind' => 'staff',
+                'name' => trim($data['name']),
+                'email' => $email,
+                'phone_e164' => $phone,
+                'password' => Hash::make($data['pin']),
+                'must_change_password' => false,
+                'locale' => 'en',
+                'theme' => 'light',
+                'status' => 'active',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            AuditLog::write((string) $tenantId, $request->user()?->id, 'driver.created', $userId);
+        }
+
+        $existingProfile = DB::table('staff_profiles')
+            ->where('tenant_id', $tenantId)
+            ->where('user_id', $userId)
+            ->first();
+
+        $vehicleCols = [];
+        if (Schema::hasColumn('staff_profiles', 'driver_vehicle_type')) {
+            $vehicleCols['driver_vehicle_type'] = $vehicleType;
+        }
+        if (Schema::hasColumn('staff_profiles', 'driver_vehicle_number')) {
+            $vehicleCols['driver_vehicle_number'] = $vehicleNumber;
+        }
+        if (Schema::hasColumn('staff_profiles', 'driver_license_number')) {
+            $vehicleCols['driver_license_number'] = $licenseNumber;
+        }
+
+        if ($existingProfile) {
+            $staffId = (string) $existingProfile->id;
+            DB::table('staff_profiles')->where('id', $staffId)->update(array_merge([
+                'display_name' => trim($data['name']),
+                'status' => 'active',
+                'pin_hash' => Hash::make($data['pin']),
+                'updated_at' => $now,
+            ], $vehicleCols));
+        } else {
+            $staffId = (string) Str::uuid7();
+            DB::table('staff_profiles')->insert(array_merge([
+                'id' => $staffId,
+                'user_id' => $userId,
+                'tenant_id' => $tenantId,
+                'display_name' => trim($data['name']),
+                'status' => 'active',
+                'pin_hash' => Hash::make($data['pin']),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ], $vehicleCols));
+        }
+
+        DB::table('delivery_partner_settings')->updateOrInsert(
+            ['user_id' => $userId],
+            [
+                'tenant_id' => $tenantId,
+                'share_phone' => true,
+                'notify_new_order' => true,
+                'notify_chat' => true,
+                'vehicle' => $vehicleType,
+                'note' => $cleanNote !== '' ? $cleanNote : null,
+                'updated_at' => $now,
+                'created_at' => $now,
+            ],
+        );
+
+        $hasRole = DB::table('model_has_roles')
+            ->where('tenant_id', $tenantId)
+            ->where('model_id', $userId)
+            ->exists();
+        if (! $hasRole) {
+            $deliveryRoleId = DB::table('roles')
+                ->where('tenant_id', $tenantId)
+                ->where('name', 'delivery')
+                ->value('id');
+            if (! $deliveryRoleId) {
+                $deliveryRoleId = (string) Str::uuid7();
+                DB::table('roles')->insert([
+                    'id' => $deliveryRoleId,
+                    'tenant_id' => $tenantId,
+                    'name' => 'delivery',
+                    'guard_name' => 'web',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+            DB::table('model_has_roles')->insert([
+                'id' => (string) Str::uuid7(),
+                'role_id' => $deliveryRoleId,
+                'model_id' => $userId,
+                'model_type' => User::class,
+                'tenant_id' => $tenantId,
+                'store_id' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return ApiResponse::ok([
+            'id' => $staffId,
+            'user_id' => $userId,
+            'name' => trim($data['name']),
+            'phone' => $phone,
+            'email' => $email,
+            'vehicle' => $vehicleType,
+            'vehicle_type' => $vehicleType,
+            'vehicle_number' => $vehicleNumber,
+            'license_number' => $licenseNumber,
+            'drivers' => $this->buildDriversForTenant($tenantId),
+        ], 201);
+    }
+
+    /**
+     * PUT /api/v1/delivery/drivers/{id}
+     * Update a delivery driver's vehicle type, vehicle number, license, and notification preferences.
+     */
+    public function updateDriver(Request $request, string $id): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $profile = DB::table('staff_profiles')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $id)
+            ->first();
+        if (! $profile) {
+            return ApiResponse::error('resource.not_found', 'Delivery driver not found.', 404);
+        }
+
+        $data = $request->validate([
+            'name' => ['sometimes', 'string', 'max:120'],
+            'phone' => ['sometimes', 'string', 'max:32'],
+            'vehicle_type' => ['nullable', 'string', 'max:40'],
+            'vehicle' => ['nullable', 'string', 'max:40'],
+            'vehicle_number' => ['nullable', 'string', 'max:40'],
+            'license_number' => ['nullable', 'string', 'max:60'],
+            'share_phone' => ['nullable', 'boolean'],
+            'notify_new_order' => ['nullable', 'boolean'],
+            'notify_chat' => ['nullable', 'boolean'],
+            'note' => ['nullable', 'string', 'max:240'],
+        ]);
+
+        $now = now();
+        $profileUpdate = ['updated_at' => $now];
+        if (! empty($data['name'])) {
+            $profileUpdate['display_name'] = trim((string) $data['name']);
+        }
+        $resolvedVehicleType = null;
+        if (array_key_exists('vehicle_type', $data) || array_key_exists('vehicle', $data)) {
+            $resolvedVehicleType = trim((string) ($data['vehicle_type'] ?? $data['vehicle'] ?? '')) ?: null;
+            if (Schema::hasColumn('staff_profiles', 'driver_vehicle_type')) {
+                $profileUpdate['driver_vehicle_type'] = $resolvedVehicleType;
+            }
+        }
+        if (array_key_exists('vehicle_number', $data) && Schema::hasColumn('staff_profiles', 'driver_vehicle_number')) {
+            $profileUpdate['driver_vehicle_number'] = trim((string) ($data['vehicle_number'] ?? '')) !== ''
+                ? strtoupper(trim((string) $data['vehicle_number']))
+                : null;
+        }
+        if (array_key_exists('license_number', $data) && Schema::hasColumn('staff_profiles', 'driver_license_number')) {
+            $profileUpdate['driver_license_number'] = trim((string) ($data['license_number'] ?? '')) !== ''
+                ? trim((string) $data['license_number'])
+                : null;
+        }
+        DB::table('staff_profiles')->where('id', $profile->id)->update($profileUpdate);
+
+        $userUpdate = [];
+        if (! empty($data['name'])) {
+            $userUpdate['name'] = trim((string) $data['name']);
+        }
+        if (! empty($data['phone'])) {
+            $userUpdate['phone_e164'] = trim((string) $data['phone']);
+        }
+        if ($userUpdate !== []) {
+            $userUpdate['updated_at'] = $now;
+            DB::table('users')->where('id', $profile->user_id)->update($userUpdate);
+        }
+
+        $existingSettings = DB::table('delivery_partner_settings')
+            ->where('tenant_id', $tenantId)
+            ->where('user_id', $profile->user_id)
+            ->first();
+        $nextNote = array_key_exists('note', $data)
+            ? ($this->sanitizeNote((string) ($data['note'] ?? '')) ?: null)
+            : ($existingSettings ? ($this->sanitizeNote((string) ($existingSettings->note ?? '')) ?: null) : null);
+
+        DB::table('delivery_partner_settings')->updateOrInsert(
+            ['user_id' => $profile->user_id],
+            [
+                'tenant_id' => $tenantId,
+                'share_phone' => array_key_exists('share_phone', $data) ? (bool) $data['share_phone'] : (bool) ($existingSettings->share_phone ?? true),
+                'notify_new_order' => array_key_exists('notify_new_order', $data) ? (bool) $data['notify_new_order'] : (bool) ($existingSettings->notify_new_order ?? true),
+                'notify_chat' => array_key_exists('notify_chat', $data) ? (bool) $data['notify_chat'] : (bool) ($existingSettings->notify_chat ?? true),
+                'vehicle' => $resolvedVehicleType !== null
+                    ? $resolvedVehicleType
+                    : ($existingSettings->vehicle ?? ($profile->driver_vehicle_type ?? 'Motorcycle')),
+                'note' => $nextNote,
+                'updated_at' => $now,
+                'created_at' => $existingSettings->created_at ?? $now,
+            ],
+        );
+
+        $drivers = $this->buildDriversForTenant($tenantId);
+        $updatedDriver = collect($drivers)->firstWhere('id', (string) $profile->id);
+
+        return ApiResponse::ok([
+            'driver' => $updatedDriver,
+            'drivers' => $drivers,
+        ]);
+    }
+
+    /**
+     * Remove/deactivate a delivery driver profile.
+     */
+    public function deleteDriver(Request $request, string $id): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $profile = DB::table('staff_profiles')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $id)
+            ->first();
+
+        if (! $profile) {
+            return ApiResponse::error('resource.not_found', 'Delivery driver not found.', 404);
+        }
+
+        if ($request->user() && (string) $profile->user_id === (string) $request->user()->id) {
+            return ApiResponse::error('validation.failed', 'You cannot deactivate your own account.', 422);
+        }
+
+        // R2-H08: Never allow deactivating Tenant Owner or Platform Admin via Delivery Desk (matches StaffController::destroy)
+        $targetUser = DB::table('users')->where('id', $profile->user_id)->first(['id', 'kind']);
+        $targetRole = app(PermissionResolver::class)->roleForUser((string) $profile->user_id, $tenantId);
+        $isTenantOwner = $targetRole === 'owner'
+            || ($targetUser && (string) ($targetUser->kind ?? '') === 'platform');
+        if (! $isTenantOwner && Schema::hasColumn('tenants', 'owner_user_id')) {
+            $ownerUserId = DB::table('tenants')->where('id', $tenantId)->value('owner_user_id');
+            if ($ownerUserId && (string) $ownerUserId === (string) $profile->user_id) {
+                $isTenantOwner = true;
+            }
+        }
+        if ($isTenantOwner) {
+            return ApiResponse::error(
+                'permission.denied',
+                'The tenant owner account cannot be deactivated as a delivery driver.',
+                403,
+            );
+        }
+
+        // R2-H08: Verify target staff profile is actually a delivery driver (has delivery_partner_settings or driver role)
+        $hasPartnerSettings = Schema::hasTable('delivery_partner_settings')
+            && DB::table('delivery_partner_settings')
+                ->where('tenant_id', $tenantId)
+                ->where('user_id', $profile->user_id)
+                ->exists();
+        $isDriverRole = in_array(strtolower((string) ($targetRole ?? '')), ['delivery', 'driver', 'delivery_partner', 'rider'], true);
+        if (! $hasPartnerSettings && ! $isDriverRole) {
+            return ApiResponse::error(
+                'validation.not_a_driver',
+                'Only delivery driver accounts can be deactivated from Delivery Desk.',
+                422,
+            );
+        }
+
+        DB::table('staff_profiles')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $id)
+            ->update(['status' => 'inactive', 'updated_at' => now()]);
+
+        AuditLog::write($tenantId, $request->user()?->id, 'delivery_driver.deactivated', $id, [
+            'user_id' => (string) $profile->user_id,
+            'role' => $targetRole,
+        ]);
+
+        return ApiResponse::ok([
+            'deleted' => true,
+            'drivers' => $this->buildDriversForTenant($tenantId),
+        ]);
+    }
+
+    /**
+     * Authenticate a delivery driver into the Driver PWA strictly using staff email + password,
+     * requiring an active staff profile with Delivery permissions in an active store.
+     */
+    public function driverPwaAuth(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'email' => ['nullable', 'string', 'max:180'],
+            'password' => ['nullable', 'string', 'max:160'],
+            'identifier' => ['nullable', 'string', 'max:180'],
+            'secret' => ['nullable', 'string', 'max:160'],
+            'store_slug' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $email = strtolower(trim((string) ($data['email'] ?? $data['identifier'] ?? '')));
+        $password = (string) ($data['password'] ?? $data['secret'] ?? '');
+
+        if ($email === '' || $password === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return ApiResponse::error(
+                'validation.failed',
+                'Enter a valid staff email address and password.',
+                422
+            );
+        }
+
+        // SEC-29: Per-identifier lockout (5 failed attempts -> 15 min cooldown)
+        $lockIdentifier = hash('sha256', $email.'|'.(string) $request->ip());
+        $lockKey = "driver_pwa_lock:{$lockIdentifier}";
+        $failKey = "driver_pwa_fail:{$lockIdentifier}";
+        if (Cache::has($lockKey)) {
+            return ApiResponse::error(
+                'auth.locked',
+                'Too many failed login attempts. Try again in 15 minutes.',
+                429
+            );
+        }
+
+        $recordFailure = static function () use ($lockKey, $failKey): void {
+            $attempts = (int) Cache::get($failKey, 0) + 1;
+            Cache::put($failKey, $attempts, now()->addMinutes(15));
+            if ($attempts >= 5) {
+                Cache::put($lockKey, true, now()->addMinutes(15));
+            }
+        };
+
+        $user = DB::table('users')
+            ->whereRaw('LOWER(email) = ?', [$email])
+            ->first();
+
+        if (! $user || empty($user->password) || ! Hash::check($password, (string) $user->password)) {
+            $recordFailure();
+
+            return ApiResponse::error(
+                'auth.invalid_credentials',
+                'Invalid email or password. Please check your staff credentials.',
+                401
+            );
+        }
+
+        if ($user->status !== 'active') {
+            $recordFailure();
+
+            return ApiResponse::error(
+                'auth.disabled',
+                'This staff account is suspended or inactive.',
+                403
+            );
+        }
+
+        // ARCH-001: Pre-auth lookup across tenant-scoped tables must bypass RLS, then bind tenant context after auth
+        [$profiles, $authorizedProfile] = app(TenantContext::class)->withoutTenantScope(function () use ($user, $data): array {
+            $profiles = DB::table('staff_profiles')
+                ->join('tenants', 'tenants.id', '=', 'staff_profiles.tenant_id')
+                ->where('staff_profiles.user_id', $user->id)
+                ->where('staff_profiles.status', 'active')
+                ->whereNull('tenants.deleted_at')
+                ->where('tenants.status', '!=', 'suspended')
+                ->select([
+                    'staff_profiles.id as staff_id',
+                    'staff_profiles.tenant_id',
+                    'staff_profiles.user_id',
+                    'staff_profiles.display_name',
+                ])
+                ->get();
+
+            if (! empty($data['store_slug'])) {
+                $slug = strtolower(trim((string) $data['store_slug']));
+                $matchedTenantIds = collect();
+
+                $storeTenantId = DB::table('stores')
+                    ->whereRaw('LOWER(public_slug) = ?', [$slug])
+                    ->whereNull('deleted_at')
+                    ->value('tenant_id');
+                if ($storeTenantId) {
+                    $matchedTenantIds->push((string) $storeTenantId);
+                }
+
+                $directTenantId = DB::table('tenants')
+                    ->whereRaw('LOWER(slug) = ?', [$slug])
+                    ->whereNull('deleted_at')
+                    ->value('id');
+                if ($directTenantId) {
+                    $matchedTenantIds->push((string) $directTenantId);
+                }
+
+                $profiles = $profiles->filter(
+                    fn ($p) => $matchedTenantIds->contains((string) $p->tenant_id)
+                )->values();
+            }
+
+            $resolver = app(PermissionResolver::class);
+            $authorizedProfile = null;
+            foreach ($profiles as $profile) {
+                if ($resolver->hasDeliveryDriverAccess((string) $user->id, (string) $profile->tenant_id)) {
+                    $authorizedProfile = $profile;
+                    break;
+                }
+            }
+
+            return [$profiles, $authorizedProfile];
+        });
+
+        if ($profiles->isEmpty()) {
+            return ApiResponse::error(
+                'auth.unauthorized',
+                'No active store staff profile found for this email.',
+                403
+            );
+        }
+
+        if (! $authorizedProfile) {
+            return ApiResponse::error(
+                'permission.denied',
+                'Access denied: your staff account does not have Delivery permissions. Ask your store administrator to assign the Delivery role or enable Delivery permissions in Team > Staff & Roles.',
+                403
+            );
+        }
+
+        app(TenantContext::class)->setTenantId((string) $authorizedProfile->tenant_id);
+
+        if (! PortalAuthController::isMethodEnabled((string) $authorizedProfile->tenant_id, 'driver', 'email_password')) {
+            return ApiResponse::error(
+                'auth.method_disabled',
+                'Email & Password login is disabled for the Driver App.',
+                403
+            );
+        }
+
+        Cache::forget($failKey);
+        Cache::forget($lockKey);
+
+        $lifetime = $this->driverTokenLifetimeMinutes();
+
+        $token = $this->issueDriverToken(
+            (string) $authorizedProfile->tenant_id,
+            (string) $authorizedProfile->staff_id,
+            (string) $user->id,
+            $lifetime,
+        );
+
+        if ($request->hasSession()) {
+            $request->session()->put('driver_pwa_tenant_id', (string) $authorizedProfile->tenant_id);
+            $request->session()->put('driver_pwa_staff_id', (string) $authorizedProfile->staff_id);
+        }
+
+        return ApiResponse::ok([
+            'driver_token' => $token,
+            'staff_id' => (string) $authorizedProfile->staff_id,
+            'tenant_id' => (string) $authorizedProfile->tenant_id,
+            'name' => (string) ($authorizedProfile->display_name ?: $user->name),
+            'email' => (string) $user->email,
+        ]);
+    }
+
+    public function driverPwaLogout(Request $request): JsonResponse
+    {
+        $token = $this->presentedDriverToken($request);
+        if (is_string($token) && $token !== '') {
+            PortalTokenRevocation::revoke('driver', $token, now()->addDays(30));
+        }
+        if ($request->hasSession()) {
+            $request->session()->forget(['driver_pwa_tenant_id', 'driver_pwa_staff_id']);
+        }
+
+        return ApiResponse::ok(['logged_out' => true]);
+    }
+
+    /**
+     * Real-time Driver PWA feed: returns driver profile, incoming offers, active routes,
+     * completed deliveries, and driver performance statistics.
+     */
+    public function driverPwaFeed(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver sign-in is required.', 401);
+        }
+
+        [$tenantId, $staffProfile, $user, $partnerSettings] = $resolved;
+        $staffId = (string) $staffProfile->id;
+
+        $storesById = DB::table('stores')
+            ->where('tenant_id', $tenantId)
+            ->orderByDesc('is_default')
+            ->get()
+            ->keyBy('id');
+        $defaultStore = $storesById->first();
+
+        $extractStoreMeta = static function (?object $storeObj): array {
+            if (! $storeObj) {
+                return [
+                    'name' => 'Retail Store',
+                    'address' => 'Storefront Pickup',
+                    'city' => '',
+                    'lat' => null,
+                    'lng' => null,
+                    'has_coords' => false,
+                ];
+            }
+            $sSettings = ! empty($storeObj->settings)
+                ? (is_string($storeObj->settings) ? json_decode($storeObj->settings, true) : (array) $storeObj->settings)
+                : [];
+            $onlineCfg = is_array($sSettings['online_store'] ?? null)
+                ? $sSettings['online_store']
+                : (is_array($sSettings['online_store_settings'] ?? null) ? $sSettings['online_store_settings'] : []);
+            $contactCfg = is_array($onlineCfg['contact'] ?? null) ? $onlineCfg['contact'] : [];
+
+            $sName = (string) ($storeObj->name ?? 'Retail Store');
+            $sCity = (string) ($storeObj->city ?? ($contactCfg['city'] ?? ''));
+            $sAddr = trim((string) (($storeObj->address_line ?? ($contactCfg['storeAddress'] ?? ($contactCfg['address'] ?? ''))).($sCity ? ", {$sCity}" : ''))) ?: $sName;
+
+            $rawLat = isset($storeObj->lat) && is_numeric($storeObj->lat)
+                ? (float) $storeObj->lat
+                : (isset($contactCfg['storeLatitude']) && is_numeric($contactCfg['storeLatitude']) ? (float) $contactCfg['storeLatitude'] : null);
+            $rawLng = isset($storeObj->lng) && is_numeric($storeObj->lng)
+                ? (float) $storeObj->lng
+                : (isset($contactCfg['storeLongitude']) && is_numeric($contactCfg['storeLongitude']) ? (float) $contactCfg['storeLongitude'] : null);
+
+            $hasCoords = $rawLat !== null && $rawLng !== null;
+
+            return [
+                'name' => $sName,
+                'address' => $sAddr,
+                'city' => $sCity,
+                'lat' => $hasCoords ? $rawLat : null,
+                'lng' => $hasCoords ? $rawLng : null,
+                'has_coords' => $hasCoords,
+            ];
+        };
+
+        $defaultMeta = $extractStoreMeta($defaultStore);
+        $storeName = $defaultMeta['name'];
+        $storeCity = $defaultMeta['city'];
+        $storeAddress = $defaultMeta['address'];
+        $storeLat = $defaultMeta['lat'];
+        $storeLng = $defaultMeta['lng'];
+        $storeHasCoords = $defaultMeta['has_coords'];
+
+        // Fetch strictly online delivery orders for this tenant
+        $orders = DB::table('orders')
+            ->where('tenant_id', $tenantId)
+            ->where('fulfillment', 'delivery')
+            ->whereNotIn('status', ['awaiting_payment', 'cancelled', 'rejected', 'voided'])
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get();
+
+        $orderIds = $orders->pluck('id');
+        $linesByOrder = DB::table('order_lines')
+            ->whereIn('order_id', $orderIds)
+            ->get(['order_id', 'name_snapshot', 'qty', 'unit_price_paise'])
+            ->groupBy('order_id');
+
+        $enriched = $orders->map(function ($order) use ($linesByOrder, $storesById, $defaultStore, $extractStoreMeta) {
+            $orderLines = collect($linesByOrder->get($order->id, []));
+            $address = $order->address_snapshot
+                ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot)
+                : [];
+
+            $orderStore = ($order->store_id && $storesById->has($order->store_id))
+                ? $storesById->get($order->store_id)
+                : $defaultStore;
+            $sMeta = $extractStoreMeta($orderStore);
+
+            $rawCustLat = isset($order->latitude) && is_numeric($order->latitude)
+                ? (float) $order->latitude
+                : (isset($address['latitude']) && is_numeric($address['latitude']) ? (float) $address['latitude'] : null);
+            $rawCustLng = isset($order->longitude) && is_numeric($order->longitude)
+                ? (float) $order->longitude
+                : (isset($address['longitude']) && is_numeric($address['longitude']) ? (float) $address['longitude'] : null);
+            $hasCustomerCoords = $rawCustLat !== null && $rawCustLng !== null;
+
+            $addrText = (string) (
+                $address['address']
+                ?? ($address['address_line']
+                ?? ($address['formatted_address']
+                ?? ($address['line1']
+                ?? ($order->address_line ?? ''))))
+            );
+            $cityText = (string) ($address['city'] ?? $sMeta['city']);
+            $pincodeText = (string) ($address['pincode'] ?? '');
+            $landmark = (string) ($address['landmark'] ?? '');
+            $fullDestText = trim(implode(', ', array_filter([$addrText, $cityText, $pincodeText]))) ?: 'Customer Location';
+
+            $distanceKm = null;
+            $etaMinutes = null;
+            if ($hasCustomerCoords && $sMeta['has_coords']) {
+                $distanceKm = $this->calculateDistanceKm($sMeta['lat'], $sMeta['lng'], $rawCustLat, $rawCustLng);
+                $etaMinutes = max(5, min(90, (int) round($distanceKm * 3.8 + 4)));
+            }
+
+            $deliveryFeePaise = (int) ($order->delivery_fee_paise ?? 0);
+            $totalPaise = (int) ($order->total_paise ?? 0);
+
+            $createdAt = $order->created_at ? Carbon::parse($order->created_at) : now();
+            $deliverByTime = $createdAt->copy()->addMinutes($etaMinutes ?? 35)->format('H:i');
+
+            $sourceDigits = preg_replace('/\D+/', '', ($order->number ?? '').($order->id ?? ''));
+            $verificationOtp = strlen((string) $sourceDigits) >= 4
+                ? substr((string) $sourceDigits, -4)
+                : str_pad((string) ($sourceDigits ?: '0000'), 4, '0', STR_PAD_LEFT);
+
+            $defaultNavUrl = $hasCustomerCoords
+                ? ($sMeta['has_coords']
+                    ? "https://www.google.com/maps/dir/?api=1&origin={$sMeta['lat']},{$sMeta['lng']}&destination={$rawCustLat},{$rawCustLng}&travelmode=driving"
+                    : "https://www.google.com/maps/dir/?api=1&destination={$rawCustLat},{$rawCustLng}&travelmode=driving")
+                : ('https://www.google.com/maps/dir/?api=1&destination='.rawurlencode($fullDestText).'&travelmode=driving');
+
+            return [
+                'id' => (string) $order->id,
+                'number' => (string) $order->number,
+                'status' => (string) ($order->status ?: 'placed'),
+                'delivery_status' => (string) ($order->delivery_status ?: 'unassigned'),
+                'fulfillment' => (string) ($order->fulfillment ?: 'delivery'),
+                'delivery_staff_id' => $order->delivery_staff_id ? (string) $order->delivery_staff_id : null,
+                'delivery_staff_name' => $order->delivery_staff_name ? (string) $order->delivery_staff_name : null,
+                'customer_name' => (string) ($order->customer_name ?: 'Online Customer'),
+                'customer_phone' => (string) ($order->customer_phone ?: ''),
+                'address' => $addrText,
+                'city' => $cityText,
+                'pincode' => $pincodeText,
+                'landmark' => $landmark ?: null,
+                'order_notes' => (string) ($order->order_notes ?? ($address['special_instructions'] ?? '')),
+                'has_coordinates' => $hasCustomerCoords,
+                'latitude' => $hasCustomerCoords ? $rawCustLat : null,
+                'longitude' => $hasCustomerCoords ? $rawCustLng : null,
+                'live_location_url' => $order->live_location_url ?: ($address['live_location_url'] ?? $defaultNavUrl),
+                'store_name' => $sMeta['name'],
+                'store_address' => $sMeta['address'],
+                'store_lat' => $sMeta['lat'],
+                'store_lng' => $sMeta['lng'],
+                'store_has_coordinates' => $sMeta['has_coords'],
+                'total_paise' => $totalPaise,
+                'delivery_fee_paise' => $deliveryFeePaise,
+                'earning_paise' => $deliveryFeePaise,
+                'payment_method' => (string) ($order->payment_method ?: 'cod'),
+                'payment_status' => (string) ($order->payment_status ?: 'pending'),
+                'distance_km' => $distanceKm,
+                'eta_minutes' => $etaMinutes,
+                'deliver_by_time' => $deliverByTime,
+                'otp_required' => true,
+                'items_count' => (float) $orderLines->sum('qty'),
+                'lines' => $orderLines->map(fn ($l) => [
+                    'name' => (string) $l->name_snapshot,
+                    'qty' => (float) $l->qty,
+                    'unit_price_paise' => (int) $l->unit_price_paise,
+                    'total_paise' => (int) round($l->qty * $l->unit_price_paise),
+                ])->values()->all(),
+                'created_at' => (string) $order->created_at,
+                'updated_at' => (string) $order->updated_at,
+            ];
+        });
+
+        // 1. Incoming offers: STRICTLY 'ready' unassigned online delivery orders (NEVER leak placed/accepted/packing/awaiting_payment!)
+        $incomingOffers = $enriched->filter(function (array $o) {
+            if ($o['status'] !== 'ready') {
+                return false;
+            }
+            if (in_array($o['delivery_status'], ['delivered', 'failed'], true)) {
+                return false;
+            }
+
+            return $o['delivery_status'] === 'unassigned' || empty($o['delivery_staff_id']);
+        })->values();
+
+        // 2. Active orders strictly assigned to this driver
+        $activeOrders = $enriched->filter(function (array $o) use ($staffId) {
+            if (in_array($o['status'], ['delivered', 'picked_up', 'cancelled', 'rejected', 'voided'], true) || $o['delivery_status'] === 'delivered') {
+                return false;
+            }
+
+            return $o['delivery_staff_id'] === $staffId;
+        })->values();
+
+        // 3. Completed deliveries STRICTLY by this driver (never unassigned delivered orders)
+        $completedOrders = $enriched->filter(function (array $o) use ($staffId) {
+            $isDone = in_array($o['status'], ['delivered', 'picked_up'], true) || $o['delivery_status'] === 'delivered';
+            if (! $isDone) {
+                return false;
+            }
+
+            return $o['delivery_staff_id'] === $staffId;
+        })->values();
+
+        // 4. Real Platform Delivery Statistics
+        $totalDeliveries = $completedOrders->count();
+        $deliveredOrderValuePaise = (int) $completedOrders->sum('total_paise');
+        $deliveryFeesPaise = (int) $completedOrders->sum('delivery_fee_paise');
+        $totalDistanceKm = round((float) $completedOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)) + (float) $activeOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)), 1);
+        $etaEntries = $completedOrders->concat($activeOrders)->filter(fn (array $o) => $o['eta_minutes'] !== null);
+        $avgEta = $etaEntries->isNotEmpty()
+            ? (int) round((float) $etaEntries->avg('eta_minutes'))
+            : 0;
+
+        $onRoadCount = $activeOrders->filter(fn (array $o) => in_array($o['delivery_status'], ['out_for_delivery', 'arrived'], true))->count();
+        $assignedCount = $activeOrders->count();
+        $todayStr = now()->toDateString();
+        $deliveredTodayCount = $completedOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $todayStr))->count();
+
+        // Calculate real COD cash in hand: unsettled rider_earnings_ledger COD + today's delivered COD orders not yet in ledger
+        $ledgerCodCollectedPaise = 0;
+        $ledgerCodRemittedPaise = 0;
+        $ledgerCodOrderIds = [];
+        if (Schema::hasTable('rider_earnings_ledger')) {
+            $codLedgerRows = DB::table('rider_earnings_ledger')
+                ->where('tenant_id', $tenantId)
+                ->where('driver_user_id', (string) $user->id)
+                ->whereIn('entry_type', ['cod_collected', 'cod_remitted'])
+                ->get(['order_id', 'entry_type', 'amount_paise', 'status']);
+            foreach ($codLedgerRows as $lRow) {
+                if ($lRow->entry_type === 'cod_collected') {
+                    if (! empty($lRow->order_id)) {
+                        $ledgerCodOrderIds[(string) $lRow->order_id] = true;
+                    }
+                    if ($lRow->status === 'posted') {
+                        $ledgerCodCollectedPaise += (int) $lRow->amount_paise;
+                    }
+                } elseif ($lRow->entry_type === 'cod_remitted' && $lRow->status === 'posted') {
+                    $ledgerCodRemittedPaise += (int) $lRow->amount_paise;
+                }
+            }
+        }
+        $todayUnloggedDeliveredCodPaise = (int) $completedOrders
+            ->filter(function (array $o) use ($todayStr, $ledgerCodOrderIds): bool {
+                if (! in_array($o['payment_method'], ['cod', 'pay_at_store'], true)) {
+                    return false;
+                }
+                if (isset($ledgerCodOrderIds[$o['id']])) {
+                    return false;
+                }
+
+                return str_starts_with($o['updated_at'] ?: $o['created_at'], $todayStr);
+            })
+            ->sum('total_paise');
+
+        $codCashInHandPaise = max(0, $ledgerCodCollectedPaise - $ledgerCodRemittedPaise) + $todayUnloggedDeliveredCodPaise;
+
+        $allTrackedOrders = $completedOrders->concat($activeOrders);
+        $codOrdersCount = $allTrackedOrders->filter(fn (array $o) => in_array($o['payment_method'], ['cod', 'pay_at_store'], true))->count();
+        $prepaidOrdersCount = $allTrackedOrders->count() - $codOrdersCount;
+
+        // Build 7-day weekly bar & sparkline series strictly from real database records
+        $weeklyBars = [];
+        $activeDaysCount = 0;
+        for ($i = 6; $i >= 0; $i--) {
+            $day = now()->subDays($i);
+            $dayStr = $day->toDateString();
+            $dayOrders = $completedOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $dayStr));
+            $cnt = $dayOrders->count();
+            $orderVal = (int) $dayOrders->sum('total_paise');
+            $feesVal = (int) $dayOrders->sum('delivery_fee_paise');
+            if ($cnt > 0) {
+                $activeDaysCount++;
+            }
+            $weeklyBars[] = [
+                'day' => $day->format('D'),
+                'date' => $dayStr,
+                'deliveries' => $cnt,
+                'order_value_paise' => $orderVal,
+                'earnings_paise' => $feesVal,
+            ];
+        }
+
+        $driverGps = Cache::get("driver_gps:{$staffId}");
+        $resolvedVehicleType = (property_exists($staffProfile, 'driver_vehicle_type') && ! empty($staffProfile->driver_vehicle_type))
+            ? (string) $staffProfile->driver_vehicle_type
+            : (string) ($partnerSettings->vehicle ?? 'Motorcycle');
+        $resolvedVehicleNumber = (property_exists($staffProfile, 'driver_vehicle_number') && ! empty($staffProfile->driver_vehicle_number))
+            ? (string) $staffProfile->driver_vehicle_number
+            : null;
+        $resolvedLicenseNumber = (property_exists($staffProfile, 'driver_license_number') && ! empty($staffProfile->driver_license_number))
+            ? (string) $staffProfile->driver_license_number
+            : null;
+        $isOnline = property_exists($staffProfile, 'driver_is_online') && $staffProfile->driver_is_online !== null
+            ? (bool) $staffProfile->driver_is_online
+            : true;
+
+        return ApiResponse::ok([
+            'authenticated' => true,
+            'driver' => [
+                'id' => $staffId,
+                'user_id' => (string) $staffProfile->user_id,
+                'name' => (string) $staffProfile->display_name,
+                'phone' => (string) ($user->phone_e164 ?? ''),
+                'email' => (string) ($user->email ?? ''),
+                'vehicle' => $resolvedVehicleType,
+                'vehicle_type' => $resolvedVehicleType,
+                'vehicle_number' => $resolvedVehicleNumber,
+                'license_number' => $resolvedLicenseNumber,
+                'is_online' => $isOnline,
+                'driver_lat' => is_array($driverGps) && isset($driverGps['lat']) ? (float) $driverGps['lat'] : null,
+                'driver_lng' => is_array($driverGps) && isset($driverGps['lng']) ? (float) $driverGps['lng'] : null,
+                'share_phone' => (bool) ($partnerSettings->share_phone ?? true),
+                'notify_new_order' => (bool) ($partnerSettings->notify_new_order ?? true),
+                'notify_chat' => (bool) ($partnerSettings->notify_chat ?? true),
+                'note' => $this->sanitizeNote((string) ($partnerSettings->note ?? '')),
+                'store_name' => $storeName,
+                'store_address' => $storeAddress,
+                'store_city' => $storeCity,
+                'store_lat' => $storeLat,
+                'store_lng' => $storeLng,
+                'store_has_coordinates' => $storeHasCoords,
+            ],
+            'available_drivers' => [],
+            'incoming_offers' => $incomingOffers,
+            'active_orders' => $activeOrders,
+            'completed_orders' => $completedOrders->take(25)->values(),
+            'statistics' => [
+                'avg_eta_minutes' => $avgEta,
+                'total_deliveries' => $totalDeliveries,
+                'delivered_today_count' => $deliveredTodayCount,
+                'assigned_count' => $assignedCount,
+                'on_road_count' => $onRoadCount,
+                'delivered_order_value_paise' => $deliveredOrderValuePaise,
+                'delivery_fees_paise' => $deliveryFeesPaise,
+                'earnings_paise' => $deliveryFeesPaise,
+                'active_days' => $activeDaysCount,
+                'total_distance_km' => $totalDistanceKm,
+                'cod_cash_in_hand_paise' => $codCashInHandPaise,
+                'cod_orders_count' => $codOrdersCount,
+                'prepaid_orders_count' => $prepaidOrdersCount,
+                'weekly_bars' => $weeklyBars,
+            ],
+        ]);
+    }
+
+    /**
+     * Driver accepts an incoming online order offer from the Driver PWA.
+     * Strictly requires status = 'ready' (or already assigned to this driver in ['partner_assigned', 'ready'])
+     * and runs atomically inside DB::transaction + lockForUpdate().
+     */
+    public function driverPwaAccept(Request $request, string $orderId): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        $outcome = DB::transaction(function () use ($tenantId, $staffProfile, $user, $orderId): array {
+            $order = DB::table('orders')
+                ->where('tenant_id', $tenantId)
+                ->where(function ($q) use ($orderId) {
+                    $q->where('id', $orderId)->orWhere('number', $orderId);
+                })
+                ->lockForUpdate()
+                ->first();
+
+            if (! $order) {
+                return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
+            }
+            if ($order->fulfillment !== 'delivery') {
+                return ['error' => 'order.invalid_fulfillment', 'message' => 'Only online delivery orders can be accepted in the Driver App.', 'http' => 422];
+            }
+            if (in_array((string) $order->status, ['delivered', 'picked_up', 'cancelled', 'rejected', 'voided'], true)) {
+                return ['error' => 'order.already_closed', 'message' => 'This order is already completed or cancelled.', 'http' => 422];
+            }
+            if (! empty($order->delivery_staff_id) && (string) $order->delivery_staff_id !== (string) $staffProfile->id && $order->delivery_status !== 'unassigned') {
+                return ['error' => 'order.already_assigned', 'message' => 'Another delivery partner has already claimed this order.', 'http' => 409];
+            }
+
+            $assignedToMe = ! empty($order->delivery_staff_id) && (string) $order->delivery_staff_id === (string) $staffProfile->id;
+            $acceptableState = ((string) $order->status === 'ready')
+                || ($assignedToMe && in_array((string) $order->status, ['partner_assigned', 'ready'], true));
+            if (! $acceptableState) {
+                return [
+                    'error' => 'order.not_ready',
+                    'message' => 'Only orders marked Ready for Dispatch can be accepted by a driver.',
+                    'http' => 422,
+                ];
+            }
+
+            $now = now();
+            DB::table('orders')->where('id', $order->id)->update([
+                'delivery_staff_id' => (string) $staffProfile->id,
+                'delivery_staff_name' => (string) $staffProfile->display_name,
+                'delivery_staff_phone' => (string) ($user->phone_e164 ?? ''),
+                'delivery_status' => 'assigned',
+                'status' => 'partner_assigned',
+                'updated_at' => $now,
+            ]);
+
+            if (Schema::hasTable('deliveries')) {
+                $existingDelivery = DB::table('deliveries')->where('order_id', $order->id)->first();
+                if ($existingDelivery) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update([
+                        'status' => 'assigned',
+                        'updated_at' => $now,
+                    ]);
+                } else {
+                    DB::table('deliveries')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $order->id,
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'status' => 'assigned',
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+
+            DB::table('order_status_events')->insert([
+                'id' => (string) Str::uuid7(),
+                'order_id' => $order->id,
+                'from_status' => $order->status,
+                'to_status' => 'partner_assigned',
+                'actor_id' => $staffProfile->user_id,
+                'note' => "Accepted in Driver PWA by {$staffProfile->display_name}",
+                'created_at' => $now,
+            ]);
+
+            return [
+                'ok' => true,
+                'order' => DB::table('orders')->where('id', $order->id)->first(),
+            ];
+        });
+
+        if (isset($outcome['error'])) {
+            return ApiResponse::error($outcome['error'], $outcome['message'], $outcome['http']);
+        }
+
+        $freshOrder = $outcome['order'];
+        try {
+            app(StoreOrderNotifier::class)->onStatusChanged(
+                $tenantId,
+                $freshOrder,
+                'partner_assigned'
+            );
+        } catch (\Throwable) {
+        }
+
+        return ApiResponse::ok([
+            'accepted' => true,
+            'order_id' => (string) $freshOrder->id,
+            'status' => 'partner_assigned',
+            'delivery_status' => 'assigned',
+            'delivery_staff_name' => (string) $staffProfile->display_name,
+        ]);
+    }
+
+    /**
+     * Driver updates order status in the Driver PWA (out_for_delivery, arrived, delivered, failed, declined).
+     */
+    public function driverPwaStatus(Request $request, string $orderId): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        $data = $request->validate([
+            'status' => ['required', 'in:assigned,out_for_delivery,arrived,delivered,failed,declined'],
+            'otp' => ['nullable', 'string', 'max:12'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $outcome = DB::transaction(function () use ($tenantId, $staffProfile, $user, $orderId, $data): array {
+            $order = DB::table('orders')
+                ->where('tenant_id', $tenantId)
+                ->where(function ($q) use ($orderId) {
+                    $q->where('id', $orderId)->orWhere('number', $orderId);
+                })
+                ->lockForUpdate()
+                ->first();
+
+            if (! $order) {
+                return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
+            }
+            // R2-H08: Reject non-delivery, terminal, and unpaid orders under row lock.
+            if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+                return ['error' => 'conflict.not_delivery_order', 'message' => 'Delivery status updates are only permitted for delivery orders.', 'http' => 422];
+            }
+            if (in_array((string) $order->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($order->delivery_status ?? '') === 'delivered') {
+                return ['error' => 'conflict.terminal_order', 'message' => 'Cannot update delivery status on a terminal or already delivered order.', 'http' => 422];
+            }
+            if ((string) $order->status === 'awaiting_payment') {
+                return ['error' => 'conflict.unpaid_order', 'message' => 'Cannot dispatch or update delivery status for an order awaiting payment.', 'http' => 422];
+            }
+            if (! empty($order->delivery_staff_id) && (string) $order->delivery_staff_id !== (string) $staffProfile->id && $order->delivery_status !== 'unassigned') {
+                return ['error' => 'auth.forbidden', 'message' => 'This order is assigned to another delivery partner.', 'http' => 403];
+            }
+
+            $now = now();
+
+            if ($data['status'] === 'declined') {
+                if (! empty($order->delivery_staff_id) && (string) $order->delivery_staff_id !== (string) $staffProfile->id) {
+                    return ['error' => 'auth.forbidden', 'message' => 'Cannot decline an order assigned to another driver.', 'http' => 403];
+                }
+                $resetStatus = in_array((string) $order->status, ['partner_assigned', 'out_for_delivery', 'arrived'], true)
+                    ? 'ready'
+                    : (string) $order->status;
+
+                DB::table('orders')->where('id', $order->id)->update([
+                    'delivery_staff_id' => null,
+                    'delivery_staff_name' => null,
+                    'delivery_staff_phone' => null,
+                    'delivery_status' => 'unassigned',
+                    'status' => $resetStatus,
+                    'updated_at' => $now,
+                ]);
+                if (Schema::hasTable('deliveries')) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update([
+                        'status' => 'unassigned',
+                        'updated_at' => $now,
+                    ]);
+                }
+                DB::table('order_status_events')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'order_id' => $order->id,
+                    'from_status' => $order->status,
+                    'to_status' => $resetStatus,
+                    'actor_id' => $staffProfile->user_id,
+                    'note' => $data['note'] ?? "Order declined in Driver PWA by {$staffProfile->display_name}; returned to Ready queue",
+                    'created_at' => $now,
+                ]);
+
+                return [
+                    'declined' => true,
+                    'order_id' => (string) $order->id,
+                    'status' => $resetStatus,
+                    'delivery_status' => 'unassigned',
+                ];
+            }
+
+            if ($data['status'] === 'delivered') {
+                $providedOtp = trim((string) ($data['otp'] ?? ''));
+                if ($providedOtp === '') {
+                    return ['error' => 'validation.invalid_otp', 'message' => 'Enter the customer Delivery OTP.', 'http' => 422];
+                }
+
+                $deliveryRow = Schema::hasTable('deliveries')
+                    ? DB::table('deliveries')->where('order_id', $order->id)->first()
+                    : null;
+
+                // R2-H09: Strictly require a real CSPRNG OTP stored hashed in deliveries.otp_hash — no deterministicOtp() fallback!
+                if (! $deliveryRow || empty($deliveryRow->otp_hash)) {
+                    return ['error' => 'validation.otp_not_issued', 'message' => 'Delivery OTP has not been issued yet. Mark order Out for Delivery first.', 'http' => 422];
+                }
+                if ((int) ($deliveryRow->otp_attempts ?? 0) >= 5) {
+                    return ['error' => 'auth.locked', 'message' => 'Too many invalid OTP attempts. Contact store support.', 'http' => 423];
+                }
+                $computedHash = hash_hmac('sha256', $providedOtp, (string) config('app.key'));
+                if (! hash_equals((string) $deliveryRow->otp_hash, $computedHash)) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update([
+                        'otp_attempts' => (int) ($deliveryRow->otp_attempts ?? 0) + 1,
+                        'updated_at' => $now,
+                    ]);
+
+                    return ['error' => 'validation.invalid_otp', 'message' => 'The customer Delivery OTP does not match.', 'http' => 422];
+                }
+            }
+
+            $updates = [
+                'delivery_staff_id' => (string) $staffProfile->id,
+                'delivery_staff_name' => (string) $staffProfile->display_name,
+                'delivery_staff_phone' => (string) ($user->phone_e164 ?? ''),
+                'delivery_status' => $data['status'],
+                'updated_at' => $now,
+            ];
+
+            if ($data['status'] === 'assigned') {
+                $updates['status'] = 'partner_assigned';
+            } elseif ($data['status'] === 'out_for_delivery') {
+                $updates['status'] = 'out_for_delivery';
+                $updates['packing_status'] = 'collected';
+            } elseif ($data['status'] === 'arrived') {
+                $updates['status'] = 'arrived';
+            } elseif ($data['status'] === 'delivered') {
+                $updates['status'] = 'delivered';
+                $updates['packing_status'] = 'collected';
+                $updates['payment_status'] = 'captured';
+                if (Schema::hasColumn('orders', 'delivered_at') && empty($order->delivered_at)) {
+                    $updates['delivered_at'] = $now;
+                }
+            }
+
+            DB::table('orders')->where('id', $order->id)->update($updates);
+
+            // R2-H09: Generate a real CSPRNG OTP on out_for_delivery, store hashed in deliveries.otp_hash,
+            // and cache encrypted ONLY for verified customer order tracking / notification (never derived from order ID/number!).
+            $generatedOtp = null;
+            if (Schema::hasTable('deliveries')) {
+                $existingDelivery = DB::table('deliveries')->where('order_id', $order->id)->first();
+                $deliveryUpdate = [
+                    'status' => $data['status'],
+                    'updated_at' => $now,
+                ];
+                if ($data['status'] === 'out_for_delivery') {
+                    $generatedOtp = (string) random_int(100000, 999999);
+                    $encryptedOtp = Crypt::encryptString($generatedOtp);
+                    $deliveryUpdate['otp_hash'] = hash_hmac('sha256', $generatedOtp, (string) config('app.key'));
+                    $deliveryUpdate['otp_attempts'] = 0;
+                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
+                        $deliveryUpdate['otp_encrypted'] = $encryptedOtp;
+                    }
+                    Cache::put("delivery_otp:{$order->id}", $encryptedOtp, now()->addDays(14));
+                }
+                if ($data['status'] === 'failed' && ! empty($data['note']) && Schema::hasColumn('deliveries', 'proof_note')) {
+                    $deliveryUpdate['proof_note'] = mb_substr((string) $data['note'], 0, 250);
+                }
+                if ($existingDelivery) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update($deliveryUpdate);
+                } else {
+                    DB::table('deliveries')->insert(array_merge([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $order->id,
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'created_at' => $now,
+                    ], $deliveryUpdate));
+                }
+            }
+
+            $freshOrder = DB::table('orders')->where('id', $order->id)->first();
+
+            if ($data['status'] === 'delivered' && $freshOrder) {
+                // Guarantee invoice sale creation + stock deduction on delivered COD / pay_at_store orders
+                if (empty($freshOrder->sale_id) && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
+                    app(TenantContext::class)->actingAsTenant($tenantId, function () use ($freshOrder): void {
+                        try {
+                            app(InvoiceOrder::class)->create($freshOrder);
+                        } catch (\RuntimeException $e) {
+                            if (! str_contains($e->getMessage(), 'No invoice series')) {
+                                throw $e;
+                            }
+                        }
+                    });
+                    $freshOrder = DB::table('orders')->where('id', $order->id)->first();
+                }
+
+                // Record immutable rider earnings & COD remittance entries
+                if (Schema::hasTable('rider_earnings_ledger')) {
+                    $feePaise = (int) ($order->delivery_fee_paise ?? 0);
+                    $alreadyPosted = DB::table('rider_earnings_ledger')
+                        ->where('order_id', $order->id)
+                        ->where('entry_type', 'delivery_fee')
+                        ->exists();
+                    if (! $alreadyPosted && $feePaise > 0) {
+                        DB::table('rider_earnings_ledger')->insert([
+                            'id' => (string) Str::uuid7(),
+                            'tenant_id' => $tenantId,
+                            'store_id' => (string) $order->store_id,
+                            'driver_user_id' => (string) $user->id,
+                            'order_id' => (string) $order->id,
+                            'entry_type' => 'delivery_fee',
+                            'amount_paise' => $feePaise,
+                            'status' => 'posted',
+                            'reference' => (string) ($order->number ?? $order->id),
+                            'notes' => 'Delivery fee earned on OTP-verified POD',
+                            'created_at' => $now,
+                        ]);
+                    }
+                    if (in_array((string) ($order->payment_method ?? ''), ['cod', 'pay_at_store'], true) && (int) ($order->total_paise ?? 0) > 0) {
+                        $codExists = DB::table('rider_earnings_ledger')
+                            ->where('order_id', $order->id)
+                            ->where('entry_type', 'cod_collected')
+                            ->exists();
+                        if (! $codExists) {
+                            DB::table('rider_earnings_ledger')->insert([
+                                'id' => (string) Str::uuid7(),
+                                'tenant_id' => $tenantId,
+                                'store_id' => (string) $order->store_id,
+                                'driver_user_id' => (string) $user->id,
+                                'order_id' => (string) $order->id,
+                                'entry_type' => 'cod_collected',
+                                'amount_paise' => (int) $order->total_paise,
+                                'status' => 'posted',
+                                'reference' => (string) ($order->number ?? $order->id),
+                                'notes' => 'COD cash collected by driver — pending store remittance',
+                                'created_at' => $now,
+                            ]);
+                        }
+                    }
+                }
+            }
+
+            DB::table('order_status_events')->insert([
+                'id' => (string) Str::uuid7(),
+                'order_id' => $order->id,
+                'from_status' => $order->status,
+                'to_status' => $data['status'] === 'failed' ? 'delivery_failed' : ($updates['status'] ?? $data['status']),
+                'actor_id' => $staffProfile->user_id,
+                'note' => $data['note'] ?? ("Driver PWA status updated to {$data['status']} by {$staffProfile->display_name}"),
+                'created_at' => $now,
+            ]);
+
+            return [
+                'ok' => true,
+                'order' => $freshOrder ?? $order,
+                'delivery_status' => $data['status'],
+                'note' => $data['note'] ?? null,
+                'generated_otp' => $generatedOtp,
+            ];
+        });
+
+        if (isset($outcome['error'])) {
+            return ApiResponse::error($outcome['error'], $outcome['message'], $outcome['http']);
+        }
+        if (! empty($outcome['declined'])) {
+            return ApiResponse::ok($outcome);
+        }
+
+        $freshOrder = $outcome['order'];
+        try {
+            $notifier = app(StoreOrderNotifier::class);
+            if ($data['status'] === 'failed') {
+                app(TenantNotificationService::class)->notifyInPlatform(
+                    $tenantId,
+                    null,
+                    'delivery.failed',
+                    "Delivery Failed: Order #{$freshOrder->number}",
+                    "Driver {$staffProfile->display_name} marked order #{$freshOrder->number} as failed".(! empty($data['note']) ? ": {$data['note']}" : '.'),
+                    '/delivery-desk'
+                );
+                $notifier->onStatusChanged($tenantId, $freshOrder, 'delivery_failed');
+            } elseif (in_array($data['status'], ['out_for_delivery', 'arrived', 'delivered'], true)) {
+                $otpForNotice = $data['status'] === 'out_for_delivery'
+                    ? ($outcome['generated_otp'] ?? null)
+                    : null;
+                $notifier->onStatusChanged($tenantId, $freshOrder, $data['status'], $otpForNotice);
+            }
+        } catch (\Throwable) {
+        }
+
+        return ApiResponse::ok([
+            'order_id' => (string) $freshOrder->id,
+            'status' => (string) $freshOrder->status,
+            'delivery_status' => (string) $outcome['delivery_status'],
+            'payment_status' => (string) ($freshOrder->payment_status ?? 'unpaid'),
+            'sale_id' => $freshOrder->sale_id ?? null,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/availability
+     * Driver toggles online/offline availability using X-Driver-Token.
+     */
+    public function driverPwaAvailability(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $data = $request->validate([
+            'is_online' => ['required', 'boolean'],
+        ]);
+
+        if (Schema::hasColumn('staff_profiles', 'driver_is_online')) {
+            DB::table('staff_profiles')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $staffProfile->id)
+                ->update([
+                    'driver_is_online' => (bool) $data['is_online'],
+                    'updated_at' => now(),
+                ]);
+        }
+
+        return ApiResponse::ok([
+            'driver_id' => (string) $staffProfile->id,
+            'is_online' => (bool) $data['is_online'],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/location
+     * Record live driver GPS coordinates in cache (`driver_gps:{staffProfileId}`) and sync assigned
+     * Fleet Management vehicle telemetry, breadcrumb log, remaining distance, and >15m ETA delay alerts.
+     */
+    public function driverPwaLocation(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $data = $request->validate([
+            'lat' => ['required_without:latitude', 'nullable', 'numeric', 'between:-90,90'],
+            'latitude' => ['required_without:lat', 'nullable', 'numeric', 'between:-90,90'],
+            'lng' => ['required_without:longitude', 'nullable', 'numeric', 'between:-180,180'],
+            'longitude' => ['required_without:lng', 'nullable', 'numeric', 'between:-180,180'],
+            'order_id' => ['nullable', 'string', 'max:64'],
+            'heading' => ['nullable', 'numeric', 'between:0,360'],
+            'heading_deg' => ['nullable', 'numeric', 'between:0,360'],
+            'speed' => ['nullable', 'numeric', 'min:0', 'max:300'],
+            'speed_kmh' => ['nullable', 'numeric', 'min:0', 'max:300'],
+            'fuel_level_pct' => ['nullable', 'integer', 'between:0,100'],
+            'accuracy_m' => ['nullable', 'numeric', 'min:0', 'max:10000'],
+        ]);
+
+        $now = now();
+        $nowIso = $now->toIso8601String();
+        $lat = (float) ($data['lat'] ?? $data['latitude']);
+        $lng = (float) ($data['lng'] ?? $data['longitude']);
+        $heading = isset($data['heading_deg'])
+            ? (float) $data['heading_deg']
+            : (isset($data['heading']) ? (float) $data['heading'] : null);
+        $speedKmh = isset($data['speed_kmh'])
+            ? (float) $data['speed_kmh']
+            : (isset($data['speed']) ? (float) $data['speed'] : null);
+        $fuelLevelPct = isset($data['fuel_level_pct']) ? (int) $data['fuel_level_pct'] : null;
+        $accuracyM = isset($data['accuracy_m']) ? (float) $data['accuracy_m'] : null;
+
+        $coords = [
+            'lat' => $lat,
+            'lng' => $lng,
+            'heading' => $heading,
+            'speed' => $speedKmh,
+            'updated_at' => $nowIso,
+        ];
+        Cache::put("driver_gps:{$staffProfile->id}", $coords, now()->addHours(2));
+
+        $fleetSynced = false;
+        $syncedVehicleId = null;
+        $syncedTripId = null;
+        $syncedTripStatus = null;
+        $syncedRemainingKm = null;
+
+        if (Schema::hasTable('fleet_vehicles') && Schema::hasTable('fleet_telemetry_logs')) {
+            $staffId = (string) $staffProfile->id;
+
+            $activeTrip = Schema::hasTable('fleet_trips')
+                ? FleetTrip::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('driver_id', $staffId)
+                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
+                    ->latest('created_at')
+                    ->first()
+                : null;
+
+            $vehicle = null;
+            if ($activeTrip) {
+                $vehicle = FleetVehicle::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $activeTrip->vehicle_id)
+                    ->first();
+            }
+            if (! $vehicle) {
+                $vehicle = FleetVehicle::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('assigned_driver_id', $staffId)
+                    ->first();
+            }
+            if ($vehicle && ! $activeTrip && Schema::hasTable('fleet_trips')) {
+                $activeTrip = FleetTrip::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('vehicle_id', $vehicle->id)
+                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
+                    ->latest('created_at')
+                    ->first();
+            }
+
+            if ($vehicle) {
+                $vehicle->last_lat = $lat;
+                $vehicle->last_lng = $lng;
+                if ($heading !== null) {
+                    $vehicle->last_heading_deg = round($heading, 2);
+                }
+                if ($speedKmh !== null) {
+                    $vehicle->last_speed_kmh = round($speedKmh, 2);
+                }
+                if ($fuelLevelPct !== null) {
+                    $vehicle->fuel_level_pct = $fuelLevelPct;
+                }
+                $vehicle->last_telemetry_at = $now;
+
+                FleetTelemetryLog::query()->create([
+                    'tenant_id' => $tenantId,
+                    'vehicle_id' => (string) $vehicle->id,
+                    'trip_id' => $activeTrip ? (string) $activeTrip->id : null,
+                    'driver_id' => $staffId,
+                    'lat' => $lat,
+                    'lng' => $lng,
+                    'speed_kmh' => $speedKmh !== null ? round($speedKmh, 2) : round((float) $vehicle->last_speed_kmh, 2),
+                    'heading_deg' => $heading !== null ? round($heading, 2) : null,
+                    'fuel_level_pct' => $fuelLevelPct ?? (int) $vehicle->fuel_level_pct,
+                    'accuracy_m' => $accuracyM !== null ? round($accuracyM, 2) : null,
+                    'recorded_at' => $now,
+                ]);
+
+                if ($activeTrip && in_array($activeTrip->status, ['in_transit', 'delayed'], true) && Schema::hasTable('fleet_trip_stops')) {
+                    $remainingStops = FleetTripStop::query()
+                        ->where('tenant_id', $tenantId)
+                        ->where('trip_id', $activeTrip->id)
+                        ->whereNotIn('status', ['completed', 'skipped'])
+                        ->orderBy('sequence')
+                        ->get();
+
+                    $remainingKm = 0.0;
+                    $curLat = $lat;
+                    $curLng = $lng;
+                    $legKms = [];
+                    foreach ($remainingStops as $stop) {
+                        if ($stop->lat !== null && $stop->lng !== null) {
+                            $roadKm = round(
+                                FleetGoogleMapsService::haversineKm($curLat, $curLng, (float) $stop->lat, (float) $stop->lng) * 1.28,
+                                2,
+                            );
+                            $legKms[] = $roadKm;
+                            $remainingKm += $roadKm;
+                            $curLat = (float) $stop->lat;
+                            $curLng = (float) $stop->lng;
+                        } else {
+                            $legKms[] = null;
+                        }
+                    }
+
+                    $remainingKm = round($remainingKm, 2);
+                    $effectiveSpeedKmh = ($speedKmh !== null && $speedKmh >= 8.0)
+                        ? min(75.0, max(12.0, $speedKmh))
+                        : (($speedKmh !== null && $speedKmh < 8.0 && $remainingKm > 0.5) ? 15.0 : 28.0);
+
+                    $cumSec = 0;
+                    $firstStop = null;
+                    foreach ($remainingStops as $idx => $stop) {
+                        if ($firstStop === null) {
+                            $firstStop = $stop;
+                        }
+                        $legKm = $legKms[$idx] ?? null;
+                        $legSec = $legKm !== null
+                            ? max(180, (int) round(($legKm / $effectiveSpeedKmh) * 3600) + 180)
+                            : 600;
+                        $cumSec += $legSec;
+                        $stop->eta_at = $now->copy()->addSeconds($cumSec);
+                        $stop->save();
+                    }
+
+                    $dynamicEta = $remainingStops->isNotEmpty()
+                        ? $now->copy()->addSeconds($cumSec)
+                        : $now->copy();
+
+                    if ($activeTrip->eta_at !== null && $dynamicEta->gt($activeTrip->eta_at->copy()->addMinutes(15))) {
+                        $activeTrip->status = 'delayed';
+                        if (! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
+                            $vehicle->status = 'delayed';
+                        }
+                        if ($firstStop !== null && empty($firstStop->delay_reason)) {
+                            $firstStop->delay_reason = 'Live GPS ETA slipped >15 min behind schedule';
+                            $firstStop->save();
+                        }
+                    }
+
+                    $activeTrip->remaining_distance_km = $remainingKm;
+                    $activeTrip->eta_at = $dynamicEta;
+                    $activeTrip->save();
+
+                    $syncedTripId = (string) $activeTrip->id;
+                    $syncedTripStatus = (string) $activeTrip->status;
+                    $syncedRemainingKm = $remainingKm;
+                }
+
+                $vehicle->save();
+                $fleetSynced = true;
+                $syncedVehicleId = (string) $vehicle->id;
+            }
+        }
+
+        return ApiResponse::ok([
+            'recorded' => true,
+            'driver_id' => (string) $staffProfile->id,
+            'driver_lat' => $coords['lat'],
+            'driver_lng' => $coords['lng'],
+            'updated_at' => $nowIso,
+            'fleet_synced' => $fleetSynced,
+            'vehicle_id' => $syncedVehicleId,
+            'trip_id' => $syncedTripId,
+            'trip_status' => $syncedTripStatus,
+            'remaining_distance_km' => $syncedRemainingKm,
+        ]);
+    }
+
+    /**
+     * Update driver settings directly from the Driver PWA.
+     */
+    public function driverPwaUpdateSettings(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $data = $request->validate([
+            'share_phone' => ['required', 'boolean'],
+            'notify_new_order' => ['required', 'boolean'],
+            'notify_chat' => ['required', 'boolean'],
+            'vehicle' => ['nullable', 'string', 'max:40'],
+            'vehicle_type' => ['nullable', 'string', 'max:40'],
+            'vehicle_number' => ['nullable', 'string', 'max:40'],
+            'license_number' => ['nullable', 'string', 'max:60'],
+            'note' => ['nullable', 'string', 'max:240'],
+        ]);
+
+        $existingSettings = DB::table('delivery_partner_settings')->where('user_id', $staffProfile->user_id)->first();
+        $noteToStore = array_key_exists('note', $data)
+            ? ($this->sanitizeNote((string) ($data['note'] ?? '')) ?: null)
+            : ($existingSettings ? ($this->sanitizeNote((string) ($existingSettings->note ?? '')) ?: null) : null);
+
+        $vehicleType = trim((string) ($data['vehicle_type'] ?? $data['vehicle'] ?? ($existingSettings->vehicle ?? 'Motorcycle'))) ?: 'Motorcycle';
+
+        $now = now();
+        $profileUpdate = ['updated_at' => $now];
+        if (Schema::hasColumn('staff_profiles', 'driver_vehicle_type')) {
+            $profileUpdate['driver_vehicle_type'] = $vehicleType;
+        }
+        if (array_key_exists('vehicle_number', $data) && Schema::hasColumn('staff_profiles', 'driver_vehicle_number')) {
+            $profileUpdate['driver_vehicle_number'] = trim((string) ($data['vehicle_number'] ?? '')) !== ''
+                ? strtoupper(trim((string) $data['vehicle_number']))
+                : null;
+        }
+        if (array_key_exists('license_number', $data) && Schema::hasColumn('staff_profiles', 'driver_license_number')) {
+            $profileUpdate['driver_license_number'] = trim((string) ($data['license_number'] ?? '')) !== ''
+                ? trim((string) $data['license_number'])
+                : null;
+        }
+        DB::table('staff_profiles')->where('id', $staffProfile->id)->update($profileUpdate);
+
+        DB::table('delivery_partner_settings')->updateOrInsert(
+            ['user_id' => $staffProfile->user_id],
+            [
+                'tenant_id' => $tenantId,
+                'share_phone' => (bool) $data['share_phone'],
+                'notify_new_order' => (bool) $data['notify_new_order'],
+                'notify_chat' => (bool) $data['notify_chat'],
+                'vehicle' => $vehicleType,
+                'note' => $noteToStore,
+                'updated_at' => $now,
+                'created_at' => $existingSettings->created_at ?? $now,
+            ],
+        );
+
+        $freshProfile = DB::table('staff_profiles')->where('id', $staffProfile->id)->first();
+        $payload = $this->settingsPayload(
+            DB::table('delivery_partner_settings')->where('user_id', $staffProfile->user_id)->first()
+        );
+        $payload['vehicle_type'] = (property_exists($freshProfile, 'driver_vehicle_type') && ! empty($freshProfile->driver_vehicle_type))
+            ? (string) $freshProfile->driver_vehicle_type
+            : $vehicleType;
+        $payload['vehicle_number'] = (property_exists($freshProfile, 'driver_vehicle_number') && ! empty($freshProfile->driver_vehicle_number))
+            ? (string) $freshProfile->driver_vehicle_number
+            : null;
+        $payload['license_number'] = (property_exists($freshProfile, 'driver_license_number') && ! empty($freshProfile->driver_license_number))
+            ? (string) $freshProfile->driver_license_number
+            : null;
+
+        return ApiResponse::ok($payload);
+    }
+
+    public function driverPwaMessages(Request $request, string $orderId): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $order = DB::table('orders')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($orderId) {
+                $q->where('id', $orderId)->orWhere('number', $orderId);
+            })
+            ->first();
+
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+        // R2-H08: Strictly require assigned delivery order owned by this driver (block unassigned & pickup orders).
+        if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+            return ApiResponse::error('auth.forbidden', 'Driver messaging is only available for delivery orders.', 403);
+        }
+        if (empty($order->delivery_staff_id) || (string) $order->delivery_staff_id !== (string) $staffProfile->id) {
+            return ApiResponse::error('auth.forbidden', 'This delivery is not assigned to you.', 403);
+        }
+
+        return ApiResponse::ok([
+            'order' => $this->orderCard($order),
+            'messages' => $this->messagesFor((string) $order->id),
+        ]);
+    }
+
+    public function driverPwaReply(Request $request, string $orderId): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $order = DB::table('orders')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($orderId) {
+                $q->where('id', $orderId)->orWhere('number', $orderId);
+            })
+            ->first();
+
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+        // R2-H08: Strictly require assigned delivery order owned by this driver (block unassigned & pickup orders).
+        if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+            return ApiResponse::error('auth.forbidden', 'Driver messaging is only available for delivery orders.', 403);
+        }
+        if (empty($order->delivery_staff_id) || (string) $order->delivery_staff_id !== (string) $staffProfile->id) {
+            return ApiResponse::error('auth.forbidden', 'This delivery is not assigned to you.', 403);
+        }
+
+        $data = $request->validate(['body' => ['required', 'string', 'max:1000']]);
+        $body = trim($data['body']);
+        if ($body === '') {
+            return ApiResponse::error('validation.failed', 'Write a message first.', 422);
+        }
+
+        $this->insertMessage($order, 'partner', (string) ($staffProfile->display_name ?: 'Delivery partner'), $body);
+
+        return ApiResponse::ok([
+            'messages' => $this->messagesFor((string) $order->id),
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/push-tokens
+     * Register or update a push notification token for the authenticated Driver PWA user.
+     */
+    public function driverPwaRegisterPushToken(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'min:10', 'max:512'],
+            'platform' => ['required', 'string', 'in:android,ios,web'],
+            'topics' => ['nullable', 'array', 'max:20'],
+            'topics.*' => ['string', 'max:64'],
+        ]);
+
+        $token = trim($data['token']);
+        $platform = $data['platform'];
+        $topics = ! empty($data['topics'])
+            ? array_values(array_unique(array_map('strval', $data['topics'])))
+            : ['driver_orders', 'driver_chat', 'fleet_trips'];
+        $now = now();
+
+        $recordId = app(TenantContext::class)->withoutTenantScope(function () use ($tenantId, $user, $token, $platform, $topics, $now): string {
+            $existing = DB::table('push_device_tokens')->where('token', $token)->first();
+            if ($existing) {
+                DB::table('push_device_tokens')->where('id', $existing->id)->update([
+                    'tenant_id' => $tenantId,
+                    'user_id' => (string) $user->id,
+                    'customer_id' => null,
+                    'platform' => $platform,
+                    'topics' => json_encode($topics),
+                    'is_active' => true,
+                    'last_seen_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                return (string) $existing->id;
+            }
+
+            $id = (string) Str::uuid7();
+            DB::table('push_device_tokens')->insert([
+                'id' => $id,
+                'tenant_id' => $tenantId,
+                'user_id' => (string) $user->id,
+                'customer_id' => null,
+                'platform' => $platform,
+                'token' => $token,
+                'topics' => json_encode($topics),
+                'is_active' => true,
+                'last_seen_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            return $id;
+        });
+
+        return ApiResponse::ok([
+            'id' => $recordId,
+            'platform' => $platform,
+            'topics' => $topics,
+            'is_active' => true,
+        ], 201);
+    }
+
+    /**
+     * DELETE /api/v1/driver-pwa/push-tokens
+     * Deactivate a push notification token belonging to the authenticated Driver PWA user.
+     */
+    public function driverPwaUnregisterPushToken(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'max:512'],
+        ]);
+
+        DB::table('push_device_tokens')
+            ->where('tenant_id', $tenantId)
+            ->where('user_id', (string) $user->id)
+            ->where('token', trim($data['token']))
+            ->update([
+                'is_active' => false,
+                'updated_at' => now(),
+            ]);
+
+        return ApiResponse::ok(['unregistered' => true]);
+    }
+
+    private function driverTokenLifetimeMinutes(): int
+    {
+        $raw = PlatformConfig::all()['security']['driver_token_lifetime_minutes'] ?? null;
+        if (is_numeric($raw) && (int) $raw > 0) {
+            return (int) $raw;
+        }
+
+        return 720;
+    }
+
+    public function issueTokenForDriver(string $tenantId, string $staffId, string $userId): string
+    {
+        return $this->issueDriverToken($tenantId, $staffId, $userId, $this->driverTokenLifetimeMinutes());
+    }
+
+    private function issueDriverToken(string $tenantId, string $staffId, string $userId, int $lifetimeMinutes): string
+    {
+        $issuedAt = time();
+        $payload = base64_encode((string) json_encode([
+            'tenant_id' => $tenantId,
+            'staff_id' => $staffId,
+            'user_id' => $userId,
+            'iat' => $issuedAt,
+            'exp' => $issuedAt + ($lifetimeMinutes * 60),
+        ]));
+        $sig = hash_hmac('sha256', $payload, (string) config('app.key'));
+
+        return $payload.'.'.$sig;
+    }
+
+    private function driverTokenRevocationKey(string $token): string
+    {
+        return 'driver_token_revoked:'.hash('sha256', $token);
+    }
+
+    /**
+     * @return array{tenant_id: string, staff_id: string, user_id: string}|null
+     */
+    private function parseDriverToken(?string $token): ?array
+    {
+        if (! is_string($token) || ! str_contains($token, '.')) {
+            return null;
+        }
+        [$payload, $sig] = explode('.', $token, 2);
+        if ($payload === '' || $sig === '') {
+            return null;
+        }
+        $expectedSig = hash_hmac('sha256', $payload, (string) config('app.key'));
+        if (! hash_equals($expectedSig, $sig)) {
+            return null;
+        }
+        if (PortalTokenRevocation::isRevoked('driver', $token)) {
+            return null;
+        }
+        $decoded = json_decode((string) base64_decode($payload, true), true);
+        if (! is_array($decoded) || empty($decoded['tenant_id']) || empty($decoded['staff_id']) || ! isset($decoded['exp'])) {
+            return null;
+        }
+        if ((int) $decoded['exp'] < time()) {
+            return null;
+        }
+
+        return [
+            'tenant_id' => (string) $decoded['tenant_id'],
+            'staff_id' => (string) $decoded['staff_id'],
+            'user_id' => (string) ($decoded['user_id'] ?? ''),
+        ];
+    }
+
+    private function presentedDriverToken(Request $request): ?string
+    {
+        $header = $request->header('X-Driver-Token');
+        if (is_string($header) && $header !== '') {
+            return $header;
+        }
+        $body = $request->request->get('driver_token');
+        if (is_string($body) && $body !== '') {
+            return $body;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{0: string, 1: object, 2: object, 3: ?object}|null
+     */
+    public function resolveDriverContext(Request $request): ?array
+    {
+        $tokenStr = $this->presentedDriverToken($request);
+        $tenantId = null;
+        $staffId = null;
+
+        if ($request->query->has('driver_token') && ($tokenStr === null || $tokenStr === '')) {
+            return null;
+        }
+
+        if (is_string($tokenStr) && $tokenStr !== '') {
+            $parsed = $this->parseDriverToken($tokenStr);
+            if (! $parsed) {
+                return null;
+            }
+            $tenantId = $parsed['tenant_id'];
+            $staffId = $parsed['staff_id'];
+        } else {
+            return null;
+        }
+
+        if (! $tenantId || ! $staffId) {
+            return null;
+        }
+
+        // ARCH-001: Pre-auth driver context resolution must bypass RLS, then bind tenant context after verification
+        [$profile, $hasDriverAccess, $user, $settings] = app(TenantContext::class)->withoutTenantScope(function () use ($tenantId, $staffId): array {
+            $profile = DB::table('staff_profiles')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $staffId)
+                ->where('status', 'active')
+                ->first();
+
+            if (! $profile) {
+                return [null, false, null, null];
+            }
+
+            $hasAccess = app(PermissionResolver::class)->hasDeliveryDriverAccess((string) $profile->user_id, (string) $tenantId);
+            if (! $hasAccess) {
+                return [$profile, false, null, null];
+            }
+
+            $user = DB::table('users')
+                ->where('id', $profile->user_id)
+                ->where('status', 'active')
+                ->first();
+
+            if (! $user) {
+                return [$profile, true, null, null];
+            }
+
+            $settings = DB::table('delivery_partner_settings')
+                ->where('tenant_id', $tenantId)
+                ->where('user_id', $profile->user_id)
+                ->first();
+
+            return [$profile, true, $user, $settings];
+        });
+
+        if (! $profile || ! $hasDriverAccess) {
+            if ($request->hasSession()) {
+                $request->session()->forget(['driver_pwa_tenant_id', 'driver_pwa_staff_id']);
+            }
+
+            return null;
+        }
+
+        if (! $user) {
+            return null;
+        }
+
+        app(TenantContext::class)->setTenantId((string) $tenantId);
+
+        return [(string) $tenantId, $profile, $user, $settings];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function buildDriversForTenant(string $tenantId): array
+    {
+        $resolver = app(PermissionResolver::class);
+        $selectCols = [
+            'staff_profiles.id',
+            'staff_profiles.user_id',
+            'staff_profiles.display_name',
+            'users.email',
+            'users.phone_e164',
+            'delivery_partner_settings.user_id as partner_user_id',
+            'delivery_partner_settings.vehicle',
+            'delivery_partner_settings.share_phone',
+            'delivery_partner_settings.notify_new_order',
+            'delivery_partner_settings.notify_chat',
+            'delivery_partner_settings.note',
+        ];
+        if (Schema::hasColumn('staff_profiles', 'driver_vehicle_type')) {
+            $selectCols[] = 'staff_profiles.driver_vehicle_type';
+        }
+        if (Schema::hasColumn('staff_profiles', 'driver_vehicle_number')) {
+            $selectCols[] = 'staff_profiles.driver_vehicle_number';
+        }
+        if (Schema::hasColumn('staff_profiles', 'driver_license_number')) {
+            $selectCols[] = 'staff_profiles.driver_license_number';
+        }
+        if (Schema::hasColumn('staff_profiles', 'driver_is_online')) {
+            $selectCols[] = 'staff_profiles.driver_is_online';
+        }
+
+        $profiles = DB::table('staff_profiles')
+            ->join('users', 'users.id', '=', 'staff_profiles.user_id')
+            ->leftJoin('delivery_partner_settings', function ($join) use ($tenantId): void {
+                $join->on('delivery_partner_settings.user_id', '=', 'users.id')
+                    ->where('delivery_partner_settings.tenant_id', '=', $tenantId);
+            })
+            ->where('staff_profiles.tenant_id', $tenantId)
+            ->where('staff_profiles.status', 'active')
+            ->where('users.status', 'active')
+            ->select($selectCols)
+            ->get()
+            ->filter(fn ($p) => $resolver->isDeliveryRiderCandidate((string) $p->user_id, $tenantId, ! empty($p->partner_user_id)))
+            ->values();
+
+        $orders = DB::table('orders')
+            ->where('tenant_id', $tenantId)
+            ->whereNotNull('delivery_staff_id')
+            ->get(['delivery_staff_id', 'status', 'delivery_status', 'total_paise', 'payment_method', 'payment_status']);
+
+        return $profiles->map(function ($p) use ($orders) {
+            $mine = $orders->where('delivery_staff_id', $p->id);
+            $activeCount = $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && $o->delivery_status !== 'delivered')->count();
+            $deliveredCount = $mine->filter(fn ($o) => in_array($o->status, ['delivered', 'picked_up'], true) || $o->delivery_status === 'delivered')->count();
+            $codPending = (int) $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && in_array($o->payment_method, ['cod', 'pay_at_store'], true) && $o->payment_status !== 'captured')->sum('total_paise');
+
+            $vehicleType = (property_exists($p, 'driver_vehicle_type') && ! empty($p->driver_vehicle_type))
+                ? (string) $p->driver_vehicle_type
+                : (string) ($p->vehicle ?: 'Motorcycle');
+            $vehicleNumber = (property_exists($p, 'driver_vehicle_number') && ! empty($p->driver_vehicle_number))
+                ? (string) $p->driver_vehicle_number
+                : null;
+            $licenseNumber = (property_exists($p, 'driver_license_number') && ! empty($p->driver_license_number))
+                ? (string) $p->driver_license_number
+                : null;
+            $isOnline = property_exists($p, 'driver_is_online') && $p->driver_is_online !== null
+                ? (bool) $p->driver_is_online
+                : true;
+            $gps = Cache::get("driver_gps:{$p->id}");
+
+            return [
+                'id' => (string) $p->id,
+                'user_id' => (string) $p->user_id,
+                'name' => (string) $p->display_name,
+                'phone' => (string) ($p->phone_e164 ?: ''),
+                'email' => (string) ($p->email ?: ''),
+                'vehicle' => $vehicleType,
+                'vehicle_type' => $vehicleType,
+                'vehicle_number' => $vehicleNumber,
+                'license_number' => $licenseNumber,
+                'is_online' => $isOnline,
+                'driver_lat' => is_array($gps) && isset($gps['lat']) ? (float) $gps['lat'] : null,
+                'driver_lng' => is_array($gps) && isset($gps['lng']) ? (float) $gps['lng'] : null,
+                'share_phone' => (bool) ($p->share_phone ?? true),
+                'notify_new_order' => (bool) ($p->notify_new_order ?? true),
+                'notify_chat' => (bool) ($p->notify_chat ?? true),
+                'note' => $this->sanitizeNote((string) ($p->note ?? '')),
+                'active_orders_count' => $activeCount,
+                'delivered_count' => $deliveredCount,
+                'cod_pending_paise' => $codPending,
+            ];
+        })->values()->all();
+    }
+
+    private function calculateDistanceKm(float $lat1, float $lon1, float $lat2, float $lon2): float
+    {
+        $earthRadius = 6371;
+        $dLat = deg2rad($lat2 - $lat1);
+        $dLon = deg2rad($lon2 - $lon1);
+        $a = sin($dLat / 2) * sin($dLat / 2)
+            + cos(deg2rad($lat1)) * cos(deg2rad($lat2))
+            * sin($dLon / 2) * sin($dLon / 2);
+        $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
+        $dist = round($earthRadius * $c * 1.28, 1); // 1.28 road winding factor
+
+        return max(0.8, min(25.0, $dist));
     }
 
     private function orderByNumber(string $number): ?object
     {
-        return DB::table('orders')->where('number', $number)->orWhere('id', $number)->first();
+        return DB::table('orders')->where(function ($q) use ($number): void {
+            $q->where('number', $number);
+            if (Str::isUuid($number)) {
+                $q->orWhere('id', $number);
+            }
+        })->first();
     }
 
     /**
@@ -328,13 +2605,38 @@ class DeliveryDeskController
             'notify_new_order' => (bool) ($row->notify_new_order ?? true),
             'notify_chat' => (bool) ($row->notify_chat ?? true),
             'vehicle' => $row->vehicle ?? '',
-            'note' => $row->note ?? '',
+            'note' => $this->sanitizeNote((string) ($row->note ?? '')),
         ];
+    }
+
+    private function sanitizeNote(string $raw): string
+    {
+        $cleaned = preg_replace('/\bPIN:\S+/i', '', $raw) ?? $raw;
+
+        return trim($cleaned);
+    }
+
+    private function resolveActiveStore(Request $request, string $tenantId): ?object
+    {
+        $storeId = $request->query('store_id')
+            ?: ($request->hasSession() ? $request->session()->get('active_store_id') : null);
+        if ($storeId) {
+            $store = DB::table('stores')->where('tenant_id', $tenantId)->where('id', $storeId)->first();
+            if ($store) {
+                return $store;
+            }
+        }
+
+        return DB::table('stores')
+            ->where('tenant_id', $tenantId)
+            ->orderByDesc('is_default')
+            ->orderBy('created_at')
+            ->first();
     }
 
     private function tenantId(Request $request): ?string
     {
-        $tenantId = $request->session()->get('tenant_id');
+        $tenantId = $request->hasSession() ? $request->session()->get('tenant_id') : null;
         if (! $tenantId && $request->user()) {
             $tenantId = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
         }

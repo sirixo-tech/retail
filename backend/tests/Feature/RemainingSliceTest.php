@@ -53,6 +53,7 @@ class RemainingSliceTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $this->productId, 'opening_qty' => 20]],
@@ -127,7 +128,7 @@ class RemainingSliceTest extends TestCase
         $this->assertTrue($flags['module.khata']);
 
         $this->postJson('/api/v1/reports/schedules', ['email' => 'owner@annapurna.store'])->assertCreated();
-        $this->artisan('reports:send-schedules')->assertSuccessful();
+        $this->artisan('reports:send-schedules', ['--force' => true])->assertSuccessful();
         $this->assertSame('not_configured', DB::table('notification_logs')->where('template', 'report.daily')->value('status'));
         $this->artisan('reports:aggregate-daily')->assertSuccessful();
         $this->assertGreaterThan(0, (int) DB::table('daily_store_metrics')->value('bills'));

@@ -2,6 +2,7 @@
 
 namespace App\Support\Tenancy;
 
+use App\Modules\Tenancy\Models\Tenant;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
@@ -9,6 +10,8 @@ use Illuminate\Support\Facades\Session;
 class TenantContext
 {
     private ?string $explicitTenantId = null;
+
+    private ?string $storeId = null;
 
     private bool $bypassed = false;
 
@@ -52,10 +55,10 @@ class TenantContext
             if (isset($user->kind) && $user->kind === 'staff') {
                 $this->isResolving = true;
                 try {
-                    $tenantId = DB::table('staff_profiles')
+                    $tenantId = $this->withoutTenantScope(fn () => DB::table('staff_profiles')
                         ->where('user_id', $user->id)
                         ->where('status', 'active')
-                        ->value('tenant_id');
+                        ->value('tenant_id'));
 
                     $this->cachedUserId = $user->id;
                     $this->cachedTenantId = $tenantId ? (string) $tenantId : null;
@@ -75,16 +78,31 @@ class TenantContext
         return $this->id();
     }
 
+    public function storeId(): ?string
+    {
+        return $this->storeId;
+    }
+
+    public function setStoreId(?string $storeId): void
+    {
+        $trimmed = $storeId !== null ? trim($storeId) : null;
+        $this->storeId = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
+    }
+
     public function setTenantId(?string $id): void
     {
         $this->explicitTenantId = $id;
+        if ($id !== null) {
+            $this->bypassed = false;
+        }
 
         if (DB::getDriverName() === 'pgsql') {
+            $isLocal = DB::transactionLevel() > 0;
             if ($id !== null) {
-                DB::statement("SET LOCAL app.current_tenant_id = ?", [$id]);
-                DB::statement("SET LOCAL app.bypass_rls = 'off'");
+                DB::statement("SELECT set_config('app.current_tenant_id', ?, ?)", [$id, $isLocal]);
+                DB::statement("SELECT set_config('app.bypass_rls', 'off', ?)", [$isLocal]);
             } else {
-                DB::statement("SET LOCAL app.current_tenant_id = ''");
+                DB::statement("SELECT set_config('app.current_tenant_id', '', ?)", [$isLocal]);
             }
         }
     }
@@ -94,12 +112,37 @@ class TenantContext
         $this->bypassed = $bypassed;
 
         if (DB::getDriverName() === 'pgsql') {
+            $isLocal = DB::transactionLevel() > 0;
             if ($bypassed) {
-                DB::statement("SET LOCAL app.bypass_rls = 'on'");
+                DB::statement("SELECT set_config('app.bypass_rls', 'on', ?)", [$isLocal]);
             } else {
-                DB::statement("SET LOCAL app.bypass_rls = 'off'");
+                DB::statement("SELECT set_config('app.bypass_rls', 'off', ?)", [$isLocal]);
             }
         }
+    }
+
+    /**
+     * Reset all in-memory and PostgreSQL connection-level tenant context.
+     * Safe for pooled connections (PgBouncer / Octane / PHP-FPM).
+     */
+    public function reset(): void
+    {
+        $this->explicitTenantId = null;
+        $this->storeId = null;
+        $this->bypassed = false;
+        $this->strict = false;
+        $this->cachedUserId = null;
+        $this->cachedTenantId = null;
+
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement("SELECT set_config('app.current_tenant_id', '', false)");
+            DB::statement("SELECT set_config('app.bypass_rls', 'off', false)");
+        }
+    }
+
+    public function clear(): void
+    {
+        $this->reset();
     }
 
     public function isBypassed(): bool
@@ -132,8 +175,8 @@ class TenantContext
         try {
             return $callback();
         } finally {
-            $this->bypassed = $previousBypassed;
             $this->setTenantId($previousTenantId);
+            $this->bypass($previousBypassed);
         }
     }
 
@@ -157,13 +200,15 @@ class TenantContext
      */
     public function eachTenant(callable $callback): void
     {
-        $tenants = DB::table('tenants')
-            ->whereNull('deleted_at')
-            ->where('status', 'active')
-            ->get();
+        $tenants = $this->withoutTenantScope(function () {
+            return Tenant::query()
+                ->whereNull('deleted_at')
+                ->where('status', 'active')
+                ->get();
+        });
 
         foreach ($tenants as $tenant) {
-            $this->actingAsTenant($tenant->id, fn () => $callback($tenant));
+            $this->actingAsTenant((string) $tenant->id, fn () => $callback($tenant));
         }
     }
 

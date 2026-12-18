@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sirixo Retail - AlmaLinux 8/9 Automated Production Environment Setup
-# Installs PHP 8.3, Node.js 20, pnpm, PM2, Composer, Nginx, Certbot & Configures SELinux
+# Installs PHP 8.3 (with phpredis & libsodium), Node.js 22 LTS, pnpm, PM2, Composer, Nginx, PostgreSQL client & Configures SELinux
 set -euo pipefail
 
 echo "=========================================================="
@@ -22,11 +22,12 @@ echo "--> Enabling PHP 8.3 Remi Module..."
 sudo dnf module reset php -y || true
 sudo dnf module enable php:remi-8.3 -y || true
 
-# 4. Install PHP 8.3 and all required extensions
+# 4. Install PHP 8.3 and all required extensions (including php-pecl-redis & php-sodium)
 echo "--> Installing / Upgrading to PHP 8.3 and extensions..."
 sudo dnf install -y php php-fpm php-cli php-common php-pgsql php-sqlite3 \
     php-curl php-mbstring php-xml php-zip php-bcmath php-intl php-gd \
-    php-opcache php-process git curl unzip --allowerasing
+    php-opcache php-process php-pecl-redis php-sodium \
+    postgresql git curl unzip --allowerasing
 
 # Install Nginx only if neither nginx nor sw-nginx (Plesk) is installed
 if ! rpm -q nginx &>/dev/null && ! rpm -q sw-nginx &>/dev/null; then
@@ -40,10 +41,10 @@ if ! command -v composer &> /dev/null; then
     sudo mv composer.phar /usr/local/bin/composer
 fi
 
-# 6. Install Node.js 20 LTS & pnpm & PM2
-echo "--> Installing Node.js 20, pnpm, and PM2..."
-if ! command -v node &> /dev/null; then
-    curl -fsSL https://rpm.nodesource.com/setup_20.x | sudo bash -
+# 6. Install Node.js 22 LTS & pnpm & PM2
+echo "--> Installing Node.js 22 LTS, pnpm, and PM2..."
+if ! command -v node &> /dev/null || [[ "$(node -v | sed 's/^v//' | cut -d. -f1)" -lt 22 ]]; then
+    curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
     sudo dnf install -y nodejs
 fi
 sudo npm install -g pnpm pm2
@@ -61,7 +62,14 @@ if command -v firewall-cmd &> /dev/null; then
     sudo firewall-cmd --reload || true
 fi
 
-# 9. Enable & Start Services
+# 9. Install Logrotate configuration for Laravel, Horizon & Scheduler logs (OPS-14)
+if [[ -f "$(dirname "$0")/logrotate-selfx.conf" ]]; then
+    echo "--> Installing /etc/logrotate.d/selfx..."
+    sudo cp "$(dirname "$0")/logrotate-selfx.conf" /etc/logrotate.d/selfx
+    sudo chmod 644 /etc/logrotate.d/selfx
+fi
+
+# 10. Enable & Start Services
 echo "--> Enabling and starting Nginx & PHP-FPM..."
 sudo systemctl enable --now nginx 2>/dev/null || sudo systemctl enable --now sw-nginx 2>/dev/null || true
 sudo systemctl enable --now php-fpm || true

@@ -14,6 +14,7 @@ import {
   Store,
 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
+import { formatDriverVehicle, getOrderStatusMeta } from "../lib/order-status";
 
 export interface LiveOrderMapProps {
   storeLat: number;
@@ -23,11 +24,15 @@ export interface LiveOrderMapProps {
   customerLat?: number | null;
   customerLng?: number | null;
   customerAddress?: string | null;
+  driverLat?: number | null;
+  driverLng?: number | null;
   orderNumber: string;
-  orderStatus: string; // placed, confirmed, packed, out_for_delivery, delivered, cancelled
+  orderStatus: string; // awaiting_payment, placed, accepted, packing, partner_assigned, ready, out_for_delivery, arrived, delivered, cancelled, rejected, voided
   fulfillment?: string; // delivery, pickup
   deliveryStaffName?: string | null;
   deliveryStaffPhone?: string | null;
+  deliveryVehicleType?: string | null;
+  deliveryVehicleNumber?: string | null;
   googleMapsApiKey?: string | null;
   liveLocationUrl?: string | null;
   brandPrimaryColor?: string;
@@ -60,11 +65,15 @@ export function LiveOrderMap({
   customerLat,
   customerLng,
   customerAddress,
+  driverLat,
+  driverLng,
   orderNumber,
   orderStatus,
   fulfillment = "delivery",
   deliveryStaffName,
   deliveryStaffPhone,
+  deliveryVehicleType,
+  deliveryVehicleNumber,
   googleMapsApiKey,
   liveLocationUrl,
   brandPrimaryColor = "#0c831f",
@@ -77,13 +86,23 @@ export function LiveOrderMap({
   const [googleMapLoaded, setGoogleMapLoaded] = useState(false);
   const [mapError, setMapError] = useState(false);
 
-  const hasCustGps = typeof customerLat === "number" && typeof customerLng === "number" && !isNaN(customerLat);
+  const statusMeta = getOrderStatusMeta(orderStatus);
+  const hasCustGps = typeof customerLat === "number" && typeof customerLng === "number" && Number.isFinite(customerLat) && Number.isFinite(customerLng);
   const safeCustLat = hasCustGps ? (customerLat as number) : storeLat + 0.012;
   const safeCustLng = hasCustGps ? (customerLng as number) : storeLng + 0.015;
+  const hasDriverGps =
+    typeof driverLat === "number" &&
+    typeof driverLng === "number" &&
+    Number.isFinite(driverLat) &&
+    Number.isFinite(driverLng) &&
+    (Math.abs(driverLat) > 0.0001 || Math.abs(driverLng) > 0.0001);
+  const vehicleBadge = formatDriverVehicle(deliveryVehicleType, deliveryVehicleNumber);
 
-  const distanceKm = calculateDistanceKm(storeLat, storeLng, safeCustLat, safeCustLng);
+  const activeOriginLat = hasDriverGps ? (driverLat as number) : storeLat;
+  const activeOriginLng = hasDriverGps ? (driverLng as number) : storeLng;
+  const distanceKm = calculateDistanceKm(activeOriginLat, activeOriginLng, safeCustLat, safeCustLng);
   // Estimate time: avg 20 km/h in city plus 4 min buffer
-  const estMins = Math.max(8, Math.round((distanceKm / 20) * 60 + 4));
+  const estMins = statusMeta.key === "arrived" ? 1 : Math.max(5, Math.round((distanceKm / 20) * 60 + 4));
 
   // Turn-by-turn Google Maps direction URL
   const directionsUrl = liveLocationUrl || `https://www.google.com/maps/dir/?api=1&origin=${storeLat},${storeLng}&destination=${safeCustLat},${safeCustLng}&travelmode=driving`;
@@ -211,12 +230,23 @@ export function LiveOrderMap({
         },
       });
 
-      // Rider Marker if out for delivery
-      if (orderStatus === "out_for_delivery") {
-        const midLat = storeLat + (safeCustLat - storeLat) * 0.65;
-        const midLng = storeLng + (safeCustLng - storeLng) * 0.65;
+      // Rider Marker on BOTH out_for_delivery AND arrived (using real persisted driver GPS when available)
+      const showRiderPin = statusMeta.isRiderActive || hasDriverGps;
+      const riderPos = hasDriverGps
+        ? { lat: driverLat as number, lng: driverLng as number }
+        : statusMeta.key === "arrived"
+          ? {
+              lat: storeLat + (safeCustLat - storeLat) * 0.94,
+              lng: storeLng + (safeCustLng - storeLng) * 0.94,
+            }
+          : {
+              lat: storeLat + (safeCustLat - storeLat) * 0.65,
+              lng: storeLng + (safeCustLng - storeLng) * 0.65,
+            };
+
+      if (showRiderPin && !statusMeta.isTerminal) {
         new google.maps.Marker({
-          position: { lat: midLat, lng: midLng },
+          position: riderPos,
           map,
           title: deliveryStaffName ? `Rider: ${deliveryStaffName}` : "Delivery Partner",
           icon: {
@@ -227,15 +257,23 @@ export function LiveOrderMap({
         });
       }
 
-      // Route Polyline
+      // Route Polyline (connect through live driver position when available)
+      const routePath =
+        showRiderPin && hasDriverGps && !statusMeta.isTerminal
+          ? [
+              { lat: storeLat, lng: storeLng },
+              riderPos,
+              { lat: safeCustLat, lng: safeCustLng },
+            ]
+          : [
+              { lat: storeLat, lng: storeLng },
+              { lat: safeCustLat, lng: safeCustLng },
+            ];
       const routeLine = new google.maps.Polyline({
-        path: [
-          { lat: storeLat, lng: storeLng },
-          { lat: safeCustLat, lng: safeCustLng },
-        ],
+        path: routePath,
         geodesic: true,
         strokeColor: brandPrimaryColor || "#0c831f",
-        strokeOpacity: 0.8,
+        strokeOpacity: 0.85,
         strokeWeight: 4,
       });
       routeLine.setMap(map);
@@ -244,16 +282,36 @@ export function LiveOrderMap({
       const bounds = new google.maps.LatLngBounds();
       bounds.extend({ lat: storeLat, lng: storeLng });
       bounds.extend({ lat: safeCustLat, lng: safeCustLng });
+      if (showRiderPin && !statusMeta.isTerminal) {
+        bounds.extend(riderPos);
+      }
       map.fitBounds(bounds, 50);
     } catch {
       setMapError(true);
     }
-  }, [googleMapLoaded, storeLat, storeLng, safeCustLat, safeCustLng, orderStatus, deliveryStaffName, brandPrimaryColor]);
+  }, [googleMapLoaded, storeLat, storeLng, safeCustLat, safeCustLng, driverLat, driverLng, hasDriverGps, statusMeta.isRiderActive, statusMeta.isTerminal, statusMeta.key, deliveryStaffName, brandPrimaryColor]);
 
-  const isOutForDelivery = orderStatus === "out_for_delivery";
-  const isDelivered = orderStatus === "delivered";
-  const isPacked = orderStatus === "packed";
-  const isConfirmed = orderStatus === "confirmed" || orderStatus === "accepted" || orderStatus === "processing";
+  const isOutForDelivery = statusMeta.key === "out_for_delivery";
+  const isArrived = statusMeta.key === "arrived";
+  const isRiderVisible = (isOutForDelivery || isArrived || hasDriverGps) && !statusMeta.isTerminal;
+  const isDelivered = statusMeta.key === "delivered";
+  const isPacking = statusMeta.key === "packing";
+  const isPartnerOrReady = statusMeta.key === "partner_assigned" || statusMeta.key === "ready";
+  const isConfirmed = statusMeta.key === "accepted";
+
+  // Vector radar rider position (0..1 along route)
+  const radarRiderPct = (() => {
+    if (isArrived) return 80;
+    if (hasDriverGps) {
+      const totalDist = calculateDistanceKm(storeLat, storeLng, safeCustLat, safeCustLng);
+      const remDist = calculateDistanceKm(driverLat as number, driverLng as number, safeCustLat, safeCustLng);
+      if (totalDist > 0.05) {
+        const progress = Math.max(0.15, Math.min(0.88, 1 - remDist / totalDist));
+        return Math.round(24 + progress * 54);
+      }
+    }
+    return 50;
+  })();
 
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
@@ -267,7 +325,7 @@ export function LiveOrderMap({
             >
               {isDelivered ? (
                 <CheckCircle2 size={18} />
-              ) : isOutForDelivery ? (
+              ) : isOutForDelivery || isArrived ? (
                 <Bike size={18} className="animate-bounce" />
               ) : (
                 <Clock size={18} />
@@ -276,20 +334,17 @@ export function LiveOrderMap({
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="text-xs font-semibold text-slate-900">
-                  {isDelivered
-                    ? "Order Delivered"
-                    : isOutForDelivery
-                    ? `Arriving in ~${estMins} mins`
-                    : isPacked
-                    ? "Order Packed & Ready"
-                    : isConfirmed
-                    ? "Order Confirmed & Preparing"
-                    : "Order Placed & Awaiting Store"}
+                  {isOutForDelivery
+                    ? `Out for Delivery · ~${estMins} mins`
+                    : statusMeta.heroTitle}
                 </h4>
-                <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
+                {!statusMeta.isTerminal ? (
+                  <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
+                ) : null}
               </div>
               <p className="text-[11px] font-medium text-slate-500">
                 Order #{orderNumber} · {distanceKm} km away
+                {hasDriverGps ? " · Live GPS" : ""}
               </p>
             </div>
           </div>
@@ -353,40 +408,46 @@ export function LiveOrderMap({
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg ring-4 ring-emerald-500/30">
                 <Store size={18} />
               </div>
-              <div className="rounded-lg bg-black/80 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-white border border-white/10 shadow-md">
-                <div className="text-emerald-400 text-[10px] uppercase font-bold tracking-wider">Pickup Store</div>
+              <div className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white border border-slate-700 shadow-md">
+                <div className="text-emerald-400 text-[10px] uppercase font-bold tracking-wider">Dispatch Store</div>
                 <div className="truncate max-w-[130px]">{storeName}</div>
               </div>
             </div>
 
-            {/* Moving Delivery Rider (Along route) */}
-            {isOutForDelivery && (
-              <div className="absolute top-[48%] left-[48%] -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center">
+            {/* Moving Delivery Rider (Along route — visible on BOTH out_for_delivery AND arrived) */}
+            {isRiderVisible && (
+              <div
+                className="absolute -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center transition-all duration-700"
+                style={{
+                  left: `${radarRiderPct}%`,
+                  top: `${Math.round(74 - ((radarRiderPct - 24) / 54) * 44)}%`,
+                }}
+              >
                 <div
                   className="flex h-11 w-11 items-center justify-center rounded-full text-white shadow-xl ring-4 ring-orange-500/40 animate-pulse"
                   style={{ backgroundColor: brandPrimaryColor }}
                 >
                   <Bike size={20} />
                 </div>
-                <span className="mt-1 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-slate-800 shadow-sm border border-slate-200">
-                  Rider En Route
+                <span className="mt-1 rounded-full bg-white px-2 py-0.5 text-[9px] font-bold text-slate-800 shadow-sm border border-slate-200 whitespace-nowrap">
+                  {isArrived ? "Rider Arrived" : hasDriverGps ? "Live Rider GPS" : "Rider En Route"}
                 </span>
               </div>
             )}
 
             {/* Customer Drop-off Pin (Top Right) */}
             <div className="absolute top-6 right-6 z-10 flex items-center gap-2 flex-row-reverse">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg ring-4 ring-indigo-500/30">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#c84a0a] text-white shadow-lg ring-4 ring-orange-500/30">
                 <MapPin size={18} />
               </div>
-              <div className="rounded-lg bg-black/80 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-white border border-white/10 shadow-md text-right">
-                <div className="text-indigo-400 text-[10px] uppercase font-bold tracking-wider">Your Location</div>
+              <div className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white border border-slate-700 shadow-md text-right">
+                <div className="text-orange-300 text-[10px] uppercase font-bold tracking-wider">Your Location</div>
                 <div className="truncate max-w-[140px]">{customerAddress || "GPS Pinned Drop-off"}</div>
               </div>
             </div>
 
             {/* Live GPS Radar Floating Badge */}
-            <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur-md px-2.5 py-1 text-[10px] font-semibold text-slate-200 border border-white/15">
+            <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900 px-2.5 py-1 text-[10px] font-semibold text-slate-200 border border-slate-700">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
               <span>Live GPS Radar · ~{estMins} mins ETA</span>
             </div>
@@ -404,16 +465,26 @@ export function LiveOrderMap({
                 {deliveryStaffName ? deliveryStaffName.charAt(0).toUpperCase() : "D"}
               </div>
               <div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-semibold text-slate-900">
-                    {deliveryStaffName || "Delivery Partner Assigned"}
+                    {deliveryStaffName || "Assigning Delivery Partner"}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-800">
-                    <ShieldCheck size={10} />
-                    Verified
-                  </span>
+                  {deliveryStaffName ? (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-800">
+                      <ShieldCheck size={10} />
+                      Verified
+                    </span>
+                  ) : null}
+                  {vehicleBadge ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                      <Bike size={10} className="text-slate-500" />
+                      {vehicleBadge}
+                    </span>
+                  ) : null}
                 </div>
-                <p className="text-[11px] text-slate-500">Contactless sanitized delivery</p>
+                <p className="text-[11px] text-slate-500">
+                  {deliveryStaffPhone ? `Phone: ${deliveryStaffPhone}` : "Contactless sanitized delivery"}
+                </p>
               </div>
             </div>
 
@@ -439,54 +510,62 @@ export function LiveOrderMap({
           </div>
 
           {/* 5-Step Status Progress Tracker */}
-          <div className="pt-2">
-            <div className="grid grid-cols-5 gap-1.5 text-center">
-              {[
-                { key: "placed", label: "Placed", active: true },
-                { key: "confirmed", label: "Accepted", active: isConfirmed || isPacked || isOutForDelivery || isDelivered },
-                { key: "packed", label: "Packed", active: isPacked || isOutForDelivery || isDelivered },
-                { key: "out_for_delivery", label: "On the way", active: isOutForDelivery || isDelivered },
-                { key: "delivered", label: "Delivered", active: isDelivered },
-              ].map((step, idx) => (
-                <div key={step.key} className="flex flex-col items-center">
-                  <div
-                    className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold transition ${
-                      step.active
-                        ? "bg-emerald-600 text-white shadow-xs"
-                        : "bg-slate-100 text-slate-400 border border-slate-200"
-                    }`}
-                  >
-                    {step.active ? "✓" : idx + 1}
+          {statusMeta.isNegative ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+              {statusMeta.heroTitle} · {statusMeta.subtitle}
+            </div>
+          ) : (
+            <div className="pt-2">
+              <div className="grid grid-cols-5 gap-1.5 text-center">
+                {[
+                  { key: "placed", label: "Placed", active: statusMeta.stepIndex >= 0 },
+                  { key: "accepted", label: "Confirmed", active: statusMeta.stepIndex >= 1 },
+                  { key: "packing", label: "Packing", active: statusMeta.stepIndex >= 2 },
+                  { key: "out_for_delivery", label: isArrived ? "Arrived" : "On the way", active: statusMeta.stepIndex >= 4 },
+                  { key: "delivered", label: "Delivered", active: isDelivered },
+                ].map((step, idx) => (
+                  <div key={step.key} className="flex flex-col items-center">
+                    <div
+                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold transition ${
+                        step.active
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "bg-slate-100 text-slate-400 border border-slate-200"
+                      }`}
+                    >
+                      {step.active ? "✓" : idx + 1}
+                    </div>
+                    <span
+                      className={`mt-1 text-[10px] font-semibold ${
+                        step.active ? "text-slate-900" : "text-slate-400"
+                      }`}
+                    >
+                      {step.label}
+                    </span>
                   </div>
-                  <span
-                    className={`mt-1 text-[10px] font-semibold ${
-                      step.active ? "text-slate-900" : "text-slate-400"
-                    }`}
-                  >
-                    {step.label}
-                  </span>
-                </div>
-              ))}
+                ))}
+              </div>
+              {/* Progress line */}
+              <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-700 ease-out"
+                  style={{
+                    backgroundColor: brandPrimaryColor,
+                    width: isDelivered
+                      ? "100%"
+                      : isOutForDelivery || isArrived
+                        ? "80%"
+                        : isPartnerOrReady
+                          ? "60%"
+                          : isPacking
+                            ? "45%"
+                            : isConfirmed
+                              ? "25%"
+                              : "10%",
+                  }}
+                />
+              </div>
             </div>
-            {/* Progress line */}
-            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-700 ease-out"
-                style={{
-                  backgroundColor: brandPrimaryColor,
-                  width: isDelivered
-                    ? "100%"
-                    : isOutForDelivery
-                    ? "75%"
-                    : isPacked
-                    ? "50%"
-                    : isConfirmed
-                    ? "25%"
-                    : "10%",
-                }}
-              />
-            </div>
-          </div>
+          )}
         </div>
       )}
     </div>

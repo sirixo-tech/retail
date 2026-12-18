@@ -11,9 +11,11 @@ class DocumentTemplate extends Model
     use BelongsToTenant;
 
     public bool $allowsNullTenant = true;
+
     protected $table = 'document_templates';
 
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [

@@ -1,9 +1,17 @@
 # Dependencies
+node_modules
 node_modules/
+node_modules.nosync
+node_modules.nosync/
 */node_modules/
 */*/node_modules/
 */*/*/node_modules/
+backend/vendor
 backend/vendor/
+backend/vendor.nosync
+backend/vendor.nosync/
+*.nosync
+*.nosync/
 
 # Next.js Build Outputs
 .next/
@@ -57,6 +65,27 @@ backend/database/*.sqlite-journal
 # TypeScript build info
 *.tsbuildinfo
 
-# Separate Flutter Mobile/POS app repository
+# Flutter apps (kept local / out of git per user preference)
 pos_app/
+kiosk_app/
+user_app/
+driver_app/
+
+# Internal docs, agreements, audits & local workspace artifacts (keep OpenAPI spec tracked for CI)
+docs/*
+!docs/api/
+!docs/api/openapi.json
+audit/
+.cursor/
+spool/
+
+# Local uploaded tenant/organization branding & media files
+backend/public/branding/tenants/*
+!backend/public/branding/tenants/.gitkeep
+backend/public/branding/organizations/*
+!backend/public/branding/organizations/.gitkeep
+backend/public/media/*
+!backend/public/media/.gitkeep
+
+
 

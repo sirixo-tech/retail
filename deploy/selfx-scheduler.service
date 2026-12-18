@@ -1,0 +1,12 @@
+[Unit]
+Description=SelfX Retail Laravel Scheduler Run (W6.2)
+After=network.target
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/retail/current/backend
+ExecStart=/usr/bin/php /var/www/retail/current/backend/artisan schedule:run --no-interaction
+StandardOutput=append:/var/www/retail/shared/logs/scheduler.log
+StandardError=append:/var/www/retail/shared/logs/scheduler.log

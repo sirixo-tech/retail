@@ -1,7 +1,6 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { Button } from "@selfx/ui";
 import {
   ArrowLeft,
   Check,
@@ -19,6 +18,7 @@ import {
   Tag,
   Trash2,
   Usb,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -37,42 +37,67 @@ type PrintItem = ItemOption & {
   copies: number;
 };
 
-// Code 128 Pattern generator for authentic crisp barcodes
-function renderCode128Svg(code: string, width = 160, height = 45) {
-  // Deterministic clean pattern generator based on character codes
-  const chars = Array.from(code);
-  const bars: { x: number; w: number }[] = [];
-  let curX = 10;
+// ISO/IEC 15417 Code-128B Symbol Pattern Table (Values 0..106)
+const CODE128_PATTERNS: readonly string[] = [
+  "212222","222122","222221","121223","121322","131222","122213","122312","132212","221213",
+  "221312","231212","112232","122132","122231","113222","123122","123221","223211","221132",
+  "221231","213212","223112","312131","311222","321122","321221","312212","322112","322211",
+  "212123","212321","232121","111323","131123","131321","112313","132113","132311","211313",
+  "231113","231311","112133","112331","132131","113123","113321","133121","313121","211331",
+  "231131","213113","213311","213131","311123","311321","331121","312113","312311","332111",
+  "314111","221411","431111","111224","111422","121124","121421","141122","141221","112214",
+  "112412","122114","122411","142112","142211","241211","221114","413111","241112","134111",
+  "111242","121142","121241","114212","124112","124211","411212","421112","421211","212141",
+  "214121","412121","111143","111341","131141","114113","114311","411113","411311","113141",
+  "114131","311141","411131","211412","211214","211232","2331112"
+];
 
-  // Quiet zone and start guard
-  bars.push({ x: curX, w: 2 });
-  curX += 4;
-  bars.push({ x: curX, w: 1 });
-  curX += 3;
-
-  for (let i = 0; i < chars.length; i++) {
-    const val = chars[i]!.charCodeAt(0);
-    const p1 = (val % 3) + 1;
-    const p2 = ((val >> 2) % 3) + 1;
-    const p3 = ((val >> 4) % 2) + 1;
-    bars.push({ x: curX, w: p1 });
-    curX += p1 + 2;
-    bars.push({ x: curX, w: p2 });
-    curX += p2 + 2;
-    bars.push({ x: curX, w: p3 });
-    curX += p3 + 2;
+function generateValidEan13(): string {
+  // GS1 restricted-circulation prefix 25-29 for internal retail items (20-22 reserved for scales; NEVER use 890!)
+  const prefixes = ["25", "26", "27", "28", "29"];
+  const prefix = prefixes[Math.floor(Math.random() * prefixes.length)] ?? "25";
+  const base = prefix + String(Math.floor(1000000000 + Math.random() * 9000000000)).slice(0, 10);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    const d = Number(base[i]);
+    sum += i % 2 === 0 ? d : d * 3;
   }
+  const check = (10 - (sum % 10)) % 10;
+  return base + String(check);
+}
 
-  // Stop guard
-  bars.push({ x: curX, w: 2 });
-  curX += 3;
-  bars.push({ x: curX, w: 1 });
-  curX += 10;
+// Scanner-decodable ISO/IEC 15417 Code-128B SVG renderer
+export function renderCode128Svg(rawCode: string, _width = 160, height = 45) {
+  const code = (rawCode || "000000").trim();
+  const codes: number[] = [104]; // Start Code B
+  let checksum = 104;
 
-  const totalWidth = curX;
+  for (let i = 0; i < code.length; i++) {
+    const ascii = code.charCodeAt(i);
+    const val = ascii >= 32 && ascii <= 126 ? ascii - 32 : 16; // fallback to '0'
+    codes.push(val);
+    checksum += val * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop pattern
+
+  const bars: { x: number; w: number }[] = [];
+  let curX = 10; // Quiet zone (10 modules)
+
+  for (const sym of codes) {
+    const pattern = CODE128_PATTERNS[sym] ?? CODE128_PATTERNS[0]!;
+    for (let i = 0; i < pattern.length; i++) {
+      const w = Number(pattern[i]);
+      if (i % 2 === 0) {
+        bars.push({ x: curX, w });
+      }
+      curX += w;
+    }
+  }
+  curX += 10; // Trailing quiet zone
 
   return (
-    <svg viewBox={`0 0 ${totalWidth} ${height}`} className="w-full h-full" preserveAspectRatio="none">
+    <svg viewBox={`0 0 ${curX} ${height}`} className="w-full h-full" preserveAspectRatio="none">
       {bars.map((b, i) => (
         <rect key={i} x={b.x} y={2} width={b.w} height={height - 4} fill="#000000" />
       ))}
@@ -86,7 +111,7 @@ export default function BarcodeGeneratorPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
 
-  // Label Configuration
+  // Label Configuration (synchronized with /products & /products/labels via selfx-label-settings-v1)
   const [labelSize, setLabelSize] = useState<"50x25" | "38x25" | "100x50" | "a4_24">("50x25");
   const [storeName, setStoreName] = useState("");
   const [showStoreName, setShowStoreName] = useState(true);
@@ -95,8 +120,51 @@ export default function BarcodeGeneratorPage() {
   const [showPackedDate, setShowPackedDate] = useState(false);
   const [showFssai, setShowFssai] = useState(false);
   const [fssaiNo, setFssaiNo] = useState("");
+  const [defaultCopies, setDefaultCopies] = useState(1);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [directPrinting, setDirectPrinting] = useState(false);
   const [usbStatus, setUsbStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("selfx-label-settings-v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          labelSize?: "50x25" | "38x25" | "100x50" | "a4_24";
+          showStoreName?: boolean;
+          showPrice?: boolean;
+          copies?: number;
+        };
+        if (parsed.labelSize && ["50x25", "38x25", "100x50", "a4_24"].includes(parsed.labelSize)) {
+          setLabelSize(parsed.labelSize);
+        }
+        if (typeof parsed.showStoreName === "boolean") setShowStoreName(parsed.showStoreName);
+        if (typeof parsed.showPrice === "boolean") setShowMrp(parsed.showPrice);
+        if (typeof parsed.copies === "number" && parsed.copies >= 1) {
+          setDefaultCopies(Math.min(99, Math.max(1, Math.round(parsed.copies))));
+        }
+      }
+    } catch {}
+    setSettingsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    try {
+      const prevRaw = window.localStorage.getItem("selfx-label-settings-v1");
+      const prev = prevRaw ? (JSON.parse(prevRaw) as Record<string, unknown>) : {};
+      window.localStorage.setItem(
+        "selfx-label-settings-v1",
+        JSON.stringify({
+          ...prev,
+          labelSize,
+          showStoreName,
+          showPrice: showMrp,
+          copies: defaultCopies,
+        }),
+      );
+    } catch {}
+  }, [settingsLoaded, labelSize, showStoreName, showMrp, defaultCopies]);
 
   useEffect(() => {
     async function loadCatalog() {
@@ -132,8 +200,21 @@ export default function BarcodeGeneratorPage() {
 
         let loadedItems: ItemOption[] = [];
 
-        // 2. Fetch products for this store
+        // 2. Fetch products & statutory FSSAI for this store
         if (storeId) {
+          fetch(`/api/v1/stores/${storeId}/receipt`, {
+            credentials: "include",
+            headers: { Accept: "application/json" },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((rBody) => {
+              const foundFssai =
+                rBody?.data?.printer_settings?.headerFssai ||
+                rBody?.data?.tenant_settings?.fssai ||
+                "";
+              if (foundFssai) setFssaiNo(String(foundFssai));
+            })
+            .catch(() => {});
           try {
             const res = await fetch(`/api/v1/stores/${storeId}/items`, {
               credentials: "include",
@@ -160,7 +241,7 @@ export default function BarcodeGeneratorPage() {
                   barcode: String(
                     it.barcode ||
                       it.sku ||
-                      `890${String(it.id).replace(/\D/g, "").slice(0, 10).padEnd(10, "0")}`,
+                      `25${String(it.id).replace(/\D/g, "").slice(0, 10).padEnd(10, "0")}0`,
                   ),
                   mrp_paise: Number(
                     it.mrp_paise ||
@@ -203,7 +284,7 @@ export default function BarcodeGeneratorPage() {
                   barcode: String(
                     it.barcode ||
                       it.sku ||
-                      `890${String(it.id).replace(/\D/g, "").slice(0, 10).padEnd(10, "0")}`,
+                      `25${String(it.id).replace(/\D/g, "").slice(0, 10).padEnd(10, "0")}0`,
                   ),
                   mrp_paise: Number(it.mrp_paise || 12000),
                   selling_price_paise: Number(it.selling_price_paise || 9900),
@@ -216,60 +297,8 @@ export default function BarcodeGeneratorPage() {
           }
         }
 
-        // 4. Default authentic retail FMCG items if empty
-        if (loadedItems.length === 0) {
-          loadedItems = [
-            {
-              id: "item-101",
-              name: "Aashirvaad Superior MP Sharbati Atta 5kg",
-              sku: "8901030865412",
-              barcode: "8901030865412",
-              mrp_paise: 38000,
-              selling_price_paise: 34500,
-              unit: "5 kg",
-            },
-            {
-              id: "item-102",
-              name: "Tata Salt Vacuum Evaporated Iodised 1kg",
-              sku: "8901058000413",
-              barcode: "8901058000413",
-              mrp_paise: 2800,
-              selling_price_paise: 2500,
-              unit: "1 kg",
-            },
-            {
-              id: "item-103",
-              name: "Fortune Sunlite Refined Sunflower Oil 1L",
-              sku: "8906007281024",
-              barcode: "8906007281024",
-              mrp_paise: 16500,
-              selling_price_paise: 14200,
-              unit: "1 L",
-            },
-            {
-              id: "item-104",
-              name: "Amul Pasteurised Salted Butter 500g",
-              sku: "8901262010058",
-              barcode: "8901262010058",
-              mrp_paise: 27500,
-              selling_price_paise: 26000,
-              unit: "500 g",
-            },
-            {
-              id: "item-105",
-              name: "Dettol Original Germ Protection Soap 125g",
-              sku: "8901396001234",
-              barcode: "8901396001234",
-              mrp_paise: 6500,
-              selling_price_paise: 5800,
-              unit: "125 g",
-            },
-          ];
-        }
-
         setItems(loadedItems);
-        // Pre-populate queue with items so the sticker preview renders immediately!
-        setSelectedItems(loadedItems.slice(0, 4).map((it) => ({ ...it, copies: 4 })));
+        setSelectedItems(loadedItems.slice(0, 4).map((it) => ({ ...it, copies: 1 })));
       } catch (err) {
         console.error("Barcode generator failed to initialize items:", err);
       } finally {
@@ -296,7 +325,7 @@ export default function BarcodeGeneratorPage() {
         copy[idx] = { ...copy[idx]!, copies: copy[idx]!.copies + 1 };
         return copy;
       }
-      return [...prev, { ...item, copies: 4 }];
+      return [...prev, { ...item, copies: defaultCopies }];
     });
   }
 
@@ -310,6 +339,47 @@ export default function BarcodeGeneratorPage() {
     setSelectedItems((prev) => prev.filter((it) => it.id !== id));
   }
 
+  async function saveBarcodeToProduct(itemId: string, generateNew = false) {
+    const target = selectedItems.find((it) => it.id === itemId) || items.find((it) => it.id === itemId);
+    if (!target) return;
+    const nextCode = generateNew ? generateValidEan13() : (target.barcode || target.sku || generateValidEan13());
+
+    setSelectedItems((prev) =>
+      prev.map((it) => (it.id === itemId ? { ...it, sku: nextCode, barcode: nextCode } : it))
+    );
+    setItems((prev) =>
+      prev.map((it) => (it.id === itemId ? { ...it, sku: nextCode, barcode: nextCode } : it))
+    );
+
+    if (!itemId.startsWith("item-")) {
+      try {
+        const xsrf = decodeURIComponent(
+          document.cookie
+            .split("; ")
+            .find((r) => r.startsWith("XSRF-TOKEN="))
+            ?.slice("XSRF-TOKEN=".length) ?? ""
+        );
+        const res = await fetch(`/api/v1/catalog/own/products/${itemId}`, {
+          method: "PATCH",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": xsrf,
+          },
+          body: JSON.stringify({ sku: nextCode }),
+        });
+        if (res.ok) {
+          setUsbStatus(`Saved barcode ${nextCode} to "${target.name}" in Store Catalog (scannable on POS).`);
+        }
+      } catch {
+        // ignore
+      }
+    } else {
+      setUsbStatus(`Generated EAN-13 barcode ${nextCode} for "${target.name}".`);
+    }
+  }
+
   const totalLabels = useMemo(() => {
     return selectedItems.reduce((acc, it) => acc + it.copies, 0);
   }, [selectedItems]);
@@ -319,7 +389,7 @@ export default function BarcodeGeneratorPage() {
     window.print();
   }
 
-  // WebUSB Direct Thermal Printing
+  // WebUSB Direct Thermal Printing (ESC/POS GS k 73 Code-128 + GS V 66 3 cut)
   async function handleDirectUsbPrint() {
     if (typeof navigator === "undefined" || !("usb" in navigator)) {
       setUsbStatus("WebUSB is not supported in this browser. Please use Chrome/Edge or standard print.");
@@ -330,23 +400,91 @@ export default function BarcodeGeneratorPage() {
     try {
       const device = await (navigator as any).usb.requestDevice({ filters: [] });
       await device.open();
-      await device.selectConfiguration(1);
+      if (device.configuration === null) {
+        await device.selectConfiguration(1);
+      }
       await device.claimInterface(0);
 
-      // ESC/POS commands: initialize, line feed, cut
+      const outEndpoint =
+        device.configuration?.interfaces?.[0]?.alternate?.endpoints?.find(
+          (ep: any) => ep.direction === "out",
+        )?.endpointNumber || 1;
+
       const encoder = new TextEncoder();
-      const escInit = new Uint8Array([0x1b, 0x40]); // ESC @
-      await device.transferOut(1, escInit);
+      const chunks: Uint8Array[] = [];
+      const pushBytes = (...bytes: number[]) => chunks.push(new Uint8Array(bytes));
+      const pushText = (str: string) => chunks.push(encoder.encode(str));
+
+      const todayLabel = new Date().toLocaleDateString("en-IN");
 
       for (const item of selectedItems) {
+        const barcodeVal = String(item.barcode || item.sku || "000000")
+          .replace(/[^\x20-\x7e]/g, "")
+          .slice(0, 32);
+        const barcodeData = encoder.encode(barcodeVal);
+        const hasMrpDiscount = Boolean(item.mrp_paise && item.mrp_paise > item.selling_price_paise);
+
         for (let i = 0; i < item.copies; i++) {
-          const text = `${storeName}\n${item.name}\n${item.barcode || item.sku}\nPRICE: Rs.${(item.selling_price_paise / 100).toFixed(2)}\n\n`;
-          await device.transferOut(1, encoder.encode(text));
+          // ESC @ (Initialize) + ESC a 1 (Center align)
+          pushBytes(0x1b, 0x40, 0x1b, 0x61, 0x01);
+
+          if (showStoreName && storeName.trim()) {
+            pushBytes(0x1b, 0x45, 0x01); // Bold ON
+            pushText(`${storeName.trim().toUpperCase()}\n`);
+            pushBytes(0x1b, 0x45, 0x00); // Bold OFF
+          }
+
+          // Product title
+          pushBytes(0x1b, 0x45, 0x01);
+          pushText(`${item.name.slice(0, 32)}\n`);
+          pushBytes(0x1b, 0x45, 0x00);
+
+          // Real ESC/POS Code-128 barcode: GS h 56, GS w 2, GS H 2 (HRI below), GS k 73 n {B <data>
+          pushBytes(0x1d, 0x68, 56);
+          pushBytes(0x1d, 0x77, 2);
+          pushBytes(0x1d, 0x48, 2);
+          pushBytes(0x1d, 0x6b, 73, barcodeData.length + 2, 0x7b, 0x42);
+          chunks.push(barcodeData);
+          pushText("\n");
+
+          // Price / MRP / Savings line
+          const priceParts: string[] = [];
+          if (showMrp && hasMrpDiscount) {
+            priceParts.push(`MRP Rs.${(item.mrp_paise! / 100).toFixed(2)}`);
+          }
+          priceParts.push(`OUR Rs.${(item.selling_price_paise / 100).toFixed(2)}`);
+          if (showDiscount && hasMrpDiscount) {
+            priceParts.push(`SAVE Rs.${((item.mrp_paise! - item.selling_price_paise) / 100).toFixed(2)}`);
+          }
+          pushBytes(0x1b, 0x45, 0x01);
+          pushText(`${priceParts.join(" | ")}\n`);
+          pushBytes(0x1b, 0x45, 0x00);
+
+          // Optional Packed Date / FSSAI footer
+          const footerParts: string[] = [];
+          if (showPackedDate) footerParts.push(`PKD: ${todayLabel}`);
+          if (showFssai && fssaiNo.trim()) footerParts.push(`FSSAI: ${fssaiNo.trim()}`);
+          if (footerParts.length > 0) {
+            pushText(`${footerParts.join(" | ")}\n`);
+          }
+
+          // Feed + GS V 66 3 (Partial cut after feeding 3 units)
+          pushText("\n\n");
+          pushBytes(0x1d, 0x56, 66, 3);
         }
       }
 
+      const totalLength = chunks.reduce((sum, c) => sum + c.length, 0);
+      const stream = new Uint8Array(totalLength);
+      let offset = 0;
+      for (const chunk of chunks) {
+        stream.set(chunk, offset);
+        offset += chunk.length;
+      }
+
+      await device.transferOut(outEndpoint, stream);
       await device.close();
-      setUsbStatus("Successfully sent raw print stream to USB printer!");
+      setUsbStatus(`Sent ${totalLabels} ESC/POS Code-128 label(s) to USB thermal printer!`);
     } catch (err: unknown) {
       setUsbStatus(`USB Connection Note: ${String(err)}`);
     } finally {
@@ -359,6 +497,16 @@ export default function BarcodeGeneratorPage() {
       {/* Dynamic @page CSS injected for continuous thermal roll label printing */}
       <style jsx global>{`
         @media print {
+          @page {
+            size: ${labelSize === "50x25"
+              ? "50mm 25mm"
+              : labelSize === "38x25"
+              ? "38mm 25mm"
+              : labelSize === "100x50"
+              ? "100mm 50mm"
+              : "A4 portrait"};
+            margin: ${labelSize === "a4_24" ? "6mm" : "0"};
+          }
           body {
             margin: 0 !important;
             padding: 0 !important;
@@ -401,66 +549,97 @@ export default function BarcodeGeneratorPage() {
         }
       `}</style>
 
-      {/* Top Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-4 no-print">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-            Barcode Label Generator &amp; Thermal Printing Studio
-          </h1>
-          <div className="mt-1 flex items-center gap-2 text-xs font-semibold text-slate-500">
-            <Link href="/products" className="text-slate-600 hover:text-slate-900">
-              Products
-            </Link>
-            <span>/</span>
-            <span>Barcode Generator</span>
+      {/* Top Header Row matching /branches & /staff */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between no-print">
+        <div className="flex items-start gap-3.5">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-accent text-accent-ink shadow-sm">
+            <QrCode size={21} />
+          </div>
+          <div>
+            <h1 className="text-[22px] font-semibold tracking-tight text-ink">
+              Barcode &amp; label studio
+            </h1>
+            <p className="mt-0.5 max-w-2xl text-[13px] text-muted">
+              Generate GS1 EAN-13 &amp; Code-128 thermal stickers and print directly via WebUSB or browser print layout.
+            </p>
+
+            {/* Inline Summary Pill Badges */}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-ink shadow-2xs">
+                <Package size={12} className="text-muted" />
+                {selectedItems.length} selected
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
+                <Printer size={12} />
+                {totalLabels} {totalLabels === 1 ? "label" : "labels"} queued
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-soft px-2.5 py-1 text-[12px] font-medium text-accent-strong">
+                <Sliders size={12} />
+                Size: {labelSize}
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-muted shadow-2xs">
+                <Tag size={12} />
+                {items.length} catalog items
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/products"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-medium text-ink shadow-2xs transition hover:bg-surface-muted"
+          >
+            <ArrowLeft size={14} className="text-muted" />
+            Products
+          </Link>
           <button
             type="button"
             onClick={handleDirectUsbPrint}
             disabled={directPrinting || totalLabels === 0}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-medium text-ink shadow-2xs transition hover:bg-surface-muted disabled:opacity-50 cursor-pointer"
           >
-            <Usb className="h-4 w-4 text-indigo-600" />
+            <Usb className="size-3.5 text-accent" />
             Direct WebUSB
           </button>
 
-          <Button
+          <button
             type="button"
-            variant="primary"
             disabled={totalLabels === 0}
             onClick={handlePrint}
-            className="h-9 px-4 text-xs font-semibold"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50 cursor-pointer"
           >
-            <Printer size={15} className="mr-1.5" />
+            <Printer size={15} />
             Print {totalLabels} {totalLabels === 1 ? "Label" : "Labels"}
-          </Button>
+          </button>
         </div>
       </div>
 
       {usbStatus && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs font-semibold text-indigo-900 no-print flex items-center justify-between">
+        <div className="rounded-2xl border border-line bg-accent-soft px-4 py-2.5 text-[13px] font-medium text-accent no-print flex items-center justify-between">
           <span>{usbStatus}</span>
-          <button onClick={() => setUsbStatus(null)} className="text-indigo-400 hover:text-indigo-700">
-            ✕
+          <button
+            type="button"
+            onClick={() => setUsbStatus(null)}
+            className="cursor-pointer opacity-75 hover:opacity-100"
+          >
+            <X className="size-4" />
           </button>
         </div>
       )}
 
       {/* Main Studio Workspace: Left Controls (1 col) + Right Live WYSIWYG Sheet (2 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 no-print">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 no-print">
         {/* LEFT COLUMN: Controls & Product Selection */}
         <div className="lg:col-span-5 space-y-5">
           {/* Label Presets & Sizing Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-700">
-              <Sliders className="h-4 w-4 text-indigo-600" />
+          <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-4">
+            <div className="flex items-center gap-2 text-[11.5px] font-semibold uppercase tracking-wider text-muted">
+              <Sliders className="size-4 text-accent" />
               <span>Label Format &amp; Printer Preset</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               {[
                 { id: "50x25", name: "50mm × 25mm", note: "Standard 2\" Thermal Roll" },
                 { id: "38x25", name: "38mm × 25mm", note: "Compact Jewelry / FMCG" },
@@ -470,30 +649,30 @@ export default function BarcodeGeneratorPage() {
                 <button
                   key={fmt.id}
                   type="button"
-                  onClick={() => setLabelSize(fmt.id as any)}
-                  className={`rounded-lg border p-2.5 text-left transition ${
+                  onClick={() => setLabelSize(fmt.id as "50x25" | "38x25" | "100x50" | "a4_24")}
+                  className={`rounded-xl border p-3 text-left transition cursor-pointer ${
                     labelSize === fmt.id
-                      ? "border-indigo-600 bg-indigo-50/60 ring-1 ring-indigo-600"
-                      : "border-slate-200 bg-white hover:border-slate-300"
+                      ? "border-accent bg-accent-soft/70 ring-1 ring-accent"
+                      : "border-line bg-surface hover:bg-surface-muted/60"
                   }`}
                 >
-                  <p className="text-xs font-semibold text-slate-900">{fmt.name}</p>
-                  <p className="text-[10px] text-slate-500">{fmt.note}</p>
+                  <p className="text-[12.5px] font-semibold text-ink">{fmt.name}</p>
+                  <p className="text-[11px] text-muted mt-0.5">{fmt.note}</p>
                 </button>
               ))}
             </div>
 
             {/* Custom Content Toggles */}
-            <div className="border-t border-slate-100 pt-3 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">Store Name Header</span>
+            <div className="border-t border-line pt-3.5 space-y-3 text-[12.5px]">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-semibold text-ink">Store Name Header</span>
                 <input
                   type="checkbox"
                   checked={showStoreName}
                   onChange={(e) => setShowStoreName(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
                 />
-              </div>
+              </label>
 
               {showStoreName && (
                 <input
@@ -501,64 +680,74 @@ export default function BarcodeGeneratorPage() {
                   value={storeName}
                   onChange={(e) => setStoreName(e.target.value)}
                   placeholder="Store header text"
-                  className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 outline-none"
+                  className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
                 />
               )}
 
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">MRP &amp; Selling Price</span>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-semibold text-ink">MRP &amp; Selling Price</span>
                 <input
                   type="checkbox"
                   checked={showMrp}
                   onChange={(e) => setShowMrp(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
                 />
-              </div>
+              </label>
 
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">"SAVE ₹XX" Badge</span>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-semibold text-ink">&quot;SAVE ₹XX&quot; Badge</span>
                 <input
                   type="checkbox"
                   checked={showDiscount}
                   onChange={(e) => setShowDiscount(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
                 />
-              </div>
+              </label>
 
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">Packed Date</span>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-semibold text-ink">Packed Date</span>
                 <input
                   type="checkbox"
                   checked={showPackedDate}
                   onChange={(e) => setShowPackedDate(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
                 />
-              </div>
+              </label>
 
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">FSSAI / Tax License</span>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-semibold text-ink">FSSAI / Tax License</span>
                 <input
                   type="checkbox"
                   checked={showFssai}
                   onChange={(e) => setShowFssai(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
                 />
-              </div>
+              </label>
+
+              {showFssai && (
+                <input
+                  type="text"
+                  value={fssaiNo}
+                  onChange={(e) => setFssaiNo(e.target.value)}
+                  placeholder="FSSAI license number"
+                  className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12.5px] font-mono text-ink outline-none focus:border-accent"
+                />
+              )}
             </div>
           </div>
 
           {/* Product Queue Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+          <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-700">
-                <Package className="h-4 w-4 text-emerald-600" />
+              <div className="flex items-center gap-2 text-[11.5px] font-semibold uppercase tracking-wider text-muted">
+                <Package className="size-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Selected Items ({selectedItems.length})</span>
               </div>
               {selectedItems.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSelectedItems([])}
-                  className="text-xs font-semibold text-rose-600 hover:underline"
+                  className="text-[12px] font-semibold text-rose-600 hover:underline cursor-pointer dark:text-rose-400"
                 >
                   Clear All
                 </button>
@@ -566,45 +755,53 @@ export default function BarcodeGeneratorPage() {
             </div>
 
             {/* Selected Queue List */}
-            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 pr-1">
+            <div className="max-h-56 overflow-y-auto divide-y divide-line pr-1">
               {selectedItems.map((item) => (
-                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
                   <div className="min-w-0 flex-1">
-                    <p className="font-semibold text-slate-900 truncate">{item.name}</p>
-                    <p className="font-mono text-[10px] text-slate-500">
+                    <p className="font-semibold text-ink truncate">{item.name}</p>
+                    <p className="font-mono text-[11px] text-muted">
                       {item.barcode || item.sku} · {formatInr(item.selling_price_paise)}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-slate-500">Copies:</span>
+                    <button
+                      type="button"
+                      onClick={() => void saveBarcodeToProduct(item.id, true)}
+                      title="Generate new valid GS1 EAN-13 & save to product record"
+                      className="rounded-lg border border-line bg-accent-soft px-2.5 py-1 text-[11px] font-semibold text-accent hover:opacity-85 cursor-pointer"
+                    >
+                      New EAN-13 &amp; Save
+                    </button>
+                    <span className="text-[11px] text-muted">Copies:</span>
                     <input
                       type="number"
                       min={1}
                       max={99}
                       value={item.copies}
                       onChange={(e) => updateCopies(item.id, Number(e.target.value))}
-                      className="h-7 w-12 rounded border border-slate-200 bg-slate-50 px-1 text-center font-semibold text-xs"
+                      className="h-8 w-14 rounded-lg border border-line bg-surface px-1.5 text-center font-semibold text-[12.5px] text-ink outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={() => removeItem(item.id)}
-                      className="p-1 text-slate-400 hover:text-rose-600"
+                      className="inline-flex size-8 items-center justify-center rounded-lg bg-rose-50 text-rose-500 transition hover:bg-rose-100 hover:text-rose-700 cursor-pointer dark:bg-rose-950/40 dark:text-rose-400"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="size-3.5" />
                     </button>
                   </div>
                 </div>
               ))}
               {selectedItems.length === 0 && (
-                <div className="py-6 text-center text-xs text-slate-400 space-y-2">
+                <div className="py-6 text-center text-[12.5px] text-muted space-y-2.5">
                   <p>No items in queue. Search and add products below.</p>
                   {items.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setSelectedItems(items.slice(0, 4).map((it) => ({ ...it, copies: 4 })))}
-                      className="inline-flex items-center gap-1 rounded bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      onClick={() => setSelectedItems(items.slice(0, 4).map((it) => ({ ...it, copies: 1 })))}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-3 text-[12px] font-medium text-ink hover:bg-surface cursor-pointer"
                     >
-                      <Plus className="h-3 w-3 text-indigo-600" />
+                      <Plus className="size-3.5 text-accent" />
                       Add first 4 store products
                     </button>
                   )}
@@ -613,9 +810,9 @@ export default function BarcodeGeneratorPage() {
             </div>
 
             {/* Catalog Search & Add */}
-            <div className="border-t border-slate-100 pt-3 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-600">Store Catalog ({items.length})</span>
+            <div className="border-t border-line pt-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-semibold text-muted">Store Catalog ({items.length})</span>
                 {items.length > 0 && (
                   <button
                     type="button"
@@ -623,11 +820,11 @@ export default function BarcodeGeneratorPage() {
                       setSelectedItems(
                         items.map((it) => {
                           const existing = selectedItems.find((p) => p.id === it.id);
-                          return existing || { ...it, copies: 2 };
+                          return existing || { ...it, copies: 1 };
                         }),
                       )
                     }
-                    className="font-semibold text-indigo-600 hover:text-indigo-800"
+                    className="font-semibold text-accent hover:opacity-85 cursor-pointer"
                   >
                     + Add All ({items.length})
                   </button>
@@ -635,38 +832,51 @@ export default function BarcodeGeneratorPage() {
               </div>
 
               <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search catalog products..."
-                  className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50/70 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-indigo-600"
+                  className="h-10 w-full rounded-xl border border-line bg-surface pl-9 pr-3.5 text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
                 />
               </div>
 
-              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/40">
-                {filteredItems.slice(0, 10).map((it) => {
-                  const inQueue = selectedItems.some((p) => p.id === it.id);
-                  return (
-                    <button
-                      key={it.id}
-                      type="button"
-                      onClick={() => addItemToPrint(it)}
-                      className="flex w-full items-center justify-between p-2 text-left text-xs transition hover:bg-slate-100/70"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <span className="block truncate font-semibold text-slate-800">{it.name}</span>
-                        <span className="block font-mono text-[10px] text-slate-500">
-                          {it.barcode || it.sku} · {formatInr(it.selling_price_paise)}
+              <div className="max-h-48 overflow-y-auto divide-y divide-line rounded-xl border border-line bg-surface-muted/35">
+                {loading ? (
+                  <p className="p-4 text-center text-[12.5px] text-muted">Loading store products…</p>
+                ) : filteredItems.length === 0 ? (
+                  <div className="p-4 text-center text-[12.5px] text-muted space-y-1.5">
+                    <p>{items.length === 0 ? "No products in this store yet." : "No matching products found."}</p>
+                    {items.length === 0 ? (
+                      <Link href="/products/create" className="inline-block font-semibold text-accent hover:underline">
+                        + Add your first product
+                      </Link>
+                    ) : null}
+                  </div>
+                ) : (
+                  filteredItems.slice(0, 10).map((it) => {
+                    const inQueue = selectedItems.some((p) => p.id === it.id);
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => addItemToPrint(it)}
+                        className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[12.5px] transition hover:bg-surface-muted cursor-pointer"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <span className="block truncate font-semibold text-ink">{it.name}</span>
+                          <span className="block font-mono text-[11px] text-muted">
+                            {it.barcode || it.sku} · {formatInr(it.selling_price_paise)}
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-line bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                          {inQueue ? "Add copy" : "+ Add"}
                         </span>
-                      </div>
-                      <span className="inline-flex items-center gap-1 shrink-0 rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 border border-indigo-200">
-                        {inQueue ? "Add copy" : "+ Add"}
-                      </span>
-                    </button>
-                  );
-                })}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -675,31 +885,31 @@ export default function BarcodeGeneratorPage() {
         {/* RIGHT COLUMN: Real-Time WYSIWYG Print Preview Sheet */}
         <div className="lg:col-span-7 space-y-3">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 uppercase tracking-wider">
-              <QrCode className="h-4 w-4 text-indigo-600" />
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-muted uppercase tracking-wider">
+              <QrCode className="size-4 text-accent" />
               <span>Real-Time Label Preview ({totalLabels} Stickers)</span>
             </div>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 border border-slate-200">
+            <span className="rounded-lg border border-line bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted shadow-2xs">
               Format: {labelSize}
             </span>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-slate-100/70 p-6 shadow-inner min-h-[500px] overflow-y-auto">
+          <div className="rounded-2xl border border-line bg-surface-muted/50 p-6 shadow-2xs min-h-[500px] overflow-y-auto">
             {selectedItems.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
-                <div className="rounded-2xl bg-white p-4 shadow-sm border border-slate-200 mb-3 text-indigo-600">
-                  <QrCode className="h-8 w-8" />
+                <div className="rounded-2xl border border-line bg-surface p-4 shadow-sm mb-3 text-accent">
+                  <QrCode className="size-8" />
                 </div>
-                <h3 className="text-sm font-semibold text-slate-800">No items selected in queue</h3>
-                <p className="text-xs text-slate-500 max-w-sm mt-1">
+                <h3 className="text-[15px] font-semibold text-ink">No items selected in queue</h3>
+                <p className="text-[12.5px] text-muted max-w-sm mt-1">
                   Select products from the store catalog on the left to generate real-time thermal sticker previews, or click below to populate the queue.
                 </p>
                 <button
                   type="button"
-                  onClick={() => setSelectedItems(items.slice(0, 4).map((it) => ({ ...it, copies: 4 })))}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition cursor-pointer"
+                  onClick={() => setSelectedItems(items.slice(0, 4).map((it) => ({ ...it, copies: 1 })))}
+                  className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95 transition cursor-pointer"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="size-4" />
                   Load Products to Queue
                 </button>
               </div>
@@ -718,7 +928,7 @@ export default function BarcodeGeneratorPage() {
                 Array.from({ length: item.copies }).map((_, idx) => (
                   <div
                     key={`${item.id}-${idx}`}
-                    className="flex flex-col items-center justify-between rounded-lg border border-slate-300 bg-white p-3 text-center shadow-xs transition hover:border-indigo-400 select-none"
+                    className="flex flex-col items-center justify-between rounded-xl border border-slate-300 bg-white p-3 text-center shadow-xs transition hover:border-accent select-none"
                     style={{
                       minHeight: labelSize === "100x50" ? "180px" : "130px",
                     }}
@@ -804,9 +1014,25 @@ export default function BarcodeGeneratorPage() {
               <div style={{ fontSize: "9px", letterSpacing: "2px", fontWeight: "bold" }}>
                 {item.barcode || item.sku}
               </div>
-              <div style={{ fontSize: "11px", fontWeight: "bold", marginTop: "2px" }}>
-                PRICE: Rs.{(item.selling_price_paise / 100).toFixed(2)}
+              <div style={{ fontSize: "10px", fontWeight: "bold", marginTop: "2px", display: "flex", alignItems: "center", justifyContent: "center", gap: "4px", flexWrap: "wrap" }}>
+                {showMrp && item.mrp_paise && item.mrp_paise > item.selling_price_paise ? (
+                  <span style={{ textDecoration: "line-through", fontWeight: "normal", fontSize: "9px" }}>
+                    MRP {formatInr(item.mrp_paise)}
+                  </span>
+                ) : null}
+                <span>OUR: {formatInr(item.selling_price_paise)}</span>
+                {showDiscount && item.mrp_paise && item.mrp_paise > item.selling_price_paise ? (
+                  <span style={{ fontSize: "8.5px", border: "1px solid #000", padding: "0 2px" }}>
+                    SAVE {formatInr(item.mrp_paise - item.selling_price_paise)}
+                  </span>
+                ) : null}
               </div>
+              {(showPackedDate || (showFssai && fssaiNo.trim())) ? (
+                <div style={{ fontSize: "7.5px", marginTop: "1px", display: "flex", gap: "6px", justifyContent: "center" }}>
+                  {showPackedDate ? <span>Pkd: {new Date().toLocaleDateString("en-IN")}</span> : null}
+                  {showFssai && fssaiNo.trim() ? <span>FSSAI: {fssaiNo.trim()}</span> : null}
+                </div>
+              ) : null}
             </div>
           )),
         )}

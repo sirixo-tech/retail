@@ -27,7 +27,7 @@ class TemplateController
     public function show(Request $request, string $kind): JsonResponse
     {
         $kindEnum = DocumentKind::tryFrom($kind);
-        if (!$kindEnum) {
+        if (! $kindEnum) {
             return ApiResponse::error('validation.failed', "Invalid document kind: {$kind}", 422);
         }
 
@@ -35,7 +35,7 @@ class TemplateController
         $tenantId = $this->tenantContext->id() ?: $request->session()->get('tenant_id');
 
         $template = $this->repository->getActiveTemplate($tenantId, $kindEnum, $locale);
-        if (!$template) {
+        if (! $template) {
             return ApiResponse::error('resource.not_found', "Template not found for {$kind} ({$locale})", 404);
         }
 
@@ -48,7 +48,7 @@ class TemplateController
     public function update(Request $request, string $kind): JsonResponse
     {
         $kindEnum = DocumentKind::tryFrom($kind);
-        if (!$kindEnum) {
+        if (! $kindEnum) {
             return ApiResponse::error('validation.failed', "Invalid document kind: {$kind}", 422);
         }
 
@@ -58,7 +58,7 @@ class TemplateController
         ]);
 
         $tenantId = $this->tenantContext->id() ?: $request->session()->get('tenant_id');
-        if (!$tenantId) {
+        if (! $tenantId) {
             return ApiResponse::error('auth.unauthorized', 'Active tenant required to modify templates.', 401);
         }
 
@@ -98,7 +98,7 @@ class TemplateController
         $tenantId = $this->tenantContext->id() ?: $request->session()->get('tenant_id');
 
         try {
-            $template = !empty($data['content']) ? BlockTemplate::fromArray($data['content']) : null;
+            $template = ! empty($data['content']) ? BlockTemplate::fromArray($data['content']) : null;
             $preview = $this->compiler->preview($tenantId, $kindEnum, $locale, $template, $driver);
 
             return ApiResponse::ok($preview);

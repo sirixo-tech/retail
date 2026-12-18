@@ -9,9 +9,7 @@ use Illuminate\Http\Request;
 
 class GSTRReportController
 {
-    public function __construct(private GSTRReportService $service)
-    {
-    }
+    public function __construct(private GSTRReportService $service) {}
 
     public function download(Request $request, string $month): JsonResponse
     {

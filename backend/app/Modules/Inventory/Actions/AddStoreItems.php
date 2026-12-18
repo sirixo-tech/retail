@@ -4,20 +4,20 @@ namespace App\Modules\Inventory\Actions;
 
 use App\Modules\Catalog\Models\Identifier;
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Catalog\Sources\CatalogIngestor;
 use App\Modules\Catalog\Support\Gtin;
 use App\Modules\Inventory\Models\StoreItem;
-use App\Modules\Plans\Models\PlanFeature;
-use App\Modules\Plans\Models\Subscription;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActiveItemPrice;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 class AddStoreItems
 {
-    public function __construct(private PostStock $stock)
-    {
-    }
+    public function __construct(private PostStock $stock) {}
 
     /**
      * @param  list<array{master_product_id: string, mrp_paise?: int|null, opening_qty?: float|int|string}>  $lines
@@ -30,9 +30,10 @@ class AddStoreItems
         $priceListId = $this->defaultPriceList($store->tenant_id);
 
         foreach ($lines as $line) {
-            $master = Product::query()->where('status', 'published')->find($line['master_product_id'] ?? null);
+            $master = Product::query()->with(['category', 'brand', 'taxClass'])->where('status', 'published')->find($line['master_product_id'] ?? null);
             if (! $master) {
                 $skipped[] = ['id' => (string) ($line['master_product_id'] ?? ''), 'reason' => 'Not a published master product.'];
+
                 continue;
             }
 
@@ -42,32 +43,105 @@ class AddStoreItems
                 ->first();
             if ($existing) {
                 $added[] = $this->present($existing, $master->name);
+
                 continue;
             }
 
-            $mrp = $line['mrp_paise'] ?? $master->reference_mrp_paise;
-            if (! $mrp) {
-                $skipped[] = ['id' => $master->id, 'reason' => 'No MRP to apply the margin to.'];
+            $mrp = $line['mrp_paise'] ?? $line['selling_price_paise'] ?? $master->reference_mrp_paise;
+            if (! $mrp || (int) $mrp <= 0) {
+                $skipped[] = [
+                    'id' => $master->id,
+                    'name' => $master->name,
+                    'reason' => 'No reference MRP on this master product — enter a custom MRP before importing.',
+                ];
+
                 continue;
             }
 
             if (! $this->withinProductLimit($store->tenant_id)) {
                 $skipped[] = ['id' => $master->id, 'reason' => 'Product limit reached for this plan.'];
+
                 continue;
             }
 
             $barcode = Identifier::query()->where('product_id', $master->id)->where('is_primary', true)->value('value_normalised');
-            if ($barcode && DB::table('store_item_barcodes')->where('tenant_id', $store->tenant_id)->where('value_normalised', $barcode)->exists()) {
-                $skipped[] = ['id' => $master->id, 'reason' => 'That barcode is already used in this business.'];
-                continue;
+            if ($barcode) {
+                $barcodeConflict = DB::table('store_item_barcodes as sib')
+                    ->join('store_items as si', 'si.id', '=', 'sib.store_item_id')
+                    ->where('si.store_id', $store->id)
+                    ->whereNull('si.deleted_at')
+                    ->where('sib.value_normalised', $barcode)
+                    ->exists();
+                if ($barcodeConflict) {
+                    $skipped[] = ['id' => $master->id, 'reason' => 'That barcode is already used in this branch.'];
+
+                    continue;
+                }
             }
 
             $item = DB::transaction(function () use ($store, $master, $mrp, $marginBps, $priceListId, $barcode, $line) {
+                $tenantCategoryId = null;
+                if ($master->category) {
+                    $tenantCategoryId = DB::table('tenant_categories')
+                        ->where('tenant_id', $store->tenant_id)
+                        ->where('name', $master->category->name)
+                        ->value('id');
+                    if (! $tenantCategoryId) {
+                        $tenantCategoryId = (string) Str::uuid7();
+                        DB::table('tenant_categories')->insert([
+                            'id' => $tenantCategoryId,
+                            'tenant_id' => $store->tenant_id,
+                            'code' => Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $master->category->name) ?: 'CAT', 0, 10)).'-'.Str::upper(Str::random(3)),
+                            'name' => $master->category->name,
+                            'online_visible' => true,
+                            'status' => 'active',
+                            'sort_order' => 0,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    }
+                }
+
+                $tenantBrandId = null;
+                if ($master->brand) {
+                    $tenantBrandId = DB::table('tenant_brands')
+                        ->where('tenant_id', $store->tenant_id)
+                        ->where('name', $master->brand->name)
+                        ->value('id');
+                    if (! $tenantBrandId) {
+                        $tenantBrandId = (string) Str::uuid7();
+                        DB::table('tenant_brands')->insert([
+                            'id' => $tenantBrandId,
+                            'tenant_id' => $store->tenant_id,
+                            'code' => Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $master->brand->name) ?: 'BRD', 0, 8)),
+                            'name' => $master->brand->name,
+                            'status' => 'active',
+                            'is_featured' => false,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    }
+                }
+
+                $gstBps = (int) ($master->taxClass?->gst_bps ?? 0);
+                $details = [
+                    'description' => $master->description,
+                    'hsn' => $master->taxClass?->hsn,
+                    'source' => 'global_catalog',
+                ];
+
                 $item = StoreItem::query()->create([
                     'tenant_id' => $store->tenant_id,
                     'store_id' => $store->id,
                     'master_product_id' => $master->id,
+                    'name_override' => $master->name,
                     'sku' => $barcode ?: ('SKU-'.Str::upper(Str::substr(str_replace('-', '', (string) Str::uuid7()), 0, 8))),
+                    'category_id' => $tenantCategoryId,
+                    'brand_id' => $tenantBrandId,
+                    'gst_bps' => $gstBps,
+                    'image' => $master->image_url,
+                    'image_url' => $master->image_url,
+                    'details' => $details,
                     'online_visible' => true,
                     'track_stock' => true,
                     'status' => 'active',
@@ -86,7 +160,7 @@ class AddStoreItems
                 ]);
 
                 if ($barcode) {
-                    DB::table('store_item_barcodes')->insert([
+                    $barcodeInsert = [
                         'id' => (string) Str::uuid7(),
                         'store_item_id' => $item->id,
                         'tenant_id' => $store->tenant_id,
@@ -94,33 +168,48 @@ class AddStoreItems
                         'type' => 'gtin',
                         'created_at' => now(),
                         'updated_at' => now(),
-                    ]);
+                    ];
+                    if (Schema::hasColumn('store_item_barcodes', 'store_id')) {
+                        $barcodeInsert['store_id'] = $store->id;
+                    }
+                    DB::table('store_item_barcodes')->insertOrIgnore($barcodeInsert);
                 }
 
                 $qty = (float) ($line['opening_qty'] ?? 0);
                 if ($qty > 0) {
                     $this->stock->post($item, $qty, 'opening', null);
+                } else {
+                    DB::table('stock_balances')->insertOrIgnore([
+                        'id' => (string) Str::uuid7(),
+                        'store_item_id' => $item->id,
+                        'store_id' => $item->store_id,
+                        'on_hand' => 0,
+                        'reserved' => 0,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
                 }
 
-                if (! empty($master->image_url)) {
-                    $item->image_url = $master->image_url;
-                    $item->save();
-                }
-
-                DB::table('catalog_subscriptions')->updateOrInsert(
-                    ['store_item_id' => $item->id, 'master_product_id' => $master->id],
-                    [
+                $existingSub = DB::table('catalog_subscriptions')
+                    ->where('store_item_id', $item->id)
+                    ->where('master_product_id', $master->id)
+                    ->first();
+                if (! $existingSub) {
+                    DB::table('catalog_subscriptions')->insert([
                         'id' => (string) Str::uuid7(),
                         'tenant_id' => $store->tenant_id,
+                        'store_item_id' => $item->id,
+                        'master_product_id' => $master->id,
                         'auto_update_name' => true,
                         'auto_update_price' => false,
                         'auto_update_tax' => true,
                         'auto_update_description' => true,
                         'subscribed_at' => now(),
+                        'last_synced_at' => now(),
                         'updated_at' => now(),
                         'created_at' => now(),
-                    ]
-                );
+                    ]);
+                }
 
                 return $item;
             });
@@ -139,21 +228,114 @@ class AddStoreItems
         if (! $this->withinProductLimit($store->tenant_id)) {
             throw new InvalidArgumentException('limit.products');
         }
+
+        $variants = ! empty($input['variants']) && is_array($input['variants']) ? $input['variants'] : null;
+        if ($variants && count($variants) > 0) {
+            $groupId = (string) Str::uuid7();
+            $firstCreated = null;
+            /** @var list<StoreItem> $createdModels */
+            $createdModels = [];
+            /** @var list<array<string, mixed>> $createdPresented */
+            $createdPresented = [];
+
+            foreach ($variants as $vIndex => $v) {
+                $vSku = trim((string) ($v['sku'] ?? ''));
+                if ($vSku === '') {
+                    $vSku = trim($input['sku']).'-'.($vIndex + 1);
+                }
+                if (StoreItem::query()->where('store_id', $store->id)->where('sku', $vSku)->exists()) {
+                    continue;
+                }
+                $vSelling = (int) ($v['selling_price_paise'] ?? $input['selling_price_paise']);
+                $vMrp = (int) ($v['mrp_paise'] ?? $vSelling);
+                $vCost = (int) ($v['cost_paise'] ?? ($input['cost_paise'] ?? 0));
+                $vQty = (float) ($v['opening_qty'] ?? ($v['opening_stock'] ?? 0));
+                $vLabel = trim((string) ($v['name'] ?? ''));
+                $vName = $vLabel !== '' ? "{$input['name']} ({$vLabel})" : $input['name'];
+
+                $vDetails = isset($input['details']) && is_array($input['details']) ? $input['details'] : [];
+                $vDetails['variant_group_id'] = $groupId;
+                $vDetails['variant_label'] = $vLabel;
+                $vDetails['variant_parent_name'] = $input['name'];
+
+                $vBarcode = array_key_exists('barcode', $v)
+                    ? trim((string) ($v['barcode'] ?? ''))
+                    : ($vIndex === 0 ? trim((string) ($input['barcode'] ?? '')) : '');
+                if ($vBarcode !== '') {
+                    $vDetails['predefined_barcode'] = $vBarcode;
+                } else {
+                    unset($vDetails['predefined_barcode']);
+                }
+
+                $vInput = array_merge($input, [
+                    'name' => $vName,
+                    'sku' => $vSku,
+                    'barcode' => $vBarcode !== '' ? $vBarcode : null,
+                    'selling_price_paise' => $vSelling,
+                    'mrp_paise' => $vMrp,
+                    'cost_paise' => $vCost,
+                    'opening_qty' => $vQty,
+                    'opening_stock' => $vQty,
+                    'details' => $vDetails,
+                ]);
+                unset($vInput['variants']);
+
+                $created = $this->createSingleItem($store, $vInput, $vSku, $vSelling, $vMrp);
+                $createdModels[] = $created;
+                $presented = $this->present($created, $vName);
+                $presented['variant_index'] = $vIndex;
+                $presented['barcode'] = $vBarcode !== '' ? $vBarcode : null;
+                $createdPresented[] = $presented;
+                if (! $firstCreated) {
+                    $firstCreated = $created;
+                }
+            }
+
+            if ($firstCreated) {
+                $primary = $this->present($firstCreated, $input['name']);
+                $primary['created_ids'] = array_map(static fn (StoreItem $m): string => (string) $m->id, $createdModels);
+                $primary['created_items'] = $createdPresented;
+                $primary['variants'] = $createdPresented;
+
+                return $primary;
+            }
+        }
+
         $sku = trim($input['sku']);
         if (StoreItem::query()->where('store_id', $store->id)->where('sku', $sku)->exists()) {
             throw new InvalidArgumentException('sku.taken');
         }
         $selling = (int) $input['selling_price_paise'];
         $mrp = (int) ($input['mrp_paise'] ?? $selling);
-        $item = DB::transaction(function () use ($store, $input, $sku, $selling, $mrp) {
-            $details = isset($input['details']) && is_array($input['details']) ? $input['details'] : null;
+        $item = $this->createSingleItem($store, $input, $sku, $selling, $mrp);
+        $primary = $this->present($item, $input['name']);
+        $primary['created_ids'] = [(string) $item->id];
+        $primary['created_items'] = [$primary];
+
+        return $primary;
+    }
+
+    private function createSingleItem(Store $store, array $input, string $sku, int $selling, int $mrp): StoreItem
+    {
+        return DB::transaction(function () use ($store, $input, $sku, $selling, $mrp) {
+            $details = isset($input['details']) && is_array($input['details']) ? $input['details'] : [];
+            if (array_key_exists('is_popular', $input)) {
+                $details['is_popular'] = (bool) $input['is_popular'];
+                $details['featured'] = (bool) $input['is_popular'];
+            } elseif (array_key_exists('featured', $details)) {
+                $details['is_popular'] = ! empty($details['featured']);
+            }
+            $details = $details === [] ? null : $details;
             $trackStock = isset($input['track_stock'])
                 ? (bool) $input['track_stock']
                 : (empty($details['always_in_stock']) && ! in_array(strtolower((string) ($details['type'] ?? '')), ['service', 'service product'], true));
 
             $isPharmacy = ! empty($details['pharmacy_batch_mode']);
             $pharmacy = is_array($details['pharmacy'] ?? null) ? $details['pharmacy'] : [];
-            $enableBatchTracking = $isPharmacy || ! empty($input['enable_batch_tracking']);
+            $enableBatchTracking = $isPharmacy
+                || ! empty($input['enable_batch_tracking'])
+                || ! empty($input['track_expiry'])
+                || ! empty($details['track_expiry']);
 
             $item = StoreItem::query()->create([
                 'tenant_id' => $store->tenant_id,
@@ -162,6 +344,9 @@ class AddStoreItems
                 'sku' => $sku,
                 'name_override' => $input['name'],
                 'online_visible' => (bool) ($input['online_visible'] ?? true),
+                'is_available' => (bool) ($input['is_available'] ?? true),
+                'is_returnable' => array_key_exists('is_returnable', $input) && $input['is_returnable'] !== null ? (bool) $input['is_returnable'] : true,
+                'return_window_days' => isset($input['return_window_days']) && $input['return_window_days'] !== null ? (int) $input['return_window_days'] : null,
                 'track_stock' => $trackStock,
                 'enable_batch_tracking' => $enableBatchTracking,
                 'status' => (string) ($input['status'] ?? 'active'),
@@ -174,6 +359,7 @@ class AddStoreItems
                 'reorder_point' => $input['reorder_point'] ?? 0,
                 'image' => $input['image'] ?? ($details['image'] ?? null),
                 'details' => $details,
+                'translations' => isset($input['translations']) && is_array($input['translations']) ? $input['translations'] : null,
             ]);
             DB::table('store_item_prices')->insert([
                 'id' => (string) Str::uuid7(),
@@ -181,12 +367,13 @@ class AddStoreItems
                 'price_list_id' => $this->defaultPriceList($store->tenant_id),
                 'mrp_paise' => $mrp,
                 'selling_price_paise' => $selling,
-                'starts_at' => now(),
+                'starts_at' => ! empty($input['starts_at']) ? $input['starts_at'] : now(),
                 'ends_at' => null,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
-            DB::table('store_item_barcodes')->insert([
+            $hasBarcodeStoreId = Schema::hasColumn('store_item_barcodes', 'store_id');
+            $skuBarcodeRow = [
                 'id' => (string) Str::uuid7(),
                 'store_item_id' => $item->id,
                 'tenant_id' => $store->tenant_id,
@@ -194,8 +381,48 @@ class AddStoreItems
                 'type' => 'store',
                 'created_at' => now(),
                 'updated_at' => now(),
-            ]);
-            $qty = (float) ($input['opening_qty'] ?? 0);
+            ];
+            if ($hasBarcodeStoreId) {
+                $skuBarcodeRow['store_id'] = $store->id;
+            }
+            DB::table('store_item_barcodes')->insertOrIgnore($skuBarcodeRow);
+            $predefinedBarcode = trim((string) ($input['barcode'] ?? ($details['predefined_barcode'] ?? '')));
+            if ($predefinedBarcode !== '' && $predefinedBarcode !== $sku) {
+                try {
+                    $normBarcode = Gtin::normalise($predefinedBarcode);
+                } catch (InvalidArgumentException) {
+                    $normBarcode = preg_replace('/\D+/', '', $predefinedBarcode) ?: $predefinedBarcode;
+                }
+                $normRow = [
+                    'id' => (string) Str::uuid7(),
+                    'store_item_id' => $item->id,
+                    'tenant_id' => $store->tenant_id,
+                    'value_normalised' => $normBarcode,
+                    'type' => 'gtin',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+                if ($hasBarcodeStoreId) {
+                    $normRow['store_id'] = $store->id;
+                }
+                DB::table('store_item_barcodes')->insertOrIgnore($normRow);
+                if ($normBarcode !== $predefinedBarcode) {
+                    $rawRow = [
+                        'id' => (string) Str::uuid7(),
+                        'store_item_id' => $item->id,
+                        'tenant_id' => $store->tenant_id,
+                        'value_normalised' => $predefinedBarcode,
+                        'type' => 'gtin',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ];
+                    if ($hasBarcodeStoreId) {
+                        $rawRow['store_id'] = $store->id;
+                    }
+                    DB::table('store_item_barcodes')->insertOrIgnore($rawRow);
+                }
+            }
+            $qty = (float) ($input['opening_qty'] ?? ($input['opening_stock'] ?? 0));
             if ($qty > 0) {
                 $this->stock->post($item, $qty, 'opening', (int) ($input['cost_paise'] ?? 0) ?: null);
             } else {
@@ -229,22 +456,35 @@ class AddStoreItems
 
             return $item;
         });
-
-        return $this->present($item, $input['name']);
     }
 
     public function lookup(Store $store, string $code): ?array
     {
+        $rawCode = trim($code);
         try {
-            $normalised = Gtin::normalise($code);
+            $normalised = Gtin::normalise($rawCode);
         } catch (InvalidArgumentException) {
-            $normalised = preg_replace('/\D+/', '', $code) ?: $code;
+            $normalised = preg_replace('/\D+/', '', $rawCode) ?: $rawCode;
         }
 
-        $itemId = DB::table('store_item_barcodes')
-            ->where('tenant_id', $store->tenant_id)
-            ->where('value_normalised', $normalised)
-            ->value('store_item_id');
+        $barcodeCandidates = array_values(array_unique(array_filter([
+            $rawCode,
+            $normalised,
+            ltrim($normalised, '0') ?: null,
+        ])));
+
+        $barcodeQuery = DB::table('store_item_barcodes as sib')
+            ->join('store_items as si', 'si.id', '=', 'sib.store_item_id')
+            ->where('sib.tenant_id', $store->tenant_id)
+            ->where('si.store_id', $store->id)
+            ->whereNull('si.deleted_at')
+            ->whereIn('sib.value_normalised', $barcodeCandidates);
+        if (Schema::hasColumn('store_item_barcodes', 'store_id')) {
+            $barcodeQuery->where(function ($q) use ($store): void {
+                $q->where('sib.store_id', $store->id)->orWhereNull('sib.store_id');
+            });
+        }
+        $itemId = $barcodeQuery->value('si.id');
 
         $item = $itemId
             ? StoreItem::query()->where('store_id', $store->id)->find($itemId)
@@ -258,17 +498,46 @@ class AddStoreItems
         }
 
         if (! $item) {
+            $trimmed = ltrim($code, '0');
             $item = StoreItem::query()->where('store_id', $store->id)
-                ->where(function ($q) use ($code, $normalised) {
+                ->where(function ($q) use ($code, $normalised, $trimmed) {
                     $q->where('sku', $code)
-                      ->orWhere('sku', $normalised)
-                      ->orWhere('sku', 'like', "%{$code}%");
+                        ->orWhere('sku', $normalised);
+                    if ($trimmed !== '') {
+                        $q->orWhere('sku', $trimmed);
+                    }
                 })
                 ->first();
         }
 
         if (! $item) {
-            return null;
+            $trimmedPlu = ltrim(preg_replace('/\D+/', '', $code) ?: trim($code), '0');
+            $pluCandidates = array_values(array_unique(array_filter([
+                trim($code),
+                $normalised,
+                $trimmedPlu !== '' ? $trimmedPlu : null,
+                $trimmedPlu !== '' ? str_pad($trimmedPlu, 4, '0', STR_PAD_LEFT) : null,
+                $trimmedPlu !== '' ? str_pad($trimmedPlu, 5, '0', STR_PAD_LEFT) : null,
+                $trimmedPlu !== '' ? str_pad($trimmedPlu, 6, '0', STR_PAD_LEFT) : null,
+            ])));
+            if ($pluCandidates !== []) {
+                $item = StoreItem::query()->where('store_id', $store->id)
+                    ->whereIn('details->plu', $pluCandidates)
+                    ->first();
+            }
+        }
+
+        if (! $item && $trimmed !== '') {
+            $item = StoreItem::query()->where('store_id', $store->id)
+                ->where(function ($q) use ($code, $trimmed) {
+                    $q->where('sku', 'like', "%{$code}%")
+                        ->orWhere('sku', 'like', "%{$trimmed}%");
+                })
+                ->first();
+        }
+
+        if (! $item) {
+            return app(CatalogIngestor::class)->resolveForStore($store, $code, $this);
         }
 
         $masterName = $item->master_product_id
@@ -297,7 +566,7 @@ class AddStoreItems
 
     private function limit(string $tenantId, string $key): int
     {
-        return app(\App\Modules\Plans\Support\Entitlement::class)->value($tenantId, $key);
+        return app(Entitlement::class)->value($tenantId, $key);
     }
 
     private function defaultPriceList(string $tenantId): string
@@ -325,11 +594,15 @@ class AddStoreItems
      */
     private function present(StoreItem $item, string $name): array
     {
-        $price = DB::table('store_item_prices')
-            ->where('store_item_id', $item->id)
-            ->orderByDesc('starts_at')
-            ->first();
+        $price = ActiveItemPrice::forItem((string) $item->id);
         $onHand = DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand');
+
+        $details = is_array($item->details) ? $item->details : [];
+        $soldBy = strtolower(trim((string) ($details['sold_by'] ?? ''))) === 'weight'
+            || in_array(strtolower(trim((string) ($details['product_type'] ?? $details['type'] ?? ''))), ['weighted', 'loose', 'weight'], true)
+            ? 'weight'
+            : 'unit';
+        $trackExpiry = (bool) ($item->enable_batch_tracking || ! empty($details['track_expiry']) || ! empty($details['pharmacy_batch_mode']));
 
         return [
             'id' => $item->id,
@@ -338,7 +611,20 @@ class AddStoreItems
             'master_product_id' => $item->master_product_id,
             'mrp_paise' => $price?->mrp_paise,
             'selling_price_paise' => $price?->selling_price_paise,
+            'gst_bps' => (int) ($item->gst_bps ?? 0),
+            'tax_rate_bps' => (int) ($item->gst_bps ?? 0),
+            'hsn_code' => $item->hsn_code ?? ($details['hsn'] ?? null),
+            'size_guide_id' => $item->size_guide_id ?? ($details['size_guide_id'] ?? null),
             'on_hand' => $onHand === null ? '0.000' : (string) $onHand,
+            'is_available' => (bool) ($item->is_available ?? true),
+            'is_returnable' => (bool) ($item->is_returnable ?? true),
+            'returnable' => (bool) ($item->is_returnable ?? true),
+            'return_window_days' => $item->return_window_days !== null ? (int) $item->return_window_days : null,
+            'track_expiry' => $trackExpiry,
+            'sold_by' => $soldBy,
+            'is_popular' => ! empty($details['is_popular']) || ! empty($details['featured']),
+            'translations' => is_array($item->translations) ? $item->translations : [],
+            'details' => $details,
         ];
     }
 }

@@ -23,7 +23,16 @@ import {
   Tablet,
   X,
 } from "lucide-react";
-import { AndroidIcon, AppleIcon, IosIcon, LinuxIcon, WindowsIcon } from "@selfx/ui";
+import {
+  AndroidIcon,
+  AppleIcon,
+  GooglePlayIcon,
+  HeaderKpiChips,
+  IosIcon,
+  LinuxIcon,
+  MicrosoftWindowsBrandIcon,
+  WindowsIcon,
+} from "@selfx/ui";
 import { useEffect, useMemo, useState } from "react";
 
 type PlatformType = "windows" | "android" | "ios" | "macos" | "linux" | "web";
@@ -82,21 +91,45 @@ function deriveIconFromApp(app: CompanionApp): string {
 
 const PLATFORM_META: Record<
   PlatformType,
-  { label: string; icon: React.ComponentType<{ className?: string }>; color: string }
+  { label: string; icon: React.ComponentType<{ className?: string }>; color: string; storeLabel?: string }
 > = {
-  windows: { label: "Windows", icon: WindowsIcon, color: "text-sky-500" },
-  android: { label: "Android", icon: AndroidIcon, color: "text-emerald-500" },
-  ios: { label: "iOS", icon: IosIcon, color: "text-slate-900 dark:text-slate-100" },
-  macos: { label: "macOS", icon: AppleIcon, color: "text-slate-700 dark:text-slate-300" },
-  linux: { label: "Linux", icon: LinuxIcon, color: "text-amber-500" },
-  web: { label: "Web", icon: Globe, color: "text-indigo-500" },
+  windows: { label: "Windows", icon: MicrosoftWindowsBrandIcon, color: "text-sky-500", storeLabel: "Windows Desktop" },
+  android: { label: "Android", icon: GooglePlayIcon, color: "text-emerald-500", storeLabel: "Google Play / APK" },
+  ios: { label: "iOS", icon: IosIcon, color: "text-slate-900 dark:text-slate-100", storeLabel: "Apple App Store" },
+  macos: { label: "macOS", icon: AppleIcon, color: "text-slate-700 dark:text-slate-300", storeLabel: "macOS" },
+  linux: { label: "Linux", icon: LinuxIcon, color: "text-amber-500", storeLabel: "Linux" },
+  web: { label: "Web", icon: Globe, color: "text-indigo-500", storeLabel: "Web PWA" },
 };
+
+function detectDevicePlatform(): PlatformType | "other" {
+  if (typeof navigator === "undefined") return "other";
+  const uaDataPlat = (navigator as any).userAgentData?.platform?.toLowerCase?.() ?? "";
+  const ua = (navigator.userAgent || "").toLowerCase();
+  if (uaDataPlat.includes("android") || ua.includes("android")) return "android";
+  if (uaDataPlat.includes("ios") || /iphone|ipad|ipod/.test(ua)) return "ios";
+  if (uaDataPlat.includes("win") || ua.includes("windows")) return "windows";
+  return "other";
+}
 
 export default function TenantAppsPage() {
   const [apps, setApps] = useState<CompanionApp[]>([]);
   const [loading, setLoading] = useState(true);
+  const [detectedPlatform, setDetectedPlatform] = useState<PlatformType | "other">("other");
+  const [showOtherPlatforms, setShowOtherPlatforms] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState<"all" | PlatformType>("all");
   const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    const detected = detectDevicePlatform();
+    setDetectedPlatform(detected);
+    if (detected !== "other") {
+      setSelectedPlatform(detected);
+      setShowOtherPlatforms(false);
+    } else {
+      setSelectedPlatform("all");
+      setShowOtherPlatforms(true);
+    }
+  }, []);
 
   async function loadApps() {
     setLoading(true);
@@ -178,52 +211,81 @@ export default function TenantAppsPage() {
         </button>
       </div>
 
+      {/* Device-Aware Banner (A10) */}
+      {detectedPlatform !== "other" && !showOtherPlatforms && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/60 px-4 py-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/35">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+              <ShieldCheck size={12} />
+              Recommended for your device
+            </span>
+            <span className="font-medium text-ink">
+              Showing {PLATFORM_META[detectedPlatform].label} downloads for this device.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowOtherPlatforms(true);
+              setSelectedPlatform("all");
+            }}
+            className="font-semibold text-accent hover:underline cursor-pointer"
+          >
+            Show other platforms →
+          </button>
+        </div>
+      )}
+
       {/* Filter and Search Bar (Single Unified Row) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {/* Segmented Platform Pills */}
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setSelectedPlatform("all")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-              selectedPlatform === "all"
-                ? "bg-accent text-accent-ink shadow-xs"
-                : "text-muted hover:text-ink hover:bg-bg"
-            }`}
-          >
-            All Platforms
-          </button>
-          {(["windows", "macos", "android", "web"] as PlatformType[]).map((p) => {
-            const meta = PLATFORM_META[p];
-            const Icon = meta.icon;
-            const count = apps.filter((a) => a.platforms.includes(p)).length;
-            const isSelected = selectedPlatform === p;
-            return (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setSelectedPlatform(p)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-                  isSelected
-                    ? "bg-accent text-accent-ink shadow-xs"
-                    : "text-muted hover:text-ink hover:bg-bg"
-                }`}
-              >
-                <Icon className={`size-3.5 ${isSelected ? "text-accent-ink" : meta.color}`} />
-                <span>{meta.label}</span>
-                {count > 0 && (
-                  <span
-                    className={`num rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
-                      isSelected ? "bg-white/20 text-white" : "bg-bg text-muted border border-line"
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        {showOtherPlatforms ? (
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setSelectedPlatform("all")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                selectedPlatform === "all"
+                  ? "bg-accent text-accent-ink shadow-xs"
+                  : "text-muted hover:text-ink hover:bg-bg"
+              }`}
+            >
+              All Platforms
+            </button>
+            {(["android", "ios", "windows", "macos", "web"] as PlatformType[]).map((p) => {
+              const meta = PLATFORM_META[p];
+              const Icon = meta.icon;
+              const count = apps.filter((a) => a.platforms.includes(p)).length;
+              const isSelected = selectedPlatform === p;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setSelectedPlatform(p)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                    isSelected
+                      ? "bg-accent text-accent-ink shadow-xs"
+                      : "text-muted hover:text-ink hover:bg-bg"
+                  }`}
+                >
+                  <Icon className={`size-3.5 ${isSelected ? "text-accent-ink" : meta.color}`} />
+                  <span>{meta.label}</span>
+                  {count > 0 && (
+                    <span
+                      className={`num rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                        isSelected ? "bg-white/20 text-white" : "bg-bg text-muted border border-line"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div />
+        )}
 
         {/* Search Input */}
         <div className="relative w-full sm:w-72">

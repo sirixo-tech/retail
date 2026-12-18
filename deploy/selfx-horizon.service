@@ -1,0 +1,19 @@
+[Unit]
+Description=SelfX Retail Queue Worker Supervisor (Unified Systemd Unit - W6.2)
+After=network.target postgresql.service redis.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/retail/current/backend
+ExecStart=/usr/bin/php /var/www/retail/current/backend/artisan queue:work redis --queue=printing,default,notifications,integrations,ai,exports --sleep=2 --tries=3 --max-time=3600 --timeout=120
+Restart=always
+RestartSec=3
+TimeoutStopSec=120
+KillSignal=SIGTERM
+StandardOutput=append:/var/www/retail/shared/logs/queue-worker.log
+StandardError=append:/var/www/retail/shared/logs/queue-worker.log
+
+[Install]
+WantedBy=multi-user.target

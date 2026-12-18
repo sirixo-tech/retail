@@ -4,7 +4,9 @@ namespace App\Modules\Identity\Http\Controllers;
 
 use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
-use App\Modules\Plans\Models\PlanFeature;
+use App\Modules\Identity\Support\PermissionCatalog;
+use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -12,87 +14,123 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class StaffController
 {
-    /** @var array<string, list<string>> */
-    public const DEFAULT_ROLE_PERMISSIONS = [
-        'owner' => [
-            '*',
-            'pos.sell', 'pos.discount', 'pos.returns', 'pos.void', 'pos.shift', 'pos.access', 'pos.void_bill', 'pos.open_close_shift', 'pos.cash_movement',
-            'catalog.view', 'catalog.manage', 'products.view', 'products.create', 'products.edit', 'products.delete', 'products.import_export', 'products.price_override',
-            'inventory.view', 'inventory.adjust', 'inventory.adjust_stock', 'inventory.stock_count', 'inventory.transfers',
-            'purchases.manage', 'purchases.view', 'purchases.create_grn', 'purchases.returns', 'purchases.pay_supplier',
-            'orders.manage', 'orders.delivery', 'orders.view', 'orders.manage_status', 'orders.assign_delivery',
-            'storefront.manage',
-            'customers.view', 'customers.khata', 'customers.edit', 'customers.manage_khata', 'customers.manage_loyalty',
-            'staff.manage', 'staff.view', 'staff.roles_permissions', 'staff.attendance',
-            'reports.view', 'reports.sales', 'reports.inventory', 'reports.profit_loss', 'reports.tax_gst', 'reports.export',
-            'settings.manage', 'settings.store', 'settings.gateways', 'settings.printer', 'settings.billing',
-        ],
-        'manager' => [
-            'pos.sell', 'pos.discount', 'pos.returns', 'pos.void', 'pos.shift', 'pos.access', 'pos.void_bill', 'pos.open_close_shift', 'pos.cash_movement',
-            'catalog.view', 'catalog.manage', 'products.view', 'products.create', 'products.edit', 'products.import_export', 'products.price_override',
-            'inventory.view', 'inventory.adjust', 'inventory.adjust_stock', 'inventory.stock_count', 'inventory.transfers',
-            'purchases.manage', 'purchases.view', 'purchases.create_grn', 'purchases.returns', 'purchases.pay_supplier',
-            'orders.manage', 'orders.delivery', 'orders.view', 'orders.manage_status', 'orders.assign_delivery',
-            'customers.view', 'customers.khata', 'customers.edit', 'customers.manage_khata', 'customers.manage_loyalty',
-            'staff.manage', 'staff.view', 'staff.attendance',
-            'reports.view', 'reports.sales', 'reports.inventory', 'reports.profit_loss', 'reports.tax_gst', 'reports.export',
-            'settings.printer',
-        ],
-        'cashier' => [
-            'pos.sell', 'pos.discount', 'pos.shift', 'pos.access', 'pos.open_close_shift', 'pos.cash_movement',
-            'catalog.view', 'products.view',
-            'orders.manage', 'orders.view', 'orders.manage_status',
-            'customers.view', 'customers.khata', 'customers.edit', 'customers.manage_khata', 'customers.manage_loyalty',
-            'staff.attendance',
-        ],
-        'inventory' => [
-            'catalog.view', 'catalog.manage', 'products.view', 'products.create', 'products.edit', 'products.import_export',
-            'inventory.view', 'inventory.adjust', 'inventory.adjust_stock', 'inventory.stock_count', 'inventory.transfers',
-            'purchases.manage', 'purchases.view', 'purchases.create_grn', 'purchases.returns',
-            'reports.view', 'reports.inventory',
-            'staff.attendance',
-        ],
-        'delivery' => [
-            'orders.manage', 'orders.delivery', 'orders.view', 'orders.manage_status',
-            'delivery.dashboard', 'delivery.chat', 'delivery.settings',
-            'customers.view',
-            'staff.attendance',
-        ],
-    ];
+    private const SYSTEM_ROLES = ['owner', 'manager', 'cashier', 'inventory', 'warehouse_manager', 'delivery'];
+
+    private const ASSIGNABLE_SYSTEM_ROLES = ['manager', 'cashier', 'inventory', 'warehouse_manager', 'delivery'];
 
     public function index(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        $rows = DB::table('staff_profiles')
+        $franchiseUserIds = DB::table('franchises')
+            ->where('tenant_id', $tenantId)
+            ->whereNotNull('franchise_user_id')
+            ->pluck('franchise_user_id')
+            ->all();
+
+        $rawRows = DB::table('staff_profiles')
             ->join('users', 'users.id', '=', 'staff_profiles.user_id')
-            ->leftJoin('model_has_roles', function ($join) use ($tenantId) {
-                $join->on('model_has_roles.model_id', '=', 'users.id')->where('model_has_roles.tenant_id', '=', $tenantId);
+            ->leftJoin('hrm_employees', function ($join) use ($tenantId) {
+                $join->on('hrm_employees.user_id', '=', 'users.id')->where('hrm_employees.tenant_id', '=', $tenantId);
             })
-            ->leftJoin('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->leftJoin('hrm_departments', 'hrm_departments.id', '=', 'hrm_employees.department_id')
+            ->leftJoin('hrm_designations', 'hrm_designations.id', '=', 'hrm_employees.designation_id')
             ->where('staff_profiles.tenant_id', $tenantId)
+            ->when(! empty($franchiseUserIds), fn ($q) => $q->whereNotIn('users.id', $franchiseUserIds))
             ->orderBy('users.name')
             ->get([
                 'users.id',
                 'users.name',
                 'users.email',
+                'users.phone_e164',
                 'users.status',
                 'users.created_at',
-                'roles.name as role',
                 'staff_profiles.pin_hash',
-            ])
-            ->map(fn ($r) => [
+                'hrm_employees.id as hrm_employee_id',
+                'hrm_employees.employee_code',
+                'hrm_employees.date_of_birth',
+                'hrm_employees.portal_enabled',
+                'hrm_departments.name as department_name',
+                'hrm_designations.name as designation_name',
+            ]);
+
+        $userIds = $rawRows->pluck('id')->unique()->values()->all();
+        $roleAssignmentsByUser = $userIds === []
+            ? collect()
+            : DB::table('model_has_roles as mhr')
+                ->leftJoin('roles as r', 'r.id', '=', 'mhr.role_id')
+                ->leftJoin('stores as s', 's.id', '=', 'mhr.store_id')
+                ->where('mhr.tenant_id', $tenantId)
+                ->whereIn('mhr.model_id', $userIds)
+                ->get([
+                    'mhr.model_id',
+                    'mhr.store_id',
+                    'r.name as role_name',
+                    's.name as store_name',
+                    's.code as store_code',
+                    's.location_role as store_location_role',
+                ])
+                ->groupBy('model_id');
+
+        $seenUsers = [];
+        $rows = [];
+        foreach ($rawRows as $r) {
+            $uid = (string) $r->id;
+            if (isset($seenUsers[$uid])) {
+                continue;
+            }
+            $seenUsers[$uid] = true;
+
+            $assignments = $roleAssignmentsByUser->get($uid) ?? collect();
+            $roleName = (string) ($assignments->pluck('role_name')->filter()->first() ?? 'cashier');
+            $hasUnrestrictedRow = $assignments->isEmpty()
+                || $assignments->contains(static fn ($a): bool => $a->store_id === null || trim((string) $a->store_id) === '');
+
+            $assignedStoreIds = [];
+            $assignedStores = [];
+            if (! $hasUnrestrictedRow) {
+                $seenStores = [];
+                foreach ($assignments as $a) {
+                    $sid = trim((string) ($a->store_id ?? ''));
+                    if ($sid === '' || isset($seenStores[$sid])) {
+                        continue;
+                    }
+                    $seenStores[$sid] = true;
+                    $assignedStoreIds[] = $sid;
+                    $locRole = (string) ($a->store_location_role ?? 'store');
+                    $assignedStores[] = [
+                        'id' => $sid,
+                        'name' => (string) ($a->store_name ?? 'Location'),
+                        'code' => $a->store_code ?? null,
+                        'location_role' => $locRole === 'dark_store' ? 'warehouse' : ($locRole !== '' ? $locRole : 'store'),
+                    ];
+                }
+            }
+
+            $rows[] = [
                 'id' => $r->id,
                 'name' => $r->name,
                 'email' => $r->email,
+                'phone' => $r->phone_e164,
                 'status' => $r->status,
-                'role' => $r->role ?? 'cashier',
+                'role' => $roleName,
+                'assigned_store_ids' => $assignedStoreIds,
+                'assigned_stores' => $assignedStores,
+                'is_location_scoped' => $assignedStoreIds !== [],
                 'has_pin' => ! empty($r->pin_hash),
                 'created_at' => $r->created_at,
-            ]);
+                'hrm_employee_id' => $r->hrm_employee_id,
+                'employee_code' => $r->employee_code,
+                'date_of_birth' => $r->date_of_birth,
+                'portal_enabled' => $r->portal_enabled !== null ? (bool) $r->portal_enabled : null,
+                'department_name' => $r->department_name,
+                'designation_name' => $r->designation_name,
+            ];
+        }
 
         return ApiResponse::ok($rows);
     }
@@ -110,8 +148,12 @@ class StaffController
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'max:180'],
+            'phone' => ['nullable', 'string', 'max:32'],
             'password' => ['required', 'string', 'min:8'],
             'role' => ['required', 'string', 'max:60'],
+            'store_ids' => ['nullable', 'array'],
+            'store_ids.*' => ['uuid'],
+            'store_id' => ['nullable', 'uuid'],
         ]);
 
         $limit = $this->staffLimit($tenantId);
@@ -123,17 +165,31 @@ class StaffController
             ]);
         }
 
-        if (User::query()->where('email', $data['email'])->exists()) {
+        $normalizedEmail = strtolower(trim($data['email']));
+        if (User::query()->whereRaw('LOWER(email) = ?', [$normalizedEmail])->exists()) {
             return ApiResponse::error('validation.failed', 'That email is already used.', 422);
         }
+        $data['email'] = $normalizedEmail;
 
         $roleName = strtolower(trim($data['role']));
         if ($roleName === 'owner') {
             return ApiResponse::error('validation.failed', 'The owner role cannot be manually assigned to staff.', 422);
         }
+
+        $rawStoreIds = [];
+        if (isset($data['store_ids']) && is_array($data['store_ids'])) {
+            $rawStoreIds = $data['store_ids'];
+        } elseif (! empty($data['store_id'])) {
+            $rawStoreIds = [(string) $data['store_id']];
+        }
+        $validatedStores = $this->validateAssignedStores($tenantId, $roleName, $rawStoreIds);
+        if ($validatedStores instanceof JsonResponse) {
+            return $validatedStores;
+        }
+
         $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
         if (! $roleId) {
-            if (in_array($roleName, ['manager', 'cashier', 'inventory', 'delivery'], true)) {
+            if (in_array($roleName, self::ASSIGNABLE_SYSTEM_ROLES, true)) {
                 $roleId = (string) Str::uuid7();
                 DB::table('roles')->insert([
                     'id' => $roleId,
@@ -148,10 +204,13 @@ class StaffController
             }
         }
 
+        $normalizedPhone = $this->normalizePhoneE164($data['phone'] ?? null);
+
         $user = User::query()->create([
             'kind' => 'staff',
             'name' => $data['name'],
             'email' => $data['email'],
+            'phone_e164' => $normalizedPhone,
             'password' => $data['password'],
             'must_change_password' => true,
             'status' => 'active',
@@ -162,32 +221,25 @@ class StaffController
             'display_name' => $data['name'],
             'status' => 'active',
         ]);
-        DB::table('model_has_roles')->insert([
-            'id' => (string) Str::uuid7(),
-            'role_id' => $roleId,
-            'model_id' => $user->id,
-            'model_type' => User::class,
-            'tenant_id' => $tenantId,
-            'store_id' => null,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $this->writeRoleAssignments($tenantId, (string) $user->id, (string) $roleId, $validatedStores);
         AuditLog::write($tenantId, $request->user()->id, 'staff.created', $user->id);
 
         return ApiResponse::ok([
             'id' => $user->id,
             'name' => $user->name,
             'email' => $user->email,
+            'phone' => $user->phone_e164,
             'role' => $roleName,
+            'assigned_store_ids' => $validatedStores,
         ], 201);
     }
 
     public function update(Request $request, string $staff): JsonResponse
     {
-        if ($request->session()->get('impersonator_id')) {
-            return ApiResponse::error('impersonation.denied', 'Editing staff is blocked while viewing a store.', 403);
-        }
         $tenantId = (string) $request->session()->get('tenant_id');
+        if (! $this->canManageStaff($request->user()->id, $tenantId, $request)) {
+            return ApiResponse::error('permission.denied', 'You do not have permission to manage store staff.', 403);
+        }
         $profile = StaffProfile::query()->where('tenant_id', $tenantId)->where('user_id', $staff)->first();
         if (! $profile) {
             return ApiResponse::error('resource.not_found', 'Staff member not found.', 404);
@@ -196,9 +248,14 @@ class StaffController
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:120'],
             'email' => ['sometimes', 'required', 'email', 'max:180'],
+            'phone' => ['nullable', 'string', 'max:32'],
             'role' => ['sometimes', 'required', 'string', 'max:60'],
-            'status' => ['sometimes', 'required', 'in:active,suspended'],
+            'status' => ['sometimes', 'required', 'in:active,suspended,disabled'],
             'password' => ['nullable', 'string', 'min:8'],
+            'pin' => ['nullable', 'regex:/^[0-9]{4}$/'],
+            'store_ids' => ['sometimes', 'nullable', 'array'],
+            'store_ids.*' => ['uuid'],
+            'store_id' => ['sometimes', 'nullable', 'uuid'],
         ]);
 
         $user = User::query()->find($staff);
@@ -206,51 +263,230 @@ class StaffController
             return ApiResponse::error('resource.not_found', 'User not found.', 404);
         }
 
+        $currentRoleRow = DB::table('model_has_roles as mhr')
+            ->join('roles as r', 'r.id', '=', 'mhr.role_id')
+            ->where('mhr.tenant_id', $tenantId)
+            ->where('mhr.model_id', $user->id)
+            ->first(['r.id as role_id', 'r.name as role_name']);
+
+        $targetRoleName = strtolower(trim((string) ($currentRoleRow->role_name ?? 'cashier')));
+        $actorRole = app(PermissionResolver::class)->roleForUser((string) $request->user()->id, $tenantId);
+        $impersonating = (bool) $request->session()->get('impersonator_id');
+        $actorIsOwnerOrPlatform = $impersonating || in_array($actorRole, ['owner', 'platform'], true) || ($request->user()?->kind === 'platform');
+
+        // SEC-06: Subordinate staff cannot modify, reset credentials of, or demote a Tenant Owner or Platform Admin
+        if (($targetRoleName === 'owner' || $user->kind === 'platform') && ! $actorIsOwnerOrPlatform) {
+            return ApiResponse::error('permission.denied', 'Only a store owner can modify an owner account.', 403);
+        }
+
+        $effectiveRoleName = isset($data['role'])
+            ? strtolower(trim($data['role']))
+            : $targetRoleName;
+
+        if (isset($data['role'])) {
+            if ($effectiveRoleName === 'owner' && ! $actorIsOwnerOrPlatform) {
+                return ApiResponse::error('validation.failed', 'The owner role cannot be manually assigned to staff.', 422);
+            }
+        }
+
+        $hasStoreIdsPayload = array_key_exists('store_ids', $data) || array_key_exists('store_id', $data);
+        $validatedStoreIds = null;
+        if ($hasStoreIdsPayload) {
+            $rawStoreIds = array_key_exists('store_ids', $data)
+                ? (is_array($data['store_ids']) ? $data['store_ids'] : [])
+                : (! empty($data['store_id']) ? [(string) $data['store_id']] : []);
+            $validated = $this->validateAssignedStores($tenantId, $effectiveRoleName, $rawStoreIds);
+            if ($validated instanceof JsonResponse) {
+                return $validated;
+            }
+            $validatedStoreIds = $validated;
+        } elseif ($effectiveRoleName === 'warehouse_manager' && isset($data['role'])) {
+            $existingStoreIds = DB::table('model_has_roles')
+                ->where('tenant_id', $tenantId)
+                ->where('model_id', $user->id)
+                ->whereNotNull('store_id')
+                ->pluck('store_id')
+                ->map(static fn ($s): string => trim((string) $s))
+                ->filter(static fn (string $s): bool => $s !== '')
+                ->unique()
+                ->values()
+                ->all();
+            $validated = $this->validateAssignedStores($tenantId, $effectiveRoleName, $existingStoreIds);
+            if ($validated instanceof JsonResponse) {
+                return $validated;
+            }
+        }
+
         if (isset($data['name'])) {
             $user->name = $data['name'];
             $profile->display_name = $data['name'];
         }
-        if (isset($data['email']) && $data['email'] !== $user->email) {
-            if (User::query()->where('email', $data['email'])->where('id', '!=', $user->id)->exists()) {
-                return ApiResponse::error('validation.failed', 'That email is already used.', 422);
+        if (isset($data['email'])) {
+            $normalizedEmail = strtolower(trim($data['email']));
+            if ($normalizedEmail !== strtolower((string) $user->email)) {
+                if (User::query()->whereRaw('LOWER(email) = ?', [$normalizedEmail])->where('id', '!=', $user->id)->exists()) {
+                    return ApiResponse::error('validation.failed', 'That email is already used.', 422);
+                }
+                $user->email = $normalizedEmail;
             }
-            $user->email = $data['email'];
+            $data['email'] = $normalizedEmail;
         }
+        if (array_key_exists('phone', $data)) {
+            $user->phone_e164 = $this->normalizePhoneE164($data['phone']);
+        }
+        $mustRevokeSessions = false;
         if (isset($data['status'])) {
             $user->status = $data['status'];
             $profile->status = $data['status'];
+            if ($data['status'] !== 'active') {
+                $mustRevokeSessions = true;
+            }
         }
         if (! empty($data['password'])) {
             $user->password = $data['password'];
+            $user->must_change_password = false;
+            $mustRevokeSessions = true;
+        }
+        if (! empty($data['pin'])) {
+            $profile->pin_hash = Hash::make($data['pin']);
         }
         $user->save();
         $profile->save();
 
-        if (isset($data['role'])) {
-            $roleName = strtolower(trim($data['role']));
-            $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
-            if ($roleId) {
-                DB::table('model_has_roles')
+        if ($mustRevokeSessions) {
+            $this->revokeUserSessionsAndTokens((string) $user->id);
+        }
+
+        if (Schema::hasTable('hrm_employees')) {
+            $hrmUpdates = ['updated_at' => now()];
+            if (isset($data['name'])) {
+                $parts = preg_split('/\s+/', trim($data['name']), 2) ?: [trim($data['name'])];
+                $hrmUpdates['first_name'] = mb_substr($parts[0], 0, 80);
+                $hrmUpdates['last_name'] = isset($parts[1]) && trim($parts[1]) !== '' ? mb_substr(trim($parts[1]), 0, 80) : null;
+            }
+            if (isset($data['email'])) {
+                $hrmUpdates['email'] = strtolower(trim($data['email']));
+            }
+            if (array_key_exists('phone', $data)) {
+                $hrmUpdates['phone'] = $user->phone_e164;
+            }
+            if (isset($data['status'])) {
+                $hrmUpdates['status'] = $data['status'] === 'active' ? 'active' : 'terminated';
+            }
+            if (isset($data['role'])) {
+                $hrmUpdates['role_name'] = $effectiveRoleName;
+            }
+            if ($hasStoreIdsPayload) {
+                $hrmUpdates['store_id'] = $validatedStoreIds !== [] ? $validatedStoreIds[0] : null;
+            }
+            if (count($hrmUpdates) > 1) {
+                DB::table('hrm_employees')
                     ->where('tenant_id', $tenantId)
-                    ->where('model_id', $user->id)
-                    ->update(['role_id' => $roleId, 'updated_at' => now()]);
+                    ->where('user_id', $user->id)
+                    ->update($hrmUpdates);
             }
         }
 
-        return ApiResponse::ok(['id' => $user->id, 'updated' => true]);
+        $targetRoleId = $currentRoleRow?->role_id ? (string) $currentRoleRow->role_id : null;
+        if (isset($data['role'])) {
+            $resolvedRoleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $effectiveRoleName)->value('id');
+            if (! $resolvedRoleId && in_array($effectiveRoleName, self::ASSIGNABLE_SYSTEM_ROLES, true)) {
+                $resolvedRoleId = (string) Str::uuid7();
+                DB::table('roles')->insert([
+                    'id' => $resolvedRoleId,
+                    'tenant_id' => $tenantId,
+                    'name' => $effectiveRoleName,
+                    'guard_name' => 'web',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+            if ($resolvedRoleId) {
+                $targetRoleId = (string) $resolvedRoleId;
+            }
+        }
+
+        if ($targetRoleId !== null) {
+            if ($hasStoreIdsPayload) {
+                $this->writeRoleAssignments($tenantId, (string) $user->id, $targetRoleId, $validatedStoreIds ?? []);
+            } elseif (isset($data['role'])) {
+                $existingRoleRow = DB::table('model_has_roles')
+                    ->where('tenant_id', $tenantId)
+                    ->where('model_id', $user->id)
+                    ->exists();
+                if ($existingRoleRow) {
+                    DB::table('model_has_roles')
+                        ->where('tenant_id', $tenantId)
+                        ->where('model_id', $user->id)
+                        ->update(['role_id' => $targetRoleId, 'updated_at' => now()]);
+                } else {
+                    $this->writeRoleAssignments($tenantId, (string) $user->id, $targetRoleId, []);
+                }
+            }
+        }
+
+        if (Schema::hasTable('audit_logs')) {
+            AuditLog::write(
+                $tenantId,
+                (string) ($request->session()->get('impersonator_id') ?: $request->user()->id),
+                'staff.updated',
+                $user->id,
+                [
+                    'password_reset' => ! empty($data['password']),
+                    'pin_reset' => ! empty($data['pin']),
+                    'store_ids_updated' => $hasStoreIdsPayload,
+                    'impersonated' => (bool) $request->session()->get('impersonator_id'),
+                ]
+            );
+        }
+
+        $finalAssigned = DB::table('model_has_roles')
+            ->where('tenant_id', $tenantId)
+            ->where('model_id', $user->id)
+            ->whereNotNull('store_id')
+            ->pluck('store_id')
+            ->map(static fn ($s): string => trim((string) $s))
+            ->filter(static fn (string $s): bool => $s !== '')
+            ->unique()
+            ->values()
+            ->all();
+
+        return ApiResponse::ok([
+            'id' => $user->id,
+            'updated' => true,
+            'assigned_store_ids' => $finalAssigned,
+        ]);
     }
 
     public function destroy(Request $request, string $staff): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        if (! $this->canManageStaff($request->user()->id, $tenantId, $request)) {
+            return ApiResponse::error('permission.denied', 'You do not have permission to manage store staff.', 403);
+        }
         if ($staff === $request->user()->id) {
             return ApiResponse::error('validation.failed', 'You cannot remove your own account.', 422);
         }
+
+        // SEC-06: Subordinate staff cannot delete a Tenant Owner or Platform Admin
+        $targetUser = User::query()->find($staff);
+        $targetRole = app(PermissionResolver::class)->roleForUser($staff, $tenantId);
+        $actorRole = app(PermissionResolver::class)->roleForUser((string) $request->user()->id, $tenantId);
+        $impersonating = (bool) $request->session()->get('impersonator_id');
+        if (($targetRole === 'owner' || $targetUser?->kind === 'platform')
+            && ! $impersonating
+            && ! in_array($actorRole, ['owner', 'platform'], true)
+            && $request->user()?->kind !== 'platform') {
+            return ApiResponse::error('permission.denied', 'Only a store owner can remove an owner account.', 403);
+        }
+
         $deleted = StaffProfile::query()->where('tenant_id', $tenantId)->where('user_id', $staff)->delete();
         if (! $deleted) {
             return ApiResponse::error('resource.not_found', 'Staff member not found.', 404);
         }
         DB::table('model_has_roles')->where('tenant_id', $tenantId)->where('model_id', $staff)->delete();
+        $this->revokeUserSessionsAndTokens($staff);
+        AuditLog::write($tenantId, $request->user()?->id, 'staff.deleted', $staff, ['role' => $targetRole]);
 
         return ApiResponse::ok(['id' => $staff, 'deleted' => true]);
     }
@@ -262,19 +498,58 @@ class StaffController
         $savedPerms = is_array($store?->settings['role_permissions'] ?? null) ? $store->settings['role_permissions'] : [];
         $savedMeta = is_array($store?->settings['role_meta'] ?? null) ? $store->settings['role_meta'] : [];
 
+        $resolver = app(PermissionResolver::class);
+        $ceiling = $request->session()->get('impersonator_id') ? null : $resolver->tenantAllowedCeiling($tenantId);
+
+        $allGroups = PermissionCatalog::groups();
+        $canonicalKeys = PermissionCatalog::allKeys();
+        if ($ceiling !== null) {
+            $groups = array_values(array_filter(array_map(function (array $g) use ($ceiling): ?array {
+                $items = array_values(array_filter(
+                    $g['items'],
+                    static fn (array $item): bool => in_array($item['key'], $ceiling, true)
+                ));
+
+                return $items === [] ? null : ['group' => $g['group'], 'items' => $items];
+            }, $allGroups)));
+            $allKeys = array_values(array_filter(
+                $canonicalKeys,
+                static fn (string $k): bool => in_array($k, $ceiling, true)
+            ));
+        } else {
+            $groups = $allGroups;
+            $allKeys = $canonicalKeys;
+        }
+
         $counts = DB::table('model_has_roles')
             ->where('tenant_id', $tenantId)
-            ->selectRaw('role_id, count(*) as total')
+            ->selectRaw('role_id, count(distinct model_id) as total')
             ->groupBy('role_id')
             ->pluck('total', 'role_id');
+
+        $defaults = PermissionCatalog::defaultRolePermissions();
 
         $roles = DB::table('roles')
             ->where('tenant_id', $tenantId)
             ->orderBy('created_at')
             ->get()
-            ->map(function ($r) use ($savedPerms, $savedMeta, $counts) {
+            ->map(function ($r) use ($savedPerms, $savedMeta, $counts, $defaults, $allKeys, $ceiling) {
                 $name = $r->name;
-                $perms = $savedPerms[$name] ?? (self::DEFAULT_ROLE_PERMISSIONS[$name] ?? ['pos.sell', 'pos.access', 'catalog.view', 'products.view', 'orders.manage']);
+                $hasSaved = array_key_exists($name, $savedPerms) && is_array($savedPerms[$name]);
+                if ($name === 'owner') {
+                    $perms = $ceiling === null
+                        ? array_values(array_unique(array_merge(['*'], $allKeys)))
+                        : $allKeys;
+                } else {
+                    $raw = $hasSaved
+                        ? $savedPerms[$name]
+                        : ($defaults[$name] ?? ['pos.sell', 'catalog.view', 'orders.view', 'customers.view']);
+                    $expanded = PermissionCatalog::expandAliases(array_map('strval', (array) $raw), true);
+                    $perms = array_values(array_filter(
+                        $allKeys,
+                        static fn (string $k): bool => in_array($k, $expanded, true)
+                    ));
+                }
                 $meta = $savedMeta[$name] ?? [];
 
                 return [
@@ -283,19 +558,29 @@ class StaffController
                     'name' => $meta['label'] ?? ucfirst(str_replace('_', ' ', $name)),
                     'label' => $meta['label'] ?? ucfirst(str_replace('_', ' ', $name)),
                     'description' => $meta['description'] ?? $this->defaultRoleDescription($name),
-                    'system' => in_array($name, ['owner', 'manager', 'cashier', 'inventory', 'delivery'], true),
-                    'is_system' => in_array($name, ['owner', 'manager', 'cashier', 'inventory', 'delivery'], true),
+                    'system' => in_array($name, self::SYSTEM_ROLES, true),
+                    'is_system' => in_array($name, self::SYSTEM_ROLES, true),
                     'staff_count' => (int) ($counts[$r->id] ?? 0),
-                    'permissions' => array_values(array_unique((array) $perms)),
+                    'permissions' => $perms,
                 ];
             });
 
-        return ApiResponse::ok($roles);
+        return response()->json([
+            'data' => $roles,
+            'available_permissions' => $allKeys,
+            'permission_groups' => $groups,
+            'ceiling_restricted' => $ceiling !== null,
+            'meta' => ['request_id' => (string) Str::uuid7()],
+            'error' => null,
+        ]);
     }
 
     public function storeRole(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        if (! $this->canManageStaff($request->user()->id, $tenantId)) {
+            return ApiResponse::error('permission.denied', 'You do not have permission to manage store roles.', 403);
+        }
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:60'],
             'name' => ['required', 'string', 'max:60'],
@@ -308,6 +593,15 @@ class StaffController
         if (DB::table('roles')->where('tenant_id', $tenantId)->where('name', $slug)->exists()) {
             return ApiResponse::error('conflict.duplicate', 'A role with that name already exists.', 422);
         }
+
+        $resolver = app(PermissionResolver::class);
+        $ceiling = $request->session()->get('impersonator_id') ? null : $resolver->tenantAllowedCeiling($tenantId);
+        $allowedKeys = PermissionCatalog::allKeys();
+        if ($ceiling !== null) {
+            $allowedKeys = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $ceiling, true)));
+        }
+        $expanded = PermissionCatalog::expandAliases(array_map('strval', $data['permissions']));
+        $cleanPerms = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $expanded, true)));
 
         $id = (string) Str::uuid7();
         DB::table('roles')->insert([
@@ -322,7 +616,7 @@ class StaffController
         $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
         if ($store) {
             $settings = $store->settings ?? [];
-            $settings['role_permissions'][$slug] = array_values($data['permissions']);
+            $settings['role_permissions'][$slug] = $cleanPerms;
             $settings['role_meta'][$slug] = [
                 'label' => trim($data['name']),
                 'description' => trim((string) ($data['description'] ?? 'Custom store role')),
@@ -331,18 +625,34 @@ class StaffController
             $store->save();
         }
 
-        return ApiResponse::ok(['id' => $id, 'code' => $slug, 'name' => $slug], 201);
+        AuditLog::write($tenantId, $request->user()?->id, 'staff.role_created', $id, ['code' => $slug, 'permissions_count' => count($cleanPerms)]);
+
+        return ApiResponse::ok([
+            'id' => $id,
+            'code' => $slug,
+            'name' => trim($data['name']),
+            'label' => trim($data['name']),
+            'system' => false,
+            'staff_count' => 0,
+            'permissions' => $cleanPerms,
+        ], 201);
     }
 
     public function updateRole(Request $request, string $role): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        if (! $this->canManageStaff($request->user()->id, $tenantId)) {
+            return ApiResponse::error('permission.denied', 'You do not have permission to manage store roles.', 403);
+        }
         $row = DB::table('roles')->where('tenant_id', $tenantId)->where(function ($q) use ($role) {
             $q->where('id', $role)->orWhere('name', $role);
         })->first();
 
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Role not found.', 404);
+        }
+        if ($row->name === 'owner') {
+            return ApiResponse::error('validation.failed', 'The Owner role always retains full store permissions.', 422);
         }
 
         $data = $request->validate([
@@ -352,12 +662,21 @@ class StaffController
             'permissions' => ['required', 'array'],
         ]);
 
+        $resolver = app(PermissionResolver::class);
+        $ceiling = $request->session()->get('impersonator_id') ? null : $resolver->tenantAllowedCeiling($tenantId);
+        $allowedKeys = PermissionCatalog::allKeys();
+        if ($ceiling !== null) {
+            $allowedKeys = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $ceiling, true)));
+        }
+        $expanded = PermissionCatalog::expandAliases(array_map('strval', $data['permissions']));
+        $cleanPerms = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $expanded, true)));
+
         $label = $data['label'] ?? ($data['name'] ?? null);
 
         $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
         if ($store) {
             $settings = $store->settings ?? [];
-            $settings['role_permissions'][$row->name] = array_values($data['permissions']);
+            $settings['role_permissions'][$row->name] = $cleanPerms;
             $existingMeta = $settings['role_meta'][$row->name] ?? [];
             $settings['role_meta'][$row->name] = [
                 'label' => $label ?? ($existingMeta['label'] ?? ucfirst($row->name)),
@@ -367,23 +686,29 @@ class StaffController
             $store->save();
         }
 
+        AuditLog::write($tenantId, $request->user()?->id, 'staff.role_updated', (string) $row->id, ['code' => $row->name, 'permissions_count' => count($cleanPerms)]);
+
         return ApiResponse::ok(['id' => $row->id, 'code' => $row->name, 'name' => $row->name, 'updated' => true]);
     }
 
     public function destroyRole(Request $request, string $role): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        if (! $this->canManageStaff($request->user()->id, $tenantId)) {
+            return ApiResponse::error('permission.denied', 'You do not have permission to manage store roles.', 403);
+        }
         $row = DB::table('roles')->where('tenant_id', $tenantId)->where('id', $role)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Role not found.', 404);
         }
-        if (in_array($row->name, ['owner', 'manager', 'cashier', 'inventory', 'delivery'], true)) {
+        if (in_array($row->name, self::SYSTEM_ROLES, true)) {
             return ApiResponse::error('validation.failed', 'Default system roles cannot be deleted.', 422);
         }
         if (DB::table('model_has_roles')->where('role_id', $row->id)->exists()) {
             return ApiResponse::error('conflict.in_use', 'Reassign staff members before deleting this role.', 422);
         }
         DB::table('roles')->where('id', $row->id)->delete();
+        AuditLog::write($tenantId, $request->user()?->id, 'staff.role_deleted', (string) $row->id, ['code' => $row->name]);
 
         return ApiResponse::ok(['id' => $row->id, 'deleted' => true]);
     }
@@ -394,7 +719,7 @@ class StaffController
             return ApiResponse::error('impersonation.denied', 'PIN changes are blocked while viewing a store.', 403);
         }
         $data = $request->validate([
-            'pin' => ['required', 'regex:/^[0-9]{4,6}$/'],
+            'pin' => ['required', 'regex:/^[0-9]{4}$/'],
         ]);
         $updated = DB::table('staff_profiles')
             ->where('user_id', $request->user()->id)
@@ -407,25 +732,47 @@ class StaffController
             return ApiResponse::error('resource.not_found', 'Staff profile not found.', 404);
         }
 
+        AuditLog::write((string) $request->session()->get('tenant_id'), $request->user()?->id, 'staff.pin_updated', (string) $request->user()?->id);
+
         return ApiResponse::ok(['saved' => true]);
     }
 
-    // Platform Super Admins Management
+    // Platform Super Admins (Staff) Management
     public function platformAdmins(): JsonResponse
     {
+        $rolesById = Schema::hasTable('platform_roles')
+            ? DB::table('platform_roles')->get(['id', 'name', 'slug'])->keyBy('id')
+            : collect();
+
+        $cols = ['id', 'name', 'email', 'status', 'two_factor_confirmed_at', 'created_at', 'updated_at'];
+        if (Schema::hasColumn('users', 'platform_role_id')) {
+            $cols[] = 'platform_role_id';
+        }
+        if (Schema::hasColumn('users', 'last_login_at')) {
+            $cols[] = 'last_login_at';
+        }
+
         $rows = User::query()
             ->where('kind', 'platform')
             ->orderBy('created_at')
-            ->get(['id', 'name', 'email', 'status', 'two_factor_confirmed_at', 'created_at', 'updated_at'])
-            ->map(fn (User $u) => [
-                'id' => $u->id,
-                'name' => $u->name,
-                'email' => $u->email,
-                'status' => $u->status,
-                'two_factor_enabled' => $u->two_factor_confirmed_at !== null,
-                'created_at' => $u->created_at,
-                'updated_at' => $u->updated_at,
-            ]);
+            ->get($cols)
+            ->map(function (User $u) use ($rolesById) {
+                $role = $u->platform_role_id ? $rolesById->get($u->platform_role_id) : null;
+
+                return [
+                    'id' => $u->id,
+                    'name' => $u->name,
+                    'email' => $u->email,
+                    'status' => $u->status,
+                    'platform_role_id' => $u->platform_role_id ?? null,
+                    'role_name' => $role?->name ?? 'Platform Admin',
+                    'role_slug' => $role?->slug ?? 'platform-admin',
+                    'two_factor_enabled' => $u->two_factor_confirmed_at !== null,
+                    'last_login_at' => $u->last_login_at ?? null,
+                    'created_at' => $u->created_at,
+                    'updated_at' => $u->updated_at,
+                ];
+            });
 
         return ApiResponse::ok($rows);
     }
@@ -437,26 +784,44 @@ class StaffController
             'email' => ['required', 'email', 'max:180'],
             'password' => ['required', 'string', 'min:8'],
             'status' => ['nullable', 'in:active,suspended'],
+            'platform_role_id' => ['nullable', 'uuid'],
         ]);
 
-        if (User::query()->where('email', $data['email'])->exists()) {
+        $email = strtolower(trim($data['email']));
+        if (User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
             return ApiResponse::error('validation.failed', 'That email address is already registered.', 422);
         }
 
-        $admin = User::query()->create([
+        $roleId = $data['platform_role_id'] ?? null;
+        if (! $roleId && Schema::hasTable('platform_roles')) {
+            $roleId = DB::table('platform_roles')->where('slug', 'platform-admin')->value('id');
+        }
+
+        // SEC-06: Only a wildcard '*' Super Admin may create a '*' Super Admin account
+        if (($roleId === null || $this->platformRoleHasWildcard((string) $roleId)) && ! $this->isPlatformSuperAdmin($request->user())) {
+            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+        }
+
+        $attrs = [
             'kind' => 'platform',
             'name' => $data['name'],
-            'email' => $data['email'],
+            'email' => $email,
             'password' => $data['password'],
             'must_change_password' => false,
             'status' => $data['status'] ?? 'active',
-        ]);
+        ];
+        if (Schema::hasColumn('users', 'platform_role_id')) {
+            $attrs['platform_role_id'] = $roleId;
+        }
+        $admin = User::query()->create($attrs);
+        AuditLog::privilegedAccess((string) $request->user()?->id, 'platform_admin.created', null, (string) $admin->id);
 
         return ApiResponse::ok([
             'id' => $admin->id,
             'name' => $admin->name,
             'email' => $admin->email,
             'status' => $admin->status,
+            'platform_role_id' => $roleId,
         ], 201);
     }
 
@@ -472,25 +837,54 @@ class StaffController
             'email' => ['sometimes', 'required', 'email', 'max:180'],
             'password' => ['nullable', 'string', 'min:8'],
             'status' => ['sometimes', 'required', 'in:active,suspended'],
+            'platform_role_id' => ['sometimes', 'nullable', 'uuid'],
         ]);
 
-        if (isset($data['email']) && $data['email'] !== $admin->email) {
-            if (User::query()->where('email', $data['email'])->where('id', '!=', $admin->id)->exists()) {
-                return ApiResponse::error('validation.failed', 'That email address is already registered.', 422);
+        // SEC-06: Non-super-admin platform staff cannot modify a '*' Super Admin or assign '*' role
+        $actorIsSuperAdmin = $this->isPlatformSuperAdmin($request->user());
+        if ($this->isPlatformSuperAdmin($admin) && ! $actorIsSuperAdmin) {
+            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can modify a Super Admin account.', 403);
+        }
+        if (array_key_exists('platform_role_id', $data)) {
+            $requestedRoleId = $data['platform_role_id'];
+            if (($requestedRoleId === null || $this->platformRoleHasWildcard((string) $requestedRoleId)) && ! $actorIsSuperAdmin) {
+                return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
             }
-            $admin->email = $data['email'];
+        }
+
+        if (isset($data['email'])) {
+            $email = strtolower(trim($data['email']));
+            if ($email !== strtolower((string) $admin->email)) {
+                if (User::query()->whereRaw('LOWER(email) = ?', [$email])->where('id', '!=', $admin->id)->exists()) {
+                    return ApiResponse::error('validation.failed', 'That email address is already registered.', 422);
+                }
+                $admin->email = $email;
+            }
         }
         if (isset($data['name'])) {
             $admin->name = $data['name'];
         }
+        $mustRevoke = false;
         if (isset($data['status'])) {
             $admin->status = $data['status'];
+            if ($data['status'] !== 'active') {
+                $mustRevoke = true;
+            }
+        }
+        if (array_key_exists('platform_role_id', $data) && Schema::hasColumn('users', 'platform_role_id')) {
+            $admin->platform_role_id = $data['platform_role_id'];
         }
         if (! empty($data['password'])) {
             $admin->password = $data['password'];
             $admin->must_change_password = false;
+            $mustRevoke = true;
         }
         $admin->save();
+
+        if ($mustRevoke) {
+            $this->revokeUserSessionsAndTokens((string) $admin->id);
+        }
+        AuditLog::privilegedAccess((string) $request->user()?->id, 'platform_admin.updated', null, (string) $admin->id);
 
         return ApiResponse::ok(['id' => $admin->id, 'updated' => true]);
     }
@@ -500,13 +894,62 @@ class StaffController
         if ($request->user()?->id === $adminId) {
             return ApiResponse::error('validation.failed', 'You cannot delete your own active Super Admin account.', 422);
         }
+        $target = User::query()->where('kind', 'platform')->find($adminId);
+        if (! $target) {
+            return ApiResponse::error('resource.not_found', 'Super Admin not found.', 404);
+        }
+        if ($this->isPlatformSuperAdmin($target) && ! $this->isPlatformSuperAdmin($request->user())) {
+            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can remove a Super Admin account.', 403);
+        }
         $count = User::query()->where('kind', 'platform')->count();
         if ($count <= 1) {
             return ApiResponse::error('validation.failed', 'At least one Super Admin account must remain active.', 422);
         }
         User::query()->where('kind', 'platform')->where('id', $adminId)->delete();
+        $this->revokeUserSessionsAndTokens($adminId);
+        AuditLog::privilegedAccess((string) $request->user()?->id, 'platform_admin.deleted', null, $adminId);
 
         return ApiResponse::ok(['id' => $adminId, 'deleted' => true]);
+    }
+
+    private function revokeUserSessionsAndTokens(string $userId): void
+    {
+        if (Schema::hasTable('sessions')) {
+            DB::table('sessions')->where('user_id', $userId)->delete();
+        }
+        if (Schema::hasTable('personal_access_tokens')) {
+            DB::table('personal_access_tokens')->where('tokenable_id', $userId)->delete();
+        }
+    }
+
+    private function isPlatformSuperAdmin(?User $user): bool
+    {
+        if (! $user || $user->kind !== 'platform') {
+            return false;
+        }
+        if (! Schema::hasTable('platform_roles') || ! Schema::hasColumn('users', 'platform_role_id')) {
+            return true;
+        }
+        $roleId = $user->platform_role_id ?? null;
+        if (! $roleId) {
+            return true;
+        }
+
+        return $this->platformRoleHasWildcard((string) $roleId);
+    }
+
+    private function platformRoleHasWildcard(string $roleId): bool
+    {
+        if ($roleId === '' || ! Schema::hasTable('platform_roles')) {
+            return false;
+        }
+        $role = DB::table('platform_roles')->where('id', $roleId)->first();
+        if (! $role) {
+            return false;
+        }
+        $perms = is_string($role->permissions) ? json_decode($role->permissions, true) : (array) $role->permissions;
+
+        return is_array($perms) && in_array('*', $perms, true);
     }
 
     private function defaultRoleDescription(string $name): string
@@ -516,45 +959,136 @@ class StaffController
             'manager' => 'Store operations manager with POS, catalog, inventory, purchases, orders, and reports access.',
             'cashier' => 'Counter billing specialist with POS terminal, shift register, customer lookup, and order pickup.',
             'inventory' => 'Stock & warehouse controller with product catalog, GRN purchases, stock counts, and transfers.',
+            'warehouse_manager' => 'Assigned warehouse operations lead managing bins, put-away, GRN receiving, stock counts, transfers, and online order fulfillment.',
             'delivery' => 'Fulfilment & rider coordinator with online order pick-list, dispatch, and delivery OTP handover.',
             default => 'Custom store role with tailored module permissions.',
         };
     }
 
-    private function isOwner(string $userId, string $tenantId): bool
+    /**
+     * Validate store_ids belong to `$tenantId` and enforce warehouse assignment for `warehouse_manager`.
+     *
+     * @param  list<string>  $rawStoreIds
+     * @return list<string>|JsonResponse
+     */
+    private function validateAssignedStores(string $tenantId, string $roleName, array $rawStoreIds): array|JsonResponse
     {
-        return DB::table('model_has_roles')
-            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-            ->where('model_has_roles.model_id', $userId)
-            ->where('model_has_roles.tenant_id', $tenantId)
-            ->where('roles.name', 'owner')
-            ->exists();
+        $cleanIds = array_values(array_unique(array_filter(array_map(
+            static fn ($id): string => trim((string) $id),
+            $rawStoreIds
+        ))));
+
+        $validStores = $cleanIds === []
+            ? collect()
+            : Store::query()
+                ->where('tenant_id', $tenantId)
+                ->whereIn('id', $cleanIds)
+                ->get(['id', 'location_role']);
+
+        if ($cleanIds !== [] && $validStores->count() !== count($cleanIds)) {
+            return ApiResponse::error(
+                'validation.failed',
+                'One or more assigned store or warehouse locations do not belong to this tenant.',
+                422,
+            );
+        }
+
+        if ($roleName === 'warehouse_manager') {
+            $hasWarehouse = $validStores->contains(
+                static fn (Store $s): bool => in_array((string) ($s->location_role ?? ''), ['warehouse', 'dark_store'], true)
+            );
+            if ($validStores->isEmpty() || ! $hasWarehouse) {
+                return ApiResponse::error(
+                    'validation.failed',
+                    'Warehouse Manager accounts must be assigned to at least one warehouse location.',
+                    422,
+                );
+            }
+        }
+
+        return $cleanIds;
     }
 
-    private function canManageStaff(string $userId, string $tenantId): bool
+    /**
+     * Replace `model_has_roles` rows for `(tenant_id, model_id)` with 1 row per assigned store_id,
+     * or 1 tenant-wide row (`store_id = null`) when `$storeIds` is empty.
+     *
+     * @param  list<string>  $storeIds
+     */
+    private function writeRoleAssignments(string $tenantId, string $userId, string $roleId, array $storeIds): void
     {
-        if ($this->isOwner($userId, $tenantId)) {
-            return true;
+        DB::table('model_has_roles')
+            ->where('tenant_id', $tenantId)
+            ->where('model_id', $userId)
+            ->delete();
+
+        $now = now();
+        if ($storeIds === []) {
+            DB::table('model_has_roles')->insert([
+                'id' => (string) Str::uuid7(),
+                'role_id' => $roleId,
+                'model_id' => $userId,
+                'model_type' => User::class,
+                'tenant_id' => $tenantId,
+                'store_id' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            return;
         }
 
-        $role = DB::table('model_has_roles')
-            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-            ->where('model_has_roles.model_id', $userId)
-            ->where('model_has_roles.tenant_id', $tenantId)
-            ->value('roles.name');
-
-        if (! $role) {
-            return false;
+        foreach ($storeIds as $storeId) {
+            DB::table('model_has_roles')->insert([
+                'id' => (string) Str::uuid7(),
+                'role_id' => $roleId,
+                'model_id' => $userId,
+                'model_type' => User::class,
+                'tenant_id' => $tenantId,
+                'store_id' => $storeId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
         }
+    }
 
-        $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
-        $perms = $store?->settings['role_permissions'][$role] ?? (self::DEFAULT_ROLE_PERMISSIONS[$role] ?? []);
+    private function canManageStaff(string $userId, string $tenantId, ?Request $request = null): bool
+    {
+        $req = $request ?? (function_exists('request') ? request() : null);
+        $activeStoreId = ($req && $req->hasSession()) ? ($req->session()->get('active_store_id') ?: null) : null;
+        $isImpersonating = ($req && $req->hasSession()) ? (bool) $req->session()->get('impersonator_id') : false;
 
-        return in_array('staff.manage', (array) $perms, true) || in_array('*', (array) $perms, true);
+        return app(PermissionResolver::class)->hasAny(
+            $userId,
+            $tenantId,
+            ['staff.manage'],
+            $activeStoreId ? (string) $activeStoreId : null,
+            $isImpersonating,
+        );
     }
 
     private function staffLimit(string $tenantId): int
     {
-        return app(\App\Modules\Plans\Support\Entitlement::class)->value($tenantId, 'limit.staff');
+        return app(Entitlement::class)->value($tenantId, 'limit.staff');
+    }
+
+    private function normalizePhoneE164(?string $raw): ?string
+    {
+        $trimmed = trim((string) ($raw ?? ''));
+        if ($trimmed === '') {
+            return null;
+        }
+        $digits = preg_replace('/\D+/', '', $trimmed) ?? '';
+        if (strlen($digits) === 10) {
+            return '+91'.$digits;
+        }
+        if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+            return '+'.$digits;
+        }
+        if (str_starts_with($trimmed, '+') && $digits !== '') {
+            return '+'.$digits;
+        }
+
+        return $digits !== '' ? $digits : $trimmed;
     }
 }

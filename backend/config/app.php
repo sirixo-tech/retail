@@ -123,4 +123,15 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    'trusted_proxies' => env('TRUSTED_PROXIES', '*'),
+
+    'trusted_hosts' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('APP_TRUSTED_HOSTS', ''))
+    ))),
+
+    'tenant_query_audit' => (bool) env('TENANT_QUERY_AUDIT', false),
+
+    'console_url' => env('APP_CONSOLE_URL', env('APP_URL', 'http://localhost')),
+
 ];

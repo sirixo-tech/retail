@@ -3,29 +3,48 @@
 namespace App\Modules\Identity\Http\Controllers;
 
 use App\Modules\Identity\Actions\LoginUser;
+use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
+use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Notifications\PlatformMailer;
 use App\Modules\Notifications\SmsGateway;
+use App\Modules\Plans\Models\Plan;
+use App\Modules\Plans\Models\PlanPrice;
+use App\Modules\Tenancy\Actions\CreateTenant;
+use App\Modules\Tenancy\Models\Tenant;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\BrandConfig;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController
 {
-    public function __construct(private LoginUser $login)
-    {
-    }
+    public function __construct(private LoginUser $login) {}
 
     public function registerTenant(Request $request): JsonResponse
     {
+        if ((PlatformConfig::all()['general']['allow_self_registration'] ?? true) === false) {
+            return ApiResponse::error('auth.method_disabled', 'New store registration is turned off.', 403);
+        }
+
         $data = $request->validate([
             'business_name' => ['required', 'string', 'max:160'],
             'owner_name' => ['required', 'string', 'max:120'],
@@ -36,19 +55,29 @@ class AuthController
             'firebase_id_token' => ['nullable', 'string', 'max:4000'],
             'slug' => ['nullable', 'string', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/', 'max:40'],
             'store_type' => ['nullable', 'string', 'max:60'],
+            'plan_code' => ['nullable', 'string', 'max:60'],
+            'billing_cycle' => ['nullable', 'string', 'in:monthly,annual,yearly,quarterly'],
+            'cycle' => ['nullable', 'string', 'in:monthly,annual,yearly,quarterly'],
         ]);
 
         if (! empty($data['firebase_id_token'])) {
             $firebase = app(SmsGateway::class)->publicFirebase();
             if (! empty($firebase['active'])) {
-                $lookup = Http::timeout(12)->post(
+                $tokenHash = hash('sha256', (string) $data['firebase_id_token']);
+                if (! Cache::add('firebase_id_token:'.$tokenHash, true, now()->addHour())) {
+                    return ApiResponse::error('auth.token_replayed', 'This Firebase verification token has already been used.', 401);
+                }
+                $lookup = Http::connectTimeout(3)->timeout(12)->post(
                     'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key='.urlencode((string) $firebase['api_key']),
                     ['idToken' => $data['firebase_id_token']],
                 );
-                $verifiedPhone = PhoneNumber::digits((string) $lookup->json('users.0.phoneNumber'));
-                if ($lookup->successful() && strlen($verifiedPhone) === 10) {
-                    $data['phone'] = $verifiedPhone;
+                $rawVerifiedPhone = trim((string) $lookup->json('users.0.phoneNumber'));
+                $verifiedPhone = PhoneNumber::digits($rawVerifiedPhone);
+                if ($lookup->successful() && strlen($verifiedPhone) === 10 && PhoneNumber::isAllowedCountryPrefix($rawVerifiedPhone, '+91')) {
+                    $data['phone'] = PhoneNumber::normalizeE164($rawVerifiedPhone);
                 } else {
+                    Cache::forget('firebase_id_token:'.$tokenHash);
+
                     return ApiResponse::error('auth.invalid_code', 'That Firebase sign-in could not be verified.', 422);
                 }
             }
@@ -57,26 +86,27 @@ class AuthController
             $row = DB::table('phone_otps')
                 ->where('phone', $phone)
                 ->where('purpose', 'register')
+                ->whereNull('verified_at')
                 ->where('expires_at', '>', now())
                 ->orderByDesc('created_at')
                 ->first();
 
-            if ($row && $row->verified_at) {
-                $data['phone'] = $phone;
-            } elseif ($row && ! $row->verified_at) {
-                $expected = hash_hmac('sha256', (string) $data['otp'], (string) config('app.key'));
-                if (! hash_equals((string) $row->code_hash, $expected)) {
-                    return ApiResponse::error('auth.invalid_code', 'That mobile code is not valid.', 422);
-                }
-                DB::table('phone_otps')->where('id', $row->id)->update(['verified_at' => now()]);
-                $data['phone'] = $phone;
-            } else {
+            if (! $row || (int) ($row->attempts ?? 0) >= 5) {
                 return ApiResponse::error('auth.invalid_code', 'That mobile code is not valid.', 422);
             }
+            $expected = hash_hmac('sha256', (string) $data['otp'], (string) config('app.key'));
+            if (! hash_equals((string) $row->code_hash, $expected)) {
+                DB::table('phone_otps')->where('id', $row->id)->update(['attempts' => (int) ($row->attempts ?? 0) + 1]);
+
+                return ApiResponse::error('auth.invalid_code', 'That mobile code is not valid.', 422);
+            }
+            DB::table('phone_otps')->where('id', $row->id)->update(['verified_at' => now()]);
+            $data['phone'] = $phone;
         }
 
         $businessName = trim($data['business_name']);
-        $slug = ! empty($data['slug'])
+        $explicitSlug = ! empty($data['slug']);
+        $slug = $explicitSlug
             ? strtolower(trim($data['slug']))
             : Str::slug($businessName);
 
@@ -84,23 +114,66 @@ class AuthController
             $slug = 'store-'.strtolower(Str::random(6));
         }
 
-        // Deduplicate slug if exists
+        // FLOW-03: Enforce centralized reserved subdomain/slug check
+        if ($explicitSlug && BrandConfig::isReservedSubdomain($slug)) {
+            return ApiResponse::error('validation.failed', 'That store subdomain is reserved. Please choose another.', 422);
+        }
+
+        // Deduplicate slug if exists or reserved
         $baseSlug = $slug;
         $counter = 1;
-        while (\App\Modules\Tenancy\Models\Tenant::query()->where('slug', $slug)->exists() || DB::table('reserved_slugs')->where('slug', $slug)->exists()) {
+        while (
+            Tenant::query()->where('slug', $slug)->exists()
+            || BrandConfig::isReservedSubdomain($slug)
+        ) {
             $slug = $baseSlug.'-'.(++$counter);
         }
 
-        // Select default starter or first public plan
-        $starterPlan = \App\Modules\Plans\Models\Plan::query()->where('code', 'starter')->orWhere('is_public', true)->first();
-        $planCode = $starterPlan ? $starterPlan->code : 'starter';
+        // FLOW-02 / R2-H10: Honor requested plan_code and billing_cycle without downgrading 'annual' to 'monthly'
+        $requestedCycle = strtolower(trim((string) ($data['billing_cycle'] ?? $data['cycle'] ?? 'monthly')));
+        $cycleCandidates = in_array($requestedCycle, ['annual', 'yearly'], true)
+            ? ['annual', 'yearly']
+            : [$requestedCycle];
+        $requestedPlanCode = ! empty($data['plan_code']) ? strtolower(trim((string) $data['plan_code'])) : null;
 
-        /** @var \App\Modules\Tenancy\Actions\CreateTenant $createTenant */
-        $createTenant = app(\App\Modules\Tenancy\Actions\CreateTenant::class);
+        $selectedPlan = null;
+        if ($requestedPlanCode !== null) {
+            $selectedPlan = Plan::query()
+                ->where('code', $requestedPlanCode)
+                ->where('is_public', true)
+                ->first();
+        }
+        if (! $selectedPlan) {
+            $selectedPlan = Plan::query()
+                ->where('code', 'starter')
+                ->orWhere('is_public', true)
+                ->first();
+        }
+        $planCode = $selectedPlan ? (string) $selectedPlan->code : 'starter';
+        $cycle = 'monthly';
+        if ($selectedPlan) {
+            $matchedPrice = PlanPrice::query()
+                ->where('plan_id', $selectedPlan->id)
+                ->whereIn('cycle', $cycleCandidates)
+                ->where('active', true)
+                ->orderByRaw("CASE WHEN cycle = 'annual' THEN 0 ELSE 1 END")
+                ->first();
+            if ($matchedPrice) {
+                $cycle = (string) $matchedPrice->cycle;
+            } elseif (! PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('cycle', 'monthly')->where('active', true)->exists()) {
+                $fallbackPrice = PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('active', true)->first();
+                if ($fallbackPrice) {
+                    $cycle = (string) $fallbackPrice->cycle;
+                }
+            }
+        }
+
+        /** @var CreateTenant $createTenant */
+        $createTenant = app(CreateTenant::class);
 
         $tenant = $createTenant->handle([
             'owner_name' => $data['owner_name'],
-            'email' => $data['email'],
+            'email' => strtolower(trim($data['email'])),
             'password' => $data['password'],
             'business_name' => $businessName,
             'legal_name' => $businessName,
@@ -108,11 +181,11 @@ class AuthController
             'slug' => $slug,
             'kind' => 'single_store',
             'plan_code' => $planCode,
-            'cycle' => 'monthly',
+            'cycle' => $cycle,
         ], (string) Str::uuid());
 
-        // Automatically log the newly registered user in so they have an active session
-        $ownerProfile = \App\Modules\Identity\Models\StaffProfile::query()
+        // Sign-in is held when email verification or platform approval is required.
+        $ownerProfile = StaffProfile::query()
             ->where('tenant_id', $tenant->id)
             ->with('user')
             ->first();
@@ -122,9 +195,49 @@ class AuthController
             ? DB::table('counters')->where('store_id', $primaryStore->id)->orderBy('code')->first()
             : null;
 
-        if ($ownerProfile && $ownerProfile->user) {
-            Auth::login($ownerProfile->user);
+        $signup = PlatformConfig::signup();
+        $ownerUser = ($ownerProfile && $ownerProfile->user) ? $ownerProfile->user : null;
+        $verificationSent = false;
+
+        if ($signup['require_admin_approval']) {
+            $tenant->update(['status' => 'pending_approval']);
+        }
+
+        $consoleBaseUrl = $this->resolveConsoleBaseUrl($request);
+        $adminBaseUrl = $this->resolveAdminBaseUrl($request);
+
+        if ($signup['require_email_verification'] && $ownerUser) {
+            if (Schema::hasColumn('users', 'email_verified_at')) {
+                DB::table('users')->where('id', $ownerUser->id)->update(['email_verified_at' => null]);
+            }
+            $token = Str::random(48);
+            Cache::put('store_email_verify:'.$token, (string) $ownerUser->id, now()->addDays(3));
+            Cache::put('signup_needs_verify:'.$ownerUser->id, true, now()->addDays(14));
+            try {
+                $mailer = app(PlatformMailer::class);
+                if ($mailer->applyConfig()) {
+                    $link = $consoleBaseUrl.'/login?verify='.$token;
+                    Mail::raw(
+                        "Confirm {$data['email']} before signing in to {$businessName}.\n\n{$link}\n\nThis link expires in 3 days.",
+                        function ($message) use ($data, $businessName): void {
+                            $message->to($data['email'])->subject("Confirm your email for {$businessName}");
+                        },
+                    );
+                    $verificationSent = true;
+                }
+            } catch (\Throwable) {
+                $verificationSent = false;
+            }
+        } elseif ($ownerUser && Schema::hasColumn('users', 'email_verified_at')) {
+            DB::table('users')->where('id', $ownerUser->id)->update(['email_verified_at' => now()]);
+        }
+
+        $held = $signup['require_admin_approval'] || ($signup['require_email_verification'] && $ownerUser !== null);
+
+        if (! $held && $ownerUser) {
+            Auth::login($ownerUser);
             $request->session()->regenerate();
+            $request->session()->put('auth.started_at', now()->toIso8601String());
             $request->session()->put('tenant_id', $tenant->id);
             if ($primaryStore) {
                 $request->session()->put('store_id', $primaryStore->id);
@@ -135,15 +248,13 @@ class AuthController
             }
         }
 
-        $profile = ($ownerProfile && $ownerProfile->user) ? $this->login->profile($ownerProfile->user) : [];
+        $profile = $ownerUser ? $this->login->profile($ownerUser) : [];
 
-        // Centralized Notification Mailer: New Tenant Welcome & Platform Company Alert
         try {
-            $mailer = app(\App\Modules\Notifications\PlatformMailer::class);
-            $consoleUrl = 'https://retail.sirixo.com/login';
-            $adminTenantUrl = 'https://retail.sirixo.com/tenants';
+            $mailer = app(PlatformMailer::class);
+            $consoleUrl = $consoleBaseUrl.'/login';
+            $adminTenantUrl = $adminBaseUrl.'/tenants';
 
-            // Welcome email to newly onboarded merchant
             if (! empty($data['email'])) {
                 $mailer->sendTemplate(
                     'tenant_welcome',
@@ -162,41 +273,60 @@ class AuthController
                 );
             }
 
-            // Company alert to Platform Headquarters
-            $companyEmail = $mailer->getCompanyNotificationEmail();
-            if ($companyEmail) {
-                $mailer->sendTemplate(
-                    'company_merchant_registered',
-                    $companyEmail,
-                    [
-                        'tenant_name' => $businessName,
-                        'owner_name' => $data['owner_name'],
-                        'owner_email' => $data['email'],
-                        'owner_phone' => $data['phone'] ?? 'N/A',
-                        'plan_name' => ucfirst($planCode),
-                        'registered_at' => now()->format('d M Y, h:i A'),
-                        'admin_tenant_url' => $adminTenantUrl,
-                        'action_label' => 'View in Super Admin',
-                        'action_url' => $adminTenantUrl,
-                    ],
-                    $tenant->id,
-                    $tenant->id
-                );
+            if ($signup['email_admin_on_signup']) {
+                $companyEmail = $mailer->getCompanyNotificationEmail();
+                if ($companyEmail) {
+                    $mailer->sendTemplate(
+                        'company_merchant_registered',
+                        $companyEmail,
+                        [
+                            'tenant_name' => $businessName,
+                            'owner_name' => $data['owner_name'],
+                            'owner_email' => $data['email'],
+                            'owner_phone' => $data['phone'] ?? 'N/A',
+                            'plan_name' => ucfirst($planCode),
+                            'registered_at' => now()->format('d M Y, h:i A'),
+                            'admin_tenant_url' => $adminTenantUrl,
+                            'action_label' => 'View in Super Admin',
+                            'action_url' => $adminTenantUrl,
+                        ],
+                        $tenant->id,
+                        $tenant->id
+                    );
+                }
             }
         } catch (\Throwable) {
             // Non-blocking notification dispatch
+        }
+
+        if ($signup['require_email_verification'] && $signup['require_admin_approval']) {
+            $message = $verificationSent
+                ? 'Store created. Confirm your email, then wait for platform approval before you can sign in.'
+                : 'Store created. Email confirmation is required, but the verification message could not be sent. Ask the platform admin to check mail settings.';
+        } elseif ($signup['require_email_verification']) {
+            $message = $verificationSent
+                ? 'Store created. Confirm the email we sent before you can sign in.'
+                : 'Store created, but the verification email could not be sent. Ask the platform admin to check mail settings.';
+        } elseif ($signup['require_admin_approval']) {
+            $message = 'Store created. A platform admin must approve it before you can sign in.';
+        } else {
+            $message = 'Workspace created successfully! Welcome to your SelfX retail store.';
         }
 
         return ApiResponse::ok(array_merge($profile, [
             'store_id' => $tenant->id,
             'branch_id' => $primaryStore?->id,
             'terminal_id' => $primaryCounter?->id,
+            'verification_required' => $signup['require_email_verification'],
+            'approval_required' => $signup['require_admin_approval'],
+            'verification_sent' => $verificationSent,
             'tenant' => [
                 'id' => $tenant->id,
                 'store_id' => $tenant->id,
                 'name' => $tenant->name,
                 'slug' => $tenant->slug,
                 'email' => $tenant->email,
+                'status' => $tenant->fresh()?->status ?? $tenant->status,
             ],
             'branch' => $primaryStore ? [
                 'id' => $primaryStore->id,
@@ -205,8 +335,28 @@ class AuthController
                 'name' => $primaryStore->name,
                 'code' => $primaryStore->code,
             ] : null,
-            'message' => 'Workspace created successfully! Welcome to your SelfX retail store.',
+            'message' => $message,
         ]), 201);
+    }
+
+    public function verifySignupEmail(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'token' => ['required', 'string', 'max:80'],
+        ]);
+
+        $userId = Cache::pull('store_email_verify:'.$data['token']);
+        if (! is_string($userId) || $userId === '') {
+            return ApiResponse::error('auth.invalid_code', 'This verification link has expired. Register again or ask the platform admin to resend it.', 422);
+        }
+
+        Cache::forget('signup_needs_verify:'.$userId);
+        User::query()->where('id', $userId)->update(['email_verified_at' => now()]);
+
+        return ApiResponse::ok([
+            'verified' => true,
+            'message' => 'Email confirmed. You can sign in.',
+        ]);
     }
 
     public function platformLogin(Request $request): JsonResponse
@@ -222,20 +372,37 @@ class AuthController
     public function staffLogin(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'email' => ['required', 'email'],
+            'identifier' => ['required_without:email', 'nullable', 'string', 'max:180'],
+            'email' => ['required_without:identifier', 'nullable', 'string', 'max:180'],
             'password' => ['required', 'string'],
             'slug' => ['nullable', 'string'],
             'store_id' => ['nullable', 'string'],
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
-            'terminal_pin' => ['nullable', 'digits_between:4,6'],
+            'terminal_pin' => ['nullable', 'digits:4'],
         ]);
 
+        $identifier = trim((string) ($data['identifier'] ?? $data['email'] ?? ''));
+        if ($identifier === '') {
+            return ApiResponse::error('validation.failed', 'Enter your email address or mobile number.', 422);
+        }
+
+        $slug = ! empty($data['slug']) ? strtolower($data['slug']) : null;
+        $tenantId = null;
+        if ($slug) {
+            $tenantId = DB::table('tenants')->where('slug', $slug)->value('id');
+        }
+        if ($supplierBlocked = $this->checkSupplierAuthPolicyByIdentifier($identifier, 'email_password', $tenantId ? (string) $tenantId : null)) {
+            return $supplierBlocked;
+        }
+
+        // Tenant auth policy (staff_email_password) & per-tenant lockout are enforced uniformly inside LoginUser::attempt()
+        // for both slug-scoped and single-login requests (FLOW-04).
         return $this->login->staff(
-            $data['email'],
+            $identifier,
             $data['password'],
             (string) $request->ip(),
-            ! empty($data['slug']) ? strtolower($data['slug']) : null,
+            $slug,
             $data['store_id'] ?? null,
             $data['branch_id'] ?? null,
             $data['terminal_id'] ?? null,
@@ -249,7 +416,7 @@ class AuthController
             'store_id' => ['nullable', 'string'],
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
-            'pin' => ['nullable', 'digits_between:4,6'],
+            'pin' => ['nullable', 'digits:4'],
         ]);
 
         $targetId = $data['branch_id'] ?? $data['store_id'] ?? null;
@@ -265,7 +432,7 @@ class AuthController
         $data = $request->validate([
             'terminal_id' => ['nullable', 'string'],
             'counter_id' => ['nullable', 'string'],
-            'pin' => ['nullable', 'digits_between:4,6'],
+            'pin' => ['nullable', 'digits:4'],
         ]);
 
         $terminalId = $data['terminal_id'] ?? $data['counter_id'] ?? null;
@@ -278,13 +445,23 @@ class AuthController
 
     public function challenge(Request $request): JsonResponse
     {
-        $data = $request->validate(['code' => ['required', 'digits:6']]);
+        $data = $request->validate([
+            'code' => ['required_without:recovery_code', 'nullable', 'string', 'max:32'],
+            'recovery_code' => ['required_without:code', 'nullable', 'string', 'max:32'],
+        ]);
+        if (! empty($data['recovery_code'])) {
+            return $this->login->challengeRecovery($data['recovery_code']);
+        }
 
-        return $this->login->challenge($data['code']);
+        return $this->login->challenge((string) $data['code']);
     }
 
     public function logout(Request $request): JsonResponse
     {
+        $accessToken = $request->attributes->get('sanctum_token');
+        if ($accessToken instanceof PersonalAccessToken) {
+            $accessToken->delete();
+        }
         Auth::guard('web')->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
@@ -292,28 +469,531 @@ class AuthController
         return ApiResponse::ok(['ok' => true]);
     }
 
+    /**
+     * Issue a scoped Laravel Sanctum Personal Access Token for mobile apps (Flutter POS/Kiosk/Driver),
+     * Print Agent, or API integrations.
+     */
+    public function issueToken(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        // SEC-24: Block token issuance before forced password change is completed
+        if ((bool) ($user->must_change_password ?? false)) {
+            return ApiResponse::error(
+                'auth.password_change_required',
+                'Change your temporary password before issuing API or device tokens.',
+                403,
+            );
+        }
+
+        $data = $request->validate([
+            'device_name' => ['required', 'string', 'max:120'],
+            'abilities' => ['sometimes', 'array', 'max:25'],
+            'abilities.*' => ['string', 'max:80'],
+            'store_id' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'counter_id' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'expires_in_days' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:30'],
+            'device_id' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'platform' => ['sometimes', 'nullable', 'string', 'in:android,ios,windows,macos,linux,web'],
+            'app_version' => ['sometimes', 'nullable', 'string', 'max:40'],
+        ]);
+
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->attributes->get('token_tenant_id') ?? '');
+        $requestedStoreId = isset($data['store_id']) ? trim((string) $data['store_id']) : '';
+        $storeId = $requestedStoreId !== '' ? $requestedStoreId : (string) ($request->session()->get('active_store_id') ?? '');
+        $counterId = trim((string) ($data['counter_id'] ?? ''));
+
+        // R2-H11: Validate requested store_id belongs to tenant (not soft-deleted) and passes branch AuthZ
+        if ($user->kind !== 'platform' && $storeId !== '') {
+            if (! Str::isUuid($storeId)) {
+                return ApiResponse::error('validation.failed', 'Invalid store_id.', 422);
+            }
+            if ($tenantId === '') {
+                return ApiResponse::error('permission.branch_denied', 'Active tenant context is required for store-scoped tokens.', 403);
+            }
+            $storeBelongsToTenant = DB::table('stores')
+                ->where('id', $storeId)
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $storeBelongsToTenant) {
+                return ApiResponse::error('permission.branch_denied', 'The requested store does not belong to this workspace.', 403);
+            }
+            $storeDenied = app(PermissionResolver::class)
+                ->assertStoreAllowed($request, $storeId, $tenantId);
+            if ($storeDenied) {
+                return $storeDenied;
+            }
+        }
+        if ($user->kind !== 'platform' && $counterId !== '') {
+            if (! Str::isUuid($counterId)) {
+                return ApiResponse::error('validation.failed', 'Invalid counter_id.', 422);
+            }
+            $counterQuery = DB::table('counters')
+                ->where('id', $counterId)
+                ->where('tenant_id', $tenantId);
+            if ($storeId !== '') {
+                $counterQuery->where('store_id', $storeId);
+            }
+            if (! $counterQuery->exists()) {
+                return ApiResponse::error('permission.branch_denied', 'The requested counter does not belong to this store.', 403);
+            }
+        }
+
+        // SEC-24: Intersect requested abilities against the user's resolved RBAC permissions
+        $requested = array_values(array_filter(array_map('strval', $data['abilities'] ?? [])));
+        $requested = array_values(array_filter(
+            $requested,
+            static fn (string $a): bool => ! str_starts_with($a, 'tenant:')
+                && ! str_starts_with($a, 'store:')
+                && ! str_starts_with($a, 'counter:')
+                && ! str_starts_with($a, 'device:'),
+        ));
+
+        $hasWildcardAuthority = false;
+        $resolvedPerms = [];
+        if ($user->kind === 'platform') {
+            $hasWildcardAuthority = true;
+            if (Schema::hasTable('platform_roles')
+                && Schema::hasColumn('users', 'platform_role_id')
+                && ! empty($user->platform_role_id)) {
+                $pRole = DB::table('platform_roles')->where('id', $user->platform_role_id)->first();
+                $pPerms = $pRole
+                    ? (is_string($pRole->permissions) ? json_decode($pRole->permissions, true) : (array) $pRole->permissions)
+                    : [];
+                $resolvedPerms = is_array($pPerms) ? array_values(array_map('strval', $pPerms)) : [];
+                $hasWildcardAuthority = in_array('*', $resolvedPerms, true);
+            }
+        } elseif ($tenantId !== '') {
+            $resolver = app(PermissionResolver::class);
+            $roleName = $resolver->roleForUser((string) $user->id, $tenantId);
+            $resolvedPerms = $resolver->permissionsForUser(
+                (string) $user->id,
+                $tenantId,
+                $storeId !== '' ? $storeId : null,
+                $request->hasSession() && (bool) $request->session()->get('impersonator_id'),
+            );
+            $hasWildcardAuthority = $roleName === 'owner' || in_array('*', $resolvedPerms, true);
+        }
+
+        if ($hasWildcardAuthority) {
+            $grantedAbilities = $requested !== [] ? $requested : ['*'];
+        } else {
+            if ($requested === [] || in_array('*', $requested, true)) {
+                $grantedAbilities = $resolvedPerms;
+            } else {
+                $grantedAbilities = array_values(array_intersect($requested, $resolvedPerms));
+            }
+            if ($grantedAbilities === []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'None of the requested token abilities are permitted for your role.',
+                    403,
+                );
+            }
+        }
+
+        $abilities = $grantedAbilities;
+        if ($tenantId !== '') {
+            $abilities[] = 'tenant:'.$tenantId;
+        }
+        if ($storeId !== '') {
+            $abilities[] = 'store:'.$storeId;
+        }
+        if ($counterId !== '') {
+            $abilities[] = 'counter:'.$counterId;
+        }
+        $abilities = array_values(array_unique($abilities));
+
+        $days = min(30, max(1, (int) ($data['expires_in_days'] ?? 30)));
+        $expiresAt = now()->addDays($days);
+
+        $newToken = $user->createToken($data['device_name'], $abilities, $expiresAt);
+
+        $auditMeta = array_filter([
+            'device_name' => $data['device_name'],
+            'device_id' => isset($data['device_id']) && trim((string) $data['device_id']) !== '' ? trim((string) $data['device_id']) : null,
+            'platform' => $data['platform'] ?? null,
+            'app_version' => isset($data['app_version']) && trim((string) $data['app_version']) !== '' ? trim((string) $data['app_version']) : null,
+            'token_id' => (string) $newToken->accessToken->id,
+        ], static fn ($value): bool => $value !== null);
+
+        ActivityLogger::record(
+            tenantId: ($tenantId !== '' && Str::isUuid($tenantId)) ? $tenantId : null,
+            actorId: Str::isUuid((string) $user->id) ? (string) $user->id : null,
+            module: 'auth',
+            action: 'auth.token_issued',
+            entityType: 'personal_access_token',
+            entityId: null,
+            entityLabel: $data['device_name'],
+            metadata: $auditMeta,
+            request: $request,
+        );
+
+        return ApiResponse::ok([
+            'token' => $newToken->plainTextToken,
+            'plain_text_token' => $newToken->plainTextToken,
+            'token_id' => $newToken->accessToken->id,
+            'device_name' => $data['device_name'],
+            'abilities' => $abilities,
+            'expires_at' => $expiresAt->toIso8601String(),
+        ], 201);
+    }
+
+    /**
+     * Sliding Sanctum Bearer token rotation: issues a fresh token with renewed TTL
+     * and atomically revokes the presented token so it cannot be replayed.
+     */
+    public function refreshToken(Request $request): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        $oldToken = $request->attributes->get('sanctum_token') ?? $user?->currentAccessToken();
+
+        if (! $oldToken instanceof PersonalAccessToken) {
+            return ApiResponse::error(
+                'auth.bearer_token_required',
+                'A valid Sanctum Bearer token is required to refresh.',
+                401,
+            );
+        }
+
+        if (! $user || ($user->status ?? 'active') !== 'active') {
+            return ApiResponse::error(
+                'auth.unauthorized',
+                'Account is inactive or unauthorized.',
+                401,
+            );
+        }
+
+        if ($oldToken->expires_at !== null && $oldToken->expires_at->isPast()) {
+            return ApiResponse::error(
+                'auth.token_expired',
+                'Access token has expired. Please sign in again.',
+                401,
+            );
+        }
+
+        $abilities = is_array($oldToken->abilities) ? array_values($oldToken->abilities) : ['*'];
+        $expiresAt = in_array('auth:pin', $abilities, true)
+            ? now()->addHours(12)
+            : now()->addDays(30);
+        $tokenName = (string) $oldToken->name;
+
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?? ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?? app(TenantContext::class)->id()
+            ?? ''
+        );
+
+        $newToken = DB::transaction(function () use ($user, $oldToken, $tokenName, $abilities, $expiresAt, $tenantId) {
+            $locked = PersonalAccessToken::query()
+                ->whereKey($oldToken->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if (! $locked || ($locked->expires_at !== null && $locked->expires_at->isPast())) {
+                return null;
+            }
+
+            $issued = $user->createToken($tokenName, $abilities, $expiresAt);
+            $locked->delete();
+
+            AuditLog::write(
+                $tenantId !== '' ? $tenantId : null,
+                (string) $user->id,
+                'auth.token_refreshed',
+                (string) $issued->accessToken->id,
+                [
+                    'previous_token_id' => (string) $oldToken->getKey(),
+                    'name' => $tokenName,
+                    'expires_at' => $expiresAt->toIso8601String(),
+                ],
+            );
+
+            return $issued;
+        });
+
+        if (! $newToken) {
+            return ApiResponse::error(
+                'auth.unauthorized',
+                'Access token is invalid, expired, or already rotated.',
+                401,
+            );
+        }
+
+        return ApiResponse::ok([
+            'token' => $newToken->plainTextToken,
+            'token_id' => $newToken->accessToken->id,
+            'name' => $tokenName,
+            'abilities' => $abilities,
+            'expires_at' => $expiresAt->toIso8601String(),
+        ]);
+    }
+
+    public function listTokens(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $tokens = $user->tokens()
+            ->orderByDesc('created_at')
+            ->get(['id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at']);
+
+        return ApiResponse::ok($tokens);
+    }
+
+    public function revokeToken(Request $request, string $tokenId): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $deleted = $user->tokens()->where('id', $tokenId)->delete();
+        if ($deleted === 0) {
+            return ApiResponse::error('resource.not_found', 'Access token not found.', 404);
+        }
+
+        return ApiResponse::ok(['revoked' => true]);
+    }
+
+    /**
+     * Revoke ALL Sanctum tokens and ALL active database sessions for the authenticated user.
+     * Survives cache:clear because revocation is persisted in PostgreSQL/SQLite.
+     */
+    public function logoutEverywhere(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->attributes->get('token_tenant_id') ?? '');
+
+        $revokedTokens = 0;
+        if (Schema::hasTable('personal_access_tokens')) {
+            $revokedTokens = (int) $user->tokens()->delete();
+        }
+        $revokedSessions = 0;
+        if (Schema::hasTable('sessions')) {
+            $revokedSessions = (int) DB::table('sessions')->where('user_id', $user->id)->delete();
+        }
+
+        AuditLog::write($tenantId ?: null, (string) $user->id, 'auth.logout_everywhere', (string) $user->id);
+
+        Auth::guard('web')->logout();
+        if ($request->hasSession()) {
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+        }
+
+        return ApiResponse::ok([
+            'ok' => true,
+            'revoked_tokens' => $revokedTokens,
+            'revoked_sessions' => $revokedSessions,
+        ]);
+    }
+
     public function me(Request $request): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
 
-        return ApiResponse::ok($this->login->profile($user));
+        $profile = $this->login->profile($user);
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $user->tenant_id ?? '');
+        if (Schema::hasColumn('suppliers', 'user_id')) {
+            $supplierRow = DB::table('suppliers')
+                ->where('user_id', $user->id)
+                ->when($tenantId !== '', fn ($q) => $q->where('tenant_id', $tenantId))
+                ->whereNull('deleted_at')
+                ->first(['id', 'name', 'supplier_code']);
+            if ($supplierRow) {
+                $profile['is_supplier'] = true;
+                $profile['supplier_id'] = (string) $supplierRow->id;
+                $profile['supplier_name'] = (string) $supplierRow->name;
+            }
+        }
+
+        return ApiResponse::ok($profile);
+    }
+
+    private function checkSupplierAuthPolicyByIdentifier(string $identifier, string $method, ?string $tenantId = null): ?JsonResponse
+    {
+        if (! Schema::hasColumn('suppliers', 'user_id')) {
+            return null;
+        }
+        $trimmed = trim($identifier);
+        $userRow = null;
+        if (str_contains($trimmed, '@')) {
+            $userRow = DB::table('users')
+                ->whereRaw('LOWER(email) = ?', [strtolower($trimmed)])
+                ->first(['id']);
+        } else {
+            $digits = PhoneNumber::digits($trimmed);
+            if (strlen($digits) >= 7) {
+                $e164 = '+91'.substr($digits, -10);
+                $userRow = DB::table('users')
+                    ->where('phone_e164', $e164)
+                    ->orWhere('phone_e164', $digits)
+                    ->first(['id']);
+            }
+        }
+        if (! $userRow) {
+            return null;
+        }
+
+        return $this->checkSupplierAuthPolicyForUserId((string) $userRow->id, $method, $tenantId);
+    }
+
+    private function checkSupplierAuthPolicyByEmail(string $email, string $method, ?string $tenantId = null): ?JsonResponse
+    {
+        return $this->checkSupplierAuthPolicyByIdentifier($email, $method, $tenantId);
+    }
+
+    private function checkSupplierAuthPolicyForUserId(string $userId, string $method, ?string $tenantId = null): ?JsonResponse
+    {
+        if (! Schema::hasColumn('suppliers', 'user_id')) {
+            return null;
+        }
+        $supplier = DB::table('suppliers')
+            ->where('user_id', $userId)
+            ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->whereNull('deleted_at')
+            ->first(['id', 'tenant_id']);
+        if (! $supplier) {
+            return null;
+        }
+
+        $allowed = PortalAuthController::isMethodEnabled((string) $supplier->tenant_id, 'supplier', $method);
+
+        if (! $allowed) {
+            $label = $method === 'email_password' ? 'Email & Password' : 'Mobile + OTP';
+
+            return ApiResponse::error(
+                'auth.method_disabled',
+                "Supplier login via {$label} is disabled in tenant security settings.",
+                403
+            );
+        }
+
+        return null;
     }
 
     public function changePassword(Request $request): JsonResponse
     {
-        $data = $request->validate([
-            'password' => ['required', 'confirmed', Password::min(8)],
-        ]);
+        if ($request->session()->get('impersonator_id')) {
+            return ApiResponse::error('impersonation.denied', 'Password changes are blocked while viewing a store.', 403);
+        }
 
         /** @var User $user */
         $user = $request->user();
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->attributes->get('token_tenant_id') ?? '');
+        $tenantStrong = $tenantId !== ''
+            && ((TenantSettings::forTenant($tenantId)['auth_policy']['enforce_strong_passwords'] ?? false) === true);
+        $strong = ((PlatformConfig::all()['security']['require_strong_password'] ?? false) === true) || $tenantStrong;
+        $rules = [
+            'password' => $strong
+                ? ['required', 'confirmed', 'string', 'min:8', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).+$/']
+                : ['required', 'confirmed', Password::min(8)],
+        ];
+        if (! $user->must_change_password) {
+            $rules['current_password'] = ['required', 'string'];
+        }
+        $data = $request->validate($rules);
+
+        if (! $user->must_change_password && ! Hash::check((string) ($data['current_password'] ?? ''), (string) $user->password)) {
+            return ApiResponse::error('validation.failed', 'The current password is wrong.', 422, [
+                'current_password' => ['The current password is wrong.'],
+            ]);
+        }
+
         $user->update([
             'password' => $data['password'],
             'must_change_password' => false,
         ]);
+        $request->session()->regenerate();
+        $request->session()->put('auth.started_at', now()->toIso8601String());
+        $this->revokeTokensAndOtherSessions($user, $request->hasSession() ? $request->session()->getId() : null);
 
         return ApiResponse::ok($this->login->profile($user->fresh()));
+    }
+
+    public function forgotPassword(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email', 'max:190'],
+        ]);
+        $email = strtolower(trim($data['email']));
+        $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->where('status', 'active')->first();
+
+        // Always return generic 200 to prevent account enumeration
+        if ($user) {
+            $plainToken = Str::random(64);
+            DB::table('password_reset_tokens')->updateOrInsert(
+                ['email' => $email],
+                [
+                    'token' => hash('sha256', $plainToken),
+                    'created_at' => now(),
+                ]
+            );
+            try {
+                // FLOW-01: Apply configured Platform SMTP credentials & link to the Console frontend URL
+                app(PlatformMailer::class)->applyConfig();
+                $consoleBase = $this->resolveConsoleBaseUrl($request);
+                $resetUrl = $consoleBase.'/reset-password?token='.urlencode($plainToken).'&email='.urlencode($email);
+                Mail::raw(
+                    "Use this link to reset your password (expires in 30 minutes):\n\n{$resetUrl}",
+                    fn ($m) => $m->to($email)->subject('Password Reset Request')
+                );
+            } catch (\Throwable) {
+                // Mail transport errors must not leak account existence
+            }
+        }
+
+        return ApiResponse::ok([
+            'sent' => true,
+            'message' => 'If an account matches that email, a password reset link has been sent.',
+        ]);
+    }
+
+    public function resetPassword(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email', 'max:190'],
+            'token' => ['required', 'string', 'min:32', 'max:128'],
+            'password' => ['required', 'confirmed', Password::min(8)],
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $record = DB::table('password_reset_tokens')->where('email', $email)->first();
+        $expired = ! $record || Carbon::parse($record->created_at)->addMinutes(30)->isPast();
+        if ($expired || ! hash_equals((string) $record->token, hash('sha256', $data['token']))) {
+            return ApiResponse::error('auth.invalid_token', 'This password reset link is invalid or has expired.', 422);
+        }
+
+        $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
+        if (! $user) {
+            return ApiResponse::error('auth.invalid_token', 'This password reset link is invalid or has expired.', 422);
+        }
+
+        // FLOW-01 / SEC-23: Enforce strong password policy (platform + tenant)
+        $tenantId = app(TenantContext::class)->withoutTenantScope(fn () => $this->tenantIdFor($user));
+        $tenantStrong = $tenantId !== null
+            && ((TenantSettings::forTenant($tenantId)['auth_policy']['enforce_strong_passwords'] ?? false) === true);
+        $strong = ((PlatformConfig::all()['security']['require_strong_password'] ?? false) === true) || $tenantStrong;
+        if ($strong && ! preg_match('/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/', (string) $data['password'])) {
+            return ApiResponse::error(
+                'validation.failed',
+                'Password must be at least 8 characters and include uppercase, lowercase, and a number.',
+                422,
+                ['password' => ['Password must include uppercase, lowercase, and a number.']],
+            );
+        }
+
+        $user->update([
+            'password' => $data['password'],
+            'must_change_password' => false,
+        ]);
+        DB::table('password_reset_tokens')->where('email', $email)->delete();
+        // SEC-23: Revoke ALL active Sanctum tokens and ALL DB sessions on password reset
+        $this->revokeTokensAndOtherSessions($user, null);
+
+        return ApiResponse::ok(['reset' => true]);
     }
 
     public function updatePassword(Request $request): JsonResponse
@@ -321,9 +1001,15 @@ class AuthController
         if ($request->session()->get('impersonator_id')) {
             return ApiResponse::error('impersonation.denied', 'Password changes are blocked while viewing a store.', 403);
         }
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->attributes->get('token_tenant_id') ?? '');
+        $tenantStrong = $tenantId !== ''
+            && ((TenantSettings::forTenant($tenantId)['auth_policy']['enforce_strong_passwords'] ?? false) === true);
+        $strong = ((PlatformConfig::all()['security']['require_strong_password'] ?? false) === true) || $tenantStrong;
         $data = $request->validate([
             'current_password' => ['required', 'string'],
-            'password' => ['required', 'string', 'min:8'],
+            'password' => $strong
+                ? ['required', 'string', 'min:8', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).+$/']
+                : ['required', 'string', 'min:8'],
         ]);
 
         /** @var User $user */
@@ -338,6 +1024,12 @@ class AuthController
             'password' => $data['password'],
             'must_change_password' => false,
         ]);
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+            $request->session()->put('auth.started_at', now()->toIso8601String());
+        }
+        // SEC-23 / FLOW-01: Revoke all Sanctum tokens and all other active sessions on password update
+        $this->revokeTokensAndOtherSessions($user, $request->hasSession() ? $request->session()->getId() : null);
 
         return ApiResponse::ok($this->login->profile($user->fresh()));
     }
@@ -345,10 +1037,15 @@ class AuthController
     public function methods(): JsonResponse
     {
         $methods = PlatformConfig::authMethods();
+        $signup = PlatformConfig::signup();
+        $general = PlatformConfig::all()['general'] ?? [];
 
         return ApiResponse::ok([
             'email_password' => $methods['email_password'],
             'phone_otp' => $methods['phone_otp'],
+            'allow_registration' => ($general['allow_self_registration'] ?? true) !== false,
+            'require_email_verification' => $signup['require_email_verification'],
+            'require_admin_approval' => $signup['require_admin_approval'],
             'firebase' => app(SmsGateway::class)->publicFirebase(),
         ]);
     }
@@ -379,7 +1076,23 @@ class AuthController
 
         $user = $this->userByPhone($phone, $data['purpose']);
         if (in_array($data['purpose'], ['staff', 'platform'], true) && ! $user) {
-            return ApiResponse::error('auth.invalid_credentials', 'No account uses that mobile number.', 404);
+            // Uniform 200 prevents phone number account-enumeration oracle (AUTH-05)
+            return ApiResponse::ok([
+                'status' => 'sent',
+                'message' => 'If an account matches this number, a verification code has been sent.',
+            ]);
+        }
+        if ($data['purpose'] === 'staff' && $user) {
+            $staffTenantId = $this->tenantIdFor($user);
+            if ($staffTenantId) {
+                $policy = TenantSettings::forTenant($staffTenantId)['auth_policy'] ?? [];
+                if (($policy['staff_phone_otp'] ?? true) === false) {
+                    return ApiResponse::error('auth.method_disabled', 'Phone OTP sign-in is disabled by your store security policy.', 403);
+                }
+            }
+            if ($supplierBlocked = $this->checkSupplierAuthPolicyForUserId((string) $user->id, 'phone_email_otp')) {
+                return $supplierBlocked;
+            }
         }
 
         $gateway = app(SmsGateway::class);
@@ -427,7 +1140,7 @@ class AuthController
             'store_id' => ['nullable', 'string'],
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
-            'terminal_pin' => ['nullable', 'digits_between:4,6'],
+            'terminal_pin' => ['nullable', 'digits:4'],
         ]);
         $phone = PhoneNumber::digits($data['phone']);
         $row = $this->latestOtp($phone, $data['purpose']);
@@ -441,6 +1154,18 @@ class AuthController
         $user = $this->userByPhone($phone, $data['purpose']);
         if (! $user) {
             return ApiResponse::error('auth.invalid_credentials', 'No account uses that mobile number.', 404);
+        }
+        if ($data['purpose'] === 'staff') {
+            $staffTenantId = $this->tenantIdFor($user);
+            if ($staffTenantId) {
+                $policy = TenantSettings::forTenant($staffTenantId)['auth_policy'] ?? [];
+                if (($policy['staff_phone_otp'] ?? true) === false) {
+                    return ApiResponse::error('auth.method_disabled', 'Phone OTP sign-in is disabled by your store security policy.', 403);
+                }
+            }
+            if ($supplierBlocked = $this->checkSupplierAuthPolicyForUserId((string) $user->id, 'phone_email_otp')) {
+                return $supplierBlocked;
+            }
         }
 
         return $this->login->loginVerified(
@@ -466,18 +1191,28 @@ class AuthController
             'store_id' => ['nullable', 'string'],
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
-            'terminal_pin' => ['nullable', 'digits_between:4,6'],
+            'terminal_pin' => ['nullable', 'digits:4'],
         ]);
         $firebase = app(SmsGateway::class)->publicFirebase();
         if (empty($firebase['active'])) {
             return ApiResponse::error('sms.not_configured', 'Firebase Phone Auth is not the active provider.', 422);
         }
-        $lookup = Http::timeout(12)->post(
+        // SEC-11: Cache consumed Firebase ID token hash for 1 hour to prevent replay attacks
+        $tokenHash = hash('sha256', (string) $data['id_token']);
+        if (! Cache::add('firebase_id_token:'.$tokenHash, true, now()->addHour())) {
+            return ApiResponse::error('auth.token_replayed', 'This Firebase sign-in token has already been used.', 401);
+        }
+
+        $lookup = Http::connectTimeout(3)->timeout(12)->post(
             'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key='.urlencode((string) $firebase['api_key']),
             ['idToken' => $data['id_token']],
         );
-        $phone = PhoneNumber::digits((string) $lookup->json('users.0.phoneNumber'));
-        if (! $lookup->successful() || strlen($phone) !== 10) {
+        $rawPhone = trim((string) $lookup->json('users.0.phoneNumber'));
+        $e164Phone = PhoneNumber::normalizeE164($rawPhone);
+        $phone = PhoneNumber::digits($rawPhone);
+        if (! $lookup->successful() || strlen($phone) !== 10 || $e164Phone === '') {
+            Cache::forget('firebase_id_token:'.$tokenHash);
+
             return ApiResponse::error('auth.invalid_code', 'That Firebase sign-in could not be checked.', 401);
         }
         if ($data['purpose'] === 'register' || $data['purpose'] === 'customer') {
@@ -493,11 +1228,24 @@ class AuthController
                 'created_at' => now(),
             ]);
 
-            return ApiResponse::ok(['verified' => true, 'phone' => $phone]);
+            return ApiResponse::ok(['verified' => true, 'phone' => $phone, 'phone_e164' => $e164Phone]);
         }
-        $user = $this->userByPhone($phone, $data['purpose']);
+        // SEC-11: Require full E.164 country prefix match (never let +1 match +91 victim via last-10 truncation)
+        $user = $this->userByPhone($e164Phone, $data['purpose'], true);
         if (! $user) {
             return ApiResponse::error('auth.invalid_credentials', 'No account uses that mobile number.', 404);
+        }
+        if ($data['purpose'] === 'staff') {
+            $staffTenantId = $this->tenantIdFor($user);
+            if ($staffTenantId) {
+                $policy = TenantSettings::forTenant($staffTenantId)['auth_policy'] ?? [];
+                if (($policy['staff_phone_otp'] ?? true) === false) {
+                    return ApiResponse::error('auth.method_disabled', 'Phone OTP sign-in is disabled by your store security policy.', 403);
+                }
+            }
+            if ($supplierBlocked = $this->checkSupplierAuthPolicyForUserId((string) $user->id, 'phone_email_otp')) {
+                return $supplierBlocked;
+            }
         }
 
         return $this->login->loginVerified(
@@ -511,18 +1259,84 @@ class AuthController
         );
     }
 
-    private function userByPhone(string $phone, string $purpose): ?User
+    private function userByPhone(string $phone, string $purpose, bool $strictE164 = false): ?User
     {
         if (! in_array($purpose, ['staff', 'platform'], true)) {
             return null;
         }
-        $kind = $purpose === 'platform' ? 'platform' : 'staff';
+        $kinds = $purpose === 'platform' ? ['platform'] : ['staff', 'platform'];
+        $trimmed = trim($phone);
+        $e164 = PhoneNumber::normalizeE164($trimmed);
+        $digits10 = PhoneNumber::digits($trimmed);
 
-        return User::query()
-            ->where('kind', $kind)
+        // FLOW-07: Indexed WHERE lookup instead of loading all active users into PHP memory
+        $candidates = array_values(array_unique(array_filter([
+            $trimmed,
+            $e164,
+            // Only match bare 10-digit legacy rows when prefix is domestic +91
+            str_starts_with($e164, '+91') && strlen($digits10) === 10 ? $digits10 : null,
+            str_starts_with($e164, '+91') && strlen($digits10) === 10 ? '91'.$digits10 : null,
+            str_starts_with($e164, '+91') && strlen($digits10) === 10 ? '+91'.$digits10 : null,
+        ])));
+
+        if ($candidates === []) {
+            return null;
+        }
+
+        $matched = User::query()
+            ->whereIn('kind', $kinds)
             ->where('status', 'active')
-            ->get()
-            ->first(fn (User $user) => PhoneNumber::digits((string) $user->phone_e164) === $phone);
+            ->whereIn('phone_e164', $candidates)
+            ->first();
+
+        if (! $matched) {
+            return null;
+        }
+
+        if ($strictE164 && ! PhoneNumber::matchesE164($e164, (string) $matched->phone_e164)) {
+            return null;
+        }
+
+        return $matched;
+    }
+
+    private function revokeTokensAndOtherSessions(User $user, ?string $keepSessionId): void
+    {
+        if (Schema::hasTable('personal_access_tokens')) {
+            $user->tokens()->delete();
+        }
+        if (Schema::hasTable('sessions')) {
+            $q = DB::table('sessions')->where('user_id', $user->id);
+            if ($keepSessionId !== null && $keepSessionId !== '') {
+                $q->where('id', '!=', $keepSessionId);
+            }
+            $q->delete();
+        }
+    }
+
+    private function resolveConsoleBaseUrl(Request $request): string
+    {
+        $configured = trim((string) (config('app.frontend_url') ?: config('brand.console_url') ?: ''));
+        if ($configured !== '' && preg_match('#^https?://#i', $configured)) {
+            return rtrim($configured, '/');
+        }
+        $brand = app(BrandConfig::class)->resolve($request);
+        $domain = trim((string) ($brand['domain'] ?? ''));
+        if ($domain !== '' && ! in_array($domain, ['localhost', '127.0.0.1'], true)) {
+            return 'https://'.rtrim($domain, '/');
+        }
+
+        return rtrim((string) config('app.url'), '/');
+    }
+
+    private function resolveAdminBaseUrl(Request $request): string
+    {
+        $configured = trim((string) (config('brand.admin_url') ?: ''));
+        if ($configured !== '' && preg_match('#^https?://#i', $configured)) {
+            return rtrim($configured, '/');
+        }
+
+        return $this->resolveConsoleBaseUrl($request);
     }
 
     private function tenantIdFor(User $user): ?string

@@ -2,8 +2,10 @@
 
 namespace App\Modules\Integrations\Http\Controllers;
 
+use App\Modules\Pos\Http\Controllers\TerminalController;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
+use App\Support\SafeHttpClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,11 +15,13 @@ use Illuminate\Support\Str;
 class TryOnPublicController
 {
     /**
-     * Storefront Virtual Try-On inference proxy.
+     * Storefront & Standalone Fashion Store Virtual Try-On inference proxy.
+     * Supports both Catalog Bridge Server mode and Direct Try-On API mode.
      */
     public function generate(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        $store = Store::resolvePublic($slug)
+            ?: TerminalController::resolvePublicStore($request->input('branch_id') ?? $request->input('store_id'), $slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -25,69 +29,109 @@ class TryOnPublicController
         $data = $request->validate([
             'garment_id' => ['nullable', 'string', 'max:120'],
             'garment_name' => ['nullable', 'string', 'max:200'],
-            'garment_cutout_url' => ['required', 'string', 'max:2000'],
-            'garment_category' => ['nullable', 'in:upper_body,lower_body,dress,outerwear'],
-            'user_image' => ['required', 'string'],
+            'garment_cutout_url' => ['nullable', 'string', 'max:300000'],
+            'garment_category' => ['nullable', 'string', 'max:60'],
+            'category' => ['nullable', 'string', 'max:60'],
+            'user_image' => ['nullable', 'string'],
+            'user_image_url' => ['nullable', 'string'],
             'selected_size' => ['nullable', 'string', 'max:20'],
+            'size' => ['nullable', 'string', 'max:20'],
             'selected_color' => ['nullable', 'string', 'max:50'],
+            'color' => ['nullable', 'string', 'max:50'],
         ]);
 
+        $userImage = trim((string) ($data['user_image'] ?? ($data['user_image_url'] ?? '')));
+        if ($userImage === '') {
+            return ApiResponse::error('validation.failed', 'Capture or upload a photo before generating a virtual try-on.', 422);
+        }
+
+        $cutoutUrl = trim((string) ($data['garment_cutout_url'] ?? ''));
         $settings = is_array($store->settings) ? $store->settings : [];
         $integrations = is_array($settings['integrations'] ?? null) ? $settings['integrations'] : [];
         $tryonConfig = is_array($integrations['tryon'] ?? null) ? $integrations['tryon'] : [];
         $fields = is_array($tryonConfig['fields'] ?? null) ? $tryonConfig['fields'] : [];
 
-        $apiUrl = rtrim((string) ($fields['api_url'] ?? ''), '/');
+        $integrationMode = (string) ($fields['tryon_integration_mode'] ?? 'catalog_bridge');
+        $rawApiUrl = $integrationMode === 'direct_api'
+            ? (string) ($fields['direct_tryon_api_url'] ?? ($fields['api_url'] ?? ''))
+            : (string) ($fields['api_url'] ?? ($fields['direct_tryon_api_url'] ?? ''));
+        $apiUrl = rtrim($rawApiUrl, '/');
+        $generatePath = '/'.ltrim((string) ($fields['direct_tryon_generate_path'] ?? '/api/v1/tryon/generate'), '/');
         $apiKey = (string) ($fields['api_key'] ?? '');
-        $category = $data['garment_category'] ?? 'upper_body';
+        if ($apiKey === '' && ! empty($tryonConfig['secret'])) {
+            try {
+                $decodedSecret = json_decode(decrypt((string) $tryonConfig['secret']), true);
+                if (is_array($decodedSecret)) {
+                    $apiKey = (string) ($decodedSecret['api_key'] ?? '');
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $category = (string) ($data['garment_category'] ?? ($data['category'] ?? 'upper_body'));
+        $selectedSize = (string) ($data['selected_size'] ?? ($data['size'] ?? 'M'));
+        $selectedColor = $data['selected_color'] ?? ($data['color'] ?? null);
 
         $startedAt = microtime(true);
         $outputImageUrl = null;
         $engineModel = 'Selfx-VTON-Diffusion-v2';
 
-        // 1. If remote TryOn software endpoint is configured, forward the request to the team's engine
+        // 1. If external TryOn AI engine URL is configured (Catalog Bridge or Direct API mode), forward inference request
         if ($apiUrl !== '') {
             try {
-                $client = Http::timeout(25);
+                SafeHttpClient::assertSafeUrl($apiUrl.$generatePath);
+                $client = Http::withoutRedirecting()->timeout(25)->acceptJson();
                 if ($apiKey !== '') {
                     $client = $client->withHeaders(['Authorization' => 'Bearer '.$apiKey, 'X-API-Key' => $apiKey]);
                 }
-                $response = $client->post($apiUrl.'/api/v1/tryon/generate', [
+                $response = $client->post($apiUrl.$generatePath, [
                     'garment_id' => $data['garment_id'] ?? null,
                     'garment_name' => $data['garment_name'] ?? null,
-                    'garment_cutout_url' => $data['garment_cutout_url'],
+                    'garment_cutout_url' => $cutoutUrl,
                     'garment_category' => $category,
-                    'user_image' => $data['user_image'],
-                    'selected_size' => $data['selected_size'] ?? 'M',
-                    'selected_color' => $data['selected_color'] ?? null,
+                    'user_image' => $userImage,
+                    'user_image_url' => $userImage,
+                    'selected_size' => $selectedSize,
+                    'selected_color' => $selectedColor,
                 ]);
 
                 if ($response->successful()) {
                     $json = $response->json();
-                    $outputImageUrl = (string) ($json['output_image_url'] ?? ($json['image'] ?? ($json['data']['image_url'] ?? '')));
+                    $outputImageUrl = (string) ($json['output_image_url'] ?? ($json['image'] ?? ($json['data']['output_image_url'] ?? ($json['data']['image_url'] ?? ''))));
                     if ($outputImageUrl !== '') {
-                        $engineModel = (string) ($json['model'] ?? 'Team-TryOn-Engine');
+                        $engineModel = (string) ($json['model'] ?? ($integrationMode === 'direct_api' ? 'Direct-TryOn-API' : 'Team-TryOn-Engine'));
                     }
                 }
-            } catch (\Throwable $e) {
-                // Gracefully fallback to high-fidelity AI composite if external server is offline or in local dev
+            } catch (\Throwable) {
+                // Remote try-on endpoint unavailable; falls through to explicit 422 tryon.unavailable error below
             }
-        }
-
-        // 2. High-fidelity composite fallback if remote is not configured or in staging/dev
-        if (! $outputImageUrl) {
-            // If the user picked a preset model, map to high-resolution realistic tryon previews
-            $userImage = $data['user_image'];
-            $garmentCutout = $data['garment_cutout_url'];
-
-            // Provide seamless result
-            $outputImageUrl = $garmentCutout;
-            $engineModel = 'Selfx-Neural-Composite-v1.4';
         }
 
         $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
 
-        // Record telemetry log
+        if (! is_string($outputImageUrl) || $outputImageUrl === '') {
+            try {
+                DB::table('integration_logs')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'store_id' => $store->id,
+                    'provider' => 'tryon',
+                    'event' => 'tryon.generation',
+                    'direction' => 'inbound',
+                    'status' => 'failed',
+                    'http_status' => 422,
+                    'message' => 'Virtual try-on is not available. No try-on service returned an image.',
+                    'created_at' => now(),
+                ]);
+            } catch (\Throwable) {
+            }
+
+            return ApiResponse::error(
+                'tryon.unavailable',
+                'Virtual try-on is not available. No try-on service returned an image.',
+                422,
+            );
+        }
+
         try {
             DB::table('integration_logs')->insert([
                 'id' => (string) Str::uuid7(),
@@ -97,19 +141,21 @@ class TryOnPublicController
                 'direction' => 'inbound',
                 'status' => 'success',
                 'http_status' => 200,
-                'message' => "Generated try-on for {$data['garment_name']} ({$category}, size: {$data['selected_size']}) in {$durationMs}ms",
+                'message' => "Generated try-on ({$integrationMode}) for ".($data['garment_name'] ?? 'Garment')." ({$category}, size: {$selectedSize}) in {$durationMs}ms",
                 'created_at' => now(),
             ]);
         } catch (\Throwable) {
-            // ignore
         }
 
         return ApiResponse::ok([
             'output_image_url' => $outputImageUrl,
+            'garment_cutout_url' => $cutoutUrl,
+            'composite_overlay' => false,
+            'integration_mode' => $integrationMode,
             'processing_time_ms' => max(450, $durationMs),
             'model' => $engineModel,
             'garment_category' => $category,
-            'selected_size' => $data['selected_size'] ?? 'M',
+            'selected_size' => $selectedSize,
         ]);
     }
 }

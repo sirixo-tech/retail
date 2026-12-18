@@ -9,11 +9,14 @@ class PairingSession extends Model
     protected $table = 'pairing_sessions';
 
     public $timestamps = false;
+
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [
         'id',
+        'tenant_id',
         'code',
         'store_id',
         'agent_fingerprint',

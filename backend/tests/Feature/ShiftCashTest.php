@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -25,7 +26,7 @@ class ShiftCashTest extends TestCase
             'kind' => 'single_store',
             'plan_code' => 'starter',
         ])->assertCreated();
-        $storeId = (string) \App\Modules\Tenancy\Models\Store::query()->value('id');
+        $storeId = (string) Store::query()->value('id');
         $this->postJson('/api/v1/auth/platform/logout')->assertOk();
         $this->postJson('/api/v1/auth/staff/login', [
             'email' => 'owner@annapurna.store',

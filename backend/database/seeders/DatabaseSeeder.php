@@ -14,11 +14,17 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
-        foreach ([
-            'www', 'admin', 'api', 'app', 'shop', 'mail', 'static', 'cdn', 'status',
-            'docs', 'help', 'support', 'billing', 'assets', 'images', 'catalog',
-            'platform', 'selfx', 'root', 'null', 'test', 'demo', 'staging', 'localhost',
-        ] as $slug) {
+        $reservedSlugs = array_values(array_unique([
+            'www', 'admin', 'superadmin', 'console', 'api', 'app', 'shop', 'store', 'org',
+            'mail', 'smtp', 'static', 'cdn', 'assets', 'media', 'images', 'status',
+            'docs', 'help', 'support', 'billing', 'pay', 'auth', 'login', 'welcome',
+            'kiosk', 'pos', 'supplier', 'franchise', 'catalog', 'platform', 'selfx',
+            'root', 'null', 'test', 'demo', 'staging', 'localhost',
+            'track', 'account', 'cart', 'p', 'driver-app', 'customer-portal',
+            'franchise-portal', 'staff-checkin', 'impersonate', 'reset-password',
+        ]));
+
+        foreach ($reservedSlugs as $slug) {
             DB::table('reserved_slugs')->insertOrIgnore(['slug' => $slug]);
         }
 
@@ -41,6 +47,7 @@ class DatabaseSeeder extends Seeder
             ['module.custom_domain', 'Custom domain', 'boolean', false],
             ['module.multi_store', 'Multiple stores', 'boolean', true],
             ['module.offline_pos', 'Offline billing', 'boolean', true],
+            ['module.kiosk', 'Self-ordering kiosk', 'boolean', true],
             ['module.whatsapp', 'WhatsApp', 'boolean', true],
             ['apps.android', 'Android app', 'boolean', false],
             ['apps.ios', 'iOS app', 'boolean', false],
@@ -58,20 +65,21 @@ class DatabaseSeeder extends Seeder
 
         $features = [];
         foreach ($definitions as [$key, $name, $type, $public]) {
-            $features[$key] = Feature::query()->create([
-                'key' => $key,
-                'name' => $name,
-                'value_type' => $type,
-                'show_on_pricing' => $public,
-            ]);
+            $features[$key] = Feature::query()->firstOrCreate(
+                ['key' => $key],
+                ['name' => $name, 'value_type' => $type, 'show_on_pricing' => $public],
+            );
         }
 
         $plans = [
             'starter' => [
                 'name' => 'Starter',
+                'target_kind' => 'single_store',
+                'description' => 'Essential POS & online storefront for single-counter stores',
                 'sort' => 1,
                 'monthly' => 0,
-                'trial' => 0,
+                'annual' => 0,
+                'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
                     'limit.stores' => 1, 'limit.staff' => 2, 'limit.products' => 100, 'limit.orders_per_month' => 300,
@@ -80,26 +88,70 @@ class DatabaseSeeder extends Seeder
             ],
             'professional' => [
                 'name' => 'Professional',
+                'target_kind' => 'single_store',
+                'description' => 'Growing retail suite with delivery, loyalty, kiosk & advanced reports',
                 'sort' => 2,
                 'monthly' => 149900,
+                'annual' => 1499000,
                 'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
                     'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
-                    'module.price_lists' => 1, 'module.offline_pos' => 1,
+                    'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.kiosk' => 1,
                     'limit.stores' => 1, 'limit.staff' => 10, 'limit.products' => 5000, 'limit.orders_per_month' => -1,
                     'limit.storage_mb' => 5000, 'limit.sms_per_month' => 1000, 'limit.ai_credits_per_month' => 0, 'limit.counters' => 3,
                 ],
             ],
-            'enterprise' => [
-                'name' => 'Enterprise',
+            'business' => [
+                'name' => 'Business',
+                'target_kind' => 'single_store',
+                'description' => 'High-volume single store with AI tools, webhooks, REST API & companion apps',
                 'sort' => 3,
-                'monthly' => 499900,
-                'trial' => 0,
+                'monthly' => 299900,
+                'annual' => 2999000,
+                'trial' => 14,
+                'values' => [
+                    'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.kiosk' => 1,
+                    'module.whatsapp' => 1, 'module.custom_domain' => 1, 'module.api_keys' => 1, 'module.webhooks' => 1,
+                    'module.accounting_export' => 1, 'module.ai_reports' => 1, 'module.ai_product_create' => 1, 'module.ai_assistant' => 1,
+                    'apps.android' => 1, 'apps.ios' => 1, 'apps.windows' => 1, 'apps.desktop' => 1,
+                    'limit.stores' => 1, 'limit.staff' => 25, 'limit.products' => -1, 'limit.orders_per_month' => -1,
+                    'limit.storage_mb' => 25000, 'limit.sms_per_month' => 5000, 'limit.ai_credits_per_month' => 2500, 'limit.counters' => 10,
+                ],
+            ],
+            'org-starter' => [
+                'name' => 'Organization Starter',
+                'target_kind' => 'organization',
+                'description' => 'Multi-store directory, venue locations & centralized billing for up to 10 outlets',
+                'sort' => 4,
+                'monthly' => 349900,
+                'annual' => 3499000,
+                'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
                     'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
                     'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.multi_store' => 1,
+                    'module.kiosk' => 1, 'module.whatsapp' => 1,
+                    'apps.android' => 1, 'apps.ios' => 1, 'apps.desktop' => 1,
+                    'limit.stores' => 10, 'limit.staff' => 50, 'limit.products' => -1, 'limit.orders_per_month' => -1,
+                    'limit.storage_mb' => 25000, 'limit.sms_per_month' => 5000, 'limit.ai_credits_per_month' => 1000, 'limit.counters' => 20,
+                ],
+            ],
+            'enterprise' => [
+                'name' => 'Organization Enterprise',
+                'target_kind' => 'organization',
+                'description' => 'Unlimited-scale organization hub with AI suite, API access & 25+ member stores',
+                'sort' => 5,
+                'monthly' => 499900,
+                'annual' => 4999000,
+                'trial' => 14,
+                'values' => [
+                    'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.multi_store' => 1,
+                    'module.kiosk' => 1, 'module.whatsapp' => 1, 'module.custom_domain' => 1,
                     'module.api_keys' => 1, 'module.webhooks' => 1, 'module.accounting_export' => 1,
                     'module.ai_reports' => 1, 'module.ai_product_create' => 1, 'module.ai_assistant' => 1,
                     'apps.android' => 1, 'apps.ios' => 1, 'apps.windows' => 1, 'apps.desktop' => 1,
@@ -110,45 +162,73 @@ class DatabaseSeeder extends Seeder
         ];
 
         foreach ($plans as $code => $spec) {
-            $plan = Plan::query()->create([
-                'code' => $code,
-                'name' => $spec['name'],
-                'status' => 'active',
-                'sort' => $spec['sort'],
-                'is_public' => true,
-            ]);
-
-            foreach (['monthly' => 1, 'quarterly' => 3, 'yearly' => 12] as $cycle => $months) {
-                $full = $spec['monthly'] * $months;
-                $amount = $cycle === 'yearly' ? (int) round($full * 0.85) : $full;
-                PlanPrice::query()->create([
-                    'plan_id' => $plan->id,
-                    'cycle' => $cycle,
-                    'amount_paise' => $amount,
-                    'compare_at_paise' => $cycle === 'monthly' ? null : $full,
-                    'currency' => 'INR',
-                    'trial_days' => $cycle === 'monthly' ? $spec['trial'] : 0,
-                    'active' => true,
+            $plan = Plan::query()->where('code', $code)->first();
+            if (! $plan) {
+                $plan = Plan::query()->create([
+                    'code' => $code,
+                    'name' => $spec['name'],
+                    'target_kind' => $spec['target_kind'],
+                    'description' => $spec['description'],
+                    'status' => 'active',
+                    'sort' => $spec['sort'],
+                    'is_public' => true,
                 ]);
             }
 
+            PlanPrice::query()->firstOrCreate(
+                ['plan_id' => $plan->id, 'cycle' => 'monthly'],
+                [
+                    'amount_paise' => $spec['monthly'],
+                    'compare_at_paise' => null,
+                    'currency' => 'INR',
+                    'trial_days' => $spec['trial'],
+                    'active' => true,
+                ],
+            );
+            PlanPrice::query()->firstOrCreate(
+                ['plan_id' => $plan->id, 'cycle' => 'annual'],
+                [
+                    'amount_paise' => $spec['annual'],
+                    'compare_at_paise' => $spec['monthly'] * 12,
+                    'currency' => 'INR',
+                    'trial_days' => $spec['trial'],
+                    'active' => true,
+                ],
+            );
+
             foreach ($features as $key => $feature) {
-                PlanFeature::query()->create([
-                    'plan_id' => $plan->id,
-                    'feature_id' => $feature->id,
-                    'value' => $spec['values'][$key] ?? 0,
-                ]);
+                PlanFeature::query()->firstOrCreate(
+                    ['plan_id' => $plan->id, 'feature_id' => $feature->id],
+                    ['value' => $spec['values'][$key] ?? 0],
+                );
             }
         }
 
-        User::query()->create([
-            'kind' => 'platform',
-            'name' => 'Super Admin',
-            'email' => 'admin@selfx.test',
-            'password' => 'password',
-            'must_change_password' => false,
-            'status' => 'active',
-        ]);
+        if (! app()->isProduction()) {
+            if (! User::query()->where('email', 'admin@selfx.test')->exists()) {
+                User::query()->create([
+                    'kind' => 'platform',
+                    'name' => 'Super Admin',
+                    'email' => 'admin@selfx.test',
+                    'password' => 'password',
+                    'must_change_password' => false,
+                    'status' => 'active',
+                ]);
+            }
+        } else {
+            $adminEmail = trim((string) env('PLATFORM_ADMIN_EMAIL', ''));
+            $adminPassword = (string) env('PLATFORM_ADMIN_PASSWORD', '');
+            if ($adminEmail !== '' && $adminPassword !== '' && ! User::query()->where('email', $adminEmail)->exists()) {
+                User::query()->create([
+                    'kind' => 'platform',
+                    'name' => 'Platform Admin',
+                    'email' => $adminEmail,
+                    'password' => $adminPassword,
+                    'must_change_password' => true,
+                    'status' => 'active',
+                ]);
+            }
+        }
 
         $this->call(CatalogSeeder::class);
     }

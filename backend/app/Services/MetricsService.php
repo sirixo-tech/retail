@@ -21,7 +21,7 @@ class MetricsService
         ];
 
         // Store latest aggregated stats in cache/redis for quick observability
-        $key = 'metrics:' . str_replace('.', ':', $metric);
+        $key = 'metrics:'.str_replace('.', ':', $metric);
         try {
             Cache::increment("{$key}:count");
             Cache::put("{$key}:last", $payload, 86400);

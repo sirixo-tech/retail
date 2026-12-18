@@ -10,7 +10,9 @@ class DocumentTemplateVersion extends Model
     protected $table = 'document_template_versions';
 
     public $timestamps = false;
+
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class UsersReportAndEnhancedFeaturesTest extends TestCase
@@ -59,7 +60,7 @@ class UsersReportAndEnhancedFeaturesTest extends TestCase
         $this->setupTenantSession();
         $tenantId = (string) session('tenant_id');
 
-        $logId = (string) \Illuminate\Support\Str::uuid7();
+        $logId = (string) Str::uuid7();
         DB::table('notification_logs')->insert([
             'id' => $logId,
             'tenant_id' => $tenantId,

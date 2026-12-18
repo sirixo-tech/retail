@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use Database\Seeders\MarketingSuiteSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class MarketingAndHardwareTest extends TestCase
@@ -12,6 +14,7 @@ class MarketingAndHardwareTest extends TestCase
     use RefreshDatabase;
 
     private string $tenantId;
+
     private string $storeId;
 
     protected function setUp(): void
@@ -39,7 +42,7 @@ class MarketingAndHardwareTest extends TestCase
         $this->storeId = (string) DB::table('stores')->where('tenant_id', $this->tenantId)->value('id');
 
         // Seed marketing suite for tenant
-        (new MarketingSuiteSeeder())->seedTenantMarketing($this->tenantId);
+        (new MarketingSuiteSeeder)->seedTenantMarketing($this->tenantId);
 
         // Logout platform and login as store staff
         $this->postJson('/api/v1/auth/platform/logout')->assertOk();
@@ -55,7 +58,7 @@ class MarketingAndHardwareTest extends TestCase
     {
         // Insert a real customer for the tenant
         DB::table('customers')->insert([
-            'id' => (string) \Illuminate\Support\Str::uuid7(),
+            'id' => (string) Str::uuid7(),
             'tenant_id' => $this->tenantId,
             'name' => 'Priya Patel',
             'phone_e164' => '+919876543210',
@@ -69,6 +72,15 @@ class MarketingAndHardwareTest extends TestCase
         $this->assertArrayHasKey('stats', $overview->json('data'));
         $this->assertArrayHasKey('chart_data', $overview->json('data'));
         $this->assertArrayHasKey('campaigns_by_status', $overview->json('data'));
+
+        // Configure tenant WhatsApp integration & fake Meta Cloud API so campaign dispatches genuinely
+        Http::fake([
+            'https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.test.1']]], 200),
+        ]);
+        $this->putJson('/api/v1/integrations/whatsapp', [
+            'fields' => ['phone_number_id' => '999888777', 'api_version' => 'v21.0'],
+            'secrets' => ['access_token' => 'wa_live_token_test'],
+        ])->assertOk();
 
         // 2. Create and dispatch a WhatsApp marketing campaign
         $campRes = $this->postJson('/api/v1/marketing/campaigns', [
@@ -93,20 +105,44 @@ class MarketingAndHardwareTest extends TestCase
         $this->assertTrue($testSend->json('data.sent'));
         $this->assertStringContainsString('Valued Customer', $testSend->json('data.preview_text'));
 
-        // 4. Update marketing gateway settings
+        // 4. Update real marketing guardrails settings + verify channels & automations
         $settingsRes = $this->putJson('/api/v1/marketing/settings', [
-            'whatsapp' => [
-                'enabled' => true,
-                'phone_number_id' => '999888777',
-            ],
-            'sms' => [
-                'enabled' => true,
-                'sender_id' => 'ADITIM',
-            ],
+            'quiet_hours_enabled' => true,
+            'quiet_hours_start' => '21:30',
+            'quiet_hours_end' => '08:30',
+            'daily_cap_per_customer' => 5,
+            'auto_append_optout' => true,
+            'track_clicks' => true,
+            'attribution_window_days' => 14,
         ])->assertOk();
 
-        $this->assertEquals('999888777', $settingsRes->json('data.whatsapp.phone_number_id'));
-        $this->assertEquals('ADITIM', $settingsRes->json('data.sms.sender_id'));
+        $this->assertTrue((bool) $settingsRes->json('data.guardrails.quiet_hours_enabled'));
+        $this->assertEquals(5, $settingsRes->json('data.guardrails.daily_cap_per_customer'));
+        $this->assertEquals(14, $settingsRes->json('data.guardrails.attribution_window_days'));
+
+        // 5. Verify dedicated marketing analytics + lifecycle automations
+        $this->getJson('/api/v1/marketing/analytics')->assertOk()->assertJsonStructure([
+            'data' => ['summary', 'channels', 'trend', 'campaigns'],
+        ]);
+        $this->getJson('/api/v1/marketing/automations')->assertOk();
+        $this->putJson('/api/v1/marketing/automations/welcome_new_customer', [
+            'is_enabled' => true,
+            'channel' => 'sms',
+            'message_body' => 'Welcome {{customer_name}} to {{store_name}}!',
+        ])->assertOk()->assertJsonPath('data.is_enabled', true);
+
+        // 6. Verify dedicated Loyalty endpoints (overview, members, adjust, program, reports)
+        $custId = $this->postJson('/api/v1/customers', ['name' => 'Loyal Buyer', 'phone' => '9876501122'])->assertCreated()->json('data.id');
+        $this->postJson('/api/v1/loyalty/adjust', [
+            'customer_id' => $custId,
+            'action' => 'bonus',
+            'points' => 250,
+            'reason' => 'Festive VIP goodwill credit',
+        ])->assertOk()->assertJsonPath('data.new_balance', 250);
+        $this->getJson('/api/v1/loyalty/overview')->assertOk()->assertJsonPath('data.kpis.outstanding_points', 250);
+        $this->getJson('/api/v1/loyalty/members')->assertOk()->assertJsonPath('data.items.0.loyalty_points', 250);
+        $this->getJson('/api/v1/loyalty/ledger')->assertOk()->assertJsonPath('data.items.0.direction', 'bonus');
+        $this->getJson('/api/v1/loyalty/reports')->assertOk()->assertJsonPath('data.summary.bonus_points_issued', 250);
     }
 
     public function test_selfx_hardware_catalog_buying_and_demo(): void
@@ -165,7 +201,27 @@ class MarketingAndHardwareTest extends TestCase
         $refId = $buyRes->json('data.reference_id');
         $this->assertNotEmpty($orderId);
 
-        // 3. Confirm Hardware Order
+        // 3. Configure store Razorpay gateway & verify real server-side payment confirmation
+        $this->putJson('/api/v1/gateways/razorpay/credentials', [
+            'mode' => 'test',
+            'key_id' => 'rzp_test_hw_123',
+            'key_secret' => 'rzp_secret_hw_123',
+        ])->assertOk();
+        $this->patchJson('/api/v1/gateways/razorpay', [
+            'status' => 'active',
+            'mode' => 'test',
+        ])->assertOk();
+        $expectedTotalPaise = (int) ($buyRes->json('data.amount_paise') ?? 0) + (int) ($buyRes->json('data.deposit_paise') ?? 0);
+        Http::fake([
+            'https://api.razorpay.com/*' => Http::response([
+                'id' => 'pay_rzp_mock_123',
+                'status' => 'paid',
+                'amount' => max(100, $expectedTotalPaise),
+                'amount_paid' => max(100, $expectedTotalPaise),
+            ], 200),
+        ]);
+
+        // Confirm Hardware Order
         $confirmRes = $this->postJson('/api/v1/tenant/hardware/confirm', [
             'order_id' => $orderId,
             'reference_id' => $refId,

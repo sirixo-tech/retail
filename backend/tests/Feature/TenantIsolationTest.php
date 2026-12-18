@@ -5,10 +5,8 @@ namespace Tests\Feature;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
-use App\Modules\Orders\Models\Order;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Printing\Models\DocumentTemplate;
-use App\Modules\Printing\Models\Printer;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\Tenancy\RlsHelper;
@@ -24,10 +22,15 @@ class TenantIsolationTest extends TestCase
     use RefreshDatabase;
 
     private Tenant $tenantA;
+
     private Tenant $tenantB;
+
     private User $staffUserA;
+
     private User $staffUserB;
+
     private Store $storeA;
+
     private Store $storeB;
 
     protected function setUp(): void
@@ -343,5 +346,72 @@ class TenantIsolationTest extends TestCase
         $this->assertContains('printers', RlsHelper::TENANT_TABLES);
         $this->assertContains('print_jobs', RlsHelper::TENANT_TABLES);
         $this->assertContains('subscriptions', RlsHelper::TENANT_TABLES);
+    }
+
+    public function test_staff_lists_do_not_include_another_tenants_rows(): void
+    {
+        $orderId = (string) Str::uuid7();
+        DB::table('orders')->insert([
+            'id' => $orderId,
+            'tenant_id' => $this->tenantB->id,
+            'store_id' => $this->storeB->id,
+            'number' => 'ORD-20990101-00099',
+            'status' => 'placed',
+            'fulfillment' => 'delivery',
+            'customer_name' => 'Hidden Customer',
+            'customer_phone' => '9000000001',
+            'subtotal_paise' => 100,
+            'delivery_fee_paise' => 0,
+            'total_paise' => 100,
+            'payment_status' => 'unpaid',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('customers')->insert([
+            'id' => (string) Str::uuid7(),
+            'tenant_id' => $this->tenantB->id,
+            'name' => 'Hidden Customer',
+            'phone_e164' => '+919000000001',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('sales')->insert([
+            'id' => (string) Str::uuid7(),
+            'tenant_id' => $this->tenantB->id,
+            'store_id' => $this->storeB->id,
+            'counter_id' => (string) Str::uuid7(),
+            'shift_id' => (string) Str::uuid7(),
+            'number' => 'ORD-20990101-00098',
+            'client_uuid' => (string) Str::uuid7(),
+            'status' => 'completed',
+            'gst_pricing_mode' => 'inclusive',
+            'subtotal_paise' => 100,
+            'total_paise' => 100,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $orders = $this->actingAs($this->staffUserA)
+            ->withSession(['tenant_id' => $this->tenantA->id])
+            ->getJson('/api/v1/orders')
+            ->assertOk()
+            ->json('data');
+        $numbers = collect($orders)->pluck('number')->all();
+        $this->assertNotContains('ORD-20990101-00099', $numbers);
+        $this->assertNotContains('ORD-20990101-00098', $numbers);
+
+        $customers = $this->actingAs($this->staffUserA)
+            ->withSession(['tenant_id' => $this->tenantA->id])
+            ->getJson('/api/v1/customers')
+            ->assertOk()
+            ->json('data');
+        $this->assertNotContains('Hidden Customer', collect($customers)->pluck('name')->all());
+
+        $delivery = $this->actingAs($this->staffUserA)
+            ->withSession(['tenant_id' => $this->tenantA->id])
+            ->getJson('/api/v1/delivery/orders')
+            ->assertOk()
+            ->json('data.orders');
+        $this->assertNotContains('ORD-20990101-00099', collect($delivery)->pluck('number')->all());
     }
 }

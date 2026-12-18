@@ -2,25 +2,62 @@
 
 namespace App\Modules\Pos\Http\Controllers;
 
+use App\Jobs\DispatchIntegrationNotificationsJob;
+use App\Modules\Catalog\Models\Product;
+use App\Modules\Customers\Models\CustomerAddress;
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\ReserveStock;
+use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Loyalty\Services\LoyaltyProgramService;
+use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Notifications\StoreOrderNotifier;
+use App\Modules\Orders\Actions\CancelOrderOrSale;
+use App\Modules\Orders\Actions\CancelUnpaidOrderAction;
+use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Orders\Actions\PlaceOrder;
+use App\Modules\Orders\Services\DeliveryPromiseService;
+use App\Modules\Orders\Services\FulfillmentRouter;
+use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Actions\CompleteCashSale;
 use App\Modules\Pos\Actions\ReturnSale;
 use App\Modules\Pos\Actions\VoidSale;
-use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
+use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
+use App\Modules\Pos\Services\PinPolicyService;
+use App\Modules\Pos\Support\DriverTelemetryResolver;
+use App\Modules\Pos\Support\Gst;
+use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
+use App\Modules\Tenancy\Support\FranchiseAccess;
+use App\Modules\Warehouse\Services\WarehouseRoutingService;
+use App\Support\ActiveItemPrice;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 
 class SaleController
 {
+    use ResolvesStoreScope;
+    use ResolvesStoreSettings;
+
     public function __construct(
         private CompleteCashSale $sales,
         private PlaceOrder $orders,
@@ -28,188 +65,19 @@ class SaleController
         private VoidSale $voids,
         private ReserveStock $reservations,
         private Entitlement $entitlements,
-    ) {
-    }
-
-    public function openShift(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate(['opening_cash_paise' => ['required', 'integer', 'min:0']]);
-        $open = DB::table('shifts')->where('store_id', $model->id)->where('status', 'open')->first();
-        if ($open) {
-            return ApiResponse::ok(['id' => $open->id, 'status' => 'open']);
-        }
-        $counter = DB::table('counters')->where('store_id', $model->id)->where('code', 'C1')->first();
-        $id = (string) Str::uuid7();
-        DB::table('shifts')->insert([
-            'id' => $id,
-            'tenant_id' => $model->tenant_id,
-            'store_id' => $model->id,
-            'counter_id' => $counter->id,
-            'user_id' => $request->user()->id,
-            'opened_at' => now(),
-            'opening_cash_paise' => $data['opening_cash_paise'],
-            'status' => 'open',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        return ApiResponse::ok(['id' => $id, 'status' => 'open'], 201);
-    }
-
-    public function currentShift(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $open = DB::table('shifts')->where('store_id', $model->id)->where('status', 'open')->first();
-
-        return ApiResponse::ok($open ? ['id' => $open->id, 'status' => 'open', 'opening_cash_paise' => (int) $open->opening_cash_paise] : null);
-    }
-
-    public function closeShift(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'actual_cash_paise' => ['required', 'integer', 'min:0'],
-            'denominations' => ['nullable', 'array', 'min:1'],
-            'denominations.*.value_paise' => ['required', 'integer', 'in:200000,50000,20000,10000,5000,2000,1000,500,200,100'],
-            'denominations.*.count' => ['required', 'integer', 'min:0', 'max:10000'],
-        ]);
-        if (isset($data['denominations'])) {
-            $counted = 0;
-            foreach ($data['denominations'] as $note) {
-                $counted += (int) $note['value_paise'] * (int) $note['count'];
-            }
-            if ($counted !== (int) $data['actual_cash_paise']) {
-                return ApiResponse::error('conflict.cash_count', 'The notes do not add up to the counted cash.', 422);
-            }
-        }
-        $open = DB::table('shifts')->where('store_id', $model->id)->where('status', 'open')->first();
-        if (! $open) {
-            return ApiResponse::error('conflict.shift_open', 'There is no open shift.', 409);
-        }
-
-        $expected = $this->expectedCash($open);
-
-        DB::table('shifts')->where('id', $open->id)->update([
-            'status' => 'closed',
-            'closed_at' => now(),
-            'expected_cash_paise' => $expected['expected_paise'],
-            'actual_cash_paise' => $data['actual_cash_paise'],
-            'updated_at' => now(),
-        ]);
-        foreach ($data['denominations'] ?? [] as $note) {
-            if ((int) $note['count'] === 0) {
-                continue;
-            }
-            DB::table('denomination_counts')->insert([
-                'id' => (string) \Illuminate\Support\Str::uuid7(),
-                'shift_id' => $open->id,
-                'value_paise' => (int) $note['value_paise'],
-                'count' => (int) $note['count'],
-                'created_at' => now(),
-            ]);
-        }
-
-        return ApiResponse::ok([
-            'id' => $open->id,
-            'status' => 'closed',
-            'opening_cash_paise' => (int) $open->opening_cash_paise,
-            'cash_sales_paise' => $expected['sales_paise'],
-            'expected_cash_paise' => $expected['expected_paise'],
-            'actual_cash_paise' => $data['actual_cash_paise'],
-            'difference_paise' => $data['actual_cash_paise'] - $expected['expected_paise'],
-        ]);
-    }
-
-    public function reading(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $open = DB::table('shifts')->where('store_id', $model->id)->where('status', 'open')->first();
-        if (! $open) {
-            return ApiResponse::error('conflict.shift_open', 'There is no open shift.', 409);
-        }
-
-        return ApiResponse::ok($this->expectedCash($open));
-    }
-
-    public function cashMovement(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'direction' => ['required', 'in:in,out'],
-            'amount_paise' => ['required', 'integer', 'min:1'],
-            'reason' => ['required', 'string', 'max:160'],
-        ]);
-        $open = DB::table('shifts')->where('store_id', $model->id)->where('status', 'open')->first();
-        if (! $open) {
-            return ApiResponse::error('conflict.shift_open', 'There is no open shift.', 409);
-        }
-        $drawer = $this->expectedCash($open);
-        if ($data['direction'] === 'out' && $data['amount_paise'] > $drawer['expected_paise']) {
-            return ApiResponse::error('conflict.cash_short', 'The drawer does not have that much cash.', 422);
-        }
-        $id = (string) \Illuminate\Support\Str::uuid7();
-        DB::table('shift_cash_movements')->insert([
-            'id' => $id,
-            'tenant_id' => $model->tenant_id,
-            'shift_id' => $open->id,
-            'user_id' => $request->user()->id,
-            'direction' => $data['direction'],
-            'amount_paise' => $data['amount_paise'],
-            'reason' => $data['reason'],
-            'created_at' => now(),
-        ]);
-
-        return ApiResponse::ok([
-            'id' => $id,
-            'expected_paise' => $this->expectedCash($open)['expected_paise'],
-        ], 201);
-    }
-
-    /**
-     * @return array{opening_paise: int, sales_paise: int, paid_in_paise: int, paid_out_paise: int, expected_paise: int}
-     */
-    private function expectedCash(object $open): array
-    {
-        $payments = DB::table('sale_payments')
-            ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
-            ->where('sales.shift_id', $open->id)
-            ->where('sales.status', '!=', 'voided')
-            ->where('sale_payments.method', 'cash')
-            ->get(['sale_payments.amount_paise', 'sale_payments.change_paise']);
-        $sales = (int) $payments->sum(fn ($row) => (int) $row->amount_paise - (int) $row->change_paise);
-        $in = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'in')->sum('amount_paise');
-        $out = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'out')->sum('amount_paise');
-
-        return [
-            'opening_paise' => (int) $open->opening_cash_paise,
-            'sales_paise' => $sales,
-            'paid_in_paise' => $in,
-            'paid_out_paise' => $out,
-            'expected_paise' => (int) $open->opening_cash_paise + $sales + $in - $out,
-        ];
-    }
+        private WarehouseRoutingService $warehouseRouting,
+        private CancelOrderOrSale $cancellations,
+    ) {}
 
     public function receipt(Request $request, string $sale): JsonResponse
     {
-        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $request->session()->get('tenant_id'))->first();
+        $tenantId = $this->resolveTenantId($request);
+        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $tenantId)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Sale not found.', 404);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $row->store_id, $tenantId)) {
+            return $denied;
         }
         $lines = DB::table('sale_lines')->where('sale_id', $row->id)->get();
         $payment = DB::table('sale_payments')->where('sale_id', $row->id)->first();
@@ -219,9 +87,31 @@ class SaleController
             $settings = is_string($store->settings) ? json_decode($store->settings, true) : (array) $store->settings;
         }
 
+        $rawToken = isset($row->token_number) && $row->token_number !== null ? (int) $row->token_number : null;
+        $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $row->number);
+
+        $tenantCfg = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+
         return ApiResponse::ok([
+            'id' => $row->id,
             'number' => $row->number,
+            'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+            'token_display' => $tokenDisplay,
+            'display_token' => $tokenDisplay,
             'store' => $store->name ?? '',
+            'business_name' => (string) ($tenantCfg['businessName'] ?? $store->name ?? ''),
+            'address' => (string) ($tenantCfg['registeredAddress'] ?? $store->address_line ?? ''),
+            'support_phone' => (string) ($tenantCfg['supportPhone'] ?? $store->phone ?? ''),
+            'support_email' => (string) ($tenantCfg['supportEmail'] ?? $store->email ?? ''),
+            'logo_url' => $settings['logo_url'] ?? ($tenantCfg['logoUrl'] ?? null),
+            'dark_logo_url' => $settings['logo_dark_url'] ?? ($tenantCfg['darkLogoUrl'] ?? null),
+            'gstin' => (string) ($store->gstin ?? $tenantCfg['gstin'] ?? ''),
+            'pan' => (string) ($store->pan_number ?? $tenantCfg['pan'] ?? ''),
+            'fssai' => (string) ($store->fssai_number ?? $tenantCfg['fssai'] ?? ''),
+            'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
+            'drug_license' => (string) ($store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
+            'state_code' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
+            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? $tenantCfg['isCompositionDealer'] ?? false),
             'city' => $store->city ?? '',
             'created_at' => $row->created_at,
             'lines' => $lines->map(fn ($line) => [
@@ -233,14 +123,18 @@ class SaleController
             ]),
             'cgst_paise' => (int) $row->cgst_paise,
             'sgst_paise' => (int) $row->sgst_paise,
+            'igst_paise' => (int) ($row->igst_paise ?? 0),
             'round_off_paise' => (int) $row->round_off_paise,
             'discount_paise' => (int) $row->discount_paise,
-            'subtotal_paise' => (int) max(0, $row->total_paise - $row->cgst_paise - $row->sgst_paise + $row->discount_paise),
+            'shipping_paise' => (int) ($row->shipping_paise ?? 0),
+            'subtotal_paise' => (int) ($row->subtotal_paise ?? max(0, $row->total_paise - $row->cgst_paise - $row->sgst_paise - ($row->igst_paise ?? 0) - ($row->shipping_paise ?? 0) + $row->discount_paise)),
             'total_paise' => (int) $row->total_paise,
             'tender_paise' => $payment ? (int) $payment->amount_paise : 0,
             'change_paise' => $payment ? (int) $payment->change_paise : 0,
             'payment_method' => $payment ? ($payment->method ?? 'Cash') : 'Cash',
             'footer' => (string) ($settings['receipt_footer'] ?? ''),
+            'printer_settings' => $settings['printer'] ?? null,
+            'license_keys' => [],
         ]);
     }
 
@@ -257,6 +151,7 @@ class SaleController
             'loyalty_points' => ['nullable', 'integer', 'min:0'],
             'discount_paise' => ['nullable', 'integer', 'min:0'],
             'discount_reason' => ['nullable', 'string', 'max:160'],
+            'shipping_paise' => ['nullable', 'integer', 'min:0'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.store_item_id' => ['required', 'uuid'],
             'lines.*.qty' => ['required', 'numeric', 'gt:0'],
@@ -264,9 +159,12 @@ class SaleController
             'lines.*.price_reason' => ['nullable', 'string', 'max:160'],
             'lines.*.serial' => ['nullable', 'string', 'max:64'],
             'payments' => ['nullable', 'array', 'min:1'],
-            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,khata'],
+            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,khata,gift_voucher,wallet,other'],
             'payments.*.amount_paise' => ['required_with:payments', 'integer', 'min:1'],
             'oversell' => ['nullable', 'boolean'],
+            'terminal_id' => ['nullable', 'uuid'],
+            'coupon_code' => ['nullable', 'string', 'max:64'],
+            'skip_cloud_customer_receipt' => ['nullable', 'boolean'],
         ]);
 
         try {
@@ -279,9 +177,110 @@ class SaleController
             if ((int) ($data['discount_paise'] ?? 0) > 0 && trim((string) ($data['discount_reason'] ?? '')) === '') {
                 return ApiResponse::error('validation.failed', 'A discount needs a reason.', 422);
             }
-            if ((int) ($data['discount_paise'] ?? 0) > 0 && ($denied = $this->assertPin($request))) {
-                return $denied;
+            foreach ($data['payments'] ?? [] as $payment) {
+                if (($payment['method'] ?? '') === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
+                    return ApiResponse::error('gift_voucher.disabled', 'Gift voucher tender is turned off.', 422);
+                }
+                if (($payment['method'] ?? '') === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
+                    return ApiResponse::error('wallet.disabled', 'Wallet tender is turned off.', 422);
+                }
             }
+            if ((int) ($data['discount_paise'] ?? 0) > 0) {
+                $isImpersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+                $canDiscount = app(PermissionResolver::class)->hasAny(
+                    (string) $request->user()->id,
+                    (string) $model->tenant_id,
+                    ['pos.discount'],
+                    (string) $model->id,
+                    $isImpersonating,
+                );
+                if (! $canDiscount) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'Your assigned role does not have permission (pos.discount) to apply manual POS discounts.',
+                        403,
+                        ['required' => ['pos.discount']],
+                    );
+                }
+                if ($denied = $this->assertPolicyPin($request, $model, 'discount')) {
+                    return $denied;
+                }
+            }
+
+            // FLOW-15: Guard manual unit_price_paise overrides with permission or verified supervisor PIN + AuditLog
+            $priceOverrides = [];
+            foreach ($data['lines'] as $lineIn) {
+                if (! isset($lineIn['unit_price_paise']) || $lineIn['unit_price_paise'] === null) {
+                    continue;
+                }
+                $submittedPrice = (int) $lineIn['unit_price_paise'];
+                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id']);
+                $catalogPrice = $activePrice ? (int) $activePrice->selling_price_paise : null;
+                if ($catalogPrice !== null && $submittedPrice !== $catalogPrice) {
+                    $matchesTier = false;
+                    $itemDetailsRaw = DB::table('store_items')->where('id', $lineIn['store_item_id'])->value('details');
+                    $itemDetails = is_string($itemDetailsRaw)
+                        ? (json_decode($itemDetailsRaw, true) ?: [])
+                        : (is_array($itemDetailsRaw) ? $itemDetailsRaw : []);
+                    $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
+                    if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
+                        $matchesTier = true;
+                    }
+                    if (! $matchesTier && Schema::hasTable('price_list_items')) {
+                        $matchesTier = DB::table('price_list_items')
+                            ->where('store_item_id', $lineIn['store_item_id'])
+                            ->where('price_paise', $submittedPrice)
+                            ->exists();
+                    }
+                    if (! $matchesTier) {
+                        $priceOverrides[] = [
+                            'store_item_id' => (string) $lineIn['store_item_id'],
+                            'catalog_price_paise' => $catalogPrice,
+                            'override_price_paise' => $submittedPrice,
+                            'reason' => trim((string) ($lineIn['price_reason'] ?? '')),
+                        ];
+                    }
+                }
+            }
+            if ($priceOverrides !== []) {
+                $isImpersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+                $canOverridePrice = app(PermissionResolver::class)->hasAny(
+                    (string) $request->user()->id,
+                    (string) $model->tenant_id,
+                    ['pos.price_override', 'catalog.manage'],
+                    (string) $model->id,
+                    $isImpersonating,
+                );
+                $overridePin = trim((string) ($request->header('X-Cashier-Pin') ?: $request->input('pin', '')));
+                $pinVerified = $overridePin !== '' && app(PinPolicyService::class)
+                    ->verify($model, $overridePin, (string) $request->user()->id);
+
+                if (! $canOverridePrice && ! $pinVerified) {
+                    return ApiResponse::error(
+                        $overridePin !== '' ? 'auth.invalid_pin' : 'permission.denied',
+                        $overridePin !== ''
+                            ? 'Invalid supervisor PIN for manual price override.'
+                            : 'Manual price override requires pos.price_override permission or a verified supervisor PIN.',
+                        $overridePin !== '' ? 401 : 403,
+                        ['required' => ['pos.price_override', 'catalog.manage']],
+                    );
+                }
+
+                AuditLog::write(
+                    (string) $model->tenant_id,
+                    (string) $request->user()->id,
+                    'pos.price_override',
+                    (string) $data['client_uuid'],
+                    [
+                        'store_id' => (string) $model->id,
+                        'authorized_by' => $pinVerified ? 'supervisor_pin' : 'permission',
+                        'overrides' => $priceOverrides,
+                    ],
+                );
+            }
+            $terminalId = $data['terminal_id']
+                ?? $request->attributes->get('token_counter_id')
+                ?? ($request->hasSession() ? $request->session()->get('active_terminal_id') : null);
             $sale = $this->sales->handle(
                 $model,
                 $request->user()->id,
@@ -292,13 +291,33 @@ class SaleController
                 (int) ($data['loyalty_points'] ?? 0),
                 (int) ($data['discount_paise'] ?? 0),
                 $data['payments'] ?? null,
-                (bool) ($data['oversell'] ?? false),
+                false,
+                is_string($terminalId) ? $terminalId : null,
+                (bool) ($data['skip_cloud_customer_receipt'] ?? false),
+                $data['coupon_code'] ?? null,
+                (int) ($data['shipping_paise'] ?? 0),
             );
         } catch (RuntimeException $e) {
+            if ($e->getMessage() === 'validation.customer_required_for_wallet') {
+                return ApiResponse::error('validation.customer_required_for_wallet', 'Select a customer to pay using store wallet.', 422);
+            }
+            if ($e->getMessage() === 'conflict.insufficient_wallet_balance') {
+                return ApiResponse::error('conflict.insufficient_wallet_balance', 'Insufficient customer wallet balance for this payment.', 422);
+            }
+            if ($e->getMessage() === 'discount.exceeds_limit') {
+                return ApiResponse::error('discount.exceeds_limit', 'Manual discount exceeds the maximum allowed limit for POS.', 422);
+            }
             $known = [
                 'conflict.shift_open' => 'Open a shift before billing.',
                 'conflict.insufficient_stock' => 'Not enough stock is available to sell.',
+                'discount.exceeds_limit' => 'Manual discount exceeds the maximum allowed limit for POS.',
             ];
+            if (str_starts_with($e->getMessage(), 'stock.insufficient:')) {
+                return ApiResponse::error('stock.insufficient', substr($e->getMessage(), strlen('stock.insufficient:')), 422);
+            }
+            if ($e->getMessage() === 'batch.recalled') {
+                return ApiResponse::error('batch.recalled', 'This product batch has been recalled and cannot be sold.', 422);
+            }
             if (isset($known[$e->getMessage()])) {
                 return ApiResponse::error($e->getMessage(), $known[$e->getMessage()], 409);
             }
@@ -320,6 +339,9 @@ class SaleController
             if ($e->getMessage() === 'khata.customer') {
                 return ApiResponse::error('khata.customer', 'A khata sale needs a customer.', 422);
             }
+            if ($e->getMessage() === 'khata.limit_exceeded') {
+                return ApiResponse::error('khata.limit_exceeded', 'This sale exceeds the customer Khata credit limit.', 422);
+            }
             if ($e->getMessage() === 'khata.disabled') {
                 return ApiResponse::error('entitlement.module_disabled', 'Khata is not on this plan.', 403);
             }
@@ -332,11 +354,407 @@ class SaleController
             if ($e->getMessage() === 'price.reason') {
                 return ApiResponse::error('price.reason', 'A changed price needs a reason.', 422);
             }
+            if ($e->getMessage() === 'ownership.disabled') {
+                return ApiResponse::error('ownership.disabled', 'Vendor-owned stock is turned off.', 422);
+            }
+            if ($e->getMessage() === 'pick_rule.unset') {
+                return ApiResponse::error('pick_rule.unset', 'Pick rule is not set. Configure FEFO or FIFO in Business & Regional settings.', 422);
+            }
+            if ($e->getMessage() === 'pick_rule.invalid') {
+                return ApiResponse::error('pick_rule.invalid', 'Configured pick rule must be FEFO or FIFO.', 422);
+            }
 
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
 
+        $saleId = is_array($sale) ? (string) ($sale['id'] ?? '') : '';
+        if (is_array($sale) && $saleId !== '' && Schema::hasTable('print_jobs')) {
+            $hasPrinterCol = Schema::hasColumn('print_jobs', 'printer_id');
+            $hasSequenceCol = Schema::hasColumn('print_jobs', 'sequence');
+            $selectCols = ['id', 'kind', 'sale_id', 'command_plan', 'cut', 'drawer', 'status', 'purpose', 'failure_reason', 'created_at'];
+            if ($hasPrinterCol) {
+                $selectCols[] = 'printer_id';
+            }
+            if ($hasSequenceCol) {
+                $selectCols[] = 'sequence';
+            }
+            $jobQuery = DB::table('print_jobs')
+                ->where('tenant_id', $model->tenant_id)
+                ->where('store_id', $model->id)
+                ->where('sale_id', $saleId)
+                ->whereIn('status', ['queued', 'pending'])
+                ->orderBy('created_at', 'asc');
+            if ($hasSequenceCol) {
+                $jobQuery->orderBy('sequence', 'asc');
+            }
+            $sale['print_jobs'] = $jobQuery->get($selectCols)->map(static function ($row) use ($hasPrinterCol, $hasSequenceCol): array {
+                $commandPlan = null;
+                if (! empty($row->command_plan)) {
+                    $commandPlan = is_string($row->command_plan) ? json_decode($row->command_plan, true) : (array) $row->command_plan;
+                }
+
+                return [
+                    'id' => (string) $row->id,
+                    'kind' => (string) $row->kind,
+                    'sale_id' => $row->sale_id ? (string) $row->sale_id : null,
+                    'printer_id' => ($hasPrinterCol && ! empty($row->printer_id))
+                        ? (string) $row->printer_id
+                        : ($commandPlan['printer_id'] ?? null),
+                    'sequence' => $hasSequenceCol ? (int) ($row->sequence ?? 1) : 1,
+                    'command_plan' => $commandPlan,
+                    'cut' => $row->cut,
+                    'drawer' => (bool) $row->drawer,
+                    'status' => (string) $row->status,
+                    'purpose' => (string) ($row->purpose ?? 'sale'),
+                    'failure_reason' => $row->failure_reason,
+                    'created_at' => $row->created_at,
+                ];
+            })->values()->all();
+        }
+
         return ApiResponse::ok($sale, 201);
+    }
+
+    public function posQuote(Request $request, Store|string $store): JsonResponse
+    {
+        $storeId = $store instanceof Store ? (string) $store->id : trim($store);
+        if (! Str::isUuid($storeId)) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        $model = $this->store($request, $storeId);
+        if ($model instanceof JsonResponse) {
+            return $model;
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $model->id, (string) $model->tenant_id)) {
+            return $denied;
+        }
+
+        $data = $request->validate([
+            'lines' => ['required', 'array', 'min:1'],
+            'lines.*.store_item_id' => ['required', 'uuid'],
+            'lines.*.qty' => ['required', 'numeric', 'gt:0'],
+            'lines.*.unit_price_override_paise' => ['nullable', 'integer', 'min:0'],
+            'lines.*.unit_price_paise' => ['nullable', 'integer', 'min:0'],
+            'customer_id' => ['nullable', 'uuid'],
+            'discount_paise' => ['nullable', 'integer', 'min:0'],
+            'discount_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'coupon_code' => ['nullable', 'string', 'max:64'],
+            'loyalty_points' => ['nullable', 'integer', 'min:0'],
+            'shipping_paise' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        $inclusive = $model->gst_pricing_mode !== 'exclusive';
+        $storeState = substr(preg_replace('/\D+/', '', (string) ($model->state_code ?? ($model->settings['tenant']['stateCode'] ?? ''))) ?? '', 0, 2);
+        $buyerState = '';
+        $customerPhone = null;
+        $customerRow = null;
+        $customerId = ! empty($data['customer_id']) ? (string) $data['customer_id'] : null;
+
+        if ($customerId !== null) {
+            $customerRow = DB::table('customers')
+                ->where('id', $customerId)
+                ->where('tenant_id', $model->tenant_id)
+                ->first(['id', 'gstin', 'phone_e164', 'loyalty_points']);
+            if (! $customerRow) {
+                return ApiResponse::error('resource.not_found', 'Customer not found.', 404);
+            }
+            $buyerGstin = (string) ($customerRow->gstin ?? '');
+            if (strlen($buyerGstin) >= 2 && ctype_digit(substr($buyerGstin, 0, 2))) {
+                $buyerState = substr($buyerGstin, 0, 2);
+            }
+            $customerPhone = $customerRow->phone_e164 ? (string) $customerRow->phone_e164 : null;
+        }
+
+        $interstate = $storeState !== '' && $buyerState !== '' && $storeState !== $buyerState;
+        $isComposition = (bool) ($model->is_composition_dealer ?? ($model->settings['tenant']['isCompositionDealer'] ?? false));
+
+        $lineItemIds = array_values(array_unique(array_map(
+            static fn (array $l): string => (string) $l['store_item_id'],
+            $data['lines']
+        )));
+
+        $itemsById = StoreItem::query()
+            ->where('store_id', $model->id)
+            ->whereIn('id', $lineItemIds)
+            ->get()
+            ->keyBy('id');
+
+        $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
+
+        $masterIds = $itemsById->pluck('master_product_id')->filter()->unique()->values()->all();
+        $mastersById = $masterIds !== []
+            ? Product::query()->whereIn('id', $masterIds)->get()->keyBy('id')
+            : collect();
+
+        $taxClassIds = $mastersById->pluck('tax_class_id')->filter()->unique()->values()->all();
+        $taxClassesById = $taxClassIds !== []
+            ? DB::table($this->catalog('tax_classes'))->whereIn('id', $taxClassIds)->get()->keyBy('id')
+            : collect();
+
+        $built = [];
+        $taxableTotal = 0;
+        $cgst = 0;
+        $sgst = 0;
+        $igst = 0;
+
+        foreach ($data['lines'] as $line) {
+            /** @var StoreItem|null $item */
+            $item = $itemsById->get((string) $line['store_item_id']);
+            if (! $item) {
+                return ApiResponse::error('resource.not_found', 'Unknown item.', 422);
+            }
+
+            $qty = (float) $line['qty'];
+            $price = $pricesByItem[(string) $item->id] ?? null;
+            $overrideRaw = $line['unit_price_override_paise'] ?? $line['unit_price_paise'] ?? null;
+
+            if (! $price && $overrideRaw === null) {
+                return ApiResponse::error('validation.failed', 'Item has no active price for this date and time.', 422);
+            }
+
+            $unit = $overrideRaw !== null ? (int) $overrideRaw : (int) $price->selling_price_paise;
+
+            $master = $item->master_product_id ? $mastersById->get((string) $item->master_product_id) : null;
+            $tax = ($master && $master->tax_class_id) ? $taxClassesById->get((string) $master->tax_class_id) : null;
+
+            $gstBps = 0;
+            if (! $isComposition) {
+                $gstBps = (int) ($tax->gst_bps ?? 0);
+                if ($gstBps === 0) {
+                    $gstBps = (int) ($item->gst_bps ?? 0);
+                }
+                if ($gstBps === 0) {
+                    $gstBps = (int) ($model->default_gst_bps ?? 0);
+                }
+            }
+
+            $gross = (int) round($unit * $qty);
+            $split = Gst::split($gross, $gstBps, $inclusive, $interstate);
+            $name = $item->name_override ?: ($master->name ?? $item->sku);
+
+            $built[] = [
+                'item' => $item,
+                'name' => (string) $name,
+                'qty' => $qty,
+                'unit' => $unit,
+                'gross' => $gross,
+                'gst_bps' => $gstBps,
+                'interstate' => $interstate,
+                'discount_paise' => 0,
+                'split' => $split,
+                'cess_bps' => 0,
+                'cess_paise' => 0,
+            ];
+
+            $taxableTotal += $split['taxable'];
+            $cgst += $split['cgst'];
+            $sgst += $split['sgst'];
+            $igst += $split['igst'];
+        }
+
+        $totalGross = array_sum(array_column($built, 'gross'));
+
+        // Manual discount: explicit discount_paise takes precedence; otherwise discount_percent of subtotal, capped at subtotal.
+        $manualDiscount = 0;
+        if (isset($data['discount_paise']) && (int) $data['discount_paise'] > 0) {
+            $manualDiscount = min((int) $data['discount_paise'], $totalGross);
+        } elseif (isset($data['discount_percent']) && (float) $data['discount_percent'] > 0) {
+            $pct = max(0.0, min(100.0, (float) $data['discount_percent']));
+            $manualDiscount = min((int) round($totalGross * $pct / 100.0), $totalGross);
+        }
+
+        // Read-only coupon validation matching CompleteCashSale exactly (never mutates redemptions).
+        $couponDiscount = 0;
+        $appliedCoupon = null;
+        $couponError = null;
+        $cleanCoupon = strtoupper(trim((string) ($data['coupon_code'] ?? '')));
+
+        if ($cleanCoupon !== '') {
+            $coupon = DB::table('coupons')
+                ->where('tenant_id', $model->tenant_id)
+                ->whereRaw('UPPER(code) = ?', [$cleanCoupon])
+                ->first();
+
+            if (! $coupon) {
+                $couponError = "Coupon {$cleanCoupon} is not valid.";
+            } elseif (
+                ($coupon->status ?? 'active') !== 'active'
+                || (property_exists($coupon, 'is_active') && $coupon->is_active !== null && ! (bool) $coupon->is_active)
+            ) {
+                $couponError = "Coupon {$cleanCoupon} is not active.";
+            } elseif (property_exists($coupon, 'applies_to_pos') && $coupon->applies_to_pos !== null && ! (bool) $coupon->applies_to_pos) {
+                $couponError = "Coupon {$cleanCoupon} is not valid for POS.";
+            } elseif (! empty($coupon->expires_at) && now()->startOfDay()->gt(Carbon::parse((string) $coupon->expires_at))) {
+                $couponError = "Coupon {$cleanCoupon} has expired.";
+            } elseif ($coupon->max_redemptions !== null && (int) ($coupon->redeemed_count ?? 0) >= (int) $coupon->max_redemptions) {
+                $couponError = "Coupon {$cleanCoupon} has reached its usage limit.";
+            } else {
+                $minOrderPaise = max(0, (int) ($coupon->min_order_paise ?? 0));
+                if ($minOrderPaise > 0 && $totalGross < $minOrderPaise) {
+                    $minR = number_format($minOrderPaise / 100, 0);
+                    $couponError = "Minimum order of ₹{$minR} required for {$coupon->code}.";
+                }
+            }
+
+            if ($couponError === null && $coupon) {
+                $perCustomerLimit = isset($coupon->per_customer_limit) ? (int) $coupon->per_customer_limit : 0;
+                if ($perCustomerLimit > 0 && Schema::hasTable('coupon_redemptions')) {
+                    $cleanPhone = $customerPhone ? substr(preg_replace('/\D+/', '', $customerPhone) ?? '', -10) : '';
+                    if ($customerId || strlen($cleanPhone) === 10) {
+                        $usedCount = DB::table('coupon_redemptions')
+                            ->where('tenant_id', $model->tenant_id)
+                            ->where('coupon_id', $coupon->id)
+                            ->whereIn('status', ['reserved', 'applied'])
+                            ->where(function ($q) use ($customerId, $cleanPhone): void {
+                                if ($customerId) {
+                                    $q->where('customer_id', $customerId);
+                                    if (strlen($cleanPhone) === 10) {
+                                        $q->orWhere('customer_phone', $cleanPhone);
+                                    }
+                                } else {
+                                    $q->where('customer_phone', $cleanPhone);
+                                }
+                            })
+                            ->count();
+                        if ($usedCount >= $perCustomerLimit) {
+                            $couponError = "You have already used {$coupon->code} the maximum number of times.";
+                        }
+                    }
+                }
+            }
+
+            if ($couponError === null && $coupon) {
+                $rawCouponOff = $coupon->kind === 'percent'
+                    ? intdiv($totalGross * (int) $coupon->value, 100)
+                    : ((int) $coupon->value) * 100;
+                $maxCouponPaise = (int) ($coupon->max_discount_paise ?? 0);
+                if ($maxCouponPaise > 0 && $coupon->kind === 'percent') {
+                    $rawCouponOff = min($rawCouponOff, $maxCouponPaise);
+                }
+                $couponDiscount = min($rawCouponOff, max(0, $totalGross - $manualDiscount));
+                $appliedCoupon = [
+                    'id' => (string) $coupon->id,
+                    'code' => (string) $coupon->code,
+                    'kind' => (string) $coupon->kind,
+                    'value' => (int) $coupon->value,
+                    'discount_paise' => $couponDiscount,
+                ];
+            }
+        }
+
+        // Section 15(3) CGST Act: distribute commercial discounts (manual + coupon) proportionally across lines
+        // BEFORE GST calculation — penny-identical to CompleteCashSale::handle().
+        $commercialDiscount = min($manualDiscount + $couponDiscount, $totalGross);
+        if ($commercialDiscount > 0 && $totalGross > 0) {
+            $taxableTotal = 0;
+            $cgst = 0;
+            $sgst = 0;
+            $igst = 0;
+            $remainingDiscount = $commercialDiscount;
+            $lastIndex = count($built) - 1;
+
+            foreach ($built as $idx => &$row) {
+                if ($idx === $lastIndex) {
+                    $lineDiscount = min($remainingDiscount, (int) $row['gross']);
+                } else {
+                    $share = $totalGross > 0 ? (int) round(($row['gross'] / $totalGross) * $commercialDiscount) : 0;
+                    $lineDiscount = min($share, $remainingDiscount, (int) $row['gross']);
+                }
+                $remainingDiscount -= $lineDiscount;
+                $netGross = max(0, (int) $row['gross'] - $lineDiscount);
+                $row['discount_paise'] = $lineDiscount;
+                $row['split'] = Gst::split($netGross, (int) $row['gst_bps'], $inclusive, (bool) $row['interstate']);
+                $taxableTotal += $row['split']['taxable'];
+                $cgst += $row['split']['cgst'];
+                $sgst += $row['split']['sgst'];
+                $igst += $row['split']['igst'];
+            }
+            unset($row);
+        }
+
+        $cessTotal = 0;
+        foreach ($built as &$row) {
+            $rowCessBps = (int) ($row['item']->cess_bps ?? 0);
+            $rowCessPaise = $rowCessBps > 0 ? (int) round(((int) $row['split']['taxable']) * $rowCessBps / 10000) : 0;
+            $row['cess_bps'] = $rowCessBps;
+            $row['cess_paise'] = $rowCessPaise;
+            $cessTotal += $rowCessPaise;
+        }
+        unset($row);
+
+        // Post-tax loyalty redemption preview — penny-identical to CompleteCashSale + PostLoyalty::redeem().
+        $postTaxTotal = $taxableTotal + $cgst + $sgst + $igst + $cessTotal;
+        $loyaltyService = app(LoyaltyProgramService::class);
+        $loyaltyProgram = $loyaltyService->programForStore($model);
+        $loyaltyAllowed = $loyaltyService->allowsChannel((string) $model->tenant_id, $loyaltyProgram, 'pos');
+
+        $requestedPoints = max(0, (int) ($data['loyalty_points'] ?? 0));
+        $availablePoints = $customerRow ? max(0, (int) ($customerRow->loyalty_points ?? 0)) : 0;
+        $appliedPoints = 0;
+        $loyaltyDiscount = 0;
+
+        if ($customerRow && $loyaltyAllowed && $requestedPoints > 0) {
+            $calc = $loyaltyService->calculateRedemption($requestedPoints, $availablePoints, $postTaxTotal, $loyaltyProgram);
+            $appliedPoints = (int) $calc['points'];
+            $loyaltyDiscount = (int) $calc['discount_paise'];
+        }
+
+        $loyaltyPreview = [
+            'enabled' => $loyaltyAllowed,
+            'requested_points' => $requestedPoints,
+            'applied_points' => $appliedPoints,
+            'discount_paise' => $loyaltyDiscount,
+            'available_points' => $availablePoints,
+        ];
+
+        $totalDiscount = $commercialDiscount + $loyaltyDiscount;
+        $shippingPaise = max(0, (int) ($data['shipping_paise'] ?? 0));
+
+        $total = max(0, $postTaxTotal - $loyaltyDiscount) + $shippingPaise;
+        $roundOff = 0;
+        if ($model->round_to_rupee) {
+            $rounded = (int) (round($total / 100) * 100);
+            $roundOff = $rounded - $total;
+            $total = $rounded;
+        }
+
+        $quoteLines = array_map(static fn (array $row): array => [
+            'store_item_id' => (string) $row['item']->id,
+            'name' => (string) $row['name'],
+            'sku' => (string) $row['item']->sku,
+            'qty' => (float) $row['qty'],
+            'unit_price_paise' => (int) $row['unit'],
+            'discount_paise' => (int) $row['discount_paise'],
+            'line_total_paise' => (int) $row['split']['total'] + (int) $row['cess_paise'],
+            'taxable_paise' => (int) $row['split']['taxable'],
+            'gst_bps' => (int) $row['gst_bps'],
+            'cgst_paise' => (int) $row['split']['cgst'],
+            'sgst_paise' => (int) $row['split']['sgst'],
+            'igst_paise' => (int) $row['split']['igst'],
+            'cess_paise' => (int) $row['cess_paise'],
+        ], $built);
+
+        return ApiResponse::ok([
+            'subtotal_paise' => (int) $totalGross,
+            'manual_discount_paise' => (int) $manualDiscount,
+            'coupon_discount_paise' => (int) $couponDiscount,
+            'loyalty_discount_paise' => (int) $loyaltyDiscount,
+            'total_discount_paise' => (int) $totalDiscount,
+            'shipping_paise' => (int) $shippingPaise,
+            'taxable_paise' => (int) $taxableTotal,
+            'cgst_paise' => (int) $cgst,
+            'sgst_paise' => (int) $sgst,
+            'igst_paise' => (int) $igst,
+            'cess_paise' => (int) $cessTotal,
+            'round_off_paise' => (int) $roundOff,
+            'total_paise' => (int) $total,
+            'gst_pricing_mode' => $inclusive ? 'inclusive' : 'exclusive',
+            'applied_coupon' => $appliedCoupon,
+            'coupon_error' => $couponError,
+            'loyalty_preview' => $loyaltyPreview,
+            'lines' => $quoteLines,
+        ]);
     }
 
     public function findSale(Request $request, string $store): JsonResponse
@@ -356,23 +774,70 @@ class SaleController
 
     public function returnSale(Request $request, string $sale): JsonResponse
     {
-        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $request->session()->get('tenant_id'))->first();
+        $tenantId = $this->resolveTenantId($request);
+        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $tenantId)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Sale not found.', 404);
         }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $row->store_id, $tenantId)) {
+            return $denied;
+        }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
+            'refund_method' => ['nullable', 'string', 'in:cash,upi,card,wallet,store_wallet,khata,exchange'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.sale_line_id' => ['required', 'uuid'],
             'lines.*.qty' => ['required', 'numeric', 'gt:0'],
+            'lines.*.condition' => ['nullable', 'string', 'in:saleable,quarantined,damaged,write_off'],
         ]);
 
         try {
-            $note = $this->returns->handle((string) $request->session()->get('tenant_id'), $sale, $data['lines'], $data['reason']);
+            $note = $this->returns->handle($tenantId, $sale, $data['lines'], $data['reason'], $data['refund_method'] ?? null);
         } catch (RuntimeException $e) {
             $status = $e->getMessage() === 'resource.not_found' ? 404 : 422;
 
             return ApiResponse::error('validation.failed', $e->getMessage(), $status);
+        }
+
+        try {
+            $saleLinesMap = DB::table('sale_lines')->where('sale_id', $row->id)->get()->keyBy('id');
+            $printLines = [];
+            foreach ($data['lines'] as $reqLine) {
+                $sold = $saleLinesMap->get($reqLine['sale_line_id']);
+                $qty = (float) ($reqLine['qty'] ?? 1);
+                $lineRefund = $sold && (float) $sold->qty > 0
+                    ? (int) round(((int) $sold->line_total_paise) * $qty / (float) $sold->qty)
+                    : 0;
+                $printLines[] = [
+                    'name' => (string) ($sold->description_snapshot ?? 'Returned Item'),
+                    'qty' => $qty,
+                    'total_paise' => $lineRefund,
+                ];
+            }
+            $customer = ! empty($row->customer_id) ? DB::table('customers')->where('id', $row->customer_id)->first() : null;
+            $returnJobs = app(ReceiptDispatch::class)->forReturn((string) $row->store_id, [
+                'credit_note_id' => $note['id'] ?? null,
+                'credit_note_number' => $note['number'] ?? 'CN',
+                'sale_id' => (string) $row->id,
+                'sale_number' => (string) ($row->number ?? ''),
+                'counter_id' => $row->counter_id ?? null,
+                'reason' => $data['reason'],
+                'total_paise' => (int) ($note['total_paise'] ?? 0),
+                'lines' => $printLines,
+                'customer_name' => $customer->name ?? '',
+                'customer_phone' => $customer->phone_e164 ?? '',
+                'staff_name' => $request->user()?->name ?? 'Staff',
+                'refund_mode' => 'POS REFUND',
+            ]);
+            if ($returnJobs !== []) {
+                $note['print_job_ids'] = array_map(fn ($j) => (string) $j->id, $returnJobs);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Return credit note print dispatch failed', [
+                'sale_id' => $sale,
+                'store_id' => $row->store_id,
+                'error' => $e->getMessage(),
+            ]);
         }
 
         return ApiResponse::ok($note, 201);
@@ -380,9 +845,13 @@ class SaleController
 
     public function exchange(Request $request, string $sale): JsonResponse
     {
-        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $request->session()->get('tenant_id'))->first();
+        $tenantId = $this->resolveTenantId($request);
+        $row = DB::table('sales')->where('id', $sale)->where('tenant_id', $tenantId)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Sale not found.', 404);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $row->store_id, $tenantId)) {
+            return $denied;
         }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
@@ -400,19 +869,48 @@ class SaleController
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
         try {
-            $note = $this->returns->handle((string) $store->tenant_id, $sale, $data['lines'], $data['reason']);
-            $next = $this->sales->handle(
-                $store,
-                $request->user()->id,
-                $data['client_uuid'],
-                $data['replacement'],
-                (int) $data['cash_tender_paise'],
-            );
+            // DB-16 + R2-H05: Wrap ReturnSale + CompleteCashSale inside a single atomic DB::transaction()
+            // and apply the return credit note's total_paise as an exchange_credit tender so even and
+            // differential exchanges succeed without double-charging or touching the cash drawer.
+            [$note, $next, $creditAppliedPaise] = DB::transaction(function () use ($store, $sale, $data, $request): array {
+                $note = $this->returns->handle((string) $store->tenant_id, $sale, $data['lines'], $data['reason'], 'exchange');
+                $creditPaise = max(0, (int) ($note['total_paise'] ?? 0));
+                $cashTenderPaise = (int) $data['cash_tender_paise'];
+                $exchangePayments = [];
+                if ($creditPaise > 0) {
+                    $exchangePayments[] = [
+                        'method' => 'exchange_credit',
+                        'amount_paise' => $creditPaise,
+                        'reference' => (string) ($note['number'] ?? $note['id'] ?? ''),
+                    ];
+                }
+                if ($cashTenderPaise > 0) {
+                    $exchangePayments[] = [
+                        'method' => 'cash',
+                        'amount_paise' => $cashTenderPaise,
+                    ];
+                }
+                $next = $this->sales->handle(
+                    store: $store,
+                    userId: (string) $request->user()->id,
+                    clientUuid: (string) $data['client_uuid'],
+                    lines: $data['replacement'],
+                    cashTenderPaise: $cashTenderPaise,
+                    payments: $exchangePayments !== [] ? $exchangePayments : null,
+                );
+                $creditAppliedPaise = min($creditPaise, (int) ($next['total_paise'] ?? 0));
+
+                return [$note, $next, $creditAppliedPaise];
+            });
         } catch (RuntimeException $e) {
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
 
-        return ApiResponse::ok(['credit_note' => $note, 'sale' => $next], 201);
+        return ApiResponse::ok([
+            'credit_note' => $note,
+            'sale' => $next,
+            'exchange_credit_applied_paise' => $creditAppliedPaise,
+        ], 201);
     }
 
     public function numberBlock(Request $request, string $store): JsonResponse
@@ -462,41 +960,294 @@ class SaleController
         if ($model instanceof JsonResponse) {
             return $model;
         }
-        if (! $this->entitlements->allows($model->tenant_id, 'module.offline_pos')) {
-            return ApiResponse::error('entitlement.module_disabled', 'Offline billing is not on this plan.', 403);
-        }
         $data = $request->validate([
-            'sales' => ['required', 'array', 'min:1', 'max:20'],
+            'skip_cloud_customer_receipt' => ['nullable', 'boolean'],
+            'sales' => ['required', 'array', 'min:1', 'max:50'],
             'sales.*.client_uuid' => ['required', 'uuid'],
+            'sales.*.provisional_number' => ['nullable', 'string', 'max:64'],
+            'sales.*.rung_up_at' => ['nullable', 'date'],
             'sales.*.cash_tender_paise' => ['required', 'integer', 'min:0'],
+            'sales.*.total_paise' => ['nullable', 'integer', 'min:0'],
+            'sales.*.customer_id' => ['nullable', 'uuid'],
+            'sales.*.customer_name' => ['nullable', 'string', 'max:160'],
+            'sales.*.loyalty_points' => ['nullable', 'integer', 'min:0'],
+            'sales.*.discount_paise' => ['nullable', 'integer', 'min:0'],
+            'sales.*.discount_reason' => ['nullable', 'string', 'max:160'],
+            'sales.*.coupon_code' => ['nullable', 'string', 'max:64'],
+            'sales.*.shipping_paise' => ['nullable', 'integer', 'min:0'],
+            'sales.*.terminal_id' => ['nullable', 'uuid'],
+            'sales.*.oversell' => ['nullable', 'boolean'],
+            'sales.*.skip_cloud_customer_receipt' => ['nullable', 'boolean'],
+            'sales.*.payments' => ['nullable', 'array'],
+            'sales.*.payments.*.method' => ['required_with:sales.*.payments', 'string', 'in:cash,upi,card,khata,gift_voucher,wallet'],
+            'sales.*.payments.*.amount_paise' => ['required_with:sales.*.payments', 'integer', 'min:0'],
             'sales.*.lines' => ['required', 'array', 'min:1'],
             'sales.*.lines.*.store_item_id' => ['required', 'uuid'],
             'sales.*.lines.*.qty' => ['required', 'numeric', 'gt:0'],
+            'sales.*.lines.*.unit_price_paise' => ['nullable', 'integer', 'min:0'],
+            'sales.*.lines.*.price_reason' => ['nullable', 'string', 'max:160'],
         ]);
-        $saved = [];
+
+        $user = $request->user();
+        $results = [];
+        $syncedCount = 0;
+        $rejectedCount = 0;
+
         foreach ($data['sales'] as $sale) {
-            try {
-                $saved[] = $this->sales->handle(
-                    $model,
-                    $request->user()->id,
-                    $sale['client_uuid'],
-                    $sale['lines'],
-                    (int) $sale['cash_tender_paise'],
+            $clientUuid = (string) $sale['client_uuid'];
+            $rungUpAt = ! empty($sale['rung_up_at']) ? Carbon::parse($sale['rung_up_at']) : now();
+            $provisional = $sale['provisional_number'] ?? ('OFF-'.strtoupper(substr($clientUuid, 0, 8)));
+
+            // Idempotent check against offline_sales
+            $existingOffline = Schema::hasTable('offline_sales')
+                ? DB::table('offline_sales')
+                    ->where('tenant_id', $model->tenant_id)
+                    ->where('client_uuid', $clientUuid)
+                    ->first()
+                : null;
+
+            if ($existingOffline && $existingOffline->status === 'synced') {
+                $syncedCount++;
+                $results[] = [
+                    'client_uuid' => $clientUuid,
+                    'status' => 'synced',
+                    'sale_id' => $existingOffline->sale_id,
+                    'sale_number' => $existingOffline->sale_number,
+                    'repeated' => true,
+                ];
+
+                continue;
+            }
+
+            // Block Khata in offline sync explicitly
+            $hasKhata = collect($sale['payments'] ?? [])->contains(fn ($p) => strtolower((string) ($p['method'] ?? '')) === 'khata');
+            if ($hasKhata) {
+                $rejectedCount++;
+                $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, 'offline.khata_blocked', 'Khata credit sales are not permitted in offline mode.');
+                $results[] = [
+                    'client_uuid' => $clientUuid,
+                    'status' => 'rejected',
+                    'rejection_code' => 'offline.khata_blocked',
+                    'rejection_reason' => 'Khata credit sales are not permitted in offline mode.',
+                ];
+
+                continue;
+            }
+
+            // FLOW-17 + SEC-30: Enforce tender flags, pos.discount permission, and supervisor PIN policy in offline sync matching sell()
+            $tenderError = null;
+            foreach ($sale['payments'] ?? [] as $payment) {
+                if (($payment['method'] ?? '') === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
+                    $tenderError = ['gift_voucher.disabled', 'Gift voucher tender is turned off.'];
+                    break;
+                }
+                if (($payment['method'] ?? '') === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
+                    $tenderError = ['wallet.disabled', 'Wallet tender is turned off.'];
+                    break;
+                }
+            }
+            if ($tenderError !== null) {
+                $rejectedCount++;
+                $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, $tenderError[0], $tenderError[1]);
+                $results[] = [
+                    'client_uuid' => $clientUuid,
+                    'status' => 'rejected',
+                    'rejection_code' => $tenderError[0],
+                    'rejection_reason' => $tenderError[1],
+                ];
+
+                continue;
+            }
+
+            if ((int) ($sale['discount_paise'] ?? 0) > 0) {
+                $isImpersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+                $canDiscount = app(PermissionResolver::class)->hasAny(
+                    (string) $user->id,
+                    (string) $model->tenant_id,
+                    ['pos.discount'],
+                    (string) $model->id,
+                    $isImpersonating,
                 );
+                if (! $canDiscount) {
+                    $rejectedCount++;
+                    $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, 'permission.denied', 'Your assigned role does not have permission (pos.discount) to apply manual POS discounts.');
+                    $results[] = [
+                        'client_uuid' => $clientUuid,
+                        'status' => 'rejected',
+                        'rejection_code' => 'permission.denied',
+                        'rejection_reason' => 'Your assigned role does not have permission (pos.discount) to apply manual POS discounts.',
+                    ];
+
+                    continue;
+                }
+                if ($pinDenied = $this->assertPolicyPin($request, $model, 'discount')) {
+                    $pinErr = $pinDenied->getData(true);
+                    $pinCode = (string) ($pinErr['error']['code'] ?? 'auth.pin_required');
+                    $pinMsg = (string) ($pinErr['error']['message'] ?? 'Supervisor / POS PIN is required for discounts.');
+                    $rejectedCount++;
+                    $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, $pinCode, $pinMsg);
+                    $results[] = [
+                        'client_uuid' => $clientUuid,
+                        'status' => 'rejected',
+                        'rejection_code' => $pinCode,
+                        'rejection_reason' => $pinMsg,
+                    ];
+
+                    continue;
+                }
+            }
+
+            // Verify customer_id belongs to this tenant (prevent cross-tenant customer attachment)
+            $saleCustomerId = $sale['customer_id'] ?? null;
+            if (! empty($saleCustomerId)) {
+                $customerExists = DB::table('customers')
+                    ->where('id', $saleCustomerId)
+                    ->where('tenant_id', $model->tenant_id)
+                    ->exists();
+                if (! $customerExists) {
+                    $rejectedCount++;
+                    $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, 'invalid.customer', 'Customer does not belong to this tenant.');
+                    $results[] = [
+                        'client_uuid' => $clientUuid,
+                        'status' => 'rejected',
+                        'rejection_code' => 'invalid.customer',
+                        'rejection_reason' => 'Customer does not belong to this tenant.',
+                    ];
+
+                    continue;
+                }
+            }
+
+            try {
+                $posted = $this->sales->handle(
+                    store: $model,
+                    userId: (string) $user->id,
+                    clientUuid: $clientUuid,
+                    lines: $sale['lines'],
+                    cashTenderPaise: (int) $sale['cash_tender_paise'],
+                    customerId: $saleCustomerId,
+                    redeemPoints: (int) ($sale['loyalty_points'] ?? 0),
+                    discountPaise: (int) ($sale['discount_paise'] ?? 0),
+                    payments: $sale['payments'] ?? null,
+                    oversell: false,
+                    counterId: $sale['terminal_id'] ?? null,
+                    skipCloudCustomerReceipt: (bool) ($sale['skip_cloud_customer_receipt'] ?? $data['skip_cloud_customer_receipt'] ?? false),
+                    couponCode: $sale['coupon_code'] ?? null,
+                    shippingPaise: (int) ($sale['shipping_paise'] ?? 0),
+                );
+
+                $syncedCount++;
+                $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'synced', $posted, null, null);
+                $results[] = [
+                    'client_uuid' => $clientUuid,
+                    'status' => 'synced',
+                    'sale_id' => $posted['id'] ?? null,
+                    'sale_number' => $posted['number'] ?? null,
+                ];
             } catch (RuntimeException $e) {
-                return ApiResponse::error('validation.failed', $e->getMessage(), 422);
+                $rejectedCount++;
+                $code = $e->getMessage();
+                $friendly = match ($code) {
+                    'conflict.insufficient_stock' => 'Stock no longer available at this store.',
+                    'conflict.shift_open' => 'No open register shift on this store.',
+                    'price.too_high', 'price.too_low' => 'Product price or tier changed since offline checkout.',
+                    'validation.customer_required_for_wallet' => 'A customer is required for wallet tender.',
+                    'conflict.insufficient_wallet_balance' => 'Insufficient customer wallet balance.',
+                    default => $code,
+                };
+                $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, $code, $friendly);
+                $results[] = [
+                    'client_uuid' => $clientUuid,
+                    'status' => 'rejected',
+                    'rejection_code' => $code,
+                    'rejection_reason' => $friendly,
+                ];
             }
         }
 
-        return ApiResponse::ok($saved);
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: (string) $user->id,
+            module: 'pos',
+            action: 'pos.offline_sync',
+            entityType: 'store',
+            entityId: (string) $model->id,
+            entityLabel: $model->name,
+            after: ['synced' => $syncedCount, 'rejected' => $rejectedCount],
+            status: $rejectedCount > 0 ? 'failed' : 'success',
+            severity: $rejectedCount > 0 ? 'warning' : 'info',
+            request: $request,
+        );
+
+        return ApiResponse::ok([
+            'synced_count' => $syncedCount,
+            'rejected_count' => $rejectedCount,
+            'results' => $results,
+        ]);
+    }
+
+    private function upsertOfflineSale(
+        Store $store,
+        $user,
+        array $sale,
+        string $provisional,
+        $rungUpAt,
+        string $status,
+        ?array $posted,
+        ?string $rejectionCode,
+        ?string $rejectionReason,
+    ): void {
+        if (! Schema::hasTable('offline_sales')) {
+            return;
+        }
+        $clientUuid = (string) $sale['client_uuid'];
+        $existing = DB::table('offline_sales')
+            ->where('tenant_id', $store->tenant_id)
+            ->where('client_uuid', $clientUuid)
+            ->first();
+
+        $record = [
+            'store_id' => $store->id,
+            'cashier_id' => $user?->id,
+            'cashier_name' => $user?->name ?? 'Cashier',
+            'customer_id' => $sale['customer_id'] ?? null,
+            'customer_name' => $sale['customer_name'] ?? 'Walk-in Customer',
+            'provisional_number' => $provisional,
+            'sale_id' => $posted['id'] ?? null,
+            'sale_number' => $posted['number'] ?? null,
+            'rung_up_at' => $rungUpAt,
+            'synced_at' => $status === 'synced' ? now() : null,
+            'total_paise' => (int) ($posted['total_paise'] ?? ($sale['total_paise'] ?? $sale['cash_tender_paise'])),
+            'status' => $status,
+            'rejection_code' => $rejectionCode,
+            'rejection_reason' => $rejectionReason,
+            'payload' => json_encode($sale),
+            'updated_at' => now(),
+        ];
+
+        if ($existing) {
+            DB::table('offline_sales')->where('id', $existing->id)->update($record);
+        } else {
+            DB::table('offline_sales')->insert(array_merge($record, [
+                'id' => (string) Str::uuid7(),
+                'tenant_id' => $store->tenant_id,
+                'client_uuid' => $clientUuid,
+                'created_at' => now(),
+            ]));
+        }
     }
 
     public function proof(Request $request, string $order): JsonResponse
     {
         $data = $request->validate(['note' => ['required', 'string', 'max:240']]);
-        $row = DB::table('orders')->where('id', $order)->where('tenant_id', $request->session()->get('tenant_id'))->first();
+        $tenantId = $this->resolveTenantId($request);
+        $row = DB::table('orders')->where('id', $order)->where('tenant_id', $tenantId)->first();
         if (! $row || $row->status !== 'out_for_delivery') {
             return ApiResponse::error('conflict.transition', 'A proof photo can be saved while the order is out for delivery.', 409);
+        }
+        $targetStoreId = (string) ($row->allocated_store_id ?: $row->store_id);
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, $targetStoreId, $tenantId)) {
+            return $denied;
         }
         $delivery = DB::table('deliveries')->where('order_id', $row->id)->first();
         if (! $delivery) {
@@ -510,45 +1261,22 @@ class SaleController
         return ApiResponse::ok(['order_id' => $row->id, 'proof_note' => $data['note']]);
     }
 
-    public function saveSections(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'sections' => ['present', 'array', 'max:8'],
-            'sections.*.position' => ['required', 'integer', 'min:1', 'max:8'],
-            'sections.*.kind' => ['required', 'in:banner,collection,announcement'],
-            'sections.*.title' => ['required', 'string', 'max:80'],
-        ]);
-        DB::transaction(function () use ($model, $data) {
-            DB::table('storefront_sections')->where('store_id', $model->id)->delete();
-            foreach ($data['sections'] as $section) {
-                DB::table('storefront_sections')->insert([
-                    'id' => (string) Str::uuid7(),
-                    'store_id' => $model->id,
-                    'position' => (int) $section['position'],
-                    'kind' => $section['kind'],
-                    'title' => $section['title'],
-                    'created_at' => now(),
-                ]);
-            }
-        });
-
-        return ApiResponse::ok(['count' => count($data['sections'])]);
-    }
-
     public function void(Request $request, string $sale): JsonResponse
     {
-        if ($denied = $this->assertPin($request)) {
+        $tenantId = $this->resolveTenantId($request);
+        $saleRow = DB::table('sales')->where('id', $sale)->where('tenant_id', $tenantId)->first();
+        if ($saleRow && ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $saleRow->store_id, $tenantId))) {
+            return $denied;
+        }
+        $storeModel = $saleRow ? Store::query()->find($saleRow->store_id) : null;
+        if ($storeModel && ($denied = $this->assertPolicyPin($request, $storeModel, 'void'))) {
             return $denied;
         }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
         ]);
         try {
-            $updated = $this->voids->handle((string) $request->session()->get('tenant_id'), $sale, $data['reason']);
+            $updated = $this->voids->handle($tenantId, $sale, $data['reason']);
         } catch (RuntimeException $e) {
             $message = match ($e->getMessage()) {
                 'resource.not_found' => 'Sale not found.',
@@ -568,6 +1296,28 @@ class SaleController
             return ApiResponse::error($e->getMessage(), $message, $status);
         }
 
+        if ($saleRow) {
+            try {
+                $voidJobs = app(ReceiptDispatch::class)->forVoid((string) $saleRow->store_id, [
+                    'sale_id' => (string) $saleRow->id,
+                    'sale_number' => (string) ($saleRow->number ?? ''),
+                    'counter_id' => $saleRow->counter_id ?? null,
+                    'total_paise' => (int) ($saleRow->total_paise ?? 0),
+                    'reason' => $data['reason'],
+                    'staff_name' => $request->user()?->name ?? 'Supervisor',
+                ]);
+                if ($voidJobs !== []) {
+                    $updated['print_job_ids'] = array_map(fn ($j) => (string) $j->id, $voidJobs);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Void slip print dispatch failed', [
+                    'sale_id' => $sale,
+                    'store_id' => $saleRow->store_id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
         return ApiResponse::ok($updated);
     }
 
@@ -577,111 +1327,615 @@ class SaleController
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
-        if (! $this->hoursFor($store)['open_now']) {
-            return ApiResponse::error('conflict.closed', 'The shop is closed.', 422);
+        app(TenantContext::class)->setTenantId((string) $store->tenant_id);
+
+        if (! TenantSettings::flag($store->tenant_id, 'ecommerce_enabled')) {
+            return ApiResponse::error('ecommerce.disabled', 'Online checkout is turned off.', 403);
         }
-        $data = $request->validate([
-            'customer_name' => ['required', 'string', 'max:120'],
-            'customer_phone' => ['required', 'string', 'max:20'],
-            'customer_email' => ['nullable', 'string', 'email', 'max:120'],
-            'fulfillment' => ['required', 'in:pickup,delivery'],
-            'payment_method' => ['nullable', 'string', 'max:50'],
-            'pincode' => ['nullable', 'string', 'max:12'],
-            'address' => ['nullable', 'string', 'max:500'],
-            'landmark' => ['nullable', 'string', 'max:200'],
-            'latitude' => ['nullable', 'numeric'],
-            'longitude' => ['nullable', 'numeric'],
-            'live_location_url' => ['nullable', 'string', 'max:500'],
-            'special_instructions' => ['nullable', 'string', 'max:500'],
-            'delivery_slot' => ['nullable', 'string', 'max:120'],
-            'customer_auth_mode' => ['nullable', 'in:signed_in,guest'],
-            'coupon_code' => ['nullable', 'string', 'max:32'],
-            'loyalty_points' => ['nullable', 'integer', 'min:0'],
-            'upi_utr' => ['nullable', 'string', 'max:50'],
-            'lines' => ['required', 'array', 'min:1'],
-            'lines.*.store_item_id' => ['required', 'uuid'],
-            'lines.*.qty' => ['required', 'numeric', 'gt:0'],
-        ]);
+        $onlineBasics = is_array($store->settings['online_store']['basics'] ?? null)
+            ? $store->settings['online_store']['basics']
+            : [];
+        if (($onlineBasics['enabled'] ?? true) === false) {
+            return ApiResponse::error('ecommerce.disabled', 'This online store is currently turned off.', 403);
+        }
+        if (! empty($onlineBasics['maintenanceMode'])) {
+            $msg = trim((string) ($onlineBasics['maintenanceMessage'] ?? ''));
 
-        $method = $data['payment_method'] ?? ($data['fulfillment'] === 'delivery' ? 'cod' : 'pay_at_store');
-        $gatewayRow = DB::table('payment_gateways')
-            ->where('store_id', $store->id)
-            ->where('provider', $method)
-            ->first();
-
-        if ($gatewayRow) {
-            if ($gatewayRow->status !== 'active') {
-                return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
-            }
-        } elseif ($method === 'upi_qr') {
-            $hasAnyActivePrepaid = DB::table('payment_gateways')
-                ->where('store_id', $store->id)
-                ->where('status', 'active')
-                ->whereIn('provider', GatewayController::PREPAID)
-                ->whereNotNull('credentials_ciphertext')
-                ->exists();
-            $onlineVpa = trim((string) ($store->settings['online_store']['payments']['upiVpaId'] ?? ($store->settings['gateway_configs']['upi_qr']['upi_vpa'] ?? '')));
-            if (! $hasAnyActivePrepaid && $onlineVpa === '') {
-                return ApiResponse::error('validation.failed', 'UPI online payment is only available when a payment gateway is integrated in Settings.', 422);
-            }
-        } elseif (! in_array($method, ['cod', 'pay_at_store'], true)) {
-            return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+            return ApiResponse::error(
+                'store.maintenance',
+                $msg !== '' ? $msg : 'Store is currently under maintenance. Please check back shortly.',
+                503
+            );
         }
 
-        $addressData = [
-            'name' => $data['customer_name'],
-            'phone' => $data['customer_phone'],
-            'email' => $data['customer_email'] ?? null,
-            'address' => $data['address'] ?? null,
-            'landmark' => $data['landmark'] ?? null,
-            'latitude' => $data['latitude'] ?? null,
-            'longitude' => $data['longitude'] ?? null,
-            'live_location_url' => $data['live_location_url'] ?? null,
-            'special_instructions' => $data['special_instructions'] ?? null,
-            'delivery_slot' => $data['delivery_slot'] ?? null,
-            'customer_auth_mode' => $data['customer_auth_mode'] ?? 'guest',
-            'pincode' => $data['pincode'] ?? null,
-            'loyalty_points' => (int) ($data['loyalty_points'] ?? 0),
-            'upi_utr' => $data['upi_utr'] ?? ($request->input('upi_utr') ?? null),
-            'payment_submethod' => $method === 'upi_qr' ? 'static_qr' : null,
-        ];
+        // DB-27 / FLOW-30: Guard Idempotency-Key check + order creation + insert with Cache::lock to prevent double-tap race
+        $idemKey = trim((string) $request->header('Idempotency-Key', ''));
+        $idemScope = 'public_checkout:'.$store->id;
+        $idemHash = hash('sha256', (string) $request->getContent());
+        $idemLock = null;
+        if ($idemKey !== '' && Schema::hasTable('idempotency_keys')) {
+            $idemLock = Cache::lock("idem_checkout:{$store->id}:{$idemKey}", 15);
+            if (! $idemLock->get()) {
+                return ApiResponse::error(
+                    'conflict.idempotency_in_progress',
+                    'A checkout request with this Idempotency-Key is already in progress. Please wait a moment.',
+                    409
+                );
+            }
+        }
 
         try {
-            $order = $this->orders->place(
-                $store,
-                $data['customer_name'],
-                $data['customer_phone'],
-                $data['fulfillment'],
-                $data['lines'],
-                $data['pincode'] ?? null,
-                $method,
-                $data['coupon_code'] ?? null,
-                $addressData
-            );
-        } catch (RuntimeException $e) {
-            if ($e->getMessage() === 'entitlement.limit_exceeded') {
-                return ApiResponse::error('entitlement.limit_exceeded', 'The plan has no room for another order this month.', 422);
+            if ($idemKey !== '' && Schema::hasTable('idempotency_keys')) {
+                $existingIdem = DB::table('idempotency_keys')
+                    ->where('tenant_id', $store->tenant_id)
+                    ->where('scope', $idemScope)
+                    ->where('idempotency_key', $idemKey)
+                    ->where(function ($q): void {
+                        $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                    })
+                    ->first();
+                if ($existingIdem) {
+                    if (! empty($existingIdem->request_hash) && ! hash_equals((string) $existingIdem->request_hash, $idemHash)) {
+                        return ApiResponse::error(
+                            'conflict.idempotency_mismatch',
+                            'This Idempotency-Key was already used with a different checkout payload.',
+                            409
+                        );
+                    }
+                    if (! empty($existingIdem->response_body)) {
+                        $decoded = json_decode((string) $existingIdem->response_body, true);
+                        if (is_array($decoded)) {
+                            return response()->json($decoded, (int) ($existingIdem->response_status ?: 201))
+                                ->header('X-Idempotent-Replayed', 'true');
+                        }
+                    }
+                }
             }
 
-            return ApiResponse::error('validation.failed', $e->getMessage(), 422);
-        }
+            $modeCfg = app(FulfillmentRouter::class)->resolveModeAndPreference((string) $store->tenant_id);
+            $hasScheduledSlot = $request->filled('delivery_slot_id');
+            if (! $hasScheduledSlot && $modeCfg['mode'] === 'stores') {
+                $otherOnlineStoreExists = Store::query()
+                    ->where('tenant_id', $store->tenant_id)
+                    ->where('id', '!=', $store->id)
+                    ->where('status', 'active')
+                    ->where(fn ($q) => $q->whereNull('location_role')->orWhere('location_role', 'store'))
+                    ->when(Schema::hasColumn('stores', 'accepts_online_orders'), fn ($q) => $q->where('accepts_online_orders', true))
+                    ->exists();
+                if (! $otherOnlineStoreExists) {
+                    $availability = $this->hoursFor($store);
+                    if (! $availability['open_now']) {
+                        return ApiResponse::error(
+                            'conflict.closed',
+                            $availability['closed_message'] ?: 'The shop is closed.',
+                            422,
+                        );
+                    }
+                }
+            }
 
-        if (in_array($method, GatewayController::PREPAID, true)) {
-            $clientReturn = trim((string) $request->input('return_url', ''));
-            if ($clientReturn !== '' && preg_match('#^https?://#', $clientReturn)) {
-                $join = str_contains($clientReturn, '?') ? '&' : '?';
-                $returnUrl = $clientReturn.$join.'payment_order_id='.$order['id'].'&order_number='.rawurlencode((string) $order['number']);
+            // Resolve authenticated storefront customer session (if logged in via OTP, Google, or Global Shopper gss_)
+            $customerAuth = app(StorefrontCustomerAuthService::class);
+            $resolvedAuth = $customerAuth->resolve($request, $store);
+            $authCustomer = $resolvedAuth['customer'] ?? null;
+            $globalShopper = $resolvedAuth['global_shopper'] ?? null;
+
+            // Backend enforcement of guestCheckout setting!
+            $guestAllowed = ($onlineBasics['guestCheckout'] ?? true) !== false;
+            if (! $guestAllowed && ! $authCustomer) {
+                return ApiResponse::error(
+                    'auth.login_required',
+                    'Please sign in to place an order at this store.',
+                    401
+                );
+            }
+
+            // Support both string `address` (web storefront) and object `address` (user_app ShopperAddress.toJson())
+            $inlineAddrObj = is_array($request->input('address')) ? $request->input('address') : null;
+
+            $data = $request->validate([
+                'customer_name' => ['nullable', 'string', 'max:120'],
+                'customer_phone' => ['nullable', 'string', 'max:20'],
+                'customer_email' => ['nullable', 'string', 'email', 'max:120'],
+                'gstin' => ['nullable', 'string', 'max:20'],
+                'customer_gstin' => ['nullable', 'string', 'max:20'],
+                'address_id' => ['nullable', 'uuid'],
+                'fulfillment' => ['required', 'in:delivery,pickup'],
+                'payment_method' => ['nullable', 'string', 'max:50'],
+                'pincode' => ['nullable', 'string', 'max:12'],
+                'address' => $inlineAddrObj !== null ? ['nullable', 'array'] : ['nullable', 'string', 'max:500'],
+                'address_line' => ['nullable', 'string', 'max:500'],
+                'landmark' => ['nullable', 'string', 'max:200'],
+                'city' => ['nullable', 'string', 'max:100'],
+                'state' => ['nullable', 'string', 'max:64'],
+                'state_code' => ['nullable', 'string', 'max:16'],
+                'latitude' => ['nullable', 'numeric'],
+                'longitude' => ['nullable', 'numeric'],
+                'lat' => ['nullable', 'numeric'],
+                'lng' => ['nullable', 'numeric'],
+                'live_location_url' => ['nullable', 'string', 'max:500'],
+                'special_instructions' => ['nullable', 'string', 'max:500'],
+                'note' => ['nullable', 'string', 'max:500'],
+                'delivery_slot' => ['nullable', 'string', 'max:120'],
+                'delivery_slot_label' => ['nullable', 'string', 'max:120'],
+                'delivery_slot_id' => ['nullable', 'uuid'],
+                'delivery_slot_date' => ['nullable', 'date_format:Y-m-d'],
+                'customer_auth_mode' => ['nullable', 'in:signed_in,guest'],
+                'coupon_code' => ['nullable', 'string', 'max:32'],
+                'loyalty_points' => ['nullable', 'integer', 'min:0'],
+                'redeem_points' => ['nullable', 'integer', 'min:0'],
+                'lines' => ['required', 'array', 'min:1'],
+                'lines.*.store_item_id' => ['required', 'uuid'],
+                'lines.*.qty' => ['required', 'numeric', 'gt:0'],
+                'lines.*.size' => ['nullable', 'string', 'max:40'],
+                'lines.*.color' => ['nullable', 'string', 'max:60'],
+                'lines.*.note' => ['nullable', 'string', 'max:120'],
+            ]);
+
+            if (($data['fulfillment'] ?? 'delivery') !== 'delivery') {
+                return ApiResponse::error(
+                    'validation.failed',
+                    'Store pickup is not available for online orders. Please choose doorstep delivery.',
+                    422
+                );
+            }
+
+            // Hydrate delivery address from tenant customer_addresses or fall back gracefully to global_shopper_addresses
+            $savedAddr = null;
+            if (! empty($data['address_id']) && $authCustomer) {
+                $savedAddr = CustomerAddress::query()
+                    ->withoutGlobalScopes()
+                    ->where('id', $data['address_id'])
+                    ->where('tenant_id', $store->tenant_id)
+                    ->where('customer_id', $authCustomer->id)
+                    ->whereNull('deleted_at')
+                    ->first();
+
+                if (! $savedAddr && $globalShopper && Schema::hasTable('global_shopper_addresses')) {
+                    $savedAddr = DB::table('global_shopper_addresses')
+                        ->where('id', $data['address_id'])
+                        ->where('shopper_id', $globalShopper->id)
+                        ->whereNull('deleted_at')
+                        ->first();
+                }
+
+                if (! $savedAddr) {
+                    return ApiResponse::error('validation.failed', 'Selected saved address was not found.', 422);
+                }
+            } elseif (! $savedAddr && $globalShopper && is_array($inlineAddrObj) && ! empty($inlineAddrObj['id']) && Str::isUuid((string) $inlineAddrObj['id']) && Schema::hasTable('global_shopper_addresses')) {
+                $savedAddr = DB::table('global_shopper_addresses')
+                    ->where('id', (string) $inlineAddrObj['id'])
+                    ->where('shopper_id', $globalShopper->id)
+                    ->whereNull('deleted_at')
+                    ->first();
+            }
+
+            $customerName = trim((string) (
+                $data['customer_name']
+                ?? ($inlineAddrObj['recipient_name'] ?? null)
+                ?? ($savedAddr?->recipient_name ?: ($authCustomer?->name ?? ''))
+            ));
+            $customerPhone = trim((string) (
+                $data['customer_phone']
+                ?? ($inlineAddrObj['phone'] ?? ($inlineAddrObj['recipient_phone'] ?? null))
+                ?? ($savedAddr?->recipient_phone ?: ($authCustomer?->phone_e164 ?? ''))
+            ));
+            if ($customerName === '') {
+                return ApiResponse::error('validation.failed', 'Customer name is required.', 422);
+            }
+            if ($customerPhone === '') {
+                return ApiResponse::error('validation.failed', 'Customer mobile number is required.', 422);
+            }
+
+            $resolvedAddress = is_string($data['address'] ?? null) ? trim((string) $data['address']) : '';
+            if ($resolvedAddress === '' && ! empty($data['address_line'])) {
+                $resolvedAddress = trim((string) $data['address_line']);
+            }
+            if ($resolvedAddress === '' && is_array($inlineAddrObj)) {
+                $resolvedAddress = implode(', ', array_values(array_filter([
+                    trim((string) ($inlineAddrObj['line1'] ?? '')),
+                    trim((string) ($inlineAddrObj['line2'] ?? '')),
+                    trim((string) ($inlineAddrObj['city'] ?? '')),
+                    trim((string) ($inlineAddrObj['state'] ?? '')),
+                ])));
+            }
+            if ($resolvedAddress === '' && $savedAddr) {
+                $resolvedAddress = implode(', ', array_values(array_filter([
+                    trim((string) ($savedAddr->line1 ?? '')),
+                    trim((string) ($savedAddr->line2 ?? '')),
+                    trim((string) ($savedAddr->city ?? '')),
+                    trim((string) ($savedAddr->state ?? '')),
+                ])));
+            }
+
+            // Strictly allow ONLY the 5 real payment gateways (cod, razorpay, phonepe, paytm, stripe) — User Q3 Option B
+            $method = strtolower(trim((string) ($data['payment_method'] ?? 'cod')));
+            $allowedMethods = array_merge(GatewayController::OFFLINE, GatewayController::PREPAID);
+            if ($method === 'pay_at_store') {
+                return ApiResponse::error('validation.failed', 'Pay at Store is no longer supported. Please select Cash on Delivery or an online payment method.', 422);
+            }
+            if (! in_array($method, $allowedMethods, true)) {
+                return ApiResponse::error('validation.failed', 'That payment method is not supported for online checkout.', 422);
+            }
+
+            $gatewayRow = DB::table('payment_gateways')
+                ->where('store_id', $store->id)
+                ->where('provider', $method)
+                ->where('status', 'active')
+                ->first();
+
+            if (in_array($method, GatewayController::PREPAID, true)) {
+                if (! $gatewayRow || empty($gatewayRow->credentials_ciphertext)) {
+                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+                }
             } else {
-                $returnUrl = url("/{$slug}?payment_order_id={$order['id']}&order_number={$order['number']}");
+                // COD: allow if active row exists, or if store has zero payment_gateways rows (e.g. legacy branch without seed)
+                $anyRowForMethod = DB::table('payment_gateways')
+                    ->where('store_id', $store->id)
+                    ->where('provider', $method)
+                    ->exists();
+                if ($anyRowForMethod && ! $gatewayRow) {
+                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+                }
             }
-            $order['payment'] = app(PaymentGatewayService::class)->initiate($store, $order, $method, $data, $returnUrl);
-        }
 
-        return ApiResponse::ok($order, 201);
+            $submittedGstin = $data['gstin'] ?? ($data['customer_gstin'] ?? null);
+            $requestedLoyaltyPoints = (int) ($data['loyalty_points'] ?? ($data['redeem_points'] ?? 0));
+            $addressData = [
+                'name' => $customerName,
+                'phone' => $customerPhone,
+                'email' => $data['customer_email'] ?? ($authCustomer?->email ?? null),
+                'gstin' => ! empty($submittedGstin) ? strtoupper(trim((string) $submittedGstin)) : ($authCustomer?->gstin ?? null),
+                'address' => $resolvedAddress !== '' ? $resolvedAddress : null,
+                'landmark' => $data['landmark'] ?? ($inlineAddrObj['landmark'] ?? ($savedAddr?->landmark ?? null)),
+                'city' => $data['city'] ?? ($inlineAddrObj['city'] ?? ($savedAddr?->city ?? null)),
+                'state' => $data['state'] ?? ($inlineAddrObj['state'] ?? ($savedAddr?->state ?? null)),
+                'state_code' => $data['state_code'] ?? ($data['state'] ?? ($inlineAddrObj['state'] ?? ($savedAddr?->state ?? null))),
+                'latitude' => $data['latitude'] ?? ($data['lat'] ?? ($inlineAddrObj['latitude'] ?? ($inlineAddrObj['lat'] ?? ($savedAddr?->latitude ?? null)))),
+                'longitude' => $data['longitude'] ?? ($data['lng'] ?? ($inlineAddrObj['longitude'] ?? ($inlineAddrObj['lng'] ?? ($savedAddr?->longitude ?? null)))),
+                'live_location_url' => $data['live_location_url'] ?? null,
+                'special_instructions' => $data['special_instructions'] ?? ($data['note'] ?? null),
+                'delivery_slot' => $data['delivery_slot'] ?? ($data['delivery_slot_label'] ?? null),
+                'delivery_slot_id' => $data['delivery_slot_id'] ?? null,
+                'delivery_slot_date' => $data['delivery_slot_date'] ?? null,
+                'customer_auth_mode' => $authCustomer ? 'signed_in' : 'guest',
+                'authenticated_customer_id' => $authCustomer ? (string) $authCustomer->id : null,
+                'pincode' => $data['pincode'] ?? ($inlineAddrObj['pincode'] ?? ($savedAddr?->pincode ?? null)),
+                'loyalty_points' => $authCustomer ? $requestedLoyaltyPoints : 0,
+            ];
+
+            // Persist GSTIN onto authenticated customer profile if provided
+            if ($authCustomer && ! empty($addressData['gstin']) && Schema::hasColumn('customers', 'gstin')) {
+                DB::table('customers')->where('id', $authCustomer->id)->update([
+                    'gstin' => $addressData['gstin'],
+                    'updated_at' => now(),
+                ]);
+            }
+
+            try {
+                $order = $this->orders->place(
+                    $store,
+                    $customerName,
+                    $customerPhone,
+                    $data['fulfillment'],
+                    $data['lines'],
+                    $addressData['pincode'] ?? null,
+                    $method,
+                    $data['coupon_code'] ?? null,
+                    $addressData
+                );
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'entitlement.limit_exceeded') {
+                    return ApiResponse::error('entitlement.limit_exceeded', 'The plan has no room for another order this month.', 422);
+                }
+                if ($e->getMessage() === 'ecommerce.disabled') {
+                    return ApiResponse::error('ecommerce.disabled', 'Online checkout is turned off.', 403);
+                }
+                if ($e->getMessage() === 'slot.full') {
+                    return ApiResponse::error('slot.full', 'This delivery time slot is fully booked. Please select another slot.', 409);
+                }
+                if ($e->getMessage() === 'slot.closed' || $e->getMessage() === 'slot.unavailable') {
+                    return ApiResponse::error($e->getMessage(), 'This delivery time slot is not available for the selected date.', 409);
+                }
+                if ($e->getMessage() === 'store_not_accepting_online_orders') {
+                    return ApiResponse::error('store_not_accepting_online_orders', 'This store is not currently accepting online orders.', 422);
+                }
+                if ($e->getMessage() === 'delivery.out_of_service_area') {
+                    return ApiResponse::error('delivery.out_of_service_area', 'Sorry, we do not currently deliver to your selected location.', 422);
+                }
+                if ($e->getMessage() === 'delivery.all_locations_closed') {
+                    return ApiResponse::error('delivery.all_locations_closed', 'All nearby fulfillment locations are currently closed. Please schedule a delivery slot or check back later.', 422);
+                }
+                if ($e->getMessage() === 'delivery.all_locations_busy') {
+                    return ApiResponse::error('delivery.all_locations_busy', 'All nearby fulfillment locations are currently at full capacity. Please try again shortly.', 422);
+                }
+                if (str_starts_with($e->getMessage(), 'stock.insufficient:')) {
+                    return ApiResponse::error('stock.insufficient', substr($e->getMessage(), strlen('stock.insufficient:')), 422);
+                }
+                if ($e->getMessage() === 'conflict.insufficient_stock') {
+                    return ApiResponse::error('conflict.insufficient_stock', 'Not enough stock is available at any eligible location to fulfill your cart.', 422);
+                }
+
+                return ApiResponse::error('validation.failed', $e->getMessage(), 422);
+            }
+
+            if (in_array($method, GatewayController::PREPAID, true)) {
+                $returnUrl = $this->safeStorefrontReturnUrl($request, $store, $slug, (string) $order['id'], (string) $order['number']);
+                try {
+                    $paymentInit = app(PaymentGatewayService::class)->initiate($store, $order, $method, array_merge($data, [
+                        'customer_name' => $customerName,
+                        'customer_phone' => $customerPhone,
+                        'customer_email' => $addressData['email'],
+                    ]), $returnUrl);
+                } catch (\Throwable $e) {
+                    app(CancelUnpaidOrderAction::class)
+                        ->execute((string) $order['id'], 'Gateway initiation error: '.$e->getMessage(), 'gateway_init_error', true);
+
+                    return ApiResponse::error('payment.initiation_failed', 'Could not connect to the payment gateway. Please try again or pick another payment method.', 422);
+                }
+
+                if (! empty($paymentInit['error'])) {
+                    app(CancelUnpaidOrderAction::class)
+                        ->execute((string) $order['id'], (string) $paymentInit['error'], 'gateway_init_failed', true);
+
+                    return ApiResponse::error('payment.initiation_failed', (string) $paymentInit['error'], 422);
+                }
+                $order['payment'] = $paymentInit;
+            }
+
+            $response = ApiResponse::ok($order, 201);
+
+            if ($idemKey !== '' && Schema::hasTable('idempotency_keys')) {
+                try {
+                    DB::table('idempotency_keys')->insertOrIgnore([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $store->tenant_id,
+                        'scope' => $idemScope,
+                        'idempotency_key' => $idemKey,
+                        'request_hash' => hash('sha256', (string) $request->getContent()),
+                        'response_status' => 201,
+                        'response_body' => $response->getContent(),
+                        'expires_at' => now()->addHours(24),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } catch (\Throwable) {
+                }
+            }
+
+            return $response;
+        } finally {
+            $idemLock?->release();
+        }
     }
 
-    public function paymentStatus(string $orderId): JsonResponse
+    public function cancelPayment(Request $request, string $slug, string $orderId): JsonResponse
     {
+        $store = Store::resolvePublic($slug);
+        if (! $store) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+        app(TenantContext::class)->setTenantId((string) $store->tenant_id);
+
+        $order = DB::table('orders')
+            ->where('id', $orderId)
+            ->where('tenant_id', $store->tenant_id)
+            ->first();
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        $resolvedAuth = $customerAuth->resolve($request, $store);
+        $trackingToken = trim((string) ($request->input('tracking_token') ?: $request->header('X-Order-Tracking-Token', '')));
+
+        $ownsViaSession = $resolvedAuth && ! empty($order->customer_id) && (string) $order->customer_id === (string) $resolvedAuth['customer']->id;
+        $ownsViaToken = $customerAuth->verifyOrderTrackingToken((string) $order->id, (string) $store->tenant_id, $trackingToken);
+
+        if (! $ownsViaSession && ! $ownsViaToken) {
+            return ApiResponse::error('auth.forbidden', 'You are not authorized to cancel this payment session.', 403);
+        }
+
+        if ((string) $order->payment_status === 'captured') {
+            return ApiResponse::ok([
+                'cancelled' => false,
+                'paid' => true,
+                'status' => 'captured',
+                'number' => $order->number,
+            ]);
+        }
+
+        $reason = trim((string) $request->input('reason', 'Payment cancelled or failed by customer'));
+        $cancelled = app(CancelUnpaidOrderAction::class)
+            ->execute((string) $order->id, $reason, 'customer_cancelled', true);
+
+        return ApiResponse::ok([
+            'cancelled' => $cancelled,
+            'paid' => false,
+            'status' => 'failed',
+            'number' => $order->number,
+            'failure_reason' => $reason,
+        ]);
+    }
+
+    public function updateEstimatedDelivery(Request $request, string $orderId): JsonResponse
+    {
+        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->attributes->get('token_tenant_id') ?: '');
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $data = $request->validate([
+            'estimated_delivery_date' => ['required', 'date_format:Y-m-d'],
+            'estimated_delivery_note' => ['nullable', 'string', 'max:240'],
+            'notify_customer' => ['sometimes', 'boolean'],
+        ]);
+
+        $order = $this->findAccessibleOrder($tenantId, $orderId, false);
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+        if ($denied = $this->assertOrderAccessible($request, $order, $tenantId)) {
+            return $denied;
+        }
+
+        $store = Store::query()->where('id', $order->store_id)->first();
+        $tz = OrderNumberGenerator::sanitizeTimezone((string) ($store?->timezone ?? '')) ?? 'Asia/Kolkata';
+        $label = app(DeliveryPromiseService::class)
+            ->formatUpdatedDateLabel($data['estimated_delivery_date'], $tz);
+
+        $snap = is_string($order->address_snapshot ?? null)
+            ? (json_decode($order->address_snapshot, true) ?: [])
+            : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+        $snap['estimated_delivery_date'] = $data['estimated_delivery_date'];
+        $snap['estimated_delivery_label'] = $label;
+        if (array_key_exists('estimated_delivery_note', $data)) {
+            $snap['estimated_delivery_note'] = $data['estimated_delivery_note'];
+        }
+
+        $update = [
+            'address_snapshot' => json_encode($snap),
+            'updated_at' => now(),
+        ];
+        if (Schema::hasColumn('orders', 'estimated_delivery_date')) {
+            $update['delivery_promise_mode'] = 'days';
+            $update['estimated_delivery_start_date'] = $data['estimated_delivery_date'];
+            $update['estimated_delivery_date'] = $data['estimated_delivery_date'];
+            $update['estimated_delivery_label'] = $label;
+            $update['estimated_delivery_note'] = isset($data['estimated_delivery_note']) ? trim((string) $data['estimated_delivery_note']) : null;
+            $update['estimated_delivery_updated_at'] = now();
+            $update['estimated_delivery_updated_by'] = $request->user()?->id;
+        }
+        DB::table('orders')->where('id', $order->id)->update($update);
+
+        if (Schema::hasTable('order_status_events')) {
+            $noteText = "Estimated delivery date set to {$data['estimated_delivery_date']}"
+                .(! empty($data['estimated_delivery_note']) ? ' — '.trim((string) $data['estimated_delivery_note']) : '');
+            DB::table('order_status_events')->insert([
+                'id' => (string) Str::uuid7(),
+                'order_id' => $order->id,
+                'from_status' => $order->status,
+                'to_status' => $order->status,
+                'actor_id' => $request->user()?->id,
+                'note' => Str::limit($noteText, 240, ''),
+                'created_at' => now(),
+            ]);
+        }
+
+        if (($data['notify_customer'] ?? true) !== false && $store && ! empty($order->customer_phone)) {
+            try {
+                $noteSuffix = ! empty($data['estimated_delivery_note']) ? ' ('.trim((string) $data['estimated_delivery_note']).')' : '';
+                app(TenantNotificationService::class)->sendSms(
+                    (string) $store->tenant_id,
+                    (string) $order->customer_phone,
+                    "Update for order {$order->number} at {$store->name}: {$label}.{$noteSuffix}",
+                    [
+                        'store_id' => (string) $store->id,
+                        'event_key' => 'order.estimated_delivery_updated',
+                        'reference_id' => (string) $order->id,
+                    ],
+                );
+            } catch (\Throwable) {
+            }
+        }
+
+        return ApiResponse::ok([
+            'id' => (string) $order->id,
+            'number' => (string) $order->number,
+            'delivery_promise_mode' => 'days',
+            'estimated_delivery_start_date' => $data['estimated_delivery_date'],
+            'estimated_delivery_date' => $data['estimated_delivery_date'],
+            'estimated_delivery_label' => $label,
+            'estimated_delivery_note' => $data['estimated_delivery_note'] ?? null,
+            'estimated_delivery_updated_at' => now()->toIso8601String(),
+        ]);
+    }
+
+    private function safeStorefrontReturnUrl(Request $request, Store $store, string $slug, string $orderId, string $orderNumber): string
+    {
+        $fallback = url("/{$slug}?payment_order_id={$orderId}&order_number=".rawurlencode($orderNumber));
+        $clientReturn = trim((string) $request->input('return_url', ''));
+        if ($clientReturn === '' || ! preg_match('#^https?://#i', $clientReturn)) {
+            return $fallback;
+        }
+        $parsedHost = strtolower((string) (parse_url($clientReturn, PHP_URL_HOST) ?? ''));
+        if ($parsedHost === '') {
+            return $fallback;
+        }
+
+        $allowedHosts = array_filter([
+            strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST)),
+            strtolower((string) $request->getHost()),
+            'localhost',
+            '127.0.0.1',
+            'retail.sirixo.com',
+        ]);
+        $customDomain = DB::table('tenants')->where('id', $store->tenant_id)->value('custom_domain');
+        if (is_string($customDomain) && trim($customDomain) !== '') {
+            $allowedHosts[] = strtolower(trim($customDomain));
+        }
+
+        $isAllowed = in_array($parsedHost, $allowedHosts, true) || str_ends_with($parsedHost, '.sirixo.com');
+        if (! $isAllowed) {
+            return $fallback;
+        }
+
+        $join = str_contains($clientReturn, '?') ? '&' : '?';
+
+        return $clientReturn.$join.'payment_order_id='.$orderId.'&order_number='.rawurlencode($orderNumber);
+    }
+
+    private function authorizePublicOrderAccess(Request $request, string $orderId): ?JsonResponse
+    {
+        $order = app(TenantContext::class)->withoutTenantScope(
+            fn () => DB::table('orders')->where('id', $orderId)->first(['id', 'tenant_id', 'store_id', 'customer_id', 'customer_phone'])
+        );
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+
+        $trackingToken = trim((string) (
+            $request->query('tracking_token')
+            ?: $request->query('token')
+            ?: $request->input('tracking_token')
+            ?: $request->input('token')
+            ?: $request->header('X-Order-Tracking-Token', '')
+        ));
+
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        if ($trackingToken !== '' && $customerAuth->verifyOrderTrackingToken((string) $order->id, (string) $order->tenant_id, $trackingToken)) {
+            return null;
+        }
+
+        $resolvedAuth = $customerAuth->resolveForTenant($request, (string) $order->tenant_id, (string) $order->store_id);
+        if ($resolvedAuth && (string) $resolvedAuth['session']->tenant_id === (string) $order->tenant_id) {
+            $customer = $resolvedAuth['customer'];
+            $idMatch = ! empty($order->customer_id) && (string) $order->customer_id === (string) $customer->id;
+            $cust10 = $customerAuth->normalizePhone10((string) ($customer->phone_e164 ?? ''));
+            $ord10 = $customerAuth->normalizePhone10((string) ($order->customer_phone ?? ''));
+            $phoneMatch = strlen($cust10) === 10 && strlen($ord10) === 10 && $cust10 === $ord10;
+            if ($idMatch || $phoneMatch) {
+                return null;
+            }
+        }
+
+        // Allow authenticated tenant staff of this order's tenant
+        if ($request->user()) {
+            $staffTenantId = $this->resolveTenantId($request);
+            if ($staffTenantId !== '' && $staffTenantId === (string) $order->tenant_id) {
+                return null;
+            }
+        }
+
+        return ApiResponse::error('auth.forbidden', 'A valid order tracking token or authenticated session is required.', 403);
+    }
+
+    public function paymentStatus(Request $request, string $orderId): JsonResponse
+    {
+        if ($denied = $this->authorizePublicOrderAccess($request, $orderId)) {
+            return $denied;
+        }
+
         $status = app(PaymentGatewayService::class)->verifyStatus($orderId);
 
         return ApiResponse::ok($status);
@@ -689,45 +1943,537 @@ class SaleController
 
     public function verifyPayment(Request $request, string $orderId): JsonResponse
     {
+        if ($denied = $this->authorizePublicOrderAccess($request, $orderId)) {
+            return $denied;
+        }
+
         $status = app(PaymentGatewayService::class)->verifyStatus($orderId);
 
         return ApiResponse::ok($status);
     }
 
-    public function orders(Request $request): JsonResponse
+    public function pollSummary(Request $request): JsonResponse
     {
-        $this->reservations->releaseExpired();
-        $tenantId = $request->session()->get('tenant_id');
-        if (! $tenantId && $request->user()) {
-            $tenantId = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
-        }
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
-        $rows = DB::table('orders')->where('tenant_id', $tenantId);
+
+        $resolver = app(PermissionResolver::class);
+        $assignedStoreIds = $resolver->assignedStoreIdsForRequest($request, (string) $tenantId);
+        $isWarehouseOnly = $resolver->isWarehouseOnlyScoped($request, (string) $tenantId);
+
+        $pinnedFranchiseStoreId = FranchiseAccess::pinnedStoreId(
+            (string) $tenantId,
+            $request->user()?->id ? (string) $request->user()->id : null,
+        );
+        $explicitQueryStore = trim((string) ($request->query('store_id') ?: $request->query('branch_id') ?: ''));
+        if ($assignedStoreIds !== null && $explicitQueryStore !== '' && ! in_array($explicitQueryStore, $assignedStoreIds, true)) {
+            return ApiResponse::error(
+                'permission.branch_denied',
+                'You do not have permission to access orders for this branch or warehouse.',
+                403,
+                ['store_id' => $explicitQueryStore],
+            );
+        }
+
+        $storeFilter = $pinnedFranchiseStoreId
+            ? (string) $pinnedFranchiseStoreId
+            : $explicitQueryStore;
+        if ($storeFilter === '' && ($assignedStoreIds !== null || $request->query('all_branches') !== '1') && $request->hasSession()) {
+            $sessionStore = trim((string) ($request->session()->get('active_store_id') ?: $request->session()->get('store_id')));
+            if ($assignedStoreIds === null || ($sessionStore !== '' && in_array($sessionStore, $assignedStoreIds, true))) {
+                $storeFilter = $sessionStore;
+            }
+        }
+        $targetStoreIds = $storeFilter !== ''
+            ? [$storeFilter]
+            : ($assignedStoreIds ?? []);
+
+        $hasFulfillingTenant = Schema::hasColumn('orders', 'fulfilling_tenant_id');
+        $onlineQuery = DB::table('orders')
+            ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                $q->where('tenant_id', $tenantId);
+                if ($hasFulfillingTenant) {
+                    $q->orWhere('fulfilling_tenant_id', $tenantId);
+                }
+            })
+            ->orderByDesc('created_at')
+            ->limit(30);
+
+        if ($isWarehouseOnly) {
+            $onlineQuery->whereIn('allocated_store_id', $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds)
+                ->where(function ($q): void {
+                    $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                });
+        } elseif ($targetStoreIds !== []) {
+            $onlineQuery->where(function ($q) use ($targetStoreIds): void {
+                $q->whereIn('allocated_store_id', $targetStoreIds)
+                    ->orWhereIn('store_id', $targetStoreIds);
+            });
+        }
+        $online = $onlineQuery->get(['id', 'number', 'status', 'payment_status', 'fulfillment', 'total_paise', 'created_at'])
+            ->map(fn ($o): array => [
+                'id' => (string) $o->id,
+                'number' => (string) $o->number,
+                'status' => (string) $o->status,
+                'payment_status' => (string) ($o->payment_status ?? 'unpaid'),
+                'fulfillment' => (string) ($o->fulfillment ?? 'delivery'),
+                'channel' => 'online',
+                'total_paise' => (int) $o->total_paise,
+                'created_at' => (string) $o->created_at,
+            ]);
+
+        if ($isWarehouseOnly) {
+            $counter = collect();
+        } else {
+            $salesQuery = DB::table('sales')
+                ->where('tenant_id', $tenantId)
+                ->whereNull('order_id')
+                ->orderByDesc('created_at')
+                ->limit(20);
+            if ($targetStoreIds !== []) {
+                $salesQuery->whereIn('store_id', $targetStoreIds);
+            }
+            $counter = $salesQuery->get(['id', 'number', 'status', 'total_paise', 'created_at'])
+                ->map(fn ($s): array => [
+                    'id' => (string) $s->id,
+                    'number' => (string) $s->number,
+                    'status' => (string) $s->status,
+                    'payment_status' => 'captured',
+                    'fulfillment' => 'counter',
+                    'channel' => 'counter',
+                    'total_paise' => (int) $s->total_paise,
+                    'created_at' => (string) $s->created_at,
+                ]);
+        }
+
+        $items = $online->concat($counter)
+            ->sortByDesc('created_at')
+            ->take(30)
+            ->values()
+            ->all();
+
+        return ApiResponse::ok([
+            'count' => count($items),
+            'latest_id' => $items[0]['id'] ?? null,
+            'latest_created_at' => $items[0]['created_at'] ?? null,
+            'items' => $items,
+        ]);
+    }
+
+    public function orders(Request $request): JsonResponse
+    {
+        // DB-29: Reservation expiration is handled asynchronously by stock:release-reservations, not synchronously on GET /orders
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $resolver = app(PermissionResolver::class);
+        $assignedStoreIds = $resolver->assignedStoreIdsForRequest($request, $tenantId);
+        $isWarehouseOnly = $resolver->isWarehouseOnlyScoped($request, $tenantId);
+
+        $pinnedFranchiseStoreId = FranchiseAccess::pinnedStoreId(
+            $tenantId,
+            $request->user()?->id ? (string) $request->user()->id : null,
+        );
+        $explicitQueryStore = trim((string) ($request->query('store_id') ?: $request->query('branch_id') ?: ''));
+        if ($assignedStoreIds !== null && $explicitQueryStore !== '' && ! in_array($explicitQueryStore, $assignedStoreIds, true)) {
+            return ApiResponse::error(
+                'permission.branch_denied',
+                'You do not have permission to access orders for this branch or warehouse.',
+                403,
+                ['store_id' => $explicitQueryStore],
+            );
+        }
+
+        $storeFilter = $pinnedFranchiseStoreId
+            ? (string) $pinnedFranchiseStoreId
+            : $explicitQueryStore;
+        if ($storeFilter === '' && ($assignedStoreIds !== null || $request->query('all_branches') !== '1') && $request->hasSession()) {
+            $sessionStore = trim((string) ($request->session()->get('active_store_id') ?: $request->session()->get('store_id')));
+            if ($assignedStoreIds === null || ($sessionStore !== '' && in_array($sessionStore, $assignedStoreIds, true))) {
+                $storeFilter = $sessionStore;
+            }
+        }
+        if ($storeFilter === '' && $assignedStoreIds !== null && count($assignedStoreIds) === 1) {
+            $storeFilter = $assignedStoreIds[0];
+        }
+
+        $context = strtolower(trim((string) $request->query('context', '')));
+        $isStoreDisplay = $context === 'store_display';
+        $hasFulfillingTenant = Schema::hasColumn('orders', 'fulfilling_tenant_id');
+
+        $activeStoreModel = $storeFilter !== ''
+            ? Store::query()->withoutGlobalScopes()->where('id', $storeFilter)->first()
+            : null;
+        $isWarehouseStore = $activeStoreModel !== null
+            && in_array((string) ($activeStoreModel->location_role ?? 'store'), ['warehouse', 'dark_store'], true);
+        $showKioskPickup = ! $isWarehouseStore
+            && ! $isWarehouseOnly
+            && (bool) ($activeStoreModel?->settings['store_display']['show_kiosk_pickup'] ?? false);
+
+        if ($isStoreDisplay) {
+            if ($storeFilter !== '' && $isWarehouseStore) {
+                $rows = DB::table('orders')
+                    ->where('allocated_store_id', $storeFilter)
+                    ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                        $q->where('tenant_id', $tenantId);
+                        if ($hasFulfillingTenant) {
+                            $q->orWhere('fulfilling_tenant_id', $tenantId);
+                        }
+                    })
+                    ->where(function ($q): void {
+                        $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                    });
+            } elseif ($storeFilter !== '') {
+                $rows = DB::table('orders')
+                    ->where('tenant_id', $tenantId)
+                    ->where('store_id', $storeFilter)
+                    ->where(function ($q) use ($storeFilter): void {
+                        $q->whereNull('allocated_store_id')
+                            ->orWhere('allocated_store_id', $storeFilter);
+                    });
+                if (! $showKioskPickup) {
+                    $rows->where(function ($q): void {
+                        $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                    });
+                }
+            } elseif ($assignedStoreIds !== null) {
+                $rows = DB::table('orders')
+                    ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                        $q->where('tenant_id', $tenantId);
+                        if ($hasFulfillingTenant) {
+                            $q->orWhere('fulfilling_tenant_id', $tenantId);
+                        }
+                    });
+                if ($isWarehouseOnly) {
+                    $rows->whereIn('allocated_store_id', $assignedStoreIds)
+                        ->where(function ($q): void {
+                            $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                        });
+                } else {
+                    $rows->where(function ($q) use ($assignedStoreIds): void {
+                        $q->whereIn('allocated_store_id', $assignedStoreIds)
+                            ->orWhere(function ($sub) use ($assignedStoreIds): void {
+                                $sub->whereNull('allocated_store_id')->whereIn('store_id', $assignedStoreIds);
+                            });
+                    });
+                    if (! $showKioskPickup) {
+                        $rows->where(function ($q): void {
+                            $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                        });
+                    }
+                }
+            } else {
+                $rows = DB::table('orders')
+                    ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                        $q->where('tenant_id', $tenantId);
+                        if ($hasFulfillingTenant) {
+                            $q->orWhere('fulfilling_tenant_id', $tenantId);
+                        }
+                    });
+                if (! $showKioskPickup) {
+                    $rows->where(function ($q): void {
+                        $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                    });
+                }
+            }
+
+            if (! $request->boolean('include_older')) {
+                $cutoff = now()->subHours(12);
+                $rows->where(function ($q) use ($cutoff): void {
+                    $q->whereIn('status', [
+                        'placed',
+                        'accepted',
+                        'packing',
+                        'ready',
+                        'ready_for_pickup',
+                        'partner_assigned',
+                        'arrived',
+                        'out_for_delivery',
+                    ])->orWhere(function ($sub) use ($cutoff): void {
+                        $sub->whereIn('status', ['delivered', 'picked_up', 'cancelled', 'rejected', 'completed'])
+                            ->where(function ($ts) use ($cutoff): void {
+                                $ts->where('updated_at', '>=', $cutoff)
+                                    ->orWhere(function ($fb) use ($cutoff): void {
+                                        $fb->whereNull('updated_at')->where('created_at', '>=', $cutoff);
+                                    });
+                            });
+                    });
+                });
+            }
+        } else {
+            $rows = DB::table('orders')->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                $q->where('tenant_id', $tenantId);
+                if ($hasFulfillingTenant) {
+                    $q->orWhere('fulfilling_tenant_id', $tenantId);
+                }
+            });
+            if ($storeFilter !== '') {
+                if ($isWarehouseStore || $isWarehouseOnly) {
+                    $rows->where('allocated_store_id', $storeFilter);
+                } else {
+                    $rows->where(function ($q) use ($storeFilter, $context): void {
+                        $q->where('allocated_store_id', $storeFilter);
+                        if ($context === 'pos') {
+                            $q->orWhere(function ($sub) use ($storeFilter): void {
+                                $sub->whereNull('allocated_store_id')->where('store_id', $storeFilter);
+                            });
+                        } else {
+                            $q->orWhere('store_id', $storeFilter);
+                        }
+                    });
+                }
+            } elseif ($assignedStoreIds !== null) {
+                if ($isWarehouseOnly) {
+                    $rows->whereIn('allocated_store_id', $assignedStoreIds);
+                } else {
+                    $rows->where(function ($q) use ($assignedStoreIds): void {
+                        $q->whereIn('allocated_store_id', $assignedStoreIds)
+                            ->orWhereIn('store_id', $assignedStoreIds);
+                    });
+                }
+            }
+        }
+
         if ($request->query('since')) {
             $rows->where('created_at', '>', $request->query('since'));
         }
-        $rows = $rows->orderByDesc('created_at')->limit(60)->get();
-        $stores = DB::table('stores')->where('tenant_id', $tenantId)->pluck('name', 'id');
-        $orderLines = DB::table('order_lines')->whereIn('order_id', $rows->pluck('id'))->get(['order_id', 'name_snapshot', 'qty', 'unit_price_paise']);
+        $rows = $rows->orderByDesc('created_at')->limit($isStoreDisplay ? 120 : 60)->get();
 
-        $online = $rows->map(function ($order) use ($stores, $orderLines) {
+        // Filter out kiosk orders tagged via address_snapshot.order_source when store_display excludes kiosk
+        if ($isStoreDisplay && ! $showKioskPickup) {
+            $rows = $rows->filter(static function ($order): bool {
+                if (strtolower((string) ($order->channel ?? '')) === 'kiosk') {
+                    return false;
+                }
+                $addr = $order->address_snapshot
+                    ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot)
+                    : [];
+
+                return strtolower((string) ($addr['order_source'] ?? '')) !== 'kiosk';
+            })->values();
+        }
+
+        $referencedStoreIds = $rows->pluck('store_id')
+            ->merge($rows->pluck('allocated_store_id'))
+            ->filter()
+            ->map(static fn ($id): string => (string) $id)
+            ->unique()
+            ->values()
+            ->all();
+        $storeRowsMeta = DB::table('stores')
+            ->where(function ($q) use ($tenantId, $referencedStoreIds): void {
+                $q->where('tenant_id', $tenantId);
+                if ($referencedStoreIds !== []) {
+                    $q->orWhereIn('id', $referencedStoreIds);
+                }
+            })
+            ->get(['id', 'name', 'location_role']);
+        $stores = $storeRowsMeta->pluck('name', 'id');
+        $storeRoles = $storeRowsMeta->mapWithKeys(static function ($sr): array {
+            $raw = strtolower(trim((string) ($sr->location_role ?? 'store')));
+
+            return [(string) $sr->id => in_array($raw, ['warehouse', 'dark_store'], true) ? 'warehouse' : 'store'];
+        });
+
+        $orderIds = $rows->pluck('id')->all();
+        $orderLineCols = [
+            'order_lines.id',
+            'order_lines.order_id',
+            'order_lines.store_item_id',
+            'order_lines.name_snapshot',
+            'order_lines.qty',
+            'order_lines.unit_price_paise',
+            'store_items.sku',
+            'store_items.details',
+        ];
+        if (Schema::hasColumn('order_lines', 'pick_result')) {
+            $orderLineCols[] = 'order_lines.pick_result';
+        }
+        if (Schema::hasColumn('order_lines', 'substitute_item_id')) {
+            $orderLineCols[] = 'order_lines.substitute_item_id';
+        }
+        if (Schema::hasColumn('order_lines', 'substitution_decision')) {
+            $orderLineCols[] = 'order_lines.substitution_decision';
+        }
+
+        $orderLines = $orderIds === []
+            ? collect()
+            : DB::table('order_lines')
+                ->leftJoin('store_items', 'store_items.id', '=', 'order_lines.store_item_id')
+                ->whereIn('order_lines.order_id', $orderIds)
+                ->get($orderLineCols);
+
+        $deptResolver = $this->buildStoreDepartmentLookup($rows, $orderLines, 'order_id', 'online');
+
+        // Batch-resolve warehouse bin codes for order lines (warehouse_bin_balances + warehouse_bins + warehouse_locations)
+        $effectiveStoreIds = $rows->map(static fn ($o): string => (string) (! empty($o->allocated_store_id) ? $o->allocated_store_id : $o->store_id))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $lineItemIds = $orderLines->pluck('store_item_id')->filter()->map(static fn ($id): string => (string) $id)->unique()->values()->all();
+
+        $binByStoreItem = [];
+        if ($lineItemIds !== [] && Schema::hasTable('warehouse_bin_balances') && Schema::hasTable('warehouse_bins')) {
+            $binRows = DB::table('warehouse_bin_balances as wbb')
+                ->join('warehouse_bins as wb', 'wb.id', '=', 'wbb.bin_id')
+                ->whereIn('wbb.store_item_id', $lineItemIds)
+                ->where('wbb.qty', '>', 0)
+                ->orderByDesc('wbb.qty')
+                ->get(['wbb.store_id', 'wbb.store_item_id', 'wb.bin_code']);
+            foreach ($binRows as $br) {
+                $key = ((string) $br->store_id).':'.((string) $br->store_item_id);
+                if (! isset($binByStoreItem[$key]) && ! empty($br->bin_code)) {
+                    $binByStoreItem[$key] = (string) $br->bin_code;
+                }
+            }
+        }
+
+        $locCodeById = [];
+        $defaultPickBinByStore = [];
+        if ($effectiveStoreIds !== [] && Schema::hasTable('warehouse_locations')) {
+            $locRows = DB::table('warehouse_locations')
+                ->whereIn('store_id', $effectiveStoreIds)
+                ->where('is_active', true)
+                ->orderByDesc('is_default_pick')
+                ->orderBy('sort_order')
+                ->get(['id', 'store_id', 'code', 'is_default_pick']);
+            foreach ($locRows as $lr) {
+                $locCodeById[(string) $lr->id] = (string) $lr->code;
+                if ($lr->is_default_pick && ! isset($defaultPickBinByStore[(string) $lr->store_id])) {
+                    $defaultPickBinByStore[(string) $lr->store_id] = (string) $lr->code;
+                }
+            }
+        }
+
+        // Batch-resolve delivery time slot labels when order has delivery_slot_id
+        $slotLabelById = [];
+        if (Schema::hasTable('delivery_time_slots') && Schema::hasColumn('orders', 'delivery_slot_id')) {
+            $slotIds = $rows->pluck('delivery_slot_id')->filter()->unique()->values()->all();
+            if ($slotIds !== []) {
+                $slotRows = DB::table('delivery_time_slots')
+                    ->whereIn('id', $slotIds)
+                    ->get(['id', 'label', 'start_time', 'end_time']);
+                foreach ($slotRows as $sr) {
+                    $timePart = (! empty($sr->start_time) && ! empty($sr->end_time)) ? " ({$sr->start_time}–{$sr->end_time})" : '';
+                    $slotLabelById[(string) $sr->id] = trim(((string) $sr->label).$timePart);
+                }
+            }
+        }
+
+        $online = $rows->map(function ($order) use (
+            $stores,
+            $storeRoles,
+            $orderLines,
+            $deptResolver,
+            $binByStoreItem,
+            $locCodeById,
+            $defaultPickBinByStore,
+            $slotLabelById,
+            $showKioskPickup
+        ) {
             $lines = $orderLines->where('order_id', $order->id)->values();
+            $effectiveStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id;
+            $storeDeptMap = $deptResolver[$effectiveStoreId] ?? [];
 
             $address = $order->address_snapshot ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot) : [];
             $lat = $order->latitude ?? ($address['latitude'] ?? null);
             $lng = $order->longitude ?? ($address['longitude'] ?? null);
             $liveLoc = $order->live_location_url ?? ($address['live_location_url'] ?? ($lat && $lng ? "https://www.google.com/maps?q={$lat},{$lng}" : null));
 
+            $rawToken = isset($order->token_number) && $order->token_number !== null ? (int) $order->token_number : null;
+            $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $order->number);
+
+            $mappedLines = $lines->map(function ($l) use ($storeDeptMap, $effectiveStoreId, $binByStoreItem, $locCodeById, $defaultPickBinByStore) {
+                $dept = ! empty($l->store_item_id) ? ($storeDeptMap[(string) $l->store_item_id] ?? null) : null;
+                $itemDetails = is_string($l->details ?? null)
+                    ? (json_decode((string) $l->details, true) ?: [])
+                    : (is_array($l->details ?? null) ? $l->details : []);
+
+                $rawPick = property_exists($l, 'pick_result') && $l->pick_result !== null && trim((string) $l->pick_result) !== ''
+                    ? strtolower(trim((string) $l->pick_result))
+                    : 'pending';
+                $pickedQty = in_array($rawPick, ['picked', 'substituted'], true) ? (float) $l->qty : 0.0;
+                $subDecision = property_exists($l, 'substitution_decision') ? $l->substitution_decision : null;
+                $substitutionStatus = $subDecision !== null
+                    ? (string) $subDecision
+                    : ($rawPick === 'substituted' ? 'pending' : null);
+
+                $binKey = $effectiveStoreId.':'.((string) ($l->store_item_id ?? ''));
+                $binCode = $binByStoreItem[$binKey]
+                    ?? (is_string($itemDetails['bin_code'] ?? null) && trim($itemDetails['bin_code']) !== '' ? trim($itemDetails['bin_code']) : null)
+                    ?? (is_string($itemDetails['warehouse_bin_code'] ?? null) && trim($itemDetails['warehouse_bin_code']) !== '' ? trim($itemDetails['warehouse_bin_code']) : null)
+                    ?? (! empty($itemDetails['warehouse_location_id']) ? ($locCodeById[(string) $itemDetails['warehouse_location_id']] ?? null) : null)
+                    ?? ($defaultPickBinByStore[$effectiveStoreId] ?? null);
+
+                return [
+                    'id' => (string) $l->id,
+                    'store_item_id' => $l->store_item_id ?? null,
+                    'sku' => $l->sku ?? null,
+                    'name' => $l->name_snapshot,
+                    'qty' => (float) $l->qty,
+                    'unit_price_paise' => (int) $l->unit_price_paise,
+                    'total_paise' => (int) round($l->qty * $l->unit_price_paise),
+                    'notes' => is_string($itemDetails['pick_notes'] ?? null) ? $itemDetails['pick_notes'] : null,
+                    'department_id' => $dept['department_id'] ?? null,
+                    'department_name' => $dept['department_name'] ?? null,
+                    'counter_name' => $dept['counter_name'] ?? null,
+                    'department_code' => $dept['code'] ?? null,
+                    'pick_result' => $rawPick,
+                    'picked_qty' => $pickedQty,
+                    'substitution_status' => $substitutionStatus,
+                    'bin_code' => $binCode,
+                ];
+            })->values();
+
+            $addrLine = trim((string) ($address['address'] ?? ($address['address_line'] ?? '')));
+            $addrLandmark = trim((string) ($address['landmark'] ?? ''));
+            $addrCity = trim((string) ($address['city'] ?? ''));
+            $addrPin = trim((string) ($address['pincode'] ?? ''));
+            $formattedAddress = implode(', ', array_filter([$addrLine, $addrLandmark, $addrCity, $addrPin], static fn (string $v): bool => $v !== ''));
+            $deliveryAddress = $formattedAddress !== '' ? $formattedAddress : null;
+
+            $deliverySlotLabel = trim((string) ($address['delivery_slot'] ?? ''));
+            if ($deliverySlotLabel === '' && ! empty($order->delivery_slot_id)) {
+                $deliverySlotLabel = $slotLabelById[(string) $order->delivery_slot_id] ?? '';
+            }
+            $deliverySlotLabel = $deliverySlotLabel !== '' ? $deliverySlotLabel : null;
+
+            $deliveryInstructions = $order->order_notes ?? ($address['special_instructions'] ?? null);
+            $estimatedLabel = $order->estimated_delivery_label ?? ($address['estimated_delivery_label'] ?? null);
+            $source = (string) ($address['order_source'] ?? ($order->channel ?: 'online'));
+            $sellingStoreName = (string) ($stores[$order->store_id] ?? 'Default Store');
+
+            $allocatedStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : null;
+            $routingDecisionLog = property_exists($order, 'routing_decision_log') && $order->routing_decision_log !== null
+                ? (is_string($order->routing_decision_log) ? json_decode($order->routing_decision_log, true) : (array) $order->routing_decision_log)
+                : null;
+
             return [
                 'id' => $order->id,
+                'store_id' => $order->store_id,
+                'allocated_store_id' => $allocatedStoreId,
+                'allocated_store_name' => $allocatedStoreId !== null ? (($__st = $stores->get($allocatedStoreId)) ? (is_object($__st) ? ($__st->name ?? null) : (string) $__st) : null) : null,
+                'allocated_store_role' => $allocatedStoreId !== null ? ($storeRoles->get($allocatedStoreId) ?? 'store') : ($storeRoles->get((string) $order->store_id) ?? 'store'),
+                'routing_decision_log' => $routingDecisionLog,
+                'selling_store_name' => $sellingStoreName,
+                'show_kiosk_pickup' => $showKioskPickup,
                 'number' => $order->number,
+                'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+                'token_display' => $tokenDisplay,
+                'packing_status' => in_array($order->status, ['cancelled', 'rejected'], true)
+                    ? 'cancelled'
+                    : ($order->packing_status ?? ($order->status === 'packing' ? 'packing' : (in_array($order->status, ['ready', 'ready_for_pickup'], true) ? 'ready' : (in_array($order->status, ['picked_up', 'delivered'], true) ? 'completed' : 'new')))),
                 'status' => $order->status,
                 'fulfillment' => $order->fulfillment,
+                'source' => $source,
                 'customer_name' => $order->customer_name,
                 'customer_phone' => $order->customer_phone ?? null,
-                'payment_method' => $order->payment_method ?? 'pay_at_store',
+                'payment_method' => $order->payment_method ?? 'cod',
                 'payment_status' => $order->payment_status ?? 'unpaid',
                 'subtotal_paise' => (int) ($order->subtotal_paise ?? $order->total_paise),
                 'discount_paise' => (int) ($order->discount_paise ?? 0),
@@ -743,43 +2489,93 @@ class SaleController
                 'longitude' => $lng,
                 'live_location_url' => $liveLoc,
                 'address' => $address['address'] ?? ($address['address_line'] ?? null),
+                'delivery_address' => $deliveryAddress,
                 'city' => $address['city'] ?? null,
                 'pincode' => $address['pincode'] ?? null,
                 'landmark' => $address['landmark'] ?? null,
-                'delivery_slot' => $address['delivery_slot'] ?? null,
+                'delivery_slot' => $deliverySlotLabel,
+                'delivery_slot_label' => $deliverySlotLabel,
+                'delivery_instructions' => $deliveryInstructions,
+                'delivery_promise_mode' => $order->delivery_promise_mode ?? 'minutes',
+                'delivery_promise_label' => $estimatedLabel,
+                'estimated_delivery_start_date' => $order->estimated_delivery_start_date ?? null,
+                'estimated_delivery_date' => $order->estimated_delivery_date ?? null,
+                'estimated_delivery_label' => $estimatedLabel,
+                'estimated_delivery_note' => $order->estimated_delivery_note ?? null,
+                'coupon_code' => $order->coupon_code ?? ($address['coupon_code'] ?? null),
                 'customer_auth_mode' => $address['customer_auth_mode'] ?? 'guest',
                 'upi_utr' => $address['upi_utr'] ?? null,
                 'payment_submethod' => $address['payment_submethod'] ?? null,
-                'order_notes' => $order->order_notes ?? ($address['special_instructions'] ?? null),
+                'order_notes' => $deliveryInstructions,
                 'address_snapshot' => $address,
-                'store_name' => $stores[$order->store_id] ?? 'Default Store',
+                'store_name' => $sellingStoreName,
                 'items_count' => (float) $lines->sum('qty'),
                 'lines_summary' => $lines->map(fn ($l) => ((float) $l->qty).' × '.$l->name_snapshot)->implode(', '),
-                'lines' => $lines->map(fn ($l) => [
-                    'name' => $l->name_snapshot,
-                    'qty' => (float) $l->qty,
-                    'unit_price_paise' => (int) $l->unit_price_paise,
-                    'total_paise' => (int) ($l->qty * $l->unit_price_paise),
-                ])->values(),
-                'channel' => 'online',
+                'lines' => $mappedLines,
+                'departments' => $this->distinctDepartmentsFromLines($mappedLines),
+                'channel' => $order->channel ?: 'online',
+                'cancel_reason' => $order->cancel_reason ?? null,
+                'cancel_comments' => $order->cancel_comments ?? null,
+                'cancelled_at' => $order->cancelled_at ?? null,
+                'refund_status' => $order->refund_status ?? 'none',
+                'refunded_paise' => (int) ($order->refunded_paise ?? 0),
+                'refunded_at' => $order->refunded_at ?? null,
                 'created_at' => $order->created_at,
+                'updated_at' => $order->updated_at ?? $order->created_at,
             ];
         });
 
-        return ApiResponse::ok($online->concat($this->counterSales($tenantId, $stores, $request->query('since')))->sortByDesc('created_at')->values());
+        if ($isStoreDisplay || $isWarehouseOnly || $isWarehouseStore) {
+            $combined = $online->sortByDesc('created_at');
+        } else {
+            $combined = $online->concat($this->counterSales(
+                $tenantId,
+                $stores,
+                $request->query('since'),
+                $storeFilter !== '' ? $storeFilter : null,
+                $assignedStoreIds,
+            ))->sortByDesc('created_at');
+        }
+        $departmentFilter = trim((string) $request->query('department_id', ''));
+        if ($departmentFilter !== '') {
+            $combined = $combined->map(function ($entry) use ($departmentFilter) {
+                $matchingLines = collect($entry['lines'] ?? [])
+                    ->filter(fn ($line) => ($line['department_id'] ?? null) === $departmentFilter)
+                    ->values();
+
+                if ($matchingLines->isEmpty()) {
+                    return null;
+                }
+
+                $entry['lines'] = $matchingLines->all();
+                $entry['items_count'] = (float) $matchingLines->sum('qty');
+                $entry['lines_summary'] = $matchingLines->map(fn ($l) => ((float) $l['qty']).' × '.($l['name'] ?? ''))->implode(', ');
+                $entry['departments'] = $this->distinctDepartmentsFromLines($matchingLines);
+
+                return $entry;
+            })->filter()->values();
+        }
+
+        return ApiResponse::ok($combined->values());
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<string, string>  $stores
-     * @return \Illuminate\Support\Collection<int, array<string, mixed>>
+     * @param  Collection<string, string>  $stores
+     * @param  list<string>|null  $allowedStoreIds
+     * @return Collection<int, array<string, mixed>>
      */
-    private function counterSales(mixed $tenantId, $stores = null, mixed $since = null): \Illuminate\Support\Collection
+    private function counterSales(mixed $tenantId, $stores = null, mixed $since = null, ?string $storeId = null, ?array $allowedStoreIds = null): Collection
     {
         $stores ??= DB::table('stores')->where('tenant_id', $tenantId)->pluck('name', 'id');
         $query = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
             ->whereNull('sales.order_id');
+        if ($storeId !== null && $storeId !== '') {
+            $query->where('sales.store_id', $storeId);
+        } elseif ($allowedStoreIds !== null) {
+            $query->whereIn('sales.store_id', $allowedStoreIds);
+        }
         if ($since) {
             $query->where('sales.created_at', '>', $since);
         }
@@ -790,30 +2586,65 @@ class SaleController
                 'sales.id',
                 'sales.store_id',
                 'sales.number',
+                'sales.token_number',
                 'sales.status',
                 'sales.subtotal_paise',
                 'sales.discount_paise',
                 'sales.cgst_paise',
                 'sales.sgst_paise',
                 'sales.total_paise',
+                'sales.packing_status',
+                'sales.cancel_reason',
+                'sales.cancel_comments',
+                'sales.cancelled_at',
+                'sales.refund_status',
+                'sales.refunded_paise',
+                'sales.refunded_at',
                 'sales.created_at',
                 DB::raw("coalesce(customers.name, 'Walk-in Customer') as customer_name"),
                 'customers.phone_e164 as customer_phone',
             ]);
         $saleIds = $sales->pluck('id');
-        $saleLines = DB::table('sale_lines')->whereIn('sale_id', $saleIds)->get(['sale_id', 'description_snapshot', 'qty', 'line_total_paise']);
+        $saleLines = DB::table('sale_lines')->whereIn('sale_id', $saleIds)->get(['sale_id', 'store_item_id', 'description_snapshot', 'qty', 'line_total_paise']);
         $salePayments = DB::table('sale_payments')->whereIn('sale_id', $saleIds)->get(['sale_id', 'method', 'amount_paise', 'change_paise']);
+        $deptResolver = $this->buildStoreDepartmentLookup($sales, $saleLines, 'sale_id', 'pos');
 
-        return $sales->map(function ($sale) use ($stores, $saleLines, $salePayments) {
+        return $sales->map(function ($sale) use ($stores, $saleLines, $salePayments, $deptResolver) {
             $lines = $saleLines->where('sale_id', $sale->id)->values();
+            $storeDeptMap = $deptResolver[(string) $sale->store_id] ?? [];
             $payments = $salePayments->where('sale_id', $sale->id)->values();
             $method = $payments->pluck('method')->unique()->implode(', ') ?: 'cash';
             $paidPaise = (int) $payments->where('method', '!=', 'khata')->sum(fn ($p) => (int) $p->amount_paise - (int) $p->change_paise);
-            $paymentStatus = $sale->status === 'voided' ? 'voided' : ($paidPaise >= (int) $sale->total_paise ? 'paid' : ($paidPaise > 0 ? 'partial' : 'due'));
+            $paymentStatus = ($sale->refund_status ?? 'none') === 'refunded'
+                ? 'refunded'
+                : ($sale->status === 'voided'
+                    ? 'voided'
+                    : ($paidPaise >= (int) $sale->total_paise ? 'paid' : ($paidPaise > 0 ? 'partial' : 'due')));
+            $rawToken = isset($sale->token_number) && $sale->token_number !== null ? (int) $sale->token_number : null;
+            $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $sale->number);
+
+            $mappedLines = $lines->map(function ($l) use ($storeDeptMap) {
+                $dept = ! empty($l->store_item_id) ? ($storeDeptMap[(string) $l->store_item_id] ?? null) : null;
+
+                return [
+                    'store_item_id' => $l->store_item_id ?? null,
+                    'name' => $l->description_snapshot,
+                    'qty' => (float) $l->qty,
+                    'unit_price_paise' => (int) ($l->line_total_paise / max(1, $l->qty)),
+                    'total_paise' => (int) $l->line_total_paise,
+                    'department_id' => $dept['department_id'] ?? null,
+                    'department_name' => $dept['department_name'] ?? null,
+                    'counter_name' => $dept['counter_name'] ?? null,
+                    'department_code' => $dept['code'] ?? null,
+                ];
+            })->values();
 
             return [
                 'id' => $sale->id,
+                'store_id' => $sale->store_id,
                 'number' => $sale->number,
+                'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+                'token_display' => $tokenDisplay,
                 'status' => $sale->status,
                 'fulfillment' => 'counter',
                 'customer_name' => $sale->customer_name,
@@ -831,13 +2662,18 @@ class SaleController
                 'store_name' => $stores[$sale->store_id] ?? 'Default Store',
                 'items_count' => (float) $lines->sum('qty'),
                 'lines_summary' => $lines->map(fn ($l) => ((float) $l->qty).' × '.$l->description_snapshot)->implode(', '),
-                'lines' => $lines->map(fn ($l) => [
-                    'name' => $l->description_snapshot,
-                    'qty' => (float) $l->qty,
-                    'unit_price_paise' => (int) ($l->line_total_paise / max(1, $l->qty)),
-                    'total_paise' => (int) $l->line_total_paise,
-                ])->values(),
+                'lines' => $mappedLines,
+                'departments' => $this->distinctDepartmentsFromLines($mappedLines),
                 'channel' => 'counter',
+                'packing_status' => in_array($sale->status, ['cancelled', 'voided'], true)
+                    ? 'cancelled'
+                    : ($sale->packing_status ?: 'new'),
+                'cancel_reason' => $sale->cancel_reason ?? null,
+                'cancel_comments' => $sale->cancel_comments ?? null,
+                'cancelled_at' => $sale->cancelled_at ?? null,
+                'refund_status' => $sale->refund_status ?? 'none',
+                'refunded_paise' => (int) ($sale->refunded_paise ?? 0),
+                'refunded_at' => $sale->refunded_at ?? null,
                 'created_at' => $sale->created_at,
             ];
         });
@@ -845,25 +2681,226 @@ class SaleController
 
     public function pickList(Request $request): JsonResponse
     {
-        $this->reservations->releaseExpired();
-        $orders = DB::table('orders')
-            ->where('tenant_id', $request->session()->get('tenant_id'))
-            ->whereIn('status', ['accepted', 'packing'])
-            ->orderBy('created_at')
-            ->get(['id', 'number', 'status', 'customer_name', 'fulfillment']);
-        $lines = DB::table('order_lines')->whereIn('order_id', $orders->pluck('id'))->get(['order_id', 'name_snapshot', 'qty']);
+        $tenantId = $this->resolveTenantId($request);
+        $resolver = app(PermissionResolver::class);
+        $assignedStoreIds = $resolver->assignedStoreIdsForRequest($request, $tenantId);
+        $isWarehouseOnly = $resolver->isWarehouseOnlyScoped($request, $tenantId);
 
-        return ApiResponse::ok($orders->map(fn ($order) => [
-            'id' => $order->id,
-            'number' => $order->number,
-            'status' => $order->status,
-            'customer_name' => $order->customer_name,
-            'fulfillment' => $order->fulfillment,
-            'lines' => $lines->where('order_id', $order->id)->map(fn ($line) => [
-                'name' => $line->name_snapshot,
-                'qty' => (float) $line->qty,
-            ])->values(),
-        ]));
+        $pinnedFranchiseStoreId = FranchiseAccess::pinnedStoreId(
+            $tenantId,
+            $request->user()?->id ? (string) $request->user()->id : null,
+        );
+        $explicitQueryStore = trim((string) $request->query('store_id', ''));
+        if ($assignedStoreIds !== null && $explicitQueryStore !== '' && ! in_array($explicitQueryStore, $assignedStoreIds, true)) {
+            return ApiResponse::error(
+                'permission.branch_denied',
+                'You do not have permission to access pick lists for this branch or warehouse.',
+                403,
+                ['store_id' => $explicitQueryStore],
+            );
+        }
+
+        $storeFilter = $pinnedFranchiseStoreId ?: $explicitQueryStore;
+        if ($storeFilter === '' && ($assignedStoreIds !== null || $request->query('all_branches') !== '1') && $request->hasSession()) {
+            $sessionStore = trim((string) ($request->session()->get('active_store_id') ?: $request->session()->get('store_id') ?: ''));
+            if ($assignedStoreIds === null || ($sessionStore !== '' && in_array($sessionStore, $assignedStoreIds, true))) {
+                $storeFilter = $sessionStore;
+            }
+        }
+        $targetStoreIds = $storeFilter !== '' ? [$storeFilter] : ($assignedStoreIds ?? []);
+
+        $hasFulfillingTenant = Schema::hasColumn('orders', 'fulfilling_tenant_id');
+        $ordersQuery = DB::table('orders')
+            ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                $q->where('tenant_id', $tenantId);
+                if ($hasFulfillingTenant) {
+                    $q->orWhere('fulfilling_tenant_id', $tenantId);
+                }
+            })
+            ->whereIn('status', ['accepted', 'packing']);
+
+        if ($isWarehouseOnly) {
+            $ordersQuery->whereIn('allocated_store_id', $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds);
+        } elseif ($targetStoreIds !== [] && ($assignedStoreIds !== null || $request->query('all_branches') !== '1')) {
+            $ordersQuery->where(function ($q) use ($targetStoreIds): void {
+                $q->whereIn('allocated_store_id', $targetStoreIds)
+                    ->orWhere(function ($sub) use ($targetStoreIds): void {
+                        $sub->whereNull('allocated_store_id')->whereIn('store_id', $targetStoreIds);
+                    });
+            });
+        }
+        $orders = $ordersQuery
+            ->orderBy('created_at')
+            ->get(['id', 'store_id', 'allocated_store_id', 'number', 'status', 'customer_name', 'fulfillment']);
+        $lines = DB::table('order_lines')->whereIn('order_id', $orders->pluck('id'))->get(['id', 'order_id', 'store_item_id', 'name_snapshot', 'qty', 'pick_result']);
+        $deptResolver = $this->buildStoreDepartmentLookup($orders, $lines, 'order_id', 'online');
+        $departmentFilter = trim((string) $request->query('department_id', ''));
+
+        $payload = $orders->map(function ($order) use ($lines, $deptResolver) {
+            $effectiveStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id;
+            $storeDeptMap = $deptResolver[$effectiveStoreId] ?? [];
+            $mappedLines = $lines->where('order_id', $order->id)->map(function ($line) use ($storeDeptMap) {
+                $dept = ! empty($line->store_item_id) ? ($storeDeptMap[(string) $line->store_item_id] ?? null) : null;
+
+                return [
+                    'id' => $line->id,
+                    'store_item_id' => $line->store_item_id ?? null,
+                    'name' => $line->name_snapshot,
+                    'qty' => (float) $line->qty,
+                    'pick_result' => $line->pick_result ?? null,
+                    'department_id' => $dept['department_id'] ?? null,
+                    'department_name' => $dept['department_name'] ?? null,
+                    'counter_name' => $dept['counter_name'] ?? null,
+                    'department_code' => $dept['code'] ?? null,
+                ];
+            })->values();
+
+            return [
+                'id' => $order->id,
+                'number' => $order->number,
+                'status' => $order->status,
+                'customer_name' => $order->customer_name,
+                'fulfillment' => $order->fulfillment,
+                'lines' => $mappedLines,
+                'departments' => $this->distinctDepartmentsFromLines($mappedLines),
+            ];
+        });
+
+        if ($departmentFilter !== '') {
+            $payload = $payload->filter(function ($entry) use ($departmentFilter) {
+                foreach ($entry['lines'] as $line) {
+                    if (($line['department_id'] ?? null) === $departmentFilter) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+        }
+
+        return ApiResponse::ok($payload->values());
+    }
+
+    public function packing(Request $request, string $sale): JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        $resolver = app(PermissionResolver::class);
+        if ($resolver->isWarehouseOnlyScoped($request, $tenantId)) {
+            return ApiResponse::error(
+                'permission.branch_denied',
+                'Warehouse accounts cannot access POS counter packing.',
+                403,
+            );
+        }
+        $data = $request->validate([
+            'packing_status' => ['required', 'in:new,preparing,prepared,packing,ready,completed,collected'],
+        ]);
+        $nextStatus = $data['packing_status'];
+        $existingSale = DB::table('sales')
+            ->where('id', $sale)
+            ->where('tenant_id', $tenantId)
+            ->whereNull('order_id')
+            ->first(['id', 'store_id']);
+        if ($existingSale) {
+            if ($denied = $resolver->assertStoreAllowed($request, (string) $existingSale->store_id, $tenantId)) {
+                return $denied;
+            }
+        }
+        $updated = $existingSale
+            ? DB::table('sales')
+                ->where('id', $sale)
+                ->where('tenant_id', $tenantId)
+                ->whereNull('order_id')
+                ->update([
+                    'packing_status' => $nextStatus,
+                    'updated_at' => now(),
+                ])
+            : 0;
+        if (! $updated) {
+            $orderRow = $this->findAccessibleOrder($tenantId, $sale, false);
+            if ($orderRow) {
+                if ($denied = $this->assertOrderAccessible($request, $orderRow, $tenantId)) {
+                    return $denied;
+                }
+                $previousStatus = (string) $orderRow->status;
+                $nextOrderStatus = $previousStatus;
+                $updates = [
+                    'packing_status' => $nextStatus,
+                    'updated_at' => now(),
+                ];
+
+                if ($nextStatus === 'packing' && in_array($previousStatus, ['placed', 'accepted'], true)) {
+                    $nextOrderStatus = 'packing';
+                    $updates['status'] = 'packing';
+                    try {
+                        $this->reservations->reserve($orderRow);
+                    } catch (\Throwable) {
+                    }
+                } elseif (in_array($nextStatus, ['ready', 'completed'], true) && in_array($previousStatus, ['accepted', 'packing'], true)) {
+                    $nextOrderStatus = $orderRow->fulfillment === 'pickup' ? 'ready_for_pickup' : 'ready';
+                    $updates['status'] = $nextOrderStatus;
+                    if ($nextOrderStatus === 'ready') {
+                        $updates['packing_status'] = 'completed';
+                    }
+                } elseif ($nextStatus === 'collected' && $orderRow->fulfillment === 'pickup' && in_array($previousStatus, ['ready', 'ready_for_pickup'], true)) {
+                    $nextOrderStatus = 'picked_up';
+                    $updates['status'] = 'picked_up';
+                    if (Schema::hasColumn('orders', 'delivered_at') && empty($orderRow->delivered_at)) {
+                        $updates['delivered_at'] = now();
+                    }
+                    if (in_array((string) ($orderRow->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
+                        $updates['payment_status'] = 'captured';
+                    }
+                }
+
+                DB::table('orders')->where('id', $orderRow->id)->update($updates);
+
+                $freshOrder = DB::table('orders')->where('id', $orderRow->id)->first();
+                if ($nextOrderStatus !== $previousStatus) {
+                    DB::table('order_status_events')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'order_id' => $orderRow->id,
+                        'from_status' => $previousStatus,
+                        'to_status' => $nextOrderStatus,
+                        'actor_id' => $request->user()?->id,
+                        'note' => "Packing status updated to {$nextStatus}",
+                        'created_at' => now(),
+                    ]);
+
+                    if ($nextOrderStatus === 'picked_up' && $freshOrder && empty($freshOrder->sale_id) && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
+                        try {
+                            app(TenantContext::class)->actingAsTenant($tenantId, function () use ($freshOrder): void {
+                                app(InvoiceOrder::class)->create($freshOrder);
+                            });
+                            $freshOrder = DB::table('orders')->where('id', $orderRow->id)->first();
+                        } catch (\Throwable) {
+                        }
+                    }
+
+                    try {
+                        $notifier = app(StoreOrderNotifier::class);
+                        $notifier->onStatusChanged($tenantId, $freshOrder ?? $orderRow, $nextOrderStatus);
+                        if ($nextOrderStatus === 'ready' && ($orderRow->fulfillment ?? '') === 'delivery') {
+                            $branch = Store::query()->withoutGlobalScopes()->where('id', $orderRow->store_id)->where('tenant_id', $tenantId)->first();
+                            if ($branch) {
+                                $notifier->notifyDriversOrderReady($branch, $freshOrder ?? $orderRow);
+                            }
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+
+                return ApiResponse::ok([
+                    'id' => $sale,
+                    'packing_status' => $updates['packing_status'],
+                    'status' => $nextOrderStatus,
+                ]);
+            }
+
+            return ApiResponse::error('resource.not_found', 'Counter sale not found.', 404);
+        }
+
+        return ApiResponse::ok(['id' => $sale, 'packing_status' => $nextStatus]);
     }
 
     public function transition(Request $request, string $order): JsonResponse
@@ -872,9 +2909,19 @@ class SaleController
             'to' => ['required', 'string'],
             'otp' => ['nullable', 'string', 'max:8'],
         ]);
+        $tenantId = $this->resolveTenantId($request);
+
+        $orderRow = $this->findAccessibleOrder($tenantId, $order, false);
+        if ($orderRow) {
+            if ($denied = $this->assertOrderAccessible($request, $orderRow, $tenantId)) {
+                return $denied;
+            }
+        }
+        $effectiveTenantId = $orderRow ? (string) $orderRow->tenant_id : $tenantId;
+
         try {
             $updated = $this->orders->transition(
-                (string) $request->session()->get('tenant_id'),
+                $effectiveTenantId,
                 $order,
                 $data['to'],
                 $request->user()->id,
@@ -901,112 +2948,554 @@ class SaleController
         return ApiResponse::ok($updated);
     }
 
-    public function holds(Request $request, string $store): JsonResponse
+    public function cancelOrder(Request $request, string $order): JsonResponse
     {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $rows = DB::table('pos_holds')->where('store_id', $model->id)->orderByDesc('created_at')->limit(20)->get(['id', 'label', 'lines', 'created_at']);
-
-        return ApiResponse::ok($rows->map(function ($row) {
-            $lines = is_string($row->lines) ? json_decode($row->lines, true) : $row->lines;
-
-            return [
-                'id' => $row->id,
-                'label' => $row->label,
-                'lines' => $lines,
-                'created_at' => $row->created_at,
-            ];
-        }));
-    }
-
-    public function park(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
         $data = $request->validate([
-            'label' => ['nullable', 'string', 'max:80'],
-            'lines' => ['required', 'array', 'min:1'],
-            'lines.*.store_item_id' => ['required', 'uuid'],
-            'lines.*.qty' => ['required', 'numeric', 'gt:0'],
+            'reason' => ['nullable', 'string', 'max:160'],
+            'comments' => ['nullable', 'string', 'max:500'],
+            'refund' => ['sometimes', 'boolean'],
         ]);
-        $id = (string) Str::uuid7();
-        DB::table('pos_holds')->insert([
-            'id' => $id,
-            'tenant_id' => $model->tenant_id,
-            'store_id' => $model->id,
-            'user_id' => $request->user()->id,
-            'label' => $data['label'] ?? null,
-            'lines' => json_encode($data['lines']),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $tenantId = $this->resolveTenantId($request);
 
-        return ApiResponse::ok(['id' => $id], 201);
-    }
-
-    public function releaseHold(Request $request, string $store, string $hold): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
+        $orderRow = $this->findAccessibleOrder($tenantId, $order, false);
+        if ($orderRow) {
+            if ($denied = $this->assertOrderAccessible($request, $orderRow, $tenantId)) {
+                return $denied;
+            }
+        } else {
+            $saleRow = DB::table('sales')->where('id', $order)->where('tenant_id', $tenantId)->first(['id', 'store_id']);
+            if ($saleRow) {
+                if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $saleRow->store_id, $tenantId)) {
+                    return $denied;
+                }
+            }
         }
-        $deleted = DB::table('pos_holds')->where('id', $hold)->where('store_id', $model->id)->delete();
-        if (! $deleted) {
-            return ApiResponse::error('resource.not_found', 'Parked bill not found.', 404);
+        $effectiveTenantId = $orderRow ? (string) $orderRow->tenant_id : $tenantId;
+
+        try {
+            $cancelled = $this->cancellations->handle(
+                $effectiveTenantId,
+                $order,
+                $request->user()?->id,
+                $data,
+            );
+        } catch (RuntimeException $e) {
+            $status = match ($e->getMessage()) {
+                'resource.not_found' => 404,
+                default => 409,
+            };
+            $message = match ($e->getMessage()) {
+                'resource.not_found' => 'Order not found.',
+                'conflict.already_cancelled' => 'This order is already cancelled.',
+                'conflict.already_completed' => 'Completed orders cannot be cancelled here. Use returns instead.',
+                'conflict.returned' => 'Orders with credit note returns cannot be cancelled.',
+                default => 'This order could not be cancelled.',
+            };
+
+            return ApiResponse::error($e->getMessage(), $message, $status);
         }
 
-        return ApiResponse::ok(['id' => $hold]);
+        return ApiResponse::ok($cancelled);
     }
 
     public function show(Request $request, string $order): JsonResponse
     {
-        $row = DB::table('orders')->where('id', $order)->where('tenant_id', $request->session()->get('tenant_id'))->first();
-        if (! $row) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $row = $this->findAccessibleOrder((string) $tenantId, $order, true);
+
+        if ($row) {
+            if ($denied = $this->assertOrderAccessible($request, $row, (string) $tenantId)) {
+                return $denied;
+            }
+            $events = DB::table('order_status_events')
+                ->where('order_id', $row->id)
+                ->orderBy('created_at')
+                ->get(['from_status', 'to_status', 'created_at']);
+
+            $orderLineSelect = [
+                'order_lines.id',
+                'order_lines.store_item_id',
+                'order_lines.name_snapshot',
+                'order_lines.qty',
+                'order_lines.unit_price_paise',
+                'store_items.sku',
+                'store_items.image',
+                'store_items.image_url',
+                'store_items.gst_bps',
+                'store_items.details',
+            ];
+            if (Schema::hasColumn('store_items', 'is_returnable')) {
+                $orderLineSelect[] = 'store_items.is_returnable';
+            }
+            if (Schema::hasColumn('store_items', 'return_window_days')) {
+                $orderLineSelect[] = 'store_items.return_window_days';
+            }
+            $orderLines = DB::table('order_lines')
+                ->leftJoin('store_items', 'order_lines.store_item_id', '=', 'store_items.id')
+                ->where('order_lines.order_id', $row->id)
+                ->get($orderLineSelect);
+
+            $deptMap = $this->warehouseRouting->resolveForItems(
+                (string) ($row->allocated_store_id ?: $row->store_id),
+                $orderLines->pluck('store_item_id')->filter()->map(fn ($v) => (string) $v)->values()->all(),
+                (string) ($row->channel ?: 'online'),
+            );
+            $mappedOrderLines = $orderLines->map(function ($l) use ($deptMap) {
+                $dept = ! empty($l->store_item_id) ? ($deptMap[(string) $l->store_item_id] ?? null) : null;
+                $details = is_string($l->details)
+                    ? json_decode($l->details, true)
+                    : (is_array($l->details) ? $l->details : []);
+
+                return [
+                    'id' => $l->id,
+                    'store_item_id' => $l->store_item_id ?? null,
+                    'name' => $l->name_snapshot,
+                    'sku' => $l->sku ?? null,
+                    'qty' => (float) $l->qty,
+                    'unit_price_paise' => (int) $l->unit_price_paise,
+                    'total_paise' => (int) round($l->qty * $l->unit_price_paise),
+                    'gst_bps' => (int) ($l->gst_bps ?? 0),
+                    'hsn' => is_array($details) ? ($details['hsn'] ?? null) : null,
+                    'image_url' => $l->image_url ?? $l->image ?? null,
+                    'is_returnable' => property_exists($l, 'is_returnable') ? (bool) ($l->is_returnable ?? true) : true,
+                    'return_window_days' => (property_exists($l, 'return_window_days') && $l->return_window_days !== null)
+                        ? (int) $l->return_window_days
+                        : null,
+                    'department_id' => $dept['department_id'] ?? null,
+                    'department_name' => $dept['department_name'] ?? null,
+                    'counter_name' => $dept['counter_name'] ?? null,
+                    'department_code' => $dept['code'] ?? null,
+                ];
+            })->values();
+
+            $orderReturns = [];
+            if (Schema::hasTable('order_returns')) {
+                $rawReturns = DB::table('order_returns as r')
+                    ->leftJoin('users as rev', 'rev.id', '=', 'r.reviewed_by')
+                    ->leftJoin('users as insp', 'insp.id', '=', 'r.inspected_by')
+                    ->where('r.tenant_id', $tenantId)
+                    ->where('r.order_id', $row->id)
+                    ->orderByDesc('r.created_at')
+                    ->orderByDesc('r.id')
+                    ->get([
+                        'r.*',
+                        'rev.name as reviewer_name',
+                        'insp.name as inspector_name',
+                    ]);
+
+                $retLinesByRet = $rawReturns->isNotEmpty() && Schema::hasTable('order_return_lines')
+                    ? DB::table('order_return_lines')->whereIn('order_return_id', $rawReturns->pluck('id'))->get()->groupBy('order_return_id')
+                    : collect();
+
+                $orderReturns = $rawReturns->map(function ($r) use ($retLinesByRet): array {
+                    $ev = [];
+                    if (is_string($r->evidence_urls ?? null) && $r->evidence_urls !== '') {
+                        $dec = json_decode($r->evidence_urls, true);
+                        if (is_array($dec)) {
+                            $ev = array_values(array_filter($dec, static fn ($u) => is_string($u) && trim($u) !== ''));
+                        }
+                    } elseif (is_array($r->evidence_urls ?? null)) {
+                        $ev = array_values(array_filter($r->evidence_urls, static fn ($u) => is_string($u) && trim($u) !== ''));
+                    }
+
+                    return [
+                        'id' => (string) $r->id,
+                        'rma_number' => (string) $r->rma_number,
+                        'request_type' => (string) ($r->request_type ?? 'return_refund'),
+                        'status' => (string) $r->status,
+                        'reason_code' => (string) $r->reason_code,
+                        'customer_notes' => $r->customer_notes,
+                        'evidence_urls' => $ev,
+                        'refund_method' => (string) ($r->refund_method ?? 'original_gateway'),
+                        'refund_status' => (string) ($r->refund_status ?? 'pending'),
+                        'refund_amount_paise' => (int) ($r->refund_amount_paise ?? 0),
+                        'refund_reference' => $r->refund_reference,
+                        'credit_note_id' => $r->credit_note_id,
+                        'reviewed_by' => $r->reviewed_by,
+                        'reviewer_name' => $r->reviewer_name ?? null,
+                        'review_notes' => $r->review_notes,
+                        'inspected_by' => $r->inspected_by,
+                        'inspector_name' => $r->inspector_name ?? null,
+                        'inspected_at' => $r->inspected_at,
+                        'restocked_at' => $r->restocked_at ?? null,
+                        'refunded_at' => $r->refunded_at,
+                        'created_at' => $r->created_at,
+                        'lines' => ($retLinesByRet->get($r->id) ?? collect())->values()->all(),
+                    ];
+                })->values()->all();
+            }
+            $latestReturnRefundMethod = $orderReturns[0]['refund_method'] ?? null;
+
+            $store = DB::table('stores')->where('id', $row->store_id)->first(['id', 'name', 'city', 'address_line', 'gstin', 'location_role', 'settings']);
+            $storeSettingsArr = is_string($store?->settings ?? null)
+                ? (json_decode((string) $store->settings, true) ?: [])
+                : (is_array($store?->settings ?? null) ? $store->settings : []);
+            $storePhone = $storeSettingsArr['contact_phone']
+                ?? ($storeSettingsArr['online_store']['basics']['contactPhone'] ?? ($storeSettingsArr['tenant']['supportPhone'] ?? null));
+            $allocatedStore = ! empty($row->allocated_store_id) && (string) $row->allocated_store_id !== (string) $row->store_id
+                ? DB::table('stores')->where('id', $row->allocated_store_id)->first(['id', 'name', 'location_role'])
+                : $store;
+            $allocatedRawRole = strtolower(trim((string) ($allocatedStore?->location_role ?? 'store')));
+            $allocatedStoreRole = in_array($allocatedRawRole, ['warehouse', 'dark_store'], true) ? 'warehouse' : 'store';
+            $routingDecisionLog = property_exists($row, 'routing_decision_log') && $row->routing_decision_log !== null
+                ? (is_string($row->routing_decision_log) ? json_decode($row->routing_decision_log, true) : (array) $row->routing_decision_log)
+                : null;
+            $address = $row->address_snapshot ? (is_string($row->address_snapshot) ? json_decode($row->address_snapshot, true) : (array) $row->address_snapshot) : [];
+            $lat = $row->latitude ?? ($address['latitude'] ?? null);
+            $lng = $row->longitude ?? ($address['longitude'] ?? null);
+            $liveLoc = $row->live_location_url ?? ($address['live_location_url'] ?? ($lat && $lng ? "https://www.google.com/maps?q={$lat},{$lng}" : null));
+
+            $deliveryRow = DB::table('deliveries')->where('order_id', $row->id)->first();
+            $driverMeta = DriverTelemetryResolver::forOrder($row);
+            $rawToken = isset($row->token_number) && $row->token_number !== null ? (int) $row->token_number : null;
+            $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $row->number);
+            $orderFulfillments = [];
+            if (Schema::hasTable('order_fulfillments')) {
+                $orderFulfillments = DB::table('order_fulfillments')
+                    ->leftJoin('stores', 'stores.id', '=', 'order_fulfillments.store_id')
+                    ->where('order_fulfillments.order_id', $row->id)
+                    ->orderBy('order_fulfillments.leg_index')
+                    ->get([
+                        'order_fulfillments.id',
+                        'order_fulfillments.store_id',
+                        'order_fulfillments.fulfillment_number',
+                        'order_fulfillments.leg_index',
+                        'order_fulfillments.status',
+                        'order_fulfillments.subtotal_paise',
+                        'order_fulfillments.tax_paise',
+                        'order_fulfillments.total_paise',
+                        'order_fulfillments.distance_km',
+                        'order_fulfillments.eta_minutes',
+                        'order_fulfillments.printed_at',
+                        'stores.name as store_name',
+                        'stores.location_role as store_role',
+                    ])
+                    ->map(static fn ($f) => [
+                        'id' => (string) $f->id,
+                        'store_id' => (string) $f->store_id,
+                        'store_name' => $f->store_name,
+                        'store_role' => $f->store_role,
+                        'fulfillment_number' => (string) $f->fulfillment_number,
+                        'leg_index' => (int) $f->leg_index,
+                        'status' => (string) $f->status,
+                        'subtotal_paise' => (int) $f->subtotal_paise,
+                        'tax_paise' => (int) $f->tax_paise,
+                        'total_paise' => (int) $f->total_paise,
+                        'distance_km' => $f->distance_km !== null ? (float) $f->distance_km : null,
+                        'eta_minutes' => $f->eta_minutes !== null ? (int) $f->eta_minutes : null,
+                        'printed_at' => $f->printed_at,
+                    ])
+                    ->values()
+                    ->all();
+            }
+
+            return ApiResponse::ok([
+                'id' => $row->id,
+                'number' => $row->number,
+                'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+                'token_display' => $tokenDisplay,
+                'status' => $row->status,
+                'packing_status' => $row->packing_status ?? (in_array($row->status, ['packing', 'ready', 'ready_for_pickup', 'out_for_delivery', 'delivered', 'picked_up']) ? ($row->status === 'packing' ? 'packing' : 'completed') : 'new'),
+                'channel' => $row->channel ?: 'online',
+                'fulfillment' => $row->fulfillment,
+                'customer_name' => $row->customer_name ?: 'Online Customer',
+                'customer_phone' => $row->customer_phone ?? ($address['phone'] ?? null),
+                'customer_email' => $row->customer_email ?? ($address['email'] ?? null),
+                'customer_auth_mode' => $address['customer_auth_mode'] ?? 'guest',
+                'payment_method' => $row->payment_method ?? 'cod',
+                'payment_status' => $row->payment_status ?? 'unpaid',
+                'payment_submethod' => $address['payment_submethod'] ?? null,
+                'upi_utr' => $address['upi_utr'] ?? null,
+                'subtotal_paise' => (int) ($row->subtotal_paise ?? $row->total_paise),
+                'discount_paise' => (int) ($row->discount_paise ?? 0),
+                'delivery_fee_paise' => (int) ($row->delivery_fee_paise ?? 0),
+                'cgst_paise' => (int) ($row->cgst_paise ?? 0),
+                'sgst_paise' => (int) ($row->sgst_paise ?? 0),
+                'igst_paise' => (int) ($row->igst_paise ?? 0),
+                'round_off_paise' => (int) ($row->round_off_paise ?? 0),
+                'total_paise' => (int) $row->total_paise,
+                'sale_id' => $row->sale_id,
+                'pickup_qr' => $row->pickup_qr ?? null,
+                'order_notes' => $row->order_notes ?? ($address['special_instructions'] ?? null),
+                'delivery_status' => $driverMeta['delivery_status'],
+                'delivery_staff_id' => $row->delivery_staff_id ?? null,
+                'delivery_staff_name' => $driverMeta['delivery_staff_name'],
+                'delivery_staff_phone' => $driverMeta['delivery_staff_phone'],
+                'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'],
+                'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'],
+                'driver_lat' => $driverMeta['driver_lat'],
+                'driver_lng' => $driverMeta['driver_lng'],
+                'has_delivery_otp' => ! empty($deliveryRow?->otp_hash),
+                'address' => $address['address'] ?? ($address['address_line'] ?? null),
+                'city' => $address['city'] ?? null,
+                'pincode' => $address['pincode'] ?? null,
+                'landmark' => $address['landmark'] ?? null,
+                'delivery_slot' => $address['delivery_slot'] ?? null,
+                'delivery_promise_mode' => $row->delivery_promise_mode ?? 'minutes',
+                'estimated_delivery_start_date' => $row->estimated_delivery_start_date ?? null,
+                'estimated_delivery_date' => $row->estimated_delivery_date ?? null,
+                'estimated_delivery_label' => $row->estimated_delivery_label ?? ($address['estimated_delivery_label'] ?? null),
+                'estimated_delivery_note' => $row->estimated_delivery_note ?? null,
+                'estimated_delivery_updated_at' => $row->estimated_delivery_updated_at ?? null,
+                'coupon_code' => $row->coupon_code ?? ($address['coupon_code'] ?? null),
+                'address_snapshot' => $address,
+                'cancel_reason' => $row->cancel_reason ?? null,
+                'cancel_comments' => $row->cancel_comments ?? null,
+                'cancelled_at' => $row->cancelled_at ?? null,
+                'refund_status' => $row->refund_status ?? 'none',
+                'refund_method' => $latestReturnRefundMethod,
+                'refunded_paise' => (int) ($row->refunded_paise ?? 0),
+                'refunded_at' => $row->refunded_at ?? null,
+                'delivered_at' => $row->delivered_at ?? null,
+                'returns' => $orderReturns,
+                'latitude' => $lat,
+                'longitude' => $lng,
+                'live_location_url' => $liveLoc,
+                'store_id' => $row->store_id,
+                'allocated_store_id' => $row->allocated_store_id ?? null,
+                'allocated_store_name' => $allocatedStore?->name ?? null,
+                'allocated_store_role' => $allocatedStoreRole,
+                'routing_decision_log' => $routingDecisionLog,
+                'is_split_order' => (bool) ($row->is_split_order ?? ($orderFulfillments !== [] && count($orderFulfillments) > 1)),
+                'fulfillment_count' => (int) ($row->fulfillment_count ?? max(1, count($orderFulfillments))),
+                'fulfillments' => $orderFulfillments,
+                'store_name' => $store?->name ?? 'Default Store',
+                'store_address' => $store ? trim(($store->address_line ?? '').', '.($store->city ?? ''), ', ') : null,
+                'store_phone' => $storePhone,
+                'store_gstin' => $store?->gstin ?? null,
+                'items_count' => (float) $orderLines->sum('qty'),
+                'lines' => $mappedOrderLines,
+                'departments' => $this->distinctDepartmentsFromLines($mappedOrderLines),
+                'timeline' => $events,
+                'created_at' => $row->created_at,
+                'updated_at' => $row->updated_at,
+            ]);
+        }
+
+        // Check if $order is a counter sale
+        $sale = DB::table('sales')
+            ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
+            ->where('sales.tenant_id', $tenantId)
+            ->where(function ($q) use ($order) {
+                if (Str::isUuid($order)) {
+                    $q->where('sales.id', $order)->orWhere('sales.number', $order);
+                } else {
+                    $q->where('sales.number', $order);
+                }
+            })
+            ->first([
+                'sales.*',
+                DB::raw("coalesce(customers.name, 'Walk-in Customer') as customer_name"),
+                'customers.phone_e164 as customer_phone',
+                'customers.email as customer_email',
+            ]);
+
+        if (! $sale) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
-        $events = DB::table('order_status_events')->where('order_id', $row->id)->orderBy('created_at')->get(['from_status', 'to_status', 'created_at']);
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $sale->store_id, (string) $tenantId)) {
+            return $denied;
+        }
+
+        $saleLines = DB::table('sale_lines')
+            ->leftJoin('store_items', 'sale_lines.store_item_id', '=', 'store_items.id')
+            ->where('sale_lines.sale_id', $sale->id)
+            ->get([
+                'sale_lines.id',
+                'sale_lines.store_item_id',
+                'sale_lines.description_snapshot',
+                'sale_lines.hsn_snapshot',
+                'sale_lines.qty',
+                'sale_lines.unit_price_paise',
+                'sale_lines.discount_paise',
+                'sale_lines.taxable_paise',
+                'sale_lines.cgst_paise',
+                'sale_lines.sgst_paise',
+                'sale_lines.line_total_paise',
+                'sale_lines.serial',
+                'store_items.sku',
+                'store_items.image_url',
+            ]);
+
+        $salePayments = DB::table('sale_payments')
+            ->where('sale_id', $sale->id)
+            ->get(['method', 'amount_paise', 'change_paise', 'created_at']);
+
+        $paidPaise = (int) $salePayments->where('method', '!=', 'khata')->sum(fn ($p) => (int) $p->amount_paise - (int) $p->change_paise);
+        $method = $salePayments->pluck('method')->unique()->implode(', ') ?: 'cash';
+        $paymentStatus = ($sale->refund_status ?? 'none') === 'refunded'
+            ? 'refunded'
+            : ($sale->status === 'voided' ? 'voided' : ($paidPaise >= (int) $sale->total_paise ? 'paid' : ($paidPaise > 0 ? 'partial' : 'due')));
+        $store = DB::table('stores')->where('id', $sale->store_id)->first(['name', 'city', 'address_line', 'gstin', 'settings']);
+        $saleStoreSettings = is_string($store?->settings ?? null)
+            ? (json_decode((string) $store->settings, true) ?: [])
+            : (is_array($store?->settings ?? null) ? $store->settings : []);
+        $saleStorePhone = $saleStoreSettings['contact_phone']
+            ?? ($saleStoreSettings['online_store']['basics']['contactPhone'] ?? ($saleStoreSettings['tenant']['supportPhone'] ?? null));
+        $rawSaleToken = isset($sale->token_number) && $sale->token_number !== null ? (int) $sale->token_number : null;
+        $saleTokenDisplay = OrderNumberGenerator::formatToken($rawSaleToken, $sale->number);
+
+        $saleDeptMap = $this->warehouseRouting->resolveForItems(
+            (string) $sale->store_id,
+            $saleLines->pluck('store_item_id')->filter()->map(fn ($v) => (string) $v)->values()->all(),
+            'pos',
+        );
+        $mappedSaleLines = $saleLines->map(function ($l) use ($saleDeptMap) {
+            $dept = ! empty($l->store_item_id) ? ($saleDeptMap[(string) $l->store_item_id] ?? null) : null;
+
+            return [
+                'id' => $l->id,
+                'store_item_id' => $l->store_item_id ?? null,
+                'name' => $l->description_snapshot,
+                'sku' => $l->sku ?? null,
+                'hsn' => $l->hsn_snapshot ?? null,
+                'qty' => (float) $l->qty,
+                'unit_price_paise' => (int) $l->unit_price_paise,
+                'discount_paise' => (int) ($l->discount_paise ?? 0),
+                'taxable_paise' => (int) ($l->taxable_paise ?? 0),
+                'cgst_paise' => (int) ($l->cgst_paise ?? 0),
+                'sgst_paise' => (int) ($l->sgst_paise ?? 0),
+                'total_paise' => (int) $l->line_total_paise,
+                'serial' => $l->serial ?? null,
+                'image_url' => $l->image_url ?? null,
+                'department_id' => $dept['department_id'] ?? null,
+                'department_name' => $dept['department_name'] ?? null,
+                'counter_name' => $dept['counter_name'] ?? null,
+                'department_code' => $dept['code'] ?? null,
+            ];
+        })->values();
 
         return ApiResponse::ok([
-            'id' => $row->id,
-            'number' => $row->number,
-            'status' => $row->status,
-            'fulfillment' => $row->fulfillment,
-            'customer_name' => $row->customer_name,
-            'total_paise' => (int) $row->total_paise,
-            'sale_id' => $row->sale_id,
-            'timeline' => $events,
+            'id' => $sale->id,
+            'number' => $sale->number,
+            'token_number' => $rawSaleToken ?? (int) ltrim($saleTokenDisplay, '0'),
+            'token_display' => $saleTokenDisplay,
+            'status' => $sale->status,
+            'packing_status' => $sale->packing_status ?: 'new',
+            'channel' => 'counter',
+            'fulfillment' => 'counter',
+            'customer_name' => $sale->customer_name,
+            'customer_phone' => $sale->customer_phone,
+            'customer_email' => $sale->customer_email,
+            'payment_method' => $method,
+            'payment_status' => $paymentStatus,
+            'subtotal_paise' => (int) ($sale->subtotal_paise ?? $sale->total_paise),
+            'discount_paise' => (int) ($sale->discount_paise ?? 0),
+            'delivery_fee_paise' => 0,
+            'cgst_paise' => (int) ($sale->cgst_paise ?? 0),
+            'sgst_paise' => (int) ($sale->sgst_paise ?? 0),
+            'igst_paise' => (int) ($sale->igst_paise ?? 0),
+            'round_off_paise' => (int) ($sale->round_off_paise ?? 0),
+            'total_paise' => (int) $sale->total_paise,
+            'paid_paise' => $paidPaise,
+            'due_paise' => max(0, (int) $sale->total_paise - $paidPaise),
+            'payments' => $salePayments->map(fn ($p) => [
+                'method' => $p->method,
+                'amount_paise' => (int) $p->amount_paise,
+                'change_paise' => (int) $p->change_paise,
+                'created_at' => $p->created_at,
+            ])->values(),
+            'store_id' => $sale->store_id,
+            'store_name' => $store?->name ?? 'POS Counter',
+            'store_address' => $store ? trim(($store->address_line ?? '').', '.($store->city ?? ''), ', ') : null,
+            'store_phone' => $saleStorePhone,
+            'store_gstin' => $store?->gstin ?? null,
+            'items_count' => (float) $saleLines->sum('qty'),
+            'lines' => $mappedSaleLines,
+            'departments' => $this->distinctDepartmentsFromLines($mappedSaleLines),
+            'cancel_reason' => $sale->cancel_reason ?? null,
+            'cancel_comments' => $sale->cancel_comments ?? null,
+            'cancelled_at' => $sale->cancelled_at ?? null,
+            'refund_status' => $sale->refund_status ?? 'none',
+            'refunded_paise' => (int) ($sale->refunded_paise ?? 0),
+            'refunded_at' => $sale->refunded_at ?? null,
+            'timeline' => [
+                ['from_status' => null, 'to_status' => $sale->status, 'created_at' => $sale->created_at],
+            ],
+            'created_at' => $sale->created_at,
+            'updated_at' => $sale->updated_at,
         ]);
     }
 
     public function track(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'number' => ['required', 'string'],
+            'number' => ['required_without:order_number', 'nullable', 'string'],
+            'order_number' => ['required_without:number', 'nullable', 'string'],
             'phone' => ['nullable', 'string'],
+            'tracking_token' => ['nullable', 'string', 'max:128'],
+            'token' => ['nullable', 'string', 'max:128'],
+            'store_slug' => ['nullable', 'string', 'max:120'],
         ]);
 
-        $query = DB::table('orders')->where(function ($q) use ($data) {
-            $q->where('number', $data['number'])
-              ->orWhere('id', $data['number']);
+        $orderRef = trim((string) ($data['number'] ?? $data['order_number'] ?? ''));
+        $presentedToken = trim((string) ($data['tracking_token'] ?? ($data['token'] ?? $request->header('X-Order-Tracking-Token', ''))));
+        $storeSlug = trim((string) ($data['store_slug'] ?? ''));
+
+        $phoneProvided = false;
+        $candidates = app(TenantContext::class)->withoutTenantScope(function () use ($data, $orderRef, &$phoneProvided) {
+            $query = DB::table('orders')->where(function ($q) use ($orderRef) {
+                $q->where('number', $orderRef);
+                if (Str::isUuid($orderRef)) {
+                    $q->orWhere('id', $orderRef);
+                }
+            });
+
+            if (! empty($data['phone'])) {
+                $cleaned = preg_replace('/\D/', '', $data['phone']);
+                $tenDigits = substr($cleaned, -10);
+                if (strlen($tenDigits) === 10) {
+                    $phoneProvided = true;
+                    $query->where(function ($q) use ($data, $tenDigits) {
+                        $q->where('customer_phone', $data['phone'])
+                            ->orWhere('customer_phone', 'LIKE', "%{$tenDigits}");
+                    });
+                }
+            }
+
+            return $query->orderByDesc('created_at')->limit(25)->get();
         });
 
-        if (! empty($data['phone'])) {
-            $cleaned = preg_replace('/\D/', '', $data['phone']);
-            $tenDigits = substr($cleaned, -10);
-            $query->where(function ($q) use ($data, $tenDigits) {
-                $q->where('customer_phone', $data['phone'])
-                  ->orWhere('customer_phone', 'LIKE', "%{$tenDigits}");
-            });
-        }
-
-        $row = $query->first();
-        if (! $row) {
+        if ($candidates->isEmpty()) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
+
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        $row = null;
+
+        // 1. Disambiguate multi-tenant order numbers by valid tracking_token
+        if ($presentedToken !== '') {
+            foreach ($candidates as $cand) {
+                if ($customerAuth->verifyOrderTrackingToken((string) $cand->id, (string) $cand->tenant_id, $presentedToken)) {
+                    $row = $cand;
+                    break;
+                }
+            }
+        }
+
+        // 2. Disambiguate by store_slug if supplied
+        if (! $row && $storeSlug !== '') {
+            $targetStore = Store::resolvePublic($storeSlug);
+            if ($targetStore) {
+                $row = $candidates->first(static fn ($c): bool => (string) $c->store_id === (string) $targetStore->id);
+            }
+        }
+
+        // 3. Fallback to most recent matching order
+        $row ??= $candidates->first();
+
+        app(TenantContext::class)->setTenantId((string) $row->tenant_id);
+
+        $resolvedAuth = $customerAuth->resolveForTenant($request, (string) $row->tenant_id, (string) $row->store_id);
+        $tokenVerified = $presentedToken !== ''
+            && $customerAuth->verifyOrderTrackingToken((string) $row->id, (string) $row->tenant_id, $presentedToken);
+        $sessionVerified = $resolvedAuth && (string) $resolvedAuth['session']->tenant_id === (string) $row->tenant_id
+            && (! empty($row->customer_id) && (string) $row->customer_id === (string) $resolvedAuth['customer']->id);
+        $piiUnlocked = $phoneProvided || $tokenVerified || $sessionVerified;
 
         $events = DB::table('order_status_events')
             ->where('order_id', $row->id)
@@ -1017,10 +3506,14 @@ class SaleController
             ->leftJoin('store_items', 'order_lines.store_item_id', '=', 'store_items.id')
             ->where('order_lines.order_id', $row->id)
             ->get([
+                'order_lines.id',
                 'order_lines.store_item_id',
                 'order_lines.name_snapshot',
                 'order_lines.qty',
                 'order_lines.unit_price_paise',
+                'order_lines.pick_result',
+                'order_lines.substitute_item_id',
+                'order_lines.substitution_decision',
                 'store_items.image',
                 'store_items.image_url',
                 'store_items.details',
@@ -1029,58 +3522,90 @@ class SaleController
         $store = DB::table('stores')->where('id', $row->store_id)->first();
         $storeSettings = $store && $store->settings ? (is_string($store->settings) ? json_decode($store->settings, true) : (array) $store->settings) : [];
         $onlineSettings = $storeSettings['online_store'] ?? ($storeSettings['online_store_settings'] ?? []);
-        $mapsKey = \App\Support\PlatformConfig::mapsKey();
-        $storeLat = $store?->lat ?: ($onlineSettings['contact']['storeLatitude'] ?? 12.9716);
-        $storeLng = $store?->lng ?: ($onlineSettings['contact']['storeLongitude'] ?? 77.5946);
+        $showLiveMap = (bool) (TenantSettings::forTenant((string) $row->tenant_id)['show_tracking_live_map'] ?? true);
+        $mapsKey = $showLiveMap ? PlatformConfig::mapsKey() : null;
+        $storeLat = $store?->lat ?: ($onlineSettings['contact']['storeLatitude'] ?? null);
+        $storeLng = $store?->lng ?: ($onlineSettings['contact']['storeLongitude'] ?? null);
 
         $addressData = $row->address_snapshot ? (is_string($row->address_snapshot) ? json_decode($row->address_snapshot, true) : (array) $row->address_snapshot) : [];
         $custLat = $row->latitude ?? ($addressData['latitude'] ?? null);
         $custLng = $row->longitude ?? ($addressData['longitude'] ?? null);
         $liveLocUrl = $row->live_location_url ?? ($addressData['live_location_url'] ?? ($custLat && $custLng ? "https://www.google.com/maps?q={$custLat},{$custLng}" : null));
 
-        $staffName = $row->delivery_staff_name ?? null;
-        $staffPhone = $row->delivery_staff_phone ?? null;
-        if (! empty($row->delivery_staff_id)) {
-            $staffProfile = DB::table('staff_profiles')->where('id', $row->delivery_staff_id)->first();
-            if ($staffProfile) {
-                if (! $staffName) {
-                    $staffName = $staffProfile->display_name;
+        $driverMeta = DriverTelemetryResolver::forOrder($row);
+        $staffName = $driverMeta['delivery_staff_name'];
+        $staffPhone = $driverMeta['delivery_staff_phone'];
+
+        $deliveryOtpHint = null;
+        if ($piiUnlocked && ($row->fulfillment ?? '') === 'delivery' && ! in_array((string) $row->status, ['delivered', 'cancelled', 'rejected', 'voided'], true)) {
+            $deliveryRow = Schema::hasTable('deliveries') ? DB::table('deliveries')->where('order_id', $row->id)->first() : null;
+            if ($deliveryRow && ! empty($deliveryRow->otp_hash)) {
+                $encryptedOtp = Cache::get("delivery_otp:{$row->id}");
+                if ((! is_string($encryptedOtp) || $encryptedOtp === '') && property_exists($deliveryRow, 'otp_encrypted') && is_string($deliveryRow->otp_encrypted) && $deliveryRow->otp_encrypted !== '') {
+                    $encryptedOtp = $deliveryRow->otp_encrypted;
                 }
-                if (! $staffPhone) {
-                    $staffUser = DB::table('users')->where('id', $staffProfile->user_id)->first();
-                    $staffPhone = $staffUser?->phone_e164 ?? $staffUser?->phone;
-                }
-                $sharePhone = DB::table('delivery_partner_settings')->where('user_id', $staffProfile->user_id)->value('share_phone');
-                if ($sharePhone !== null && ! $sharePhone) {
-                    $staffPhone = null;
+                if (is_string($encryptedOtp) && $encryptedOtp !== '') {
+                    try {
+                        $plainOtp = Crypt::decryptString($encryptedOtp);
+                        if ($plainOtp !== '' && hash_equals((string) $deliveryRow->otp_hash, hash_hmac('sha256', $plainOtp, (string) config('app.key')))) {
+                            $deliveryOtpHint = $plainOtp;
+                        }
+                    } catch (\Throwable) {
+                        $deliveryOtpHint = null;
+                    }
                 }
             }
         }
 
+        $rawTrackToken = isset($row->token_number) && $row->token_number !== null ? (int) $row->token_number : null;
+        $trackTokenDisplay = OrderNumberGenerator::formatToken($rawTrackToken, $row->number);
+
+        $maskedPhone = ! empty($row->customer_phone)
+            ? '******'.substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -4)
+            : null;
+
         return ApiResponse::ok([
-            'id' => $row->id,
+            // SEC-04: Never expose internal order UUID when PII is not unlocked
+            'id' => $piiUnlocked ? $row->id : null,
             'number' => $row->number,
+            'token_number' => $rawTrackToken ?? (int) ltrim($trackTokenDisplay, '0'),
+            'token_display' => $trackTokenDisplay,
             'status' => $row->status,
             'fulfillment' => $row->fulfillment,
-            'customer_name' => $row->customer_name,
-            'customer_phone' => $row->customer_phone,
-            'address_snapshot' => $addressData,
+            'customer_name' => $piiUnlocked ? $row->customer_name : Str::mask((string) $row->customer_name, '*', 2),
+            'customer_phone' => $piiUnlocked ? $row->customer_phone : $maskedPhone,
+            'address_snapshot' => $piiUnlocked ? $addressData : [
+                'city' => $addressData['city'] ?? null,
+                'pincode' => $addressData['pincode'] ?? null,
+                'delivery_slot' => $addressData['delivery_slot'] ?? null,
+                'estimated_delivery_label' => $row->estimated_delivery_label ?? ($addressData['estimated_delivery_label'] ?? null),
+            ],
             'subtotal_paise' => (int) $row->subtotal_paise,
             'delivery_fee_paise' => (int) $row->delivery_fee_paise,
             'discount_paise' => (int) ($row->discount_paise ?? 0),
             'total_paise' => (int) $row->total_paise,
             'payment_status' => $row->payment_status,
-            'payment_method' => $row->payment_method ?? ($row->fulfillment === 'delivery' ? 'cod' : 'pay_at_store'),
-            'pickup_qr' => $row->pickup_qr ?: ('SELFX-ORD-'.$row->number),
+            'payment_method' => $row->payment_method ?? 'cod',
+            'delivery_promise_mode' => $row->delivery_promise_mode ?? 'minutes',
+            'estimated_delivery_start_date' => $row->estimated_delivery_start_date ?? null,
+            'estimated_delivery_date' => $row->estimated_delivery_date ?? null,
+            'estimated_delivery_label' => $row->estimated_delivery_label ?? ($addressData['estimated_delivery_label'] ?? null),
+            'estimated_delivery_note' => $row->estimated_delivery_note ?? null,
+            'pickup_qr' => $piiUnlocked ? ($row->pickup_qr ?: ('SELFX-ORD-'.$row->number)) : null,
             'qr_validated_at' => $row->qr_validated_at ?? null,
             'created_at' => $row->created_at,
-            'latitude' => $custLat ? (float) $custLat : null,
-            'longitude' => $custLng ? (float) $custLng : null,
-            'live_location_url' => $liveLocUrl,
+            'latitude' => ($piiUnlocked && $custLat) ? (float) $custLat : null,
+            'longitude' => ($piiUnlocked && $custLng) ? (float) $custLng : null,
+            'live_location_url' => $piiUnlocked ? $liveLocUrl : null,
             'delivery_staff_id' => $row->delivery_staff_id ?? null,
             'delivery_staff_name' => $staffName,
-            'delivery_staff_phone' => $staffPhone,
-            'delivery_status' => $row->delivery_status ?? $row->status,
+            'delivery_staff_phone' => $piiUnlocked ? $staffPhone : null,
+            'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'],
+            'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'],
+            'driver_lat' => $driverMeta['driver_lat'],
+            'driver_lng' => $driverMeta['driver_lng'],
+            'delivery_otp_hint' => $deliveryOtpHint,
+            'delivery_status' => $driverMeta['delivery_status'],
             'store' => [
                 'name' => $store?->name ?? 'Retail Store',
                 'slug' => $store?->public_slug ?? ($store?->slug ?? 'bangalore'),
@@ -1089,18 +3614,24 @@ class SaleController
                 'city' => $store?->city ?? null,
                 'lat' => $storeLat ? (float) $storeLat : null,
                 'lng' => $storeLng ? (float) $storeLng : null,
-                'google_maps_api_key' => $mapsKey,
+                'show_live_map' => $showLiveMap,
+                'google_maps_api_key' => $showLiveMap ? $mapsKey : null,
             ],
             'lines' => $lines->map(function ($l) {
                 $rawDetails = ! empty($l->details) ? (is_string($l->details) ? json_decode($l->details, true) : (array) $l->details) : [];
                 $img = $l->image_url ?: ($l->image ?: ($rawDetails['images'][0] ?? ($rawDetails['image'] ?? null)));
+
                 return [
+                    'id' => $l->id,
                     'store_item_id' => $l->store_item_id,
                     'name' => $l->name_snapshot,
                     'qty' => (float) $l->qty,
                     'unit_price_paise' => (int) $l->unit_price_paise,
                     'total_paise' => (int) ($l->qty * $l->unit_price_paise),
                     'image_url' => $img,
+                    'pick_result' => $l->pick_result ?? null,
+                    'substitute_item_id' => $l->substitute_item_id ?? null,
+                    'substitution_decision' => $l->substitution_decision ?? null,
                 ];
             }),
             'timeline' => $events,
@@ -1109,17 +3640,38 @@ class SaleController
 
     public function customerOrders(Request $request): JsonResponse
     {
-        $phone = $request->query('phone');
-        if (! $phone) {
-            return ApiResponse::error('validation.failed', 'Phone number is required.', 422);
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        $resolved = $customerAuth->resolve($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthenticated', 'Please sign in to view your orders.', 401);
         }
-        $cleanedPhone = preg_replace('/\D/', '', $phone);
-        $tenDigits = substr($cleanedPhone, -10);
+
+        $customer = $resolved['customer'];
+        $tenantId = (string) $resolved['session']->tenant_id;
+        $tenDigits = $customerAuth->normalizePhone10((string) ($customer->phone_e164 ?? ''));
 
         $orders = DB::table('orders')
-            ->where(function ($q) use ($phone, $tenDigits) {
-                $q->where('customer_phone', $phone)
-                  ->orWhere('customer_phone', 'LIKE', "%{$tenDigits}");
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($customer, $tenDigits): void {
+                if (Schema::hasColumn('orders', 'customer_id')) {
+                    $q->where('customer_id', $customer->id);
+                    if (strlen($tenDigits) === 10) {
+                        $q->orWhere(function ($q2) use ($tenDigits): void {
+                            $q2->whereNull('customer_id')
+                                ->where(function ($q3) use ($tenDigits): void {
+                                    $q3->where('customer_phone', $tenDigits)
+                                        ->orWhere('customer_phone', '+91'.$tenDigits)
+                                        ->orWhere('customer_phone', '91'.$tenDigits);
+                                });
+                        });
+                    }
+                } elseif (strlen($tenDigits) === 10) {
+                    $q->where('customer_phone', $tenDigits)
+                        ->orWhere('customer_phone', '+91'.$tenDigits)
+                        ->orWhere('customer_phone', '91'.$tenDigits);
+                } else {
+                    $q->whereRaw('1 = 0');
+                }
             })
             ->orderByDesc('created_at')
             ->limit(40)
@@ -1140,11 +3692,13 @@ class SaleController
                 'store_items.details',
             ]);
 
-        $stores = DB::table('stores')->whereIn('id', $orders->pluck('store_id'))->get()->keyBy('id');
+        $stores = DB::table('stores')->whereIn('id', $orders->pluck('store_id')->merge($orders->pluck('allocated_store_id')->filter())->unique())->get()->keyBy('id');
+        $telemetryByOrder = DriverTelemetryResolver::forOrders($orders);
 
-        $result = $orders->map(function ($order) use ($lines, $stores) {
+        $result = $orders->map(function ($order) use ($lines, $stores, $telemetryByOrder) {
             $orderLines = $lines->where('order_id', $order->id)->values();
             $store = $stores->get($order->store_id);
+            $driverMeta = $telemetryByOrder[(string) $order->id] ?? null;
             $addressData = $order->address_snapshot ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot) : [];
             $custLat = $order->latitude ?? ($addressData['latitude'] ?? null);
             $custLng = $order->longitude ?? ($addressData['longitude'] ?? null);
@@ -1153,6 +3707,7 @@ class SaleController
             $mappedLines = $orderLines->map(function ($l) {
                 $rawDetails = ! empty($l->details) ? (is_string($l->details) ? json_decode($l->details, true) : (array) $l->details) : [];
                 $img = $l->image_url ?: ($l->image ?: ($rawDetails['images'][0] ?? ($rawDetails['image'] ?? null)));
+
                 return [
                     'store_item_id' => $l->store_item_id,
                     'name' => $l->name_snapshot,
@@ -1165,9 +3720,20 @@ class SaleController
 
             $orderImg = $mappedLines->first()['image_url'] ?? null;
 
+            $rawToken = isset($order->token_number) && $order->token_number !== null ? (int) $order->token_number : null;
+            $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $order->number);
+
             return [
                 'id' => $order->id,
+                'store_id' => $order->store_id,
+                'allocated_store_id' => $order->allocated_store_id ?? null,
+                'allocated_store_name' => ! empty($order->allocated_store_id) ? (($__st = $stores->get($order->allocated_store_id)) ? (is_object($__st) ? ($__st->name ?? null) : (string) $__st) : null) : null,
                 'number' => $order->number,
+                'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+                'token_display' => $tokenDisplay,
+                'packing_status' => in_array($order->status, ['cancelled', 'rejected'], true)
+                    ? 'cancelled'
+                    : ($order->packing_status ?? ($order->status === 'packing' ? 'packing' : (in_array($order->status, ['ready', 'ready_for_pickup'], true) ? 'ready' : (in_array($order->status, ['picked_up', 'delivered'], true) ? 'completed' : 'new')))),
                 'status' => $order->status,
                 'fulfillment' => $order->fulfillment,
                 'customer_name' => $order->customer_name,
@@ -1181,9 +3747,13 @@ class SaleController
                 'latitude' => $custLat ? (float) $custLat : null,
                 'longitude' => $custLng ? (float) $custLng : null,
                 'live_location_url' => $liveLoc,
-                'delivery_status' => $order->delivery_status ?? $order->status,
-                'delivery_staff_name' => $order->delivery_staff_name ?? null,
-                'delivery_staff_phone' => $order->delivery_staff_phone ?? null,
+                'delivery_status' => $driverMeta['delivery_status'] ?? ($order->delivery_status ?? $order->status),
+                'delivery_staff_name' => $driverMeta['delivery_staff_name'] ?? ($order->delivery_staff_name ?? null),
+                'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : ($order->delivery_staff_phone ?? null),
+                'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'] ?? null,
+                'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'] ?? null,
+                'driver_lat' => $driverMeta['driver_lat'] ?? null,
+                'driver_lng' => $driverMeta['driver_lng'] ?? null,
                 'delivery_slot' => $addressData['delivery_slot'] ?? null,
                 'upi_utr' => $addressData['upi_utr'] ?? null,
                 'payment_submethod' => $addressData['payment_submethod'] ?? null,
@@ -1200,24 +3770,50 @@ class SaleController
 
     public function deliveryOrders(Request $request): JsonResponse
     {
-        $this->reservations->releaseExpired();
-        $tenantId = $request->session()->get('tenant_id');
-        if (! $tenantId && $request->user()) {
-            $tenantId = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
-        }
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
 
-        $allTenantOrders = DB::table('orders')->where('tenant_id', $tenantId)->get(['id', 'status', 'fulfillment', 'delivery_status', 'created_at']);
+        $resolver = app(PermissionResolver::class);
+        $assignedStoreIds = $resolver->assignedStoreIdsForRequest($request, $tenantId);
+        $isWarehouseOnly = $resolver->isWarehouseOnlyScoped($request, $tenantId);
+        $hasFulfillingTenant = Schema::hasColumn('orders', 'fulfilling_tenant_id');
+
+        $applyDeliveryScope = static function ($qb) use ($tenantId, $assignedStoreIds, $isWarehouseOnly, $hasFulfillingTenant): void {
+            $qb->where(function ($sub) use ($tenantId, $hasFulfillingTenant): void {
+                $sub->where('tenant_id', $tenantId);
+                if ($hasFulfillingTenant) {
+                    $sub->orWhere('fulfilling_tenant_id', $tenantId);
+                }
+            });
+            if ($assignedStoreIds !== null) {
+                if ($isWarehouseOnly) {
+                    $qb->whereIn('allocated_store_id', $assignedStoreIds);
+                } else {
+                    $qb->where(function ($sub) use ($assignedStoreIds): void {
+                        $sub->whereIn('allocated_store_id', $assignedStoreIds)
+                            ->orWhere(function ($fb) use ($assignedStoreIds): void {
+                                $fb->whereNull('allocated_store_id')->whereIn('store_id', $assignedStoreIds);
+                            });
+                    });
+                }
+            }
+        };
+
+        $allTenantOrdersQuery = DB::table('orders');
+        $applyDeliveryScope($allTenantOrdersQuery);
+        $allTenantOrders = $allTenantOrdersQuery->get(['id', 'status', 'fulfillment', 'delivery_status', 'created_at']);
         $counts = [
             'total' => $allTenantOrders->count(),
             'pending' => $allTenantOrders->filter(function ($o) {
                 return (in_array($o->delivery_status, ['unassigned', 'assigned'], true) || ($o->fulfillment === 'pickup' && in_array($o->status, ['placed', 'accepted', 'packing', 'ready'], true)))
-                    && ! in_array($o->status, ['delivered', 'picked_up', 'rejected', 'cancelled'], true);
+                    && ! in_array($o->status, ['awaiting_payment', 'out_for_delivery', 'arrived', 'delivered', 'picked_up', 'rejected', 'cancelled'], true);
             })->count(),
             'active' => $allTenantOrders->filter(function ($o) {
-                return $o->delivery_status === 'out_for_delivery' || ($o->fulfillment === 'pickup' && $o->status === 'ready');
+                return in_array($o->delivery_status, ['out_for_delivery', 'arrived'], true)
+                    || in_array($o->status, ['out_for_delivery', 'arrived'], true)
+                    || ($o->fulfillment === 'pickup' && $o->status === 'ready');
             })->count(),
             'delivered' => $allTenantOrders->filter(function ($o) {
                 return $o->delivery_status === 'delivered' || $o->status === 'picked_up';
@@ -1225,13 +3821,15 @@ class SaleController
         ];
 
         $fulfillment = $request->query('fulfillment');
-        $query = DB::table('orders')->where('tenant_id', $tenantId);
+        $query = DB::table('orders');
+        $applyDeliveryScope($query);
         if ($fulfillment && $fulfillment !== 'all') {
             $query->where('fulfillment', $fulfillment);
         } else {
             // Default to online delivery orders, or all online orders
             $query->whereIn('fulfillment', ['delivery', 'pickup']);
         }
+        $query->whereNotIn('status', ['awaiting_payment']);
 
         $status = $request->query('status');
         if ($status && $status !== 'all') {
@@ -1244,7 +3842,8 @@ class SaleController
                 })->whereNotIn('status', ['delivered', 'picked_up', 'rejected', 'cancelled']);
             } elseif ($status === 'active' || $status === 'out_for_delivery') {
                 $query->where(function ($sub) {
-                    $sub->where('delivery_status', 'out_for_delivery')
+                    $sub->whereIn('delivery_status', ['out_for_delivery', 'arrived'])
+                        ->orWhere('status', 'arrived')
                         ->orWhere(function ($p) {
                             $p->where('fulfillment', 'pickup')->where('status', 'ready');
                         });
@@ -1270,20 +3869,35 @@ class SaleController
         if ($search) {
             $query->where(function ($q) use ($search) {
                 $q->where('number', 'LIKE', "%{$search}%")
-                  ->orWhere('customer_name', 'LIKE', "%{$search}%")
-                  ->orWhere('customer_phone', 'LIKE', "%{$search}%");
+                    ->orWhere('customer_name', 'LIKE', "%{$search}%")
+                    ->orWhere('customer_phone', 'LIKE', "%{$search}%");
             });
         }
 
         $orders = $query->orderByDesc('created_at')->limit(80)->get();
         $orderIds = $orders->pluck('id');
         $lines = DB::table('order_lines')->whereIn('order_id', $orderIds)->get(['order_id', 'name_snapshot', 'qty', 'unit_price_paise']);
-        $stores = DB::table('stores')->whereIn('id', $orders->pluck('store_id'))->pluck('name', 'id');
+        $stores = DB::table('stores')->whereIn('id', $orders->pluck('store_id')->merge($orders->pluck('allocated_store_id')->filter())->unique())->pluck('name', 'id');
 
+        $permissionResolver = app(PermissionResolver::class);
         $staffList = DB::table('staff_profiles')
-            ->where('tenant_id', $tenantId)
-            ->where('status', 'active')
-            ->get(['id', 'display_name']);
+            ->join('users', 'users.id', '=', 'staff_profiles.user_id')
+            ->leftJoin('delivery_partner_settings', 'delivery_partner_settings.user_id', '=', 'users.id')
+            ->where('staff_profiles.tenant_id', $tenantId)
+            ->where('staff_profiles.status', 'active')
+            ->where('users.status', 'active')
+            ->get([
+                'staff_profiles.id',
+                'staff_profiles.user_id',
+                'staff_profiles.display_name',
+                'delivery_partner_settings.user_id as partner_user_id',
+            ])
+            ->filter(fn ($row) => $permissionResolver->isDeliveryRiderCandidate((string) $row->user_id, (string) $tenantId, ! empty($row->partner_user_id)))
+            ->map(fn ($row) => [
+                'id' => $row->id,
+                'display_name' => $row->display_name,
+            ])
+            ->values();
 
         $result = $orders->map(function ($order) use ($lines, $stores) {
             $orderLines = $lines->where('order_id', $order->id)->values();
@@ -1293,9 +3907,20 @@ class SaleController
             $lng = $order->longitude ?? ($address['longitude'] ?? null);
             $mapsUrl = $order->live_location_url ?? ($address['live_location_url'] ?? ($lat && $lng ? "https://www.google.com/maps?q={$lat},{$lng}" : null));
 
+            $rawToken = isset($order->token_number) && $order->token_number !== null ? (int) $order->token_number : null;
+            $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $order->number);
+
             return [
                 'id' => $order->id,
+                'store_id' => $order->store_id,
+                'allocated_store_id' => $order->allocated_store_id ?? null,
+                'allocated_store_name' => ! empty($order->allocated_store_id) ? (($__st = $stores->get($order->allocated_store_id)) ? (is_object($__st) ? ($__st->name ?? null) : (string) $__st) : null) : null,
                 'number' => $order->number,
+                'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
+                'token_display' => $tokenDisplay,
+                'packing_status' => in_array($order->status, ['cancelled', 'rejected'], true)
+                    ? 'cancelled'
+                    : ($order->packing_status ?? ($order->status === 'packing' ? 'packing' : (in_array($order->status, ['ready', 'ready_for_pickup'], true) ? 'ready' : (in_array($order->status, ['picked_up', 'delivered'], true) ? 'completed' : 'new')))),
                 'status' => $order->status,
                 'fulfillment' => $order->fulfillment,
                 'customer_name' => $order->customer_name,
@@ -1318,6 +3943,12 @@ class SaleController
                 'pincode' => $address['pincode'] ?? '',
                 'landmark' => $address['landmark'] ?? null,
                 'delivery_slot' => $address['delivery_slot'] ?? null,
+                'delivery_promise_mode' => $order->delivery_promise_mode ?? 'minutes',
+                'estimated_delivery_start_date' => $order->estimated_delivery_start_date ?? null,
+                'estimated_delivery_date' => $order->estimated_delivery_date ?? null,
+                'estimated_delivery_label' => $order->estimated_delivery_label ?? ($address['estimated_delivery_label'] ?? null),
+                'estimated_delivery_note' => $order->estimated_delivery_note ?? null,
+                'coupon_code' => $order->coupon_code ?? ($address['coupon_code'] ?? null),
                 'customer_auth_mode' => $address['customer_auth_mode'] ?? 'guest',
                 'upi_utr' => $address['upi_utr'] ?? null,
                 'payment_submethod' => $address['payment_submethod'] ?? null,
@@ -1344,11 +3975,8 @@ class SaleController
 
     public function assignDeliveryStaff(Request $request, string $orderId): JsonResponse
     {
-        $tenantId = $request->session()->get('tenant_id');
-        if (! $tenantId && $request->user()) {
-            $tenantId = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
-        }
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
         $data = $request->validate([
@@ -1357,890 +3985,441 @@ class SaleController
             'staff_phone' => ['nullable', 'string', 'max:30'],
         ]);
 
-        $order = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
+        $order = $this->findAccessibleOrder((string) $tenantId, $orderId, false);
         if (! $order) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
-
-        $staffName = $data['staff_name'] ?? null;
-        $staffPhone = $data['staff_phone'] ?? null;
-        if (! $staffName) {
-            $profile = DB::table('staff_profiles')->where('id', $data['staff_id'])->first();
-            $staffName = $profile?->display_name ?? 'Rider';
-            if (! $staffPhone && $profile) {
-                $user = DB::table('users')->where('id', $profile->user_id)->first();
-                $staffPhone = $user?->phone_e164 ?? null;
-            }
+        if ($denied = $this->assertOrderAccessible($request, $order, (string) $tenantId)) {
+            return $denied;
+        }
+        if (in_array((string) $order->status, ['awaiting_payment', 'placed', 'cancelled', 'rejected', 'delivered', 'picked_up'], true)) {
+            return ApiResponse::error(
+                'order.not_confirmed',
+                'Order must be confirmed and active before assigning a delivery partner.',
+                422
+            );
         }
 
-        DB::table('orders')->where('id', $orderId)->update([
-            'delivery_staff_id' => $data['staff_id'],
-            'delivery_staff_name' => $staffName,
-            'delivery_staff_phone' => $staffPhone,
+        $profile = DB::table('staff_profiles')
+            ->where('id', $data['staff_id'])
+            ->where('tenant_id', $tenantId)
+            ->first();
+        if (! $profile) {
+            return ApiResponse::error('resource.not_found', 'Delivery staff member not found in this tenant.', 404);
+        }
+
+        $staffName = $data['staff_name'] ?? $profile->display_name ?? 'Rider';
+        $staffPhone = $data['staff_phone'] ?? null;
+        if (! $staffPhone) {
+            $user = DB::table('users')->where('id', $profile->user_id)->first();
+            $staffPhone = $user?->phone_e164 ?? null;
+        }
+
+        // DB-12: Atomic order + deliveries + status event update with lockForUpdate on orders
+        [$nextStatus, $freshOrder] = DB::transaction(function () use ($orderId, $tenantId, $data, $staffName, $staffPhone, $request): array {
+            $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
+            $nextStatus = in_array((string) $lockedOrder->status, ['accepted', 'packing', 'ready'], true)
+                ? 'partner_assigned'
+                : (string) $lockedOrder->status;
+
+            DB::table('orders')->where('id', $orderId)->update([
+                'delivery_staff_id' => $data['staff_id'],
+                'delivery_staff_name' => $staffName,
+                'delivery_staff_phone' => $staffPhone,
+                'delivery_status' => 'assigned',
+                'status' => $nextStatus,
+                'updated_at' => now(),
+            ]);
+
+            if (Schema::hasTable('deliveries')) {
+                $existingDelivery = DB::table('deliveries')->where('order_id', $orderId)->lockForUpdate()->first();
+                if ($existingDelivery) {
+                    DB::table('deliveries')->where('order_id', $orderId)->update([
+                        'status' => 'assigned',
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    $detOtp = DriverTelemetryResolver::generateOrGetOtp($lockedOrder);
+                    DB::table('deliveries')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $orderId,
+                        'otp_hash' => hash_hmac('sha256', $detOtp, (string) config('app.key')),
+                        'otp_attempts' => 0,
+                        'status' => 'assigned',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
+
+            DB::table('order_status_events')->insert([
+                'id' => (string) Str::uuid7(),
+                'order_id' => $orderId,
+                'from_status' => $lockedOrder->status,
+                'to_status' => $nextStatus,
+                'actor_id' => $request->user()?->id,
+                'note' => "Assigned to delivery rider {$staffName}",
+                'created_at' => now(),
+            ]);
+
+            return [$nextStatus, DB::table('orders')->where('id', $orderId)->first()];
+        });
+
+        try {
+            app(TenantNotificationService::class)->notifyInPlatform(
+                (string) $tenantId,
+                (string) $profile->user_id,
+                'delivery.assigned',
+                "Assigned Order #{$order->number}",
+                "You have been assigned to deliver order #{$order->number} to {$order->customer_name}.",
+                '/driver-app'
+            );
+            app(StoreOrderNotifier::class)->onStatusChanged(
+                (string) $tenantId,
+                $freshOrder ?? $order,
+                'partner_assigned'
+            );
+        } catch (\Throwable) {
+        }
+
+        return ApiResponse::ok([
+            'assigned' => true,
+            'staff_name' => $staffName,
+            'status' => $nextStatus,
             'delivery_status' => 'assigned',
-            'updated_at' => now(),
         ]);
-
-        DB::table('order_status_events')->insert([
-            'id' => (string) Str::uuid7(),
-            'order_id' => $orderId,
-            'from_status' => $order->status,
-            'to_status' => $order->status,
-            'actor_id' => $request->user()?->id,
-            'note' => "Assigned to delivery rider {$staffName}",
-            'created_at' => now(),
-        ]);
-
-        return ApiResponse::ok(['assigned' => true, 'staff_name' => $staffName]);
     }
 
     public function updateDeliveryStatus(Request $request, string $orderId): JsonResponse
     {
-        $tenantId = $request->session()->get('tenant_id');
-        if (! $tenantId && $request->user()) {
-            $tenantId = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
-        }
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
         $data = $request->validate([
-            'status' => ['required', 'in:assigned,out_for_delivery,delivered,failed'],
+            'status' => ['required', 'in:assigned,arrived,out_for_delivery,delivered,failed'],
             'notes' => ['nullable', 'string', 'max:500'],
             'mark_paid' => ['nullable', 'boolean'],
             'otp' => ['nullable', 'string'],
         ]);
 
-        $order = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
+        $order = $this->findAccessibleOrder((string) $tenantId, $orderId, false);
         if (! $order) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
+        if ($denied = $this->assertOrderAccessible($request, $order, (string) $tenantId)) {
+            return $denied;
+        }
 
-        if ($data['status'] === 'delivered' && ($order->fulfillment ?? '') !== 'pickup' && ! empty($data['otp'])) {
-            $source = ($order->number ?? '') . ' ' . ($order->id ?? '');
-            preg_match_all('/\d+/', $source, $matches);
-            $digits = implode('', $matches[0] ?? []);
-            $expectedOtp = strlen($digits) >= 4 ? substr($digits, -4) : str_pad($digits ?: '2045', 4, '0', STR_PAD_LEFT);
-            if (trim((string) $data['otp']) !== $expectedOtp) {
-                return ApiResponse::error('validation.invalid_otp', 'Invalid delivery verification OTP. Please check the 4-digit code on the customer tracking screen.', 422);
+        // R2-H08: Reject delivery status transitions on non-delivery, terminal, or unpaid orders.
+        if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+            return ApiResponse::error(
+                'conflict.not_delivery_order',
+                'Delivery status updates are only permitted for delivery orders.',
+                422,
+            );
+        }
+        if (in_array((string) $order->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($order->delivery_status ?? '') === 'delivered') {
+            return ApiResponse::error(
+                'conflict.terminal_order',
+                'Cannot update delivery status on a terminal or already delivered order.',
+                422,
+            );
+        }
+        if ((string) $order->status === 'awaiting_payment') {
+            return ApiResponse::error(
+                'conflict.unpaid_order',
+                'Cannot dispatch or update delivery status for an order awaiting payment.',
+                422,
+            );
+        }
+
+        // SEC-20: Restrict mark_paid: true strictly to COD orders (payment_method === 'cod')
+        if (! empty($data['mark_paid']) && (string) ($order->payment_method ?? '') !== 'cod') {
+            return ApiResponse::error(
+                'payment.cod_only',
+                'Manual mark_paid is only permitted for Cash on Delivery (COD) orders.',
+                422,
+            );
+        }
+
+        // SEC-20 + R2-H09: Enforce delivery OTP unconditionally on 'delivered' when delivery OTP is enabled (no deterministic fallback!)
+        if ($data['status'] === 'delivered') {
+            $storeForOtp = Store::query()->withoutGlobalScopes()->find($order->store_id);
+            $storeSettings = is_array($storeForOtp?->settings) ? $storeForOtp->settings : [];
+            $deliveryRow = Schema::hasTable('deliveries')
+                ? DB::table('deliveries')->where('order_id', $orderId)->first()
+                : null;
+            $otpEnabled = ($storeSettings['online_store']['delivery']['requireOtp'] ?? ($storeSettings['delivery']['require_otp'] ?? true)) !== false
+                || ($deliveryRow && ! empty($deliveryRow->otp_hash));
+
+            if ($otpEnabled) {
+                $providedOtp = trim((string) ($data['otp'] ?? ''));
+                if ($providedOtp === '') {
+                    return ApiResponse::error(
+                        'validation.otp_required',
+                        'Delivery verification OTP is required to mark this order as delivered.',
+                        422,
+                    );
+                }
+
+                if (! $deliveryRow || empty($deliveryRow->otp_hash)) {
+                    return ApiResponse::error(
+                        'validation.otp_not_issued',
+                        'Delivery verification OTP has not been issued yet. Mark order Out for Delivery first.',
+                        422,
+                    );
+                }
+
+                if ((int) ($deliveryRow->otp_attempts ?? 0) >= 5) {
+                    return ApiResponse::error(
+                        'auth.locked',
+                        'Too many invalid delivery OTP attempts. Contact store support.',
+                        423,
+                    );
+                }
+                $computedHash = hash_hmac('sha256', $providedOtp, (string) config('app.key'));
+                if (! hash_equals((string) $deliveryRow->otp_hash, $computedHash)) {
+                    // Persist attempt count outside the delivery tx so failed guesses aren't rolled back
+                    DB::table('deliveries')->where('order_id', $orderId)->update([
+                        'otp_attempts' => (int) ($deliveryRow->otp_attempts ?? 0) + 1,
+                        'updated_at' => now(),
+                    ]);
+
+                    return ApiResponse::error('validation.invalid_otp', 'Invalid delivery verification OTP. Please check the verification code on the customer tracking screen.', 422);
+                }
             }
         }
 
-        $updates = [
+        // DB-12 + R2-H08: Wrap order row lock, terminal/unpaid/non-delivery guard, deliveries upsert, InvoiceOrder::create(), and status events in atomic DB::transaction()
+        $txOutcome = DB::transaction(function () use ($orderId, $tenantId, $data, $request): array {
+            $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
+            if (! $lockedOrder) {
+                return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
+            }
+            if ((string) ($lockedOrder->fulfillment ?? '') !== 'delivery') {
+                return ['error' => 'conflict.not_delivery_order', 'message' => 'Delivery status updates are only permitted for delivery orders.', 'http' => 422];
+            }
+            if (in_array((string) $lockedOrder->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($lockedOrder->delivery_status ?? '') === 'delivered') {
+                return ['error' => 'conflict.terminal_order', 'message' => 'Cannot update delivery status on a terminal or already delivered order.', 'http' => 422];
+            }
+            if ((string) $lockedOrder->status === 'awaiting_payment') {
+                return ['error' => 'conflict.unpaid_order', 'message' => 'Cannot dispatch or update delivery status for an order awaiting payment.', 'http' => 422];
+            }
+
+            $updates = [
+                'delivery_status' => $data['status'],
+                'updated_at' => now(),
+            ];
+
+            if ($data['status'] === 'assigned') {
+                if (in_array((string) $lockedOrder->status, ['accepted', 'packing', 'ready'], true)) {
+                    $updates['status'] = 'partner_assigned';
+                }
+            } elseif ($data['status'] === 'arrived') {
+                $updates['status'] = 'arrived';
+                $updates['delivery_status'] = 'arrived';
+            } elseif ($data['status'] === 'out_for_delivery') {
+                $updates['status'] = 'out_for_delivery';
+                $updates['packing_status'] = 'collected';
+            } elseif ($data['status'] === 'delivered') {
+                $updates['status'] = 'delivered';
+                $updates['packing_status'] = 'collected';
+                if (Schema::hasColumn('orders', 'delivered_at') && empty($lockedOrder->delivered_at)) {
+                    $updates['delivered_at'] = now();
+                }
+                if ((string) ($lockedOrder->payment_method ?? '') === 'cod') {
+                    $updates['payment_status'] = 'captured';
+                }
+            }
+
+            DB::table('orders')->where('id', $orderId)->update($updates);
+
+            $generatedOtp = null;
+            if (Schema::hasTable('deliveries')) {
+                $deliveryUpdate = [
+                    'status' => $data['status'],
+                    'updated_at' => now(),
+                ];
+                if ($data['status'] === 'out_for_delivery') {
+                    $generatedOtp = (string) random_int(100000, 999999);
+                    $encryptedOtp = Crypt::encryptString($generatedOtp);
+                    $deliveryUpdate['otp_hash'] = hash_hmac('sha256', $generatedOtp, (string) config('app.key'));
+                    $deliveryUpdate['otp_attempts'] = 0;
+                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
+                        $deliveryUpdate['otp_encrypted'] = $encryptedOtp;
+                    }
+                    Cache::put("delivery_otp:{$orderId}", $encryptedOtp, now()->addDays(14));
+                }
+                if ($data['status'] === 'failed' && ! empty($data['notes']) && Schema::hasColumn('deliveries', 'proof_note')) {
+                    $deliveryUpdate['proof_note'] = mb_substr((string) $data['notes'], 0, 250);
+                }
+                $existingDelivery = DB::table('deliveries')->where('order_id', $orderId)->lockForUpdate()->first();
+                if ($existingDelivery) {
+                    DB::table('deliveries')->where('order_id', $orderId)->update($deliveryUpdate);
+                } else {
+                    DB::table('deliveries')->insert(array_merge([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $orderId,
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'created_at' => now(),
+                    ], $deliveryUpdate));
+                }
+            }
+
+            $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+
+            // DB-12: Do NOT swallow InvoiceOrder::create() exceptions on delivery completion
+            if ($data['status'] === 'delivered' && $freshOrder && empty($freshOrder->sale_id) && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
+                app(TenantContext::class)->actingAsTenant((string) $tenantId, function () use ($freshOrder): void {
+                    app(InvoiceOrder::class)->create($freshOrder);
+                });
+                $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+            }
+
+            DB::table('order_status_events')->insert([
+                'id' => (string) Str::uuid7(),
+                'order_id' => $orderId,
+                'from_status' => $lockedOrder->status,
+                'to_status' => $data['status'] === 'failed' ? 'delivery_failed' : ($updates['status'] ?? $lockedOrder->status),
+                'actor_id' => $request->user()?->id,
+                'note' => $data['notes'] ?? "Delivery status updated to {$data['status']}",
+                'created_at' => now(),
+            ]);
+
+            return [
+                'ok' => true,
+                'updates' => $updates,
+                'fresh_order' => $freshOrder,
+                'generated_otp' => $generatedOtp,
+            ];
+        });
+
+        if (isset($txOutcome['error'])) {
+            return ApiResponse::error($txOutcome['error'], $txOutcome['message'], $txOutcome['http']);
+        }
+        $updates = $txOutcome['updates'];
+        $freshOrder = $txOutcome['fresh_order'];
+        $generatedOtp = $txOutcome['generated_otp'] ?? null;
+
+        try {
+            $branch = Store::query()->withoutGlobalScopes()->find($order->store_id);
+            if ($branch) {
+                DispatchIntegrationNotificationsJob::dispatchFor((string) $branch->id, 'delivery_changed', [
+                    'number' => (string) $order->number,
+                    'status' => (string) $data['status'],
+                ]);
+            }
+            if (in_array($data['status'], ['out_for_delivery', 'arrived', 'delivered', 'failed'], true)) {
+                $mappedStatus = $data['status'] === 'failed' ? 'delivery_failed' : (string) $data['status'];
+                app(StoreOrderNotifier::class)->onStatusChanged(
+                    (string) $tenantId,
+                    $freshOrder ?? $order,
+                    $mappedStatus,
+                    $data['status'] === 'out_for_delivery' ? $generatedOtp : null
+                );
+            }
+        } catch (\Throwable) {
+        }
+
+        return ApiResponse::ok([
+            'updated' => true,
+            'status' => $freshOrder->status ?? ($updates['status'] ?? $order->status),
             'delivery_status' => $data['status'],
-            'updated_at' => now(),
-        ];
-
-        if ($data['status'] === 'out_for_delivery') {
-            $updates['status'] = 'out_for_delivery';
-        } elseif ($data['status'] === 'delivered') {
-            $updates['status'] = 'delivered';
-            if (! empty($data['mark_paid']) || $order->payment_method === 'cod') {
-                $updates['payment_status'] = 'paid';
-            }
-        }
-
-        DB::table('orders')->where('id', $orderId)->update($updates);
-
-        DB::table('order_status_events')->insert([
-            'id' => (string) Str::uuid7(),
-            'order_id' => $orderId,
-            'from_status' => $order->status,
-            'to_status' => $updates['status'] ?? $order->status,
-            'actor_id' => $request->user()?->id,
-            'note' => $data['notes'] ?? "Delivery status updated to {$data['status']}",
-            'created_at' => now(),
+            'payment_status' => $freshOrder->payment_status ?? ($updates['payment_status'] ?? $order->payment_status),
+            'sale_id' => $freshOrder->sale_id ?? null,
         ]);
-
-        return ApiResponse::ok(['updated' => true, 'delivery_status' => $data['status']]);
     }
 
     public function kioskOrder(Request $request): JsonResponse
     {
-        $data = $request->validate([
-            'store_id' => ['nullable', 'string'],
-            'branch_id' => ['nullable', 'string'],
-            'slug' => ['nullable', 'string'],
-            'terminal_id' => ['nullable', 'string'],
-            'customer_name' => ['nullable', 'string', 'max:120'],
-            'customer_phone' => ['nullable', 'string', 'max:20'],
-            'order_type' => ['nullable', 'string', 'in:in_store,takeaway,express_pickup,delivery'],
-            'payment_method' => ['nullable', 'string', 'max:40'],
-            'payment_captured' => ['nullable', 'boolean'],
-            'coupon_code' => ['nullable', 'string', 'max:40'],
-            'lines' => ['required', 'array', 'min:1'],
-            'lines.*.store_item_id' => ['required', 'string'],
-            'lines.*.qty' => ['required', 'numeric', 'gt:0'],
-        ]);
-
-        $targetStoreId = $data['branch_id'] ?? $data['store_id'] ?? $request->session()->get('active_store_id');
-        $store = null;
-        if ($targetStoreId) {
-            $store = Store::query()->where('id', $targetStoreId)->first()
-                ?? Store::query()->where('tenant_id', $targetStoreId)->orderByDesc('is_default')->first();
-        }
-        if (! $store && ! empty($data['slug'])) {
-            $store = Store::resolvePublic($data['slug']);
-        }
-        if (! $store && $request->session()->get('tenant_id')) {
-            $store = Store::query()->where('tenant_id', $request->session()->get('tenant_id'))->orderByDesc('is_default')->first();
-        }
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Branch not found for kiosk order.', 404);
-        }
-
-        $kioskConfig = array_replace_recursive(
-            TerminalController::defaultKioskSettings($store),
-            is_array($store->settings['kiosk'] ?? null) ? $store->settings['kiosk'] : [],
-        );
-        $printerKioskConfig = is_array($store->settings['printer']['kiosk_printing'] ?? null)
-            ? $store->settings['printer']['kiosk_printing']
-            : [];
-        $printingConfig = array_merge($kioskConfig['printing'] ?? [], $printerKioskConfig);
-
-        $orderType = $data['order_type'] ?? ($kioskConfig['default_order_type'] ?? 'express_pickup');
-        $fulfillment = $orderType === 'delivery' ? 'delivery' : 'pickup';
-        $paymentMethod = $data['payment_method'] ?? 'upi_qr';
-        $customerName = trim((string) ($data['customer_name'] ?? '')) ?: 'Kiosk Guest';
-        $customerPhone = trim((string) ($data['customer_phone'] ?? '')) ?: '0000000000';
-        $paymentCaptured = array_key_exists('payment_captured', $data)
-            ? (bool) $data['payment_captured']
-            : in_array($paymentMethod, ['upi_qr', 'card_tap', 'prepaid'], true);
-
-        try {
-            $order = $this->orders->place(
-                $store,
-                $customerName,
-                $customerPhone,
-                $fulfillment,
-                $data['lines'],
-                $store->pincode ?: '560001',
-                $paymentMethod,
-                $data['coupon_code'] ?? null,
-                ['special_instructions' => 'Kiosk Order ('.strtoupper($orderType).')']
-            );
-        } catch (RuntimeException $e) {
-            return ApiResponse::error('validation.failed', $e->getMessage(), 422);
-        }
-
-        $kioskQr = 'KSK-'.strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $order['number']), -6)).'-'.strtoupper(Str::random(6));
-        $tokenSeq = (DB::table('orders')->where('store_id', $store->id)->where('channel', 'kiosk')->count() % 999) + 1;
-        $tokenLabel = 'K-'.str_pad((string) $tokenSeq, 3, '0', STR_PAD_LEFT);
-
-        DB::table('orders')->where('id', $order['id'])->update([
-            'channel' => 'kiosk',
-            'terminal_id' => $data['terminal_id'] ?? $request->session()->get('active_terminal_id'),
-            'pickup_qr' => $kioskQr,
-            'payment_status' => $paymentCaptured ? 'paid' : 'unpaid',
-            'status' => $paymentCaptured ? 'ready' : 'placed',
-            'order_notes' => $tokenLabel.' · '.strtoupper(str_replace('_', ' ', $orderType)),
-            'updated_at' => now(),
-        ]);
-
-        if ($paymentCaptured) {
-            $orderRow = DB::table('orders')->where('id', $order['id'])->first();
-            if ($orderRow) {
-                $this->reservations->reserve($orderRow);
-            }
-        }
-
-        $lines = DB::table('order_lines')->where('order_id', $order['id'])->get();
-
-        $kioskSlip = [
-            'receipt_type' => 'kiosk_order_slip',
-            'store_id' => $store->tenant_id,
-            'branch_id' => $store->id,
-            'store_name' => $store->name,
-            'store_address' => $store->address_line ?? $store->city,
-            'store_phone' => $store->phone ?? '',
-            'terminal_id' => $data['terminal_id'] ?? $request->session()->get('active_terminal_id'),
-            'order_id' => $order['id'],
-            'order_number' => $order['number'],
-            'token_number' => $tokenLabel,
-            'order_type' => strtoupper(str_replace('_', ' ', $orderType)),
-            'qr_code' => $kioskQr,
-            'customer_name' => $customerName,
-            'customer_phone' => $customerPhone,
-            'date' => now()->format('d M Y, h:i A'),
-            'payment_method' => strtoupper($paymentMethod),
-            'payment_status' => $paymentCaptured ? 'PREPAID' : 'PAY AT COUNTER',
-            'subtotal_paise' => (int) $order['subtotal_paise'],
-            'discount_paise' => (int) $order['discount_paise'],
-            'total_paise' => (int) $order['total_paise'],
-            'lines' => $lines->map(fn ($l) => [
-                'store_item_id' => $l->store_item_id,
-                'name' => $l->name_snapshot,
-                'qty' => (float) $l->qty,
-                'price' => (int) $l->unit_price_paise,
-                'total' => (int) round((float) $l->qty * (int) $l->unit_price_paise),
-            ])->values(),
-            'print_settings' => [
-                'auto_print' => (bool) ($printingConfig['auto_print_kiosk_slip'] ?? true),
-                'print_validation_qr' => (bool) ($printingConfig['print_validation_qr'] ?? true),
-                'qr_size' => $printingConfig['qr_size'] ?? 'L',
-                'print_queue_token_banner' => (bool) ($printingConfig['print_queue_token_banner'] ?? true),
-                'print_itemized_lines' => (bool) ($printingConfig['print_itemized_lines'] ?? true),
-                'copies' => (int) ($printingConfig['kiosk_slip_copies'] ?? 1),
-                'instruction_text' => (string) ($printingConfig['kiosk_slip_instruction'] ?? 'Scan this QR slip at the counter to validate & collect your items.'),
-            ],
-        ];
-
-        $updatedOrder = DB::table('orders')->where('id', $order['id'])->first();
-
-        return ApiResponse::ok([
-            'order' => $updatedOrder,
-            'kiosk_receipt' => $kioskSlip,
-            'qr_code' => $kioskQr,
-            'token_number' => $tokenLabel,
-            'message' => 'Kiosk order created and QR slip generated.',
-        ], 201);
+        return app(KioskPublicController::class)->kioskOrder($request);
     }
 
-    public function scanPickupQr(Request $request): JsonResponse
+    public function publicKioskBootstrap(Request $request): JsonResponse
     {
-        $data = $request->validate([
-            'code' => ['required', 'string'],
-            'branch_id' => ['nullable', 'string'],
-            'store_id' => ['nullable', 'string'],
-            'collect_payment' => ['nullable', 'boolean'],
-            'reprint' => ['nullable', 'boolean'],
-        ]);
-
-        $code = trim($data['code']);
-        $tenantId = $request->session()->get('tenant_id');
-
-        $query = DB::table('orders')->where(function ($q) use ($code) {
-            $q->where('pickup_qr', $code)
-              ->orWhere('number', $code)
-              ->orWhere('id', $code);
-        });
-
-        if ($tenantId) {
-            $query->where('tenant_id', $tenantId);
-        }
-
-        $order = $query->first();
-        if (! $order) {
-            return ApiResponse::error('resource.not_found', 'Pickup order QR code not found.', 404);
-        }
-
-        if (in_array($order->status, ['cancelled', 'rejected'], true)) {
-            return ApiResponse::error('conflict.order_cancelled', "Order {$order->number} was {$order->status} and cannot be validated.", 409);
-        }
-
-        $storeModel = Store::query()->find($order->store_id);
-        $kioskConfig = array_replace_recursive(
-            TerminalController::defaultKioskSettings($storeModel),
-            is_array($storeModel?->settings['kiosk'] ?? null) ? $storeModel->settings['kiosk'] : [],
-        );
-        $printerKioskConfig = is_array($storeModel?->settings['printer']['kiosk_printing'] ?? null)
-            ? $storeModel->settings['printer']['kiosk_printing']
-            : [];
-        $printingConfig = array_merge($kioskConfig['printing'] ?? [], $printerKioskConfig);
-
-        $singleUse = (bool) ($printingConfig['single_use_qr_redemption'] ?? true);
-        $alreadyValidated = ! empty($order->qr_validated_at) || $order->status === 'picked_up';
-        if ($singleUse && $alreadyValidated && empty($data['reprint'])) {
-            return ApiResponse::error(
-                'conflict.qr_already_redeemed',
-                "Order {$order->number} QR was already scanned and handed over.",
-                409,
-                ['validated_at' => $order->qr_validated_at ?? $order->updated_at]
-            );
-        }
-
-        $requirePaid = (bool) ($printingConfig['require_paid_status_on_scan'] ?? true);
-        $isPaid = $order->payment_status === 'paid';
-        $collectNow = ! empty($data['collect_payment']) || in_array($order->payment_method, ['pay_at_store', 'cod'], true);
-
-        if (! $isPaid && $requirePaid && ! $collectNow) {
-            return ApiResponse::error(
-                'payment.required',
-                "Payment is pending for Order {$order->number}. Confirm payment collection at the counter to validate.",
-                402
-            );
-        }
-
-        $validatedAt = now();
-        $validatorId = $request->user()?->id;
-        $updates = [
-            'status' => 'picked_up',
-            'payment_status' => 'paid',
-            'qr_validated_at' => $order->qr_validated_at ?: $validatedAt,
-            'qr_validated_by' => $order->qr_validated_by ?: $validatorId,
-            'updated_at' => $validatedAt,
-        ];
-        DB::table('orders')->where('id', $order->id)->update($updates);
-
-        $order = DB::table('orders')->where('id', $order->id)->first();
-        $store = DB::table('stores')->where('id', $order->store_id)->first();
-        $lines = DB::table('order_lines')->where('order_id', $order->id)->get();
-
-        $receipt = [
-            'receipt_type' => 'counter_handover_receipt',
-            'store_id' => $order->tenant_id,
-            'branch_id' => $order->store_id,
-            'store_name' => $store?->name ?? 'Retail Store',
-            'store_address' => $store?->address_line ?? $store?->city,
-            'store_phone' => $store?->phone ?? '',
-            'order_id' => $order->id,
-            'order_number' => $order->number,
-            'channel' => $order->channel ?? 'online',
-            'qr_code' => $order->pickup_qr ?? $order->number,
-            'customer_name' => $order->customer_name,
-            'customer_phone' => $order->customer_phone,
-            'date' => $validatedAt->format('d M Y, h:i A'),
-            'validated_at' => $validatedAt->toIso8601String(),
-            'validated_by' => $request->user()?->name ?? 'Counter Staff',
-            'lines' => $lines->map(fn ($l) => [
-                'store_item_id' => $l->store_item_id,
-                'name' => $l->name_snapshot,
-                'qty' => (float) $l->qty,
-                'price' => (int) $l->unit_price_paise,
-                'total' => (int) round((float) $l->qty * (int) $l->unit_price_paise),
-                'checked' => true,
-            ])->values(),
-            'subtotal_paise' => (int) $order->subtotal_paise,
-            'discount_paise' => (int) ($order->discount_paise ?? 0),
-            'delivery_fee_paise' => (int) $order->delivery_fee_paise,
-            'total_paise' => (int) $order->total_paise,
-            'payment_method' => strtoupper($order->payment_method ?? 'PREPAID'),
-            'payment_status' => 'PAID & VERIFIED',
-            'auto_print' => (bool) ($printingConfig['auto_print_counter_handover_receipt'] ?? true),
-            'copies' => (int) ($printingConfig['counter_receipt_copies'] ?? 1),
-            'print_serving_checklist' => (bool) ($printingConfig['print_serving_checklist'] ?? true),
-            'open_drawer' => ! $isPaid && (bool) ($printingConfig['open_drawer_on_unpaid_scan'] ?? true),
-            'stamp_text' => (string) ($printingConfig['counter_stamp_text'] ?? 'QR VERIFIED AT COUNTER — READY TO SERVE'),
-            'validations' => [
-                'qr_authentic' => true,
-                'branch_matched' => true,
-                'payment_verified' => true,
-                'single_use_verified' => true,
-                'items_count' => (float) $lines->sum('qty'),
-            ],
-        ];
-
-        return ApiResponse::ok([
-            'order' => $order,
-            'receipt' => $receipt,
-            'validations' => $receipt['validations'],
-            'message' => "Order {$order->number} confirmed for pickup and receipt printed.",
-        ]);
+        return app(KioskPublicController::class)->publicKioskBootstrap($request);
     }
 
-    public function addZone(Request $request, string $store): JsonResponse
+    public function publicKioskPaymentQr(Request $request, PaymentGatewayService $gateways): JsonResponse
     {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'pincode' => ['required', 'string', 'max:12'],
-            'charge_paise' => ['required', 'integer', 'min:0'],
-        ]);
-        DB::table('delivery_zones')->updateOrInsert(
-            ['store_id' => $model->id, 'pincode' => $data['pincode']],
-            [
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $model->tenant_id,
-                'charge_paise' => $data['charge_paise'],
-                'created_at' => now(),
-                'updated_at' => now(),
-            ],
-        );
-
-        return ApiResponse::ok(['pincode' => $data['pincode'], 'charge_paise' => $data['charge_paise']]);
+        return app(KioskPublicController::class)->publicKioskPaymentQr($request, $gateways);
     }
 
-    public function publicItems(Request $request, string $slug): JsonResponse
+    public function publicKioskPaymentStatus(Request $request, PaymentGatewayService $gateways): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-        $items = DB::table('store_items')
-            ->where('store_id', $store->id)
-            ->where('online_visible', true)
-            ->whereNull('deleted_at')
-            ->get();
-        $categories = DB::table('tenant_categories')->where('tenant_id', $store->tenant_id)->pluck('name', 'id');
-        $brands = DB::table('tenant_brands')->where('tenant_id', $store->tenant_id)->pluck('name', 'id');
-        $units = DB::table('tenant_units')->where('tenant_id', $store->tenant_id)->pluck('short_name', 'id');
-        $balances = DB::table('stock_balances')->where('store_id', $store->id)->pluck('on_hand', 'store_item_id');
-        $needle = mb_strtolower(trim((string) $request->query('q', '')));
-
-        $rows = $items->map(function ($item) use ($categories, $brands, $units, $balances) {
-            $price = DB::table('store_item_prices')->where('store_item_id', $item->id)->orderByDesc('starts_at')->first();
-            $name = $item->name_override;
-            if (! $name && $item->master_product_id) {
-                $name = DB::table($this->catalog('products'))->where('id', $item->master_product_id)->value('name');
-            }
-            $details = [];
-            if (! empty($item->details)) {
-                $rawDetails = is_string($item->details) ? (json_decode($item->details, true) ?: []) : (array) $item->details;
-                $details = [
-                    'description' => isset($rawDetails['description']) && is_string($rawDetails['description']) ? \Illuminate\Support\Str::limit($rawDetails['description'], 500) : null,
-                    'type' => $rawDetails['type'] ?? null,
-                    'tax_type' => $rawDetails['tax_type'] ?? null,
-                    'is_fashion_item' => ! empty($rawDetails['is_fashion_item']),
-                    'tryon_enabled' => ! empty($rawDetails['tryon_enabled']),
-                    'tryon_garment_id' => $rawDetails['tryon_garment_id'] ?? null,
-                    'tryon_category' => $rawDetails['tryon_category'] ?? null,
-                    'tryon_cutout_url' => $rawDetails['tryon_cutout_url'] ?? null,
-                    'fabric' => $rawDetails['fabric'] ?? null,
-                    'fit_type' => $rawDetails['fit_type'] ?? null,
-                    'gender' => $rawDetails['gender'] ?? null,
-                    'sizes' => $rawDetails['sizes'] ?? null,
-                    'colors' => $rawDetails['colors'] ?? null,
-                ];
-            }
-            $firstDetailImage = null;
-            if (isset($rawDetails['images']) && is_array($rawDetails['images']) && ! empty($rawDetails['images'][0]) && is_string($rawDetails['images'][0])) {
-                $firstDetailImage = $rawDetails['images'][0];
-            }
-
-            return [
-                'id' => $item->id,
-                'name' => $name ?: $item->sku,
-                'sku' => $item->sku,
-                'selling_price_paise' => $price ? (int) $price->selling_price_paise : null,
-                'mrp_paise' => $price ? (int) $price->mrp_paise : null,
-                'category' => $item->category_id ? ($categories[$item->category_id] ?? null) : null,
-                'sub_category' => ! empty($item->sub_category_id) ? ($categories[$item->sub_category_id] ?? null) : null,
-                'brand' => $item->brand_id ? ($brands[$item->brand_id] ?? null) : null,
-                'unit_short' => $item->unit_id ? ($units[$item->unit_id] ?? null) : null,
-                'image' => $item->image ?: ($rawDetails['image'] ?? $firstDetailImage),
-                'on_hand' => isset($balances[$item->id]) ? (float) $balances[$item->id] : 0.0,
-                'details' => $details,
-            ];
-        })->values();
-        if ($needle === '') {
-            return ApiResponse::ok($rows);
-        }
-        $contains = $rows->filter(fn (array $row) => str_contains(mb_strtolower($row['name'].' '.$row['sku'].' '.($row['category'] ?? '').' '.($row['brand'] ?? '')), $needle))->values();
-        if ($contains->isNotEmpty() || mb_strlen($needle) < 4) {
-            return ApiResponse::ok($contains);
-        }
-        $fuzzy = $rows->filter(function (array $row) use ($needle) {
-            $name = mb_strtolower($row['name']);
-            if (levenshtein($needle, $name) <= 2) {
-                return true;
-            }
-            foreach (preg_split('/\s+/', $name) ?: [] as $word) {
-                if ($word !== '' && levenshtein($needle, $word) <= 2) {
-                    return true;
-                }
-            }
-
-            return false;
-        })->values();
-
-        return ApiResponse::ok($fuzzy);
+        return app(KioskPublicController::class)->publicKioskPaymentStatus($request, $gateways);
     }
 
-    public function favourites(Request $request, string $slug): JsonResponse
+    public function publicKioskUpdateVisibility(Request $request): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-        $phone = preg_replace('/\D+/', '', (string) $request->query('phone', '')) ?? '';
-        $ids = DB::table('customer_favourites')->where('tenant_id', $store->tenant_id)->where('phone_e164', $phone)->pluck('store_item_id');
-
-        return ApiResponse::ok($ids);
+        return app(KioskPublicController::class)->publicKioskUpdateVisibility($request);
     }
 
-    public function publicLoyalty(Request $request, string $slug): JsonResponse
+    public function publicKioskSaveSettings(Request $request): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-        $phone = substr(preg_replace('/\D+/', '', (string) $request->query('phone', '')) ?? '', -10);
-        $customer = DB::table('customers')
-            ->where('tenant_id', $store->tenant_id)
-            ->where(function ($query) use ($phone) {
-                $query->where('phone_e164', $phone)->orWhere('phone_e164', 'LIKE', "%{$phone}");
-            })
-            ->whereNull('deleted_at')
-            ->first();
-        $program = is_array($store->settings['online_store']['loyalty'] ?? null)
-            ? $store->settings['online_store']['loyalty']
-            : ['enabled' => false];
-        if (! $customer) {
-            return ApiResponse::ok([
-                'name' => null,
-                'points' => 0,
-                'tier' => null,
-                'program' => $program,
-            ]);
-        }
-        $earned = (int) DB::table('loyalty_entries')
-            ->leftJoin('sales', 'sales.id', '=', 'loyalty_entries.sale_id')
-            ->where('loyalty_entries.customer_id', $customer->id)
-            ->where('loyalty_entries.direction', 'earn')
-            ->where(function ($query) {
-                $query->whereNull('sales.id')->orWhere('sales.status', '!=', 'voided');
-            })
-            ->sum('loyalty_entries.points');
-
-        return ApiResponse::ok([
-            'name' => $customer->name,
-            'points' => (int) $customer->loyalty_points,
-            'tier' => \App\Modules\Customers\Actions\PostLoyalty::tier($earned),
-            'program' => $program,
-        ]);
+        return app(KioskPublicController::class)->publicKioskSaveSettings($request);
     }
 
-    public function saveFavourite(Request $request, string $slug): JsonResponse
+    private function assertPolicyPin(Request $request, Store $store, string $policy): ?JsonResponse
     {
-        $store = Store::resolvePublic($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-        $data = $request->validate([
-            'phone' => ['required', 'string', 'max:20'],
-            'store_item_id' => ['required', 'uuid'],
-        ]);
-        $phone = preg_replace('/\D+/', '', $data['phone']) ?? '';
-        $owns = DB::table('store_items')->where('id', $data['store_item_id'])->where('store_id', $store->id)->where('online_visible', true)->exists();
-        if (strlen($phone) < 10 || ! $owns) {
-            return ApiResponse::error('validation.failed', 'Choose an item from this shop and a valid mobile.', 422);
-        }
-        DB::table('customer_favourites')->insertOrIgnore([
-            'tenant_id' => $store->tenant_id,
-            'phone_e164' => $phone,
-            'store_item_id' => $data['store_item_id'],
-            'created_at' => now(),
-        ]);
+        $tenantCfg = is_array($store->settings['tenant'] ?? null) ? $store->settings['tenant'] : [];
+        $required = match ($policy) {
+            'void' => ($tenantCfg['requirePinForVoid'] ?? false) === true,
+            'discount' => ($tenantCfg['requirePinForDiscount'] ?? false) === true,
+            default => false,
+        };
 
-        return ApiResponse::ok(['saved' => true]);
-    }
-
-    public function receiptSettings(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
+        if (! $required && $policy === 'void' && ! array_key_exists('requirePinForVoid', $tenantCfg) && $request->user()) {
+            $required = DB::table('staff_profiles')
+                ->where('tenant_id', $store->tenant_id)
+                ->where('user_id', $request->user()->id)
+                ->whereNotNull('pin_hash')
+                ->where('pin_hash', '!=', '')
+                ->exists();
         }
 
-        // Served on the receipt route because that path is already registered.
-        // A cached route list on the server was returning 404 for /pos/dynamic-qr.
-        if ($request->filled('transaction_id')) {
-            $status = app(\App\Modules\Payments\Services\PaymentGatewayService::class)->verifyPosQrStatus(
-                $model,
-                (string) $request->query('transaction_id'),
-                (string) $request->query('provider', 'phonepe'),
-            );
-
-            return ApiResponse::ok($status);
-        }
-        if ($request->filled('amount_paise')) {
-            $amount = (int) round((float) $request->query('amount_paise'));
-            if ($amount < 1) {
-                return ApiResponse::error('validation.failed', 'Enter an amount to collect.', 422);
-            }
-            $orderRef = substr((string) ($request->query('order_ref') ?: ('ORD-'.date('YmdHis'))), 0, 64);
-
-            return ApiResponse::ok(app(\App\Modules\Payments\Services\PaymentGatewayService::class)->generatePosQr($model, $amount, $orderRef));
-        }
-
-        $activeGateways = DB::table('payment_gateways')
-            ->where('store_id', $model->id)
-            ->where('status', 'active')
-            ->pluck('provider')
-            ->toArray();
-
-        $phonepeCreds = app(PaymentGatewayService::class)->resolveCredentials($model->id, 'phonepe');
-        $paytmCreds = app(PaymentGatewayService::class)->resolveCredentials($model->id, 'paytm');
-
-        $upiVpa = trim((string) (
-            ($phonepeCreds['config']['upi_vpa'] ?? null)
-            ?: (($paytmCreds['config']['upi_vpa'] ?? null)
-            ?: ($model->settings['gateway_configs']['phonepe']['upi_vpa']
-            ?? ($model->settings['gateway_configs']['paytm']['upi_vpa']
-            ?? ($model->settings['online_store']['payments']['phonepe']['upi_vpa']
-            ?? ($model->settings['online_store']['payments']['upiQr']['vpa']
-            ?? '')))))
-        ));
-        if (! preg_match('/^[A-Za-z0-9._-]{2,}@[A-Za-z]{2,64}$/', $upiVpa)) {
-            $upiVpa = '';
-        }
-
-        $payeeName = trim((string) (
-            ($phonepeCreds['config']['merchant_name'] ?? null)
-            ?: (($paytmCreds['config']['merchant_name'] ?? null)
-            ?: ($model->settings['gateway_configs']['phonepe']['merchant_name']
-            ?? ($model->settings['gateway_configs']['paytm']['merchant_name']
-            ?? ($model->settings['tenant']['tradeName']
-            ?? $model->name))))
-        ));
-
-        return ApiResponse::ok([
-            'receipt_footer' => (string) ($model->settings['receipt_footer'] ?? ''),
-            'pos_settings' => $model->settings['pos'] ?? null,
-            'printer_settings' => $model->settings['printer'] ?? null,
-            'online_store_settings' => \App\Support\PlatformConfig::injectMaps(is_array($model->settings['online_store'] ?? null) ? $model->settings['online_store'] : null),
-            'tenant_settings' => $model->settings['tenant'] ?? null,
-            'gateway_configs' => $model->settings['gateway_configs'] ?? null,
-            'active_payment_gateways' => $activeGateways,
-            'upi_vpa' => $upiVpa,
-            'payee_name' => $payeeName,
-        ]);
-    }
-
-    public function updateReceiptSettings(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'receipt_footer' => ['nullable', 'string', 'max:240'],
-            'pos_settings' => ['nullable', 'array'],
-            'printer_settings' => ['nullable', 'array'],
-            'online_store_settings' => ['nullable', 'array'],
-            'tenant_settings' => ['nullable', 'array'],
-            'gateway_configs' => ['nullable', 'array'],
-        ]);
-        $settings = $model->settings ?? [];
-        if (array_key_exists('receipt_footer', $data)) {
-            $settings['receipt_footer'] = trim((string) ($data['receipt_footer'] ?? ''));
-        }
-        if (isset($data['pos_settings']) && is_array($data['pos_settings'])) {
-            $settings['pos'] = array_merge(is_array($settings['pos'] ?? null) ? $settings['pos'] : [], $data['pos_settings']);
-        }
-        if (isset($data['printer_settings']) && is_array($data['printer_settings'])) {
-            $settings['printer'] = array_merge(is_array($settings['printer'] ?? null) ? $settings['printer'] : [], $data['printer_settings']);
-        }
-        if (isset($data['online_store_settings']) && is_array($data['online_store_settings'])) {
-            $incoming = \App\Support\PlatformConfig::stripTenantMaps($data['online_store_settings']);
-            $settings['online_store'] = \App\Support\PlatformConfig::stripTenantMaps(array_merge(is_array($settings['online_store'] ?? null) ? $settings['online_store'] : [], $incoming));
-            $customName = trim((string) ($settings['online_store']['basics']['storeName'] ?? ''));
-            if ($customName !== '' && ! str_contains(mb_strtolower($customName), 'annapurna')) {
-                $model->name = $customName;
-            }
-            $customSlug = trim((string) ($settings['online_store']['basics']['storeUrlPath'] ?? ''));
-            if ($customSlug !== '' && $customSlug !== 'annapurna') {
-                $taken = Store::query()->where('public_slug', $customSlug)->where('id', '!=', $model->id)->exists();
-                if (! $taken) {
-                    $model->public_slug = $customSlug;
-                }
-            }
-        }
-        if (isset($data['tenant_settings']) && is_array($data['tenant_settings'])) {
-            $settings['tenant'] = array_merge(is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [], $data['tenant_settings']);
-            $tradeName = trim((string) ($settings['tenant']['tradeName'] ?? ''));
-            if ($tradeName !== '' && ! str_contains(mb_strtolower($tradeName), 'annapurna')) {
-                $model->name = $tradeName;
-            }
-        }
-        if (isset($data['gateway_configs']) && is_array($data['gateway_configs'])) {
-            $settings['gateway_configs'] = array_merge(is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [], $data['gateway_configs']);
-        }
-        $model->settings = $settings;
-        $model->save();
-
-        return ApiResponse::ok([
-            'receipt_footer' => (string) ($settings['receipt_footer'] ?? ''),
-            'pos_settings' => $settings['pos'] ?? null,
-            'printer_settings' => $settings['printer'] ?? null,
-            'online_store_settings' => \App\Support\PlatformConfig::injectMaps(is_array($settings['online_store'] ?? null) ? $settings['online_store'] : null),
-            'tenant_settings' => $settings['tenant'] ?? null,
-            'gateway_configs' => $settings['gateway_configs'] ?? null,
-        ]);
-    }
-
-    public function hours(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $hours = $this->hoursFor($model);
-
-        return ApiResponse::ok($hours);
-    }
-
-    public function updateHours(Request $request, string $store): JsonResponse
-    {
-        $model = $this->store($request, $store);
-        if ($model instanceof JsonResponse) {
-            return $model;
-        }
-        $data = $request->validate([
-            'open' => ['required', 'date_format:H:i'],
-            'close' => ['required', 'date_format:H:i'],
-        ]);
-        if ($data['open'] >= $data['close']) {
-            return ApiResponse::error('validation.failed', 'Closing time must be after opening time.', 422);
-        }
-        $settings = $model->settings ?? [];
-        $settings['hours'] = ['open' => $data['open'], 'close' => $data['close']];
-        $model->settings = $settings;
-        $model->save();
-
-        return ApiResponse::ok($this->hoursFor($model->fresh() ?? $model));
-    }
-
-    public function publicStore(string $slug): JsonResponse
-    {
-        $store = Store::resolvePublic($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-        $hours = $this->hoursFor($store);
-        $categories = DB::table('tenant_categories')
-            ->where('tenant_id', $store->tenant_id)
-            ->whereNull('parent_id')
-            ->where('online_visible', true)
-            ->orderBy('sort_order')
-            ->orderBy('name')
-            ->pluck('name');
-        $zones = DB::table('delivery_zones')
-            ->where('store_id', $store->id)
-            ->orderBy('pincode')
-            ->get(['pincode', 'charge_paise']);
-        $sections = DB::table('storefront_sections')
-            ->where('store_id', $store->id)
-            ->orderBy('position')
-            ->get(['position', 'kind', 'title']);
-        $displayName = $store->settings['online_store']['basics']['storeName']
-            ?? ($store->settings['tenant']['tradeName'] ?? $store->name);
-
-        $rawGateways = DB::table('payment_gateways')
-            ->where('store_id', $store->id)
-            ->get(['provider', 'status', 'mode']);
-
-        $activeGateways = $rawGateways
-            ->where('status', 'active')
-            ->pluck('provider')
-            ->values()
-            ->toArray();
-
-        $gatewayStatuses = [];
-        foreach ($rawGateways as $gatewayRow) {
-            $current = $gatewayStatuses[$gatewayRow->provider] ?? null;
-            if ($current !== 'active') {
-                $gatewayStatuses[$gatewayRow->provider] = $gatewayRow->status;
-            }
-        }
-
-        $smsOtpEnabled = app(\App\Modules\Notifications\SmsGateway::class)->active() !== null;
-
-        $rawConfigs = is_array($store->settings['gateway_configs'] ?? null) ? $store->settings['gateway_configs'] : [];
-        $sanitizedConfigs = [];
-        foreach ($rawConfigs as $provider => $cfg) {
-            if (! is_array($cfg)) {
-                continue;
-            }
-            // Strip any sensitive credentials; only expose safe public client configuration
-            $sanitizedConfigs[$provider] = array_intersect_key($cfg, array_flip([
-                'upi_vpa', 'payee_name', 'merchant_name', 'key_id', 'key_id_hint', 'mode',
-            ]));
-        }
-
-        $phonepeCreds = app(PaymentGatewayService::class)->resolveCredentials($store->id, 'phonepe');
-        if ($phonepeCreds && ! empty($phonepeCreds['config']['upi_vpa'])) {
-            $sanitizedConfigs['phonepe']['upi_vpa'] = $phonepeCreds['config']['upi_vpa'];
-        }
-        $paytmCreds = app(PaymentGatewayService::class)->resolveCredentials($store->id, 'paytm');
-        if ($paytmCreds && ! empty($paytmCreds['config']['upi_vpa'])) {
-            $sanitizedConfigs['paytm']['upi_vpa'] = $paytmCreds['config']['upi_vpa'];
-        }
-
-        $resolvedUpiVpa = trim((string) (
-            ($phonepeCreds['config']['upi_vpa'] ?? null)
-            ?: (($paytmCreds['config']['upi_vpa'] ?? null)
-            ?: ($store->settings['gateway_configs']['phonepe']['upi_vpa']
-            ?? ($store->settings['gateway_configs']['paytm']['upi_vpa']
-            ?? ($store->settings['online_store']['payments']['phonepe']['upi_vpa']
-            ?? ($store->settings['online_store']['payments']['upiQr']['vpa']
-            ?? '')))))
-        ));
-        if (! preg_match('/^[A-Za-z0-9._-]{2,}@[A-Za-z]{2,64}$/', $resolvedUpiVpa)) {
-            $resolvedUpiVpa = '';
-        }
-
-        return ApiResponse::ok([
-            'name' => is_string($displayName) && trim($displayName) !== '' ? $displayName : $store->name,
-            'slug' => $store->public_slug,
-            'address_line' => $store->address_line ?: ($store->settings['tenant']['registeredAddress'] ?? null),
-            'city' => $store->city,
-            'pincode' => $store->pincode,
-            'lat' => $store->lat ? (float) $store->lat : null,
-            'lng' => $store->lng ? (float) $store->lng : null,
-            'open' => $hours['open'],
-            'close' => $hours['close'],
-            'open_now' => $hours['open_now'],
-            'categories' => $categories,
-            'delivery_zones' => $zones,
-            'sections' => $sections,
-            'sms_otp_enabled' => $smsOtpEnabled,
-            'active_payment_gateways' => $activeGateways,
-            'payment_gateways_status' => $gatewayStatuses,
-            'gateway_configs' => $sanitizedConfigs,
-            'upi_vpa' => $resolvedUpiVpa,
-            'online_store_settings' => \App\Support\PlatformConfig::injectMaps(is_array($store->settings['online_store'] ?? null) ? $store->settings['online_store'] : null),
-            'tenant_settings' => $store->settings['tenant'] ?? null,
-        ]);
-    }
-
-    /**
-     * @return array{open: string|null, close: string|null, open_now: bool}
-     */
-    private function hoursFor(Store $store): array
-    {
-        $hours = $store->settings['hours'] ?? null;
-        $open = is_array($hours) ? ($hours['open'] ?? null) : null;
-        $close = is_array($hours) ? ($hours['close'] ?? null) : null;
-        if (! is_string($open) || ! is_string($close)) {
-            return ['open' => null, 'close' => null, 'open_now' => true];
-        }
-        $now = now($store->timezone ?: 'Asia/Kolkata')->format('H:i');
-
-        return [
-            'open' => $open,
-            'close' => $close,
-            'open_now' => $now >= $open && $now < $close,
-        ];
-    }
-
-    private function store(Request $request, string $storeId): Store|JsonResponse
-    {
-        $store = Store::query()->find($storeId);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-
-        if ($request->user()?->kind === 'platform') {
-            if ($request->hasSession() && $request->session()->get('tenant_id') !== $store->tenant_id) {
-                $request->session()->put('tenant_id', $store->tenant_id);
-            }
-            return $store;
-        }
-
-        if ($store->tenant_id !== $request->session()->get('tenant_id')) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-
-        return $store;
-    }
-
-    private function assertPin(Request $request): ?JsonResponse
-    {
-        $hash = DB::table('staff_profiles')
-            ->where('user_id', $request->user()->id)
-            ->where('tenant_id', $request->session()->get('tenant_id'))
-            ->value('pin_hash');
-        if (! is_string($hash) || $hash === '') {
+        if (! $required) {
             return null;
         }
-        $pin = (string) $request->header('X-Cashier-Pin', '');
-        if (! Hash::check($pin, $hash)) {
-            return ApiResponse::error('auth.invalid_pin', 'The cashier PIN is wrong.', 401);
+
+        $pin = trim((string) ($request->header('X-Cashier-Pin') ?: $request->input('pin', '')));
+        if ($pin === '') {
+            return ApiResponse::error('auth.pin_required', 'Supervisor / POS PIN is required for this action.', 401);
+        }
+
+        $ok = app(PinPolicyService::class)
+            ->verify($store, $pin, (string) ($request->user()?->id ?? ''));
+
+        if (! $ok) {
+            return ApiResponse::error('auth.invalid_pin', 'The POS PIN is incorrect.', 401);
         }
 
         return null;
+    }
+
+    public function verifyPosPin(Request $request, string $store): JsonResponse
+    {
+        $model = $this->store($request, $store);
+        if ($model instanceof JsonResponse) {
+            return $model;
+        }
+
+        $data = $request->validate([
+            'pin' => ['required', 'string', 'regex:/^\d{4}$/'],
+        ]);
+
+        $ok = app(PinPolicyService::class)
+            ->verify($model, $data['pin'], (string) ($request->user()?->id ?? ''));
+
+        if (! $ok) {
+            return ApiResponse::error('auth.invalid_pin', 'The POS PIN is incorrect.', 401);
+        }
+
+        return ApiResponse::ok(['verified' => true]);
     }
 
     public function posDynamicQr(Request $request, string $store): JsonResponse
@@ -2255,7 +4434,7 @@ class SaleController
             'order_ref' => ['nullable', 'string', 'max:64'],
         ]);
 
-        $orderRef = (string) ($data['order_ref'] ?? ('ORD-' . date('YmdHis')));
+        $orderRef = (string) ($data['order_ref'] ?? ('ORD-'.date('YmdHis')));
         $qrResult = app(PaymentGatewayService::class)->generatePosQr($model, (int) round((float) $data['amount_paise']), $orderRef);
 
         return ApiResponse::ok($qrResult);
@@ -2273,8 +4452,114 @@ class SaleController
         return ApiResponse::ok($status);
     }
 
-    private function catalog(string $name): string
+    /**
+     * @param  Collection<int, object>  $parents
+     * @param  Collection<int, object>  $lines
+     * @return array<string, array<string, array{department_id: string, department_name: string, counter_name: string, code: ?string, zone: ?string, printer_id: ?string, sort_order: int, is_override: bool}>>
+     */
+    private function buildStoreDepartmentLookup($parents, $lines, string $parentKey, string $channel): array
     {
-        return DB::getDriverName() === 'pgsql' ? 'catalog.'.$name : 'catalog_'.$name;
+        $itemsByStore = [];
+        $parentStore = [];
+        foreach ($parents as $parent) {
+            $parentStore[(string) $parent->id] = (string) (($parent->allocated_store_id ?? null) ?: $parent->store_id);
+        }
+        foreach ($lines as $line) {
+            $pid = (string) ($line->{$parentKey} ?? '');
+            $itemId = (string) ($line->store_item_id ?? '');
+            $storeId = $parentStore[$pid] ?? '';
+            if ($storeId !== '' && $itemId !== '') {
+                $itemsByStore[$storeId][$itemId] = $itemId;
+            }
+        }
+
+        $out = [];
+        foreach ($itemsByStore as $storeId => $itemMap) {
+            $out[$storeId] = $this->warehouseRouting->resolveForItems($storeId, array_values($itemMap), $channel);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $lines
+     * @return list<array{id: string, name: string, counter_name: string, code: ?string}>
+     */
+    private function distinctDepartmentsFromLines($lines): array
+    {
+        $seen = [];
+        $out = [];
+        foreach ($lines as $line) {
+            $id = $line['department_id'] ?? null;
+            if (! is_string($id) || $id === '' || isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $out[] = [
+                'id' => $id,
+                'name' => (string) ($line['department_name'] ?? ''),
+                'counter_name' => (string) ($line['counter_name'] ?? ($line['department_name'] ?? '')),
+                'code' => $line['department_code'] ?? null,
+            ];
+        }
+
+        return $out;
+    }
+
+    private function findAccessibleOrder(string $tenantId, string $orderIdOrNumber, bool $allowByNumber = false): ?object
+    {
+        $hasFulfillingTenant = Schema::hasColumn('orders', 'fulfilling_tenant_id');
+
+        return DB::table('orders')
+            ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                $q->where('tenant_id', $tenantId);
+                if ($hasFulfillingTenant) {
+                    $q->orWhere('fulfilling_tenant_id', $tenantId);
+                }
+            })
+            ->where(function ($q) use ($orderIdOrNumber, $allowByNumber): void {
+                $q->where('id', $orderIdOrNumber);
+                if ($allowByNumber) {
+                    $q->orWhere('number', $orderIdOrNumber);
+                }
+            })
+            ->first();
+    }
+
+    private function assertOrderAccessible(Request $request, object $order, string $tenantId): ?JsonResponse
+    {
+        $resolver = app(PermissionResolver::class);
+        $assigned = $resolver->assignedStoreIdsForRequest($request, $tenantId);
+        if ($assigned === null) {
+            return null;
+        }
+
+        $allocatedId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : '';
+        $storeId = ! empty($order->store_id) ? (string) $order->store_id : '';
+
+        if ($resolver->isWarehouseOnlyScoped($request, $tenantId)) {
+            if ($allocatedId !== '' && in_array($allocatedId, $assigned, true)) {
+                return null;
+            }
+
+            return ApiResponse::error(
+                'permission.branch_denied',
+                'You do not have permission to access orders outside your assigned warehouse.',
+                403,
+                ['store_id' => $allocatedId !== '' ? $allocatedId : $storeId],
+            );
+        }
+
+        if (($allocatedId !== '' && in_array($allocatedId, $assigned, true))
+            || ($storeId !== '' && in_array($storeId, $assigned, true))) {
+            return null;
+        }
+
+        return ApiResponse::error(
+            'permission.branch_denied',
+            'You do not have permission to access orders for this branch.',
+            403,
+            ['store_id' => $allocatedId !== '' ? $allocatedId : $storeId],
+        );
     }
 }

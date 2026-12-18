@@ -35,7 +35,7 @@ class PrintingTemplateSeeder extends Seeder
                 ->where('locale', $locale)
                 ->exists();
 
-            if (!$exists) {
+            if (! $exists) {
                 $content = $repo->getDefaultTemplateContent($kind, $locale);
 
                 DocumentTemplate::create([

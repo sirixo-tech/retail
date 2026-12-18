@@ -1,0 +1,31 @@
+{
+  "id": "/driver-app",
+  "name": "SelfX Driver — Delivery Partner PWA",
+  "short_name": "SelfX Driver",
+  "description": "Real-time delivery partner dispatch, customer notifications, turn-by-turn routes, and delivery lifecycle tracking.",
+  "start_url": "/driver-app",
+  "scope": "/driver-app",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    }
+  ]
+}

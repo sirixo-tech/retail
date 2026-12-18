@@ -14,10 +14,31 @@ use Illuminate\Support\Str;
 class GatewayController
 {
     /** @var list<string> */
-    public const OFFLINE = ['cod', 'pay_at_store'];
+    public const OFFLINE = ['cod'];
 
     /** @var list<string> */
     public const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe'];
+
+    /** @var list<string> */
+    private const SECRET_CONFIG_KEYS = [
+        'key_secret',
+        'keySecret',
+        'salt_key',
+        'saltKey',
+        'webhook_secret',
+        'webhookSecret',
+        'merchant_key',
+        'merchantKey',
+        'secret_key',
+        'secretKey',
+        'client_secret',
+        'clientSecret',
+        'api_secret',
+        'apiSecret',
+        'auth_token',
+        'access_token',
+        'private_key',
+    ];
 
     public function index(Request $request): JsonResponse
     {
@@ -75,11 +96,26 @@ class GatewayController
         }
 
         if (isset($data['config']) && is_array($data['config'])) {
+            if (in_array($provider, self::PREPAID, true)) {
+                $targetRow = $this->providerRow($storeId, $provider);
+                if ($targetRow && $targetRow->credentials_ciphertext) {
+                    $decodedCreds = $this->decryptCredentials($targetRow);
+                    $existingCfg = is_array($decodedCreds['config'] ?? null) ? $decodedCreds['config'] : [];
+                    $mergedSecretCfg = $this->mergeConfigPreservingSecrets($existingCfg, $data['config']);
+                    $decodedCreds['config'] = $mergedSecretCfg;
+                    DB::table('payment_gateways')->where('id', $targetRow->id)->update([
+                        'credentials_ciphertext' => Crypt::encryptString(json_encode($decodedCreds)),
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
+
             $storeModel = Store::query()->find($storeId);
             if ($storeModel) {
                 $settings = $storeModel->settings ?? [];
                 $gwConfigs = is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [];
-                $gwConfigs[$provider] = array_merge($gwConfigs[$provider] ?? [], $data['config']);
+                $sanitizedIncoming = $this->stripSecretConfigKeys($data['config']);
+                $gwConfigs[$provider] = $this->stripSecretConfigKeys(array_merge($gwConfigs[$provider] ?? [], $sanitizedIncoming));
                 $settings['gateway_configs'] = $gwConfigs;
                 if ($provider === 'upi_qr') {
                     $vpa = trim((string) ($data['config']['upi_vpa'] ?? ''));
@@ -98,10 +134,6 @@ class GatewayController
                         }
                         $settings['online_store']['payments']['upiQr']['enabled'] = ($data['status'] === 'active');
                     }
-                } elseif ($provider === 'pay_at_store') {
-                    if (isset($settings['online_store']['payments']['payAtStore'])) {
-                        $settings['online_store']['payments']['payAtStore']['enabled'] = ($data['status'] === 'active');
-                    }
                 } elseif ($provider === 'cod') {
                     if (isset($settings['online_store']['payments']['cod'])) {
                         $settings['online_store']['payments']['cod']['enabled'] = ($data['status'] === 'active');
@@ -111,6 +143,14 @@ class GatewayController
                 $storeModel->save();
             }
         }
+
+        AuditLog::write(
+            (string) $request->session()->get('tenant_id'),
+            $request->user()?->id,
+            'gateway.updated',
+            $storeId,
+            ['provider' => $provider, 'status' => $data['status'] ?? null, 'mode' => $data['mode'] ?? null],
+        );
 
         return ApiResponse::ok($this->rows($storeId));
     }
@@ -146,18 +186,23 @@ class GatewayController
             return ApiResponse::error('validation.failed', 'Live keys are not accepted yet. Save test keys.', 422);
         }
         $mode = $data['mode'] ?? ($existing?->mode ?? (app()->environment('testing') ? 'test' : 'live'));
+        $previousConfig = is_array($previous['config'] ?? null) ? $previous['config'] : [];
+        $mergedEncryptedConfig = $this->mergeConfigPreservingSecrets(
+            $previousConfig,
+            is_array($data['config'] ?? null) ? $data['config'] : [],
+        );
         $ciphertext = Crypt::encryptString(json_encode([
             'key_id' => $data['key_id'],
             'key_secret' => $secret,
-            'config' => $data['config'] ?? [],
+            'config' => $mergedEncryptedConfig,
         ]));
         if ($existing) {
+            $this->dropDuplicateGatewayRows($storeId, $provider, (string) $existing->id);
             DB::table('payment_gateways')->where('id', $existing->id)->update([
                 'credentials_ciphertext' => $ciphertext,
                 'mode' => $mode,
                 'updated_at' => now(),
             ]);
-            $this->dropDuplicateGatewayRows($storeId, $provider, (string) $existing->id);
         } else {
             DB::table('payment_gateways')->insert([
                 'id' => (string) Str::uuid7(),
@@ -176,16 +221,23 @@ class GatewayController
         if ($storeModel) {
             $settings = $storeModel->settings ?? [];
             $gwConfigs = is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [];
-            $gwConfigs[$provider] = array_merge($gwConfigs[$provider] ?? [], is_array($data['config'] ?? null) ? $data['config'] : [], [
+            $publicConfig = $this->stripSecretConfigKeys(is_array($data['config'] ?? null) ? $data['config'] : []);
+            $gwConfigs[$provider] = $this->stripSecretConfigKeys(array_merge($gwConfigs[$provider] ?? [], $publicConfig, [
                 'key_id' => $data['key_id'],
                 'key_id_hint' => substr($data['key_id'], 0, 8).'••••',
-            ]);
-            unset($gwConfigs[$provider]['key_secret'], $gwConfigs[$provider]['salt_key'], $gwConfigs[$provider]['saltKey']);
+                'mode' => $mode,
+            ]));
             $settings['gateway_configs'] = $gwConfigs;
             $storeModel->settings = $settings;
             $storeModel->save();
         }
-        AuditLog::write((string) $request->session()->get('tenant_id'), $request->user()->id, 'gateway.credentials_saved', $storeId);
+        AuditLog::write(
+            (string) $request->session()->get('tenant_id'),
+            $request->user()->id,
+            'gateway.credentials_saved',
+            $storeId,
+            ['provider' => $provider, 'mode' => $mode],
+        );
 
         return ApiResponse::ok($this->rows($storeId));
     }
@@ -196,10 +248,18 @@ class GatewayController
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
+        $allowed = array_merge(self::OFFLINE, self::PREPAID);
         $providers = DB::table('payment_gateways')
             ->where('store_id', $store->id)
+            ->whereIn('provider', $allowed)
             ->where('status', 'active')
-            ->pluck('provider');
+            ->where(function ($q): void {
+                $q->whereIn('provider', self::OFFLINE)
+                    ->orWhereNotNull('credentials_ciphertext');
+            })
+            ->pluck('provider')
+            ->unique()
+            ->values();
 
         return ApiResponse::ok($providers);
     }
@@ -222,8 +282,7 @@ class GatewayController
                 return $active.$cred.(string) $item->updated_at;
             })->first();
             $decoded = $this->decryptCredentials($row);
-            $config = $gwConfigs[$provider] ?? [];
-            unset($config['key_secret'], $config['salt_key'], $config['saltKey']);
+            $config = $this->stripSecretConfigKeys(is_array($gwConfigs[$provider] ?? null) ? $gwConfigs[$provider] : []);
             if (! empty($decoded['key_id'])) {
                 $config['key_id'] = $decoded['key_id'];
             }
@@ -243,7 +302,8 @@ class GatewayController
     private function defaultStoreId(Request $request): ?string
     {
         $tenantId = $request->session()->get('tenant_id');
-        $sessionStore = $request->session()->get('store_id') ?: $request->session()->get('active_store_id');
+        $sessionStore = $request->query('store_id')
+            ?: ($request->session()->get('active_store_id') ?: $request->session()->get('store_id'));
         if (is_string($sessionStore) && $sessionStore !== '') {
             $owns = DB::table('stores')->where('id', $sessionStore)->where('tenant_id', $tenantId)->exists();
             if ($owns) {
@@ -304,7 +364,7 @@ class GatewayController
     }
 
     /**
-     * @return array{key_id?: string, key_secret?: string}
+     * @return array{key_id?: string, key_secret?: string, config?: array<string, mixed>}
      */
     private function decryptCredentials(?object $row): array
     {
@@ -318,5 +378,48 @@ class GatewayController
         }
 
         return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
+     */
+    private function stripSecretConfigKeys(array $config): array
+    {
+        $secretLower = array_map('strtolower', self::SECRET_CONFIG_KEYS);
+        $clean = [];
+        foreach ($config as $key => $value) {
+            $keyStr = (string) $key;
+            $lower = strtolower($keyStr);
+            if (
+                in_array($lower, $secretLower, true)
+                || preg_match('/(secret|salt_?key|merchant_?key|private_?key|auth_?token|access_?token)/i', $keyStr) === 1
+            ) {
+                continue;
+            }
+            $clean[$key] = is_array($value) ? $this->stripSecretConfigKeys($value) : $value;
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param  array<string, mixed>  $existing
+     * @param  array<string, mixed>  $incoming
+     * @return array<string, mixed>
+     */
+    private function mergeConfigPreservingSecrets(array $existing, array $incoming): array
+    {
+        $merged = $existing;
+        foreach ($incoming as $key => $value) {
+            if (is_string($value) && (trim($value) === '' || str_contains($value, '••••') || str_contains($value, '****'))) {
+                if (array_key_exists($key, $existing)) {
+                    continue;
+                }
+            }
+            $merged[$key] = $value;
+        }
+
+        return $merged;
     }
 }

@@ -49,6 +49,7 @@ class OperationsTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
@@ -62,7 +63,7 @@ class OperationsTest extends TestCase
         $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertStatus(422)->assertJsonPath('error.code', 'entitlement.limit_exceeded');
         $this->setLimit('limit.orders_per_month', -1);

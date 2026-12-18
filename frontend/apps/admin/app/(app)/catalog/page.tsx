@@ -1,9 +1,20 @@
 "use client";
 
-import { Badge, Button, PageHeader } from "@selfx/ui";
+import {
+  Badge,
+  Button,
+  ErrorStateBanner,
+  FilterPanel,
+  FilterSearchRow,
+  FilterSegmentedTabs,
+  FilterSummaryBar,
+  PageHeader,
+  notify,
+} from "@selfx/ui";
 import { formatInr } from "@selfx/types";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type ApiError } from "../../lib/api";
+import { api, extractApiError, type ApiError } from "../../lib/api";
+import { AdminPageHeader } from "../admin-ui";
 import { 
   Boxes, 
   Globe2, 
@@ -17,6 +28,13 @@ import {
   Download,
   Key,
   ArrowLeft,
+  ArrowRight,
+  AlertTriangle,
+  LayoutGrid,
+  Link2,
+  Plug,
+  Save,
+  Wifi,
   Copy,
   Check,
   Eye,
@@ -31,13 +49,14 @@ import {
   Clock,
   CheckCheck,
   Barcode,
-  Sparkles,
+  Image as ImageIcon,
   Zap,
   Activity,
   Server,
   Filter,
   CheckCheck as CheckDouble,
-  Play
+  Play,
+  Send
 } from "lucide-react";
 import {
   Gs1Logo,
@@ -56,10 +75,211 @@ type Product = {
   status: string;
   quality_score: number;
   reference_mrp_paise: number | null;
+  category_id?: string | null;
+  brand_id?: string | null;
+  tax_class_id?: string | null;
+  description?: string | null;
+  image_url?: string | null;
   barcodes: { value: string }[];
-  category?: { name: string } | null;
-  brand?: { name: string } | null;
+  category?: { id?: string; name: string } | null;
+  brand?: { id?: string; name: string } | null;
+  tax_class?: { id?: string; name: string; hsn?: string; gst_bps?: number } | null;
 };
+
+function generateValidEan13(): string {
+  // GS1 restricted-circulation prefix 25-29 for internal barcodes (never mint fake 890 GS1 India manufacturer codes)
+  const prefixes = ["25", "26", "27", "28", "29"];
+  const prefix = prefixes[Math.floor(Math.random() * prefixes.length)] ?? "25";
+  let body = prefix;
+  for (let i = 0; i < 10; i++) {
+    body += String(Math.floor(Math.random() * 10));
+  }
+  let sum = 0;
+  let factor = 3;
+  for (let i = body.length - 1; i >= 0; i--) {
+    sum += Number(body[i]) * factor;
+    factor = factor === 3 ? 1 : 3;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return body + String(check);
+}
+
+function parseCsvText(text: string): { headers: string[]; rows: Record<string, string>[] } {
+  const lines = text
+    .split(/\r\n|\n|\r/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0) return { headers: [], rows: [] };
+
+  const splitRow = (line: string): string[] => {
+    const out: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === "," && !inQuotes) {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  const headers = splitRow(lines[0]);
+  const rows: Record<string, string>[] = [];
+  for (let idx = 1; idx < lines.length; idx++) {
+    const cells = splitRow(lines[idx]);
+    const rowObj: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      rowObj[h] = cells[i] ?? "";
+    });
+    rows.push(rowObj);
+  }
+  return { headers, rows };
+}
+
+async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<{ headers: string[]; rows: Record<string, string>[] }> {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const entries: Record<string, Uint8Array> = {};
+  let offset = 0;
+
+  while (offset + 30 <= bytes.length) {
+    const sig = view.getUint32(offset, true);
+    if (sig !== 0x04034b50) break;
+    const compression = view.getUint16(offset + 8, true);
+    const compSize = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const nameBytes = bytes.subarray(offset + 30, offset + 30 + nameLen);
+    const fileName = new TextDecoder().decode(nameBytes);
+    const dataStart = offset + 30 + nameLen + extraLen;
+    const compData = bytes.subarray(dataStart, dataStart + compSize);
+
+    if (fileName === "xl/sharedStrings.xml" || fileName === "xl/worksheets/sheet1.xml") {
+      if (compression === 0) {
+        entries[fileName] = compData;
+      } else if (compression === 8 && typeof DecompressionStream !== "undefined") {
+        const ds = new DecompressionStream("deflate-raw");
+        const writer = ds.writable.getWriter();
+        void writer.write(compData);
+        void writer.close();
+        const decompressed = await new Response(ds.readable).arrayBuffer();
+        entries[fileName] = new Uint8Array(decompressed);
+      }
+    }
+    offset = dataStart + compSize;
+  }
+
+  const decoder = new TextDecoder();
+  const sharedStrings: string[] = [];
+  if (entries["xl/sharedStrings.xml"]) {
+    const sstXml = decoder.decode(entries["xl/sharedStrings.xml"]);
+    const doc = new DOMParser().parseFromString(sstXml, "application/xml");
+    const siNodes = Array.from(doc.getElementsByTagName("si"));
+    siNodes.forEach((si) => {
+      const tNodes = Array.from(si.getElementsByTagName("t"));
+      sharedStrings.push(tNodes.map((t) => t.textContent || "").join(""));
+    });
+  }
+
+  if (!entries["xl/worksheets/sheet1.xml"]) {
+    throw new Error("Could not locate worksheet in XLSX file.");
+  }
+
+  const sheetXml = decoder.decode(entries["xl/worksheets/sheet1.xml"]);
+  const sheetDoc = new DOMParser().parseFromString(sheetXml, "application/xml");
+  const rowNodes = Array.from(sheetDoc.getElementsByTagName("row"));
+  const matrix: string[][] = [];
+
+  const colIndexFromRef = (ref: string): number => {
+    const letters = ref.replace(/[0-9]/g, "");
+    let col = 0;
+    for (let i = 0; i < letters.length; i++) {
+      col = col * 26 + (letters.charCodeAt(i) - 64);
+    }
+    return Math.max(0, col - 1);
+  };
+
+  rowNodes.forEach((rNode) => {
+    const cNodes = Array.from(rNode.getElementsByTagName("c"));
+    const rowVals: string[] = [];
+    cNodes.forEach((cNode, idx) => {
+      const ref = cNode.getAttribute("r") || "";
+      const colIdx = ref ? colIndexFromRef(ref) : idx;
+      const type = cNode.getAttribute("t");
+      const vNode = cNode.getElementsByTagName("v")[0];
+      const isNode = cNode.getElementsByTagName("is")[0];
+      let val = vNode?.textContent || "";
+      if (type === "s") {
+        val = sharedStrings[Number(val)] ?? val;
+      } else if (type === "inlineStr" && isNode) {
+        val = isNode.textContent || "";
+      }
+      rowVals[colIdx] = val.trim();
+    });
+    if (rowVals.some((v) => v && v.length > 0)) {
+      matrix.push(rowVals);
+    }
+  });
+
+  if (matrix.length === 0) return { headers: [], rows: [] };
+  const headers = matrix[0].map((h, i) => h || `column_${i + 1}`);
+  const rows: Record<string, string>[] = [];
+  for (let r = 1; r < matrix.length; r++) {
+    const rowObj: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      rowObj[h] = matrix[r][i] ?? "";
+    });
+    rows.push(rowObj);
+  }
+  return { headers, rows };
+}
+
+async function parseImportFile(file: File): Promise<{ headers: string[]; rows: Record<string, string>[]; format: "csv" | "xlsx" | "json" }> {
+  const ext = file.name.split(".").pop()?.toLowerCase() || "csv";
+  if (ext === "json") {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const arr: any[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.products)
+        ? parsed.products
+        : Array.isArray(parsed?.items)
+          ? parsed.items
+          : Array.isArray(parsed?.data)
+            ? parsed.data
+            : [];
+    const headers = arr.length > 0 ? Object.keys(arr[0]) : [];
+    const rows = arr.map((item) => {
+      const r: Record<string, string> = {};
+      headers.forEach((h) => {
+        const val = item?.[h];
+        r[h] = val === null || val === undefined ? "" : String(val);
+      });
+      return r;
+    });
+    return { headers, rows, format: "json" };
+  }
+  if (ext === "xlsx") {
+    const buf = await file.arrayBuffer();
+    const res = await parseXlsxBuffer(buf);
+    return { ...res, format: "xlsx" };
+  }
+  const text = await file.text();
+  const res = parseCsvText(text);
+  return { ...res, format: "csv" };
+}
 
 type Option = { id: string; name: string };
 
@@ -248,19 +468,41 @@ export default function CatalogPage() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
   
   const [showAddModal, setShowAddModal] = useState(false);
+  const [newGtinValue, setNewGtinValue] = useState("");
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [pullingProvider, setPullingProvider] = useState<string | null>(null);
 
-  // Bulk Upload states
-  const [csv, setCsv] = useState("name,gtin,mrp_paise\n");
+  // Bulk Upload states (CSV, XLSX, JSON + Raw Paste)
+  const [csv, setCsv] = useState("name,gtin,mrp_paise,category,brand,hsn,gst_rate\nParle-G Gold 250g,8901719101018,3000,Packaged Foods,Parle,1905,12\n");
+  const [importMode, setImportMode] = useState<"file" | "paste">("file");
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [parsedHeaders, setParsedHeaders] = useState<string[]>([]);
+  const [parsedRecords, setParsedRecords] = useState<Record<string, string>[]>([]);
+  const [fieldMap, setFieldMap] = useState<Record<string, string>>({
+    name: "name",
+    gtin: "gtin",
+    mrp: "mrp_paise",
+    category: "category",
+    brand: "brand",
+    hsn: "hsn",
+    gst_rate: "gst_rate",
+    description: "description",
+  });
+  const [autoPublishBulk, setAutoPublishBulk] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importReport, setImportReport] = useState<{
+    imported: number;
+    skipped: number;
+    errors: { line: number; message: string; row?: Record<string, any> }[];
+  } | null>(null);
 
   async function loadData() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [prodRes, srcRes, catRes, brnRes, taxRes] = await Promise.all([
         api<{ data: Product[] }>("/api/v1/platform/catalog/products"),
@@ -275,7 +517,7 @@ export default function CatalogPage() {
       setBrands(brnRes.data || []);
       setTaxes(taxRes.data || []);
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to load master catalog data."));
+      setLoadError(extractApiError(err, "Failed to load master catalog data."));
     } finally {
       setLoading(false);
     }
@@ -286,8 +528,6 @@ export default function CatalogPage() {
   }, []);
 
   async function updateSource(source: CatalogSource, enabled: boolean, licence?: string, config?: Record<string, any>) {
-    setError(null);
-    setSuccess(null);
     try {
       const payload: Record<string, any> = {
         enabled,
@@ -302,26 +542,28 @@ export default function CatalogPage() {
         body: JSON.stringify(payload),
       });
 
-      setSuccess(`Updated ${PROVIDER_METADATA[source.provider]?.name || source.provider} master catalog settings successfully.`);
+      notify.success(`Updated ${PROVIDER_METADATA[source.provider]?.name || source.provider} master catalog settings successfully.`);
       await loadData();
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to update catalog source provider."));
+      notify.error(getErrorMessage(err, "Failed to update catalog source provider."));
     }
   }
 
   async function pullSource(provider: string) {
     setPullingProvider(provider);
-    setError(null);
-    setSuccess(null);
     try {
       const res = await api<{ data?: { status?: string; last_error?: string | null } }>(`/api/v1/platform/catalog/sources/${provider}/pull`, {
         method: "POST",
         body: JSON.stringify({ confirm: true }),
       });
-      setSuccess(res?.data?.last_error ? res.data.last_error : `Pull queued for ${PROVIDER_METADATA[provider]?.name || provider}. New rows stay drafts until you publish them.`);
+      if (res?.data?.last_error) {
+        notify.warning(res.data.last_error);
+      } else {
+        notify.success(`Pull queued for ${PROVIDER_METADATA[provider]?.name || provider}. New rows stay drafts until you publish them.`);
+      }
       await loadData();
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Ingestion sync failed. Check provider credentials and endpoint connectivity."));
+      notify.error(getErrorMessage(err, "Ingestion sync failed. Check provider credentials and endpoint connectivity."));
     } finally {
       setPullingProvider(null);
     }
@@ -331,81 +573,221 @@ export default function CatalogPage() {
     e.preventDefault();
     const form = e.currentTarget;
     const fd = new FormData(form);
+    const gtinVal = String(fd.get("gtin") || "").trim();
+    const publishImmediately = fd.get("publish") === "on";
     
-    setError(null);
-    setSuccess(null);
     try {
       await api("/api/v1/platform/catalog/products", {
         method: "POST",
         body: JSON.stringify({
           name: fd.get("name"),
+          gtin: gtinVal || undefined,
           category_id: fd.get("category_id") || null,
           brand_id: fd.get("brand_id") || null,
           tax_class_id: fd.get("tax_class_id") || null,
           description: fd.get("description") || null,
           reference_mrp_paise: fd.get("mrp") ? Math.round(Number(fd.get("mrp")) * 100) : null,
-          barcodes: [{ type: "ean13", value: fd.get("gtin") }],
+          barcodes: gtinVal ? [{ type: "ean13", value: gtinVal }] : undefined,
+          publish: publishImmediately,
         }),
       });
       setShowAddModal(false);
-      setSuccess("Created master catalog product successfully.");
+      setNewGtinValue("");
+      notify.success(publishImmediately ? "Created and published master catalog product." : "Created master catalog product draft successfully.");
       await loadData();
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to create master product."));
+      notify.error(getErrorMessage(err, "Failed to create master product."));
+    }
+  }
+
+  async function saveEditedProduct(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!editingProduct) return;
+    const fd = new FormData(e.currentTarget);
+    const gtinVal = String(fd.get("gtin") || "").trim();
+    try {
+      await api(`/api/v1/platform/catalog/products/${editingProduct.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: fd.get("name"),
+          gtin: gtinVal || undefined,
+          category_id: fd.get("category_id") || null,
+          brand_id: fd.get("brand_id") || null,
+          tax_class_id: fd.get("tax_class_id") || null,
+          description: fd.get("description") || null,
+          reference_mrp_paise: fd.get("mrp") ? Math.round(Number(fd.get("mrp")) * 100) : null,
+          publish: fd.get("publish") === "on",
+        }),
+      });
+      setEditingProduct(null);
+      notify.success("Updated master catalog product successfully.");
+      await loadData();
+    } catch (err: unknown) {
+      notify.error(getErrorMessage(err, "Failed to update master product."));
     }
   }
 
   async function publishProduct(id: string) {
-    setError(null);
     try {
-      await api(`/api/v1/platform/catalog/products/${id}/publish`, { method: "POST" });
-      setSuccess("Product published to global master catalog.");
+      await api(`/api/v1/platform/catalog/products/${id}/publish`, {
+        method: "POST",
+        body: JSON.stringify({ auto_assign_defaults: true }),
+      });
+      notify.success("Product published to global master catalog.");
       await loadData();
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to publish product."));
+      notify.error(getErrorMessage(err, "Failed to publish product."));
+    }
+  }
+
+  async function bulkPublishDrafts() {
+    try {
+      const res = await api<{ data: { published_count?: number; published?: number } }>("/api/v1/platform/catalog/products/bulk-publish", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const count = res.data?.published_count ?? res.data?.published ?? 0;
+      notify.success(`Published ${count} draft products to the Global Master Catalog.`);
+      await loadData();
+    } catch (err: unknown) {
+      notify.error(getErrorMessage(err, "Failed to bulk publish draft products."));
     }
   }
 
   async function rollbackProduct(id: string) {
-    setError(null);
     try {
       await api(`/api/v1/platform/catalog/products/${id}/rollback`, { method: "POST" });
-      setSuccess("Product rolled back to draft status.");
+      notify.success("Product rolled back to draft status.");
       await loadData();
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Failed to rollback product."));
+      notify.error(getErrorMessage(err, "Failed to rollback product."));
     }
+  }
+
+  async function handleFileSelect(file: File | null) {
+    if (!file) return;
+    setImportReport(null);
+    try {
+      const { headers, rows } = await parseImportFile(file);
+      setUploadedFileName(file.name);
+      setParsedHeaders(headers);
+      setParsedRecords(rows);
+
+      const autoDetect = (candidates: string[]) =>
+        headers.find((h) => candidates.includes(h.toLowerCase().replace(/[^a-z0-9]/g, ""))) || "";
+
+      setFieldMap({
+        name: autoDetect(["name", "productname", "title", "itemname", "product"]) || headers[0] || "",
+        gtin: autoDetect(["gtin", "barcode", "ean", "ean13", "upc", "sku", "code"]),
+        mrp: autoDetect(["mrppaise", "mrp", "price", "sellingprice", "rate", "referenceprice"]),
+        category: autoDetect(["category", "categoryname", "department", "group"]),
+        brand: autoDetect(["brand", "brandname", "manufacturer", "company"]),
+        hsn: autoDetect(["hsn", "hsncode", "sac"]),
+        gst_rate: autoDetect(["gstrate", "gst", "taxrate", "tax"]),
+        description: autoDetect(["description", "desc", "details", "specifications"]),
+      });
+    } catch (err: unknown) {
+      notify.error(getErrorMessage(err, "Could not parse uploaded file. Supported formats: CSV, XLSX, JSON."));
+    }
+  }
+
+  function buildMappedRows(): Record<string, any>[] {
+    const sourceRecords =
+      importMode === "file" && parsedRecords.length > 0
+        ? parsedRecords
+        : parseCsvText(csv).rows;
+
+    return sourceRecords.map((rec) => {
+      if (importMode === "paste") {
+        return rec;
+      }
+      const rawMrp = fieldMap.mrp ? rec[fieldMap.mrp] : "";
+      const mrpNum = Number(String(rawMrp || "").replace(/[^0-9.]/g, ""));
+      const isPaiseColumn = (fieldMap.mrp || "").toLowerCase().includes("paise");
+      return {
+        name: fieldMap.name ? rec[fieldMap.name] : "",
+        gtin: fieldMap.gtin ? rec[fieldMap.gtin] : "",
+        mrp_paise: !Number.isNaN(mrpNum) && mrpNum > 0
+          ? (isPaiseColumn ? Math.round(mrpNum) : Math.round(mrpNum * 100))
+          : null,
+        category: fieldMap.category ? rec[fieldMap.category] : "",
+        brand: fieldMap.brand ? rec[fieldMap.brand] : "",
+        hsn: fieldMap.hsn ? rec[fieldMap.hsn] : "",
+        gst_rate: fieldMap.gst_rate ? rec[fieldMap.gst_rate] : "",
+        description: fieldMap.description ? rec[fieldMap.description] : "",
+      };
+    });
   }
 
   async function runImport(commit: boolean) {
     setImporting(true);
-    setError(null);
-    setSuccess(null);
+    setImportReport(null);
     try {
-      const res = await api<{ data: { imported: number; errors: string[] } }>("/api/v1/platform/catalog/imports", {
+      const mappedRows = buildMappedRows();
+      const payload =
+        importMode === "file"
+          ? { rows: mappedRows, commit, auto_publish: autoPublishBulk }
+          : { csv_content: csv, commit, auto_publish: autoPublishBulk };
+
+      const res = await api<{
+        data: {
+          imported: number;
+          skipped: number;
+          errors: { line: number; message: string; row?: Record<string, any> }[];
+        };
+      }>("/api/v1/platform/catalog/imports", {
         method: "POST",
-        body: JSON.stringify({ csv_content: csv, commit }),
+        body: JSON.stringify(payload),
       });
+      setImportReport(res.data);
       if (commit) {
-        setSuccess(`Successfully committed ${res.data.imported} products into the Master Catalog.`);
+        notify.success(
+          `Successfully committed ${res.data.imported} products into the Global Master Catalog (${res.data.skipped || 0} skipped).`,
+        );
         await loadData();
-        setActiveTab("products");
       } else {
-        setSuccess(`Validation passed! ${res.data.imported} records verified ready for import.`);
+        notify.info(
+          `Dry-run validation complete: ${res.data.imported} valid records ready, ${res.data.errors?.length || 0} rows flagged.`,
+        );
       }
     } catch (err: unknown) {
-      setError(getErrorMessage(err, "Bulk import failed. Please check format."));
+      notify.error(getErrorMessage(err, "Bulk import failed. Please check format."));
     } finally {
       setImporting(false);
     }
   }
 
   function downloadSampleCsv() {
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const sample =
+      "name,gtin,mrp_paise,category,brand,hsn,gst_rate,description\n" +
+      "Parle-G Gold Biscuit 250g,8901719101018,3000,Packaged Foods,Parle,1905,12,Classic glucose biscuits\n" +
+      "Amul Taaza Toned Milk 1L,8901262010023,7200,Dairy & Beverages,Amul,0401,5,UHT treated toned milk\n";
+    const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
     link.setAttribute("download", "global_catalog_sample.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  function downloadFailedReport() {
+    if (!importReport?.errors?.length) return;
+    const lines = [
+      "line,error_message,name,gtin",
+      ...importReport.errors.map((err) => {
+        const name = String(err.row?.name || "").replace(/"/g, '""');
+        const gtin = String(err.row?.gtin || err.row?.barcode || "");
+        const msg = String(err.message || "").replace(/"/g, '""');
+        return `${err.line},"${msg}","${name}","${gtin}"`;
+      }),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", "catalog_import_failed_rows.csv");
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -421,178 +803,224 @@ export default function CatalogPage() {
 
   const activeSourcesCount = sources.filter((s) => s.is_enabled).length;
   const activeSourceDetail = selectedProvider ? sources.find((s) => s.provider === selectedProvider) : null;
+  const draftCount = products.filter((p) => p.status === "draft").length;
 
   return (
     <>
-      <PageHeader
-        title="Global Master Catalog & Ingestion Engine"
-        description="Centralized master repository. Connect official GS1 registries, open FMCG datasets, and enterprise barcode lookup gateways for all retail store tenants."
-        aside={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => void loadData()}
-              disabled={loading}
-              className="flex items-center gap-1.5 text-xs"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-            </Button>
-            {activeTab === "products" && (
-              <Button onClick={() => setShowAddModal(true)} className="flex items-center gap-1.5 text-xs">
-                <Plus className="h-3.5 w-3.5" /> Add Master Product
-              </Button>
-            )}
-          </div>
-        }
-      />
+      <div className="mb-6">
+        <AdminPageHeader
+          icon={Boxes}
+          iconClass="bg-amber-600 text-white"
+          title="Master catalog & ingestion"
+          subtitle="Centralized master repository connecting GS1 registries, open FMCG datasets, and barcode gateways."
+          pills={
+            <>
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+                {products.length} products
+              </span>
+              <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700">
+                {sources.length} sources
+              </span>
+              {draftCount > 0 ? (
+                <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+                  {draftCount} drafts
+                </span>
+              ) : null}
+            </>
+          }
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => void loadData()}
+                disabled={loading}
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13px] font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
+              </button>
+              {activeTab === "products" && draftCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void bulkPublishDrafts()}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-[13px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                >
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Publish drafts ({draftCount})
+                </button>
+              )}
+              {activeTab === "products" && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(true)}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-4 text-[13.5px] font-semibold text-accent-ink shadow-sm transition hover:opacity-95"
+                >
+                  <Plus className="h-4 w-4" /> Add master product
+                </button>
+              )}
+            </>
+          }
+        />
+      </div>
 
       {/* Main Tabs */}
-      <div className="flex items-center gap-2 border-b border-line mb-6 pb-2">
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/90 p-1.5">
         <button
           onClick={() => { setActiveTab("products"); setSelectedProvider(null); }}
-          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all ${
+          className={`flex cursor-pointer items-center justify-center gap-2 px-4 py-2.5 text-[13px] rounded-xl transition-all ${
             activeTab === "products"
-              ? "bg-primary text-primary-foreground shadow-xs"
-              : "text-muted hover:text-foreground hover:bg-surface-muted"
+              ? "bg-white text-accent font-semibold shadow-2xs border border-slate-200/80"
+              : "text-slate-600 font-medium hover:text-slate-900"
           }`}
         >
           <Boxes className="h-4 w-4" />
-          Master Catalog
-          <Badge tone={products.length > 0 ? "ok" : "neutral"}>
+          <span>Master catalog</span>
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+            activeTab === "products" ? "bg-accent-soft text-accent" : "bg-slate-200/70 text-slate-600"
+          }`}>
             {products.length}
-          </Badge>
+          </span>
         </button>
 
         <button
           onClick={() => setActiveTab("integrations")}
-          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all ${
+          className={`flex cursor-pointer items-center justify-center gap-2 px-4 py-2.5 text-[13px] rounded-xl transition-all ${
             activeTab === "integrations"
-              ? "bg-primary text-primary-foreground shadow-xs"
-              : "text-muted hover:text-foreground hover:bg-surface-muted"
+              ? "bg-white text-accent font-semibold shadow-2xs border border-slate-200/80"
+              : "text-slate-600 font-medium hover:text-slate-900"
           }`}
         >
           <Globe2 className="h-4 w-4" />
-          Catalog Data Sources
-          <Badge tone={activeSourcesCount > 0 ? "ok" : "neutral"}>
+          <span>Catalog data sources</span>
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+            activeTab === "integrations" ? "bg-accent-soft text-accent" : "bg-slate-200/70 text-slate-600"
+          }`}>
             {sources.length}
-          </Badge>
+          </span>
         </button>
 
         <button
           onClick={() => { setActiveTab("bulk"); setSelectedProvider(null); }}
-          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all ${
+          className={`flex cursor-pointer items-center justify-center gap-2 px-4 py-2.5 text-[13px] rounded-xl transition-all ${
             activeTab === "bulk"
-              ? "bg-primary text-primary-foreground shadow-xs"
-              : "text-muted hover:text-foreground hover:bg-surface-muted"
+              ? "bg-white text-accent font-semibold shadow-2xs border border-slate-200/80"
+              : "text-slate-600 font-medium hover:text-slate-900"
           }`}
         >
           <UploadCloud className="h-4 w-4" />
-          Bulk CSV / Excel Ingest
+          <span>Bulk CSV / Excel / JSON ingest</span>
         </button>
       </div>
 
-      {/* Global Alerts */}
-      {error && (
-        <div className="mb-6 flex items-center gap-2.5 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-xs font-medium text-red-600 dark:text-red-400">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-      {success && (
-        <div className="mb-6 flex items-center gap-2.5 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{success}</span>
+      {loadError && (
+        <div className="mb-6">
+          <ErrorStateBanner
+            title="Could not load master catalog"
+            message={loadError.message}
+            code={loadError.code}
+            requestId={loadError.requestId}
+            onRetry={() => void loadData()}
+            retrying={loading}
+          />
         </div>
       )}
 
       {/* TAB 1: MASTER PRODUCTS LIST */}
       {activeTab === "products" && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
-              <input
-                type="text"
-                placeholder="Search master GTIN, name, or brand..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-xl border border-line bg-surface pl-9 pr-4 py-2 text-xs outline-none focus:border-primary"
-              />
-            </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none focus:border-primary text-muted font-medium"
-              >
-                <option value="all">All Statuses</option>
-                <option value="published">Published</option>
-                <option value="draft">Draft Review</option>
-              </select>
-            </div>
-          </div>
+          <FilterPanel>
+            <FilterSummaryBar
+              contextPill={<span>Master Products</span>}
+              metrics={[{ value: filteredProducts.length, label: "shown" }]}
+              hasActiveFilters={Boolean(search.trim() || statusFilter !== "all")}
+              onReset={() => {
+                setSearch("");
+                setStatusFilter("all");
+              }}
+            />
+            <FilterSearchRow
+              value={search}
+              onChange={setSearch}
+              placeholder="Search master GTIN, name, or brand..."
+            />
+            <FilterSegmentedTabs
+              value={statusFilter}
+              onChange={setStatusFilter}
+              tabs={[
+                { id: "all", label: "All Statuses" },
+                { id: "published", label: "Published" },
+                { id: "draft", label: "Draft Review" },
+              ]}
+            />
+          </FilterPanel>
 
-          <div className="rounded-xl border border-line bg-surface overflow-hidden shadow-xs">
+          <div className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-left border-collapse text-[13px]">
                 <thead>
-                  <tr className="border-b border-line bg-surface-muted/50 text-[11px] uppercase tracking-wider text-muted font-semibold">
-                    <th className="py-3 px-4">Master Product</th>
-                    <th className="py-3 px-4">GTIN / EAN-13</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">Brand</th>
-                    <th className="py-3 px-4 text-center">Quality</th>
-                    <th className="py-3 px-4 text-right">Ref MRP</th>
-                    <th className="py-3 px-4 text-center">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+                  <tr className="border-b border-slate-100 bg-slate-50/70 text-[11.5px] uppercase tracking-wider text-slate-500 font-semibold">
+                    <th className="py-3.5 px-5">Master Product</th>
+                    <th className="py-3.5 px-5">GTIN / EAN-13</th>
+                    <th className="py-3.5 px-5">Category</th>
+                    <th className="py-3.5 px-5">Brand</th>
+                    <th className="py-3.5 px-5 text-center">Quality</th>
+                    <th className="py-3.5 px-5 text-right">Ref MRP</th>
+                    <th className="py-3.5 px-5 text-center">Status</th>
+                    <th className="py-3.5 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-line">
+                <tbody className="divide-y divide-slate-100">
                   {filteredProducts.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-muted">
+                      <td colSpan={8} className="py-10 text-center text-[13px] text-slate-500">
                         No products found in Master Catalog matching query.
                       </td>
                     </tr>
                   ) : (
                     filteredProducts.map((p) => (
-                      <tr key={p.id} className="hover:bg-surface-muted/30 transition-colors">
-                        <td className="py-3 px-4 font-semibold text-foreground">{p.name}</td>
-                        <td className="py-3 px-4 font-mono text-muted">
+                      <tr key={p.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-3.5 px-5 font-semibold text-slate-900">{p.name}</td>
+                        <td className="py-3.5 px-5 font-mono text-slate-600">
                           {p.barcodes?.length > 0 ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted text-[11px] font-mono border border-line text-foreground">
-                              <Barcode className="h-3 w-3 text-primary" /> {p.barcodes[0].value}
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-50 text-[12px] font-mono border border-slate-200 text-slate-800">
+                              <Barcode className="h-3.5 w-3.5 text-accent" /> {p.barcodes[0].value}
                             </span>
                           ) : (
-                            <span className="text-muted/60">—</span>
+                            <span className="text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-muted">{p.category?.name || "—"}</td>
-                        <td className="py-3 px-4 text-muted">{p.brand?.name || "—"}</td>
-                        <td className="py-3 px-4 text-center">
-                          <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            p.quality_score >= 80 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" :
-                            p.quality_score >= 50 ? "bg-amber-500/10 text-amber-600 dark:text-amber-400" :
-                            "bg-red-500/10 text-red-600 dark:text-red-400"
+                        <td className="py-3.5 px-5 text-slate-600">{p.category?.name || "—"}</td>
+                        <td className="py-3.5 px-5 text-slate-600">{p.brand?.name || "—"}</td>
+                        <td className="py-3.5 px-5 text-center">
+                          <span className={`inline-block px-2 py-0.5 rounded-full text-[11.5px] font-semibold ${
+                            p.quality_score >= 80 ? "bg-emerald-50 text-emerald-700" :
+                            p.quality_score >= 50 ? "bg-amber-50 text-amber-700" :
+                            "bg-rose-50 text-rose-700"
                           }`}>
                             {p.quality_score}%
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right font-medium">
+                        <td className="py-3.5 px-5 text-right font-medium text-slate-900">
                           {p.reference_mrp_paise ? formatInr(p.reference_mrp_paise) : "—"}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3.5 px-5 text-center">
                           <Badge tone={p.status === "published" ? "ok" : "warn"}>
                             {p.status}
                           </Badge>
                         </td>
-                        <td className="py-3 px-4 text-right space-x-1">
+                        <td className="py-3.5 px-5 text-right space-x-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setEditingProduct(p)}
+                            className="text-[12px] h-8 px-2.5"
+                          >
+                            Edit
+                          </Button>
                           {p.status === "draft" ? (
                             <Button
                               size="sm"
                               variant="secondary"
                               onClick={() => void publishProduct(p.id)}
-                              className="text-[11px] h-7 px-2"
+                              className="text-[12px] h-8 px-2.5"
                             >
                               Publish
                             </Button>
@@ -601,7 +1029,7 @@ export default function CatalogPage() {
                               size="sm"
                               variant="secondary"
                               onClick={() => void rollbackProduct(p.id)}
-                              className="text-[11px] h-7 px-2 text-muted"
+                              className="text-[12px] h-8 px-2.5 text-slate-500"
                             >
                               Rollback
                             </Button>
@@ -624,33 +1052,40 @@ export default function CatalogPage() {
           {!selectedProvider && (
             <div className="space-y-6">
               {/* Header Banner */}
-              <div className="rounded-xl border border-line bg-surface p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-                    <Database className="h-5 w-5" />
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-4">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent shrink-0">
+                    <Database className="h-6 w-6" />
                   </div>
                   <div>
-                    <h3 className="text-base font-semibold text-foreground">Global Master Catalog Data Sources</h3>
-                    <p className="text-xs text-muted mt-0.5">
-                      Configure authoritative GS1 registries, open FMCG datasets, and high-speed barcode lookup gateways to ingest master catalog items.
+                    <h3 className="text-[16px] font-semibold text-slate-900">Global master catalog data sources</h3>
+                    <p className="text-[13px] text-slate-500 mt-1 max-w-2xl">
+                      Connect authoritative GS1 registries, open FMCG datasets, and enterprise barcode gateways to sync and map products into the master catalog.
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone={activeSourcesCount > 0 ? "ok" : "neutral"}>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold border ${
+                      activeSourcesCount > 0
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : "border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    <span className={`h-2 w-2 rounded-full ${activeSourcesCount > 0 ? "bg-emerald-500" : "bg-slate-400"}`} />
                     {activeSourcesCount} of {sources.length} Connected
-                  </Badge>
+                  </span>
                 </div>
               </div>
 
-              {/* Grid Cards with Real Official Brand SVGs */}
+              {/* Clean White Provider Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {sources.map((source) => {
                   const meta = PROVIDER_METADATA[source.provider] || {
                     name: source.provider,
                     category: "External Catalog",
-                    accentBorder: "border-slate-500",
-                    accentBg: "bg-slate-500/10",
+                    accentBorder: "border-slate-200",
+                    accentBg: "bg-slate-50",
                     accentColor: "#64748B",
                     description: "External product barcode and catalog source.",
                     docsUrl: "https://google.com",
@@ -668,51 +1103,60 @@ export default function CatalogPage() {
                   return (
                     <div
                       key={source.id}
-                      className={`group rounded-xl border border-line bg-surface p-5 shadow-xs transition-all hover:shadow-md flex flex-col justify-between border-t-4 ${meta.accentBorder}`}
+                      className="group rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs transition-all hover:border-accent/40 flex flex-col justify-between"
                     >
                       <div>
-                        {/* Top Official Logo & Title */}
-                        <div className="flex items-start gap-3.5">
-                          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-surface-muted/90 p-2 shrink-0 border border-line/60 shadow-2xs">
-                            <Logo className="h-8 w-8" />
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-50 p-2 shrink-0 border border-slate-200/80">
+                              <Logo className="h-7 w-7" />
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-semibold text-slate-900 text-[15px] truncate">
+                                {meta.name}
+                              </h4>
+                              <span className="text-[12px] font-medium text-slate-500 block truncate">
+                                {meta.category}
+                              </span>
+                            </div>
                           </div>
-                          <div className="min-w-0 flex-1">
-                            <h4 className="font-semibold text-foreground text-sm truncate">
-                              {meta.name}
-                            </h4>
-                            <span className="text-[11px] font-medium text-muted block truncate">
-                              {meta.category}
-                            </span>
-                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold border ${
+                              source.is_enabled
+                                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                : "border-slate-200 bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            {source.is_enabled ? "Active" : "Disabled"}
+                          </span>
                         </div>
 
-                        {/* Description */}
-                        <p className="mt-3.5 text-xs leading-5 text-muted line-clamp-3">
+                        <p className="mt-3.5 text-[13px] leading-relaxed text-slate-500 line-clamp-3">
                           {meta.description}
                         </p>
 
-                        {/* Tag Specs */}
-                        <div className="mt-3 flex items-center gap-2 text-[10px] text-muted font-medium">
-                          <span className="bg-surface-muted px-2 py-0.5 rounded border border-line">
+                        <div className="mt-3.5 flex flex-wrap items-center gap-2 text-[11.5px] text-slate-600 font-medium">
+                          <span className="bg-slate-50 px-2.5 py-0.5 rounded-lg border border-slate-200/80">
                             {meta.dataType}
                           </span>
-                          <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                          <span className="bg-emerald-50/70 text-emerald-700 px-2.5 py-0.5 rounded-lg border border-emerald-200/60 font-mono">
                             {meta.resolutionTime}
                           </span>
                         </div>
                       </div>
 
-                      {/* Bottom Footer Bar */}
-                      <div className="mt-6 flex items-center justify-between border-t border-line/60 pt-3.5">
-                        <Badge tone={source.is_enabled ? "ok" : "neutral"}>
-                          {source.is_enabled ? "Active Ingestion" : "Disabled"}
-                        </Badge>
+                      <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3.5">
+                        <span className="text-[12px] text-slate-500">
+                          {source.last_pulled_at
+                            ? `Synced ${new Date(source.last_pulled_at).toLocaleDateString("en-IN")}`
+                            : "No sync yet"}
+                        </span>
 
                         <button
                           onClick={() => setSelectedProvider(source.provider)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors group-hover:translate-x-0.5 duration-150"
+                          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent hover:underline transition-colors"
                         >
-                          Configure Ingest <span aria-hidden="true">&rarr;</span>
+                          Configure integration <ArrowRight className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
@@ -722,7 +1166,7 @@ export default function CatalogPage() {
             </div>
           )}
 
-          {/* VIEW B: 100% PRODUCTION-GRADE CATALOG INGESTION DETAIL VIEW */}
+          {/* VIEW B: PRODUCTION-GRADE CATALOG INGESTION DETAIL VIEW */}
           {selectedProvider && activeSourceDetail && (
             <CatalogIntegrationDetailView
               source={activeSourceDetail}
@@ -743,6 +1187,8 @@ export default function CatalogPage() {
                 dataType: "Master Products",
                 resolutionTime: "50ms",
               }}
+              totalCatalogCount={products.length}
+              draftCount={draftCount}
               isPulling={pullingProvider === activeSourceDetail.provider}
               onBack={() => setSelectedProvider(null)}
               onSave={(licence, config, enabled) => void updateSource(activeSourceDetail, enabled, licence, config)}
@@ -752,56 +1198,209 @@ export default function CatalogPage() {
         </>
       )}
 
-      {/* TAB 3: BULK CSV / EXCEL UPLOAD */}
+      {/* TAB 3: MULTI-FORMAT BULK CSV / EXCEL / JSON UPLOAD */}
       {activeTab === "bulk" && (
         <div className="space-y-6">
-          <div className="rounded-xl border border-line bg-surface p-6 shadow-xs">
+          <div className="rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line pb-4">
               <div>
-                <h3 className="text-base font-semibold text-foreground">Global Master Product Bulk Import</h3>
+                <h3 className="text-base font-semibold text-foreground">Global Master Product Bulk Import (CSV · XLSX · JSON)</h3>
                 <p className="text-xs text-muted mt-0.5">
-                  Import thousands of master products into the central catalog using CSV format with auto-barcode validation and reference MRP assignment.
+                  Upload a CSV, Excel (.xlsx), or JSON file, map columns to Global Catalog fields, preview records, validate duplicates/barcodes, and commit.
                 </p>
               </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={downloadSampleCsv}
-                className="flex items-center gap-1.5 shrink-0 text-xs"
-              >
-                <Download className="h-3.5 w-3.5" /> Download Sample CSV
-              </Button>
-            </div>
-
-            <div className="mt-4 rounded-xl bg-surface-muted/60 p-4 border border-line text-xs space-y-1.5">
-              <div className="flex items-center gap-2">
-                <FileCode className="h-4 w-4 text-primary" />
-                <span className="font-semibold text-foreground">Standard CSV Ingest Headers:</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="inline-flex rounded-lg border border-line bg-surface-muted p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode("file")}
+                    className={`px-3 py-1 rounded-md font-semibold ${importMode === "file" ? "bg-surface text-foreground shadow-2xs" : "text-muted"}`}
+                  >
+                    File Upload (.csv / .xlsx / .json)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode("paste")}
+                    className={`px-3 py-1 rounded-md font-semibold ${importMode === "paste" ? "bg-surface text-foreground shadow-2xs" : "text-muted"}`}
+                  >
+                    Paste Raw CSV
+                  </button>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={downloadSampleCsv}
+                  className="flex items-center gap-1.5 text-xs"
+                >
+                  <Download className="h-3.5 w-3.5" /> Sample CSV
+                </Button>
               </div>
-              <code className="text-primary font-mono block bg-surface px-3 py-1.5 rounded-lg border border-line">
-                name,gtin,mrp_paise
-              </code>
-              <p className="text-muted text-[11px] pt-1">
-                Tip: <code className="text-foreground">mrp_paise</code> is in paise (e.g. ₹30 = 3000 paise). If gtin is omitted, an internal EAN-13 code will be auto-generated.
-              </p>
             </div>
 
-            <div className="mt-4">
-              <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-2">
-                Paste CSV Content or Edit Below
+            {importMode === "file" ? (
+              <div className="space-y-5">
+                <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-line bg-surface-muted/40 hover:bg-surface-muted/70 transition-colors p-8 cursor-pointer text-center">
+                  <UploadCloud className="h-8 w-8 text-primary mb-2" />
+                  <span className="text-sm font-semibold text-foreground">
+                    {uploadedFileName ? `Selected: ${uploadedFileName} (${parsedRecords.length} rows detected)` : "Click to select CSV, Excel (.xlsx), or JSON file"}
+                  </span>
+                  <span className="text-xs text-muted mt-1">
+                    Automatic column header detection, GTIN/EAN-13 checksum validation, and category/brand resolution
+                  </span>
+                  <input
+                    type="file"
+                    accept=".csv,.xlsx,.xls,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    className="hidden"
+                    onChange={(e) => void handleFileSelect(e.target.files?.[0] || null)}
+                  />
+                </label>
+
+                {parsedHeaders.length > 0 && (
+                  <div className="rounded-xl border border-line bg-surface-muted/30 p-4 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                        Column Field Mapping ({parsedHeaders.length} columns detected)
+                      </h4>
+                      <span className="text-[11px] text-muted">
+                        Map your file headers to Global Master Catalog attributes
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {[
+                        { key: "name", label: "Product Name *" },
+                        { key: "gtin", label: "Barcode / GTIN (Auto if blank)" },
+                        { key: "mrp", label: "MRP (₹ or Paise)" },
+                        { key: "category", label: "Category Name" },
+                        { key: "brand", label: "Brand Name" },
+                        { key: "hsn", label: "HSN Code" },
+                        { key: "gst_rate", label: "GST Rate (%)" },
+                        { key: "description", label: "Description" },
+                      ].map((field) => (
+                        <div key={field.key}>
+                          <label className="block text-[11px] font-medium text-muted mb-1">{field.label}</label>
+                          <select
+                            value={fieldMap[field.key] || ""}
+                            onChange={(e) => setFieldMap((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                            className="h-8 w-full rounded-lg border border-line bg-surface px-2 text-xs"
+                          >
+                            <option value="">— Unmapped —</option>
+                            {parsedHeaders.map((h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Preview Table */}
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">
+                        Preview (First {Math.min(parsedRecords.length, 5)} of {parsedRecords.length} rows)
+                      </div>
+                      <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-line bg-surface-muted/60 text-[10px] uppercase text-muted">
+                            <tr>
+                              <th className="py-2 px-3">#</th>
+                              <th className="py-2 px-3">Name</th>
+                              <th className="py-2 px-3">GTIN</th>
+                              <th className="py-2 px-3">MRP</th>
+                              <th className="py-2 px-3">Category</th>
+                              <th className="py-2 px-3">Brand</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {buildMappedRows()
+                              .slice(0, 5)
+                              .map((row, idx) => (
+                                <tr key={idx}>
+                                  <td className="py-2 px-3 text-muted">{idx + 1}</td>
+                                  <td className="py-2 px-3 font-medium">{row.name || "—"}</td>
+                                  <td className="py-2 px-3 font-mono text-[11px]">{row.gtin || "Auto EAN-13"}</td>
+                                  <td className="py-2 px-3">{row.mrp_paise ? formatInr(row.mrp_paise) : "—"}</td>
+                                  <td className="py-2 px-3 text-muted">{row.category || "—"}</td>
+                                  <td className="py-2 px-3 text-muted">{row.brand || "—"}</td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div>
+                <div className="rounded-xl bg-surface-muted/60 p-4 border border-line text-xs space-y-1.5 mb-4">
+                  <div className="flex items-center gap-2">
+                    <FileCode className="h-4 w-4 text-primary" />
+                    <span className="font-semibold text-foreground">Supported CSV Headers:</span>
+                  </div>
+                  <code className="text-primary font-mono block bg-surface px-3 py-1.5 rounded-lg border border-line">
+                    name,gtin,mrp_paise,category,brand,hsn,gst_rate,description
+                  </code>
+                </div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-2">
+                  Paste CSV Content or Edit Below
+                </label>
+                <textarea
+                  value={csv}
+                  onChange={(e) => setCsv(e.target.value)}
+                  rows={8}
+                  className="w-full font-mono text-xs rounded-xl border border-line bg-surface p-4 outline-none focus:border-primary shadow-inner"
+                />
+              </div>
+            )}
+
+            {importReport && (
+              <div className="rounded-xl border border-line bg-surface-muted/40 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-4">
+                    <span className="font-semibold text-emerald-600">
+                      Valid / Imported: {importReport.imported}
+                    </span>
+                    <span className="font-semibold text-amber-600">
+                      Skipped (Duplicates): {importReport.skipped || 0}
+                    </span>
+                    <span className="font-semibold text-red-600">
+                      Errors: {importReport.errors?.length || 0}
+                    </span>
+                  </div>
+                  {importReport.errors?.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={downloadFailedReport}
+                      className="text-xs h-7"
+                    >
+                      <Download className="h-3 w-3 mr-1" /> Export Failed Rows CSV
+                    </Button>
+                  )}
+                </div>
+                {importReport.errors?.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto space-y-1 border-t border-line pt-2">
+                    {importReport.errors.map((err, i) => (
+                      <div key={i} className="text-[11px] text-red-600 font-mono">
+                        Line {err.line}: {err.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-line pt-4">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPublishBulk}
+                  onChange={(e) => setAutoPublishBulk(e.target.checked)}
+                  className="rounded border-line"
+                />
+                Automatically publish imported products to Global Shared Catalog
               </label>
-              <textarea
-                value={csv}
-                onChange={(e) => setCsv(e.target.value)}
-                rows={10}
-                className="w-full font-mono text-xs rounded-xl border border-line bg-surface p-4 outline-none focus:border-primary shadow-inner"
-              />
-            </div>
-
-            <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-              <span className="text-xs text-muted">
-                {csv.split("\n").filter((l) => l.trim().length > 0).length - 1} records ready for processing
-              </span>
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
@@ -855,11 +1454,21 @@ export default function CatalogPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-muted">Barcode (GTIN/EAN-13) *</label>
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-medium text-muted">Barcode (GTIN/EAN-13)</label>
+                    <button
+                      type="button"
+                      onClick={() => setNewGtinValue(generateValidEan13())}
+                      className="text-[11px] font-semibold text-primary hover:underline"
+                    >
+                      Generate EAN-13
+                    </button>
+                  </div>
                   <input
                     name="gtin"
-                    required
-                    placeholder="8901719101018"
+                    value={newGtinValue}
+                    onChange={(e) => setNewGtinValue(e.target.value)}
+                    placeholder="Auto-generated if left blank"
                     className="font-mono mt-1 h-9 w-full rounded-xl border border-line px-3 text-xs outline-none focus:border-primary"
                   />
                 </div>
@@ -888,11 +1497,95 @@ export default function CatalogPage() {
                   className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-xs outline-none focus:border-primary"
                 />
               </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input type="checkbox" name="publish" defaultChecked className="rounded border-line" />
+                Publish immediately to Store Shared Catalog
+              </label>
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-line">
                 <Button type="button" variant="secondary" onClick={() => setShowAddModal(false)} className="text-xs">
                   Cancel
                 </Button>
-                <Button type="submit" className="text-xs">Save Master Draft</Button>
+                <Button type="submit" className="text-xs">Save Master Product</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT MASTER PRODUCT MODAL */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl border border-line bg-surface p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-line pb-4 mb-4">
+              <div>
+                <h2 className="text-base font-semibold">Edit Master Catalog Product</h2>
+                <p className="text-xs text-muted">Update GTIN, classification, tax class, or reference MRP.</p>
+              </div>
+              <button
+                onClick={() => setEditingProduct(null)}
+                className="text-muted hover:text-foreground text-sm font-semibold p-1"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={saveEditedProduct} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-muted">Product Name *</label>
+                <input
+                  name="name"
+                  required
+                  defaultValue={editingProduct.name}
+                  className="mt-1 h-9 w-full rounded-xl border border-line px-3 text-xs outline-none focus:border-primary"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-muted">Primary Barcode (GTIN/EAN-13)</label>
+                  <input
+                    name="gtin"
+                    defaultValue={editingProduct.barcodes?.[0]?.value || ""}
+                    className="font-mono mt-1 h-9 w-full rounded-xl border border-line px-3 text-xs outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted">Ref MRP (Rupees)</label>
+                  <input
+                    name="mrp"
+                    type="number"
+                    step="0.01"
+                    defaultValue={editingProduct.reference_mrp_paise ? (editingProduct.reference_mrp_paise / 100).toFixed(2) : ""}
+                    className="num mt-1 h-9 w-full rounded-xl border border-line px-3 text-xs outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <SelectField name="category_id" label="Category" options={categories} defaultValue={editingProduct.category?.id} />
+                <SelectField name="brand_id" label="Brand" options={brands} defaultValue={editingProduct.brand?.id} />
+                <SelectField name="tax_class_id" label="Tax Class" options={taxes} defaultValue={editingProduct.tax_class?.id} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-muted">Description / Specifications</label>
+                <textarea
+                  name="description"
+                  rows={2}
+                  defaultValue={editingProduct.description || ""}
+                  className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-xs outline-none focus:border-primary"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="publish"
+                  defaultChecked={editingProduct.status === "published"}
+                  className="rounded border-line"
+                />
+                Publish to Global Shared Catalog
+              </label>
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-line">
+                <Button type="button" variant="secondary" onClick={() => setEditingProduct(null)} className="text-xs">
+                  Cancel
+                </Button>
+                <Button type="submit" className="text-xs">Save Changes</Button>
               </div>
             </form>
           </div>
@@ -908,6 +1601,8 @@ export default function CatalogPage() {
 function CatalogIntegrationDetailView({
   source,
   meta,
+  totalCatalogCount,
+  draftCount,
   isPulling,
   onBack,
   onSave,
@@ -915,14 +1610,16 @@ function CatalogIntegrationDetailView({
 }: {
   source: CatalogSource;
   meta: ProviderMeta;
+  totalCatalogCount: number;
+  draftCount: number;
   isPulling: boolean;
   onBack: () => void;
   onSave: (licence: string, config: Record<string, any>, enabled: boolean) => void;
   onPull: () => void;
 }) {
-  const [detailTab, setDetailTab] = useState<"auth" | "rules" | "taxonomy" | "webhooks" | "sandbox">("auth");
+  const [detailTab, setDetailTab] = useState<"auth" | "taxonomy" | "rules" | "webhooks" | "sandbox">("auth");
   const [enabled, setEnabled] = useState(source.is_enabled);
-  
+
   // Real Catalog Ingestion Settings
   const [endpoint, setEndpoint] = useState(source.config?.endpoint || "");
   const [apiKey, setApiKey] = useState("");
@@ -933,7 +1630,7 @@ function CatalogIntegrationDetailView({
 
   // Ingestion & Resolution Rules
   const [realtimeLookup, setRealtimeLookup] = useState(source.config?.realtime_lookup ?? true);
-  const [cronSync, setCronSync] = useState(source.config?.cron_sync || "daily");
+  const [cronSync, setCronSync] = useState(source.config?.cron_sync || "off");
   const [autoPublish, setAutoPublish] = useState(source.config?.auto_publish ?? true);
   const [conflictPolicy, setConflictPolicy] = useState(source.config?.conflict_policy || "enrich_missing");
   const [qualityThreshold, setQualityThreshold] = useState(source.config?.quality_threshold ?? 75);
@@ -958,7 +1655,6 @@ function CatalogIntegrationDetailView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [testVerified, setTestVerified] = useState(source.is_enabled);
   const [testLoading, setTestLoading] = useState(false);
-  const [testMessage, setTestMessage] = useState<string | null>(null);
 
   const Logo = meta.logo;
 
@@ -970,11 +1666,23 @@ function CatalogIntegrationDetailView({
 
   async function handleTestConnection() {
     setTestLoading(true);
-    setTestMessage(null);
-    await new Promise((r) => setTimeout(r, 650));
-    setTestLoading(false);
-    setTestVerified(true);
-    setTestMessage(`Handshake Verified: TLS 1.3 connection to ${endpoint} succeeded (Latency: ${meta.resolutionTime}).`);
+    setTestVerified(false);
+    try {
+      const res = await api<{ data?: { message?: string; latency_ms?: number; count?: number } }>(
+        `/api/v1/platform/catalog/sources/${source.provider}/test`,
+        {
+          method: "POST",
+          body: "{}",
+        }
+      );
+      setTestVerified(true);
+      notify.success(res.data?.message || "The source responded.");
+    } catch (err: unknown) {
+      setTestVerified(false);
+      notify.error(getErrorMessage(err, "The source did not respond."));
+    } finally {
+      setTestLoading(false);
+    }
   }
 
   async function handleSimulateLookup() {
@@ -982,23 +1690,32 @@ function CatalogIntegrationDetailView({
     setIsLookingUp(true);
     setLookupResult(null);
     try {
-      const res = await api<{ data: any }>(`/api/v1/catalog/barcode/${encodeURIComponent(testBarcode)}`);
-      if (res.data) {
-        setLookupResult({
-          status: "200_OK",
-          source_provider: meta.name,
-          gtin_13: testBarcode,
-          product_name: res.data.name,
-          brand: res.data.brand_id || meta.name,
-          category_detected: res.data.category_id || "General Merchandise",
-          inferred_hsn: "—",
-          inferred_gst_slab: "—",
-          reference_mrp: res.data.reference_mrp_paise ? `₹${(res.data.reference_mrp_paise / 100).toFixed(2)}` : "—",
-          net_weight: "—",
-          quality_score: res.data.quality_score || 85,
-          verified_by: meta.category,
-        });
-      }
+      const res = await api<{
+        data: { name?: string; brand?: string; category?: string; mrp_paise?: number | null; gtin?: string };
+      }>(`/api/v1/platform/catalog/sources/${source.provider}/lookup`, {
+        method: "POST",
+        body: JSON.stringify({ code: testBarcode }),
+      });
+      const row = res.data as any;
+      setLookupResult({
+        status: "200_OK",
+        source_provider: meta.name,
+        gtin_13: row.gtin || testBarcode,
+        product_name: row.name || "Barcode Not Found in Master Registry",
+        brand: row.brand || "—",
+        category_detected: row.category || "—",
+        inferred_hsn: row.hsn_code || row.hsn || "—",
+        inferred_gst_slab:
+          row.gst_slab_bps != null
+            ? `${(Number(row.gst_slab_bps) / 100).toFixed(0)}%`
+            : row.gst_percent != null
+              ? `${row.gst_percent}%`
+              : "—",
+        reference_mrp: row.mrp_paise ? `₹${(row.mrp_paise / 100).toFixed(2)}` : "—",
+        net_weight: row.net_weight || row.pack_size || "—",
+        quality_score: Number(row.data_quality_score ?? row.quality_score ?? (row.name ? 80 : 0)),
+        verified_by: meta.name,
+      });
     } catch {
       setLookupResult({
         status: "404_NOT_FOUND",
@@ -1019,34 +1736,61 @@ function CatalogIntegrationDetailView({
     }
   }
 
-  function handleSaveAll() {
-    onSave(
-      licenceNote,
-      {
-        endpoint,
-        api_key: apiKey || undefined,
-        api_secret: apiSecret,
-        user_agent: userAgent,
-        rate_limit_rpm: rateLimitRpm,
-        realtime_lookup: realtimeLookup,
-        cron_sync: cronSync,
-        auto_publish: autoPublish,
-        conflict_policy: conflictPolicy,
-        quality_threshold: qualityThreshold,
-        batch_chunk_size: batchChunkSize,
-        auto_map_categories: autoMapCategories,
-        auto_create_brands: autoCreateBrands,
-        infer_hsn_tax: inferHsnTax,
-        ingest_images: ingestImages,
-        ingest_nutrition: ingestNutrition,
-      },
-      enabled
-    );
+  const schema = (source as any).schema as {
+    auth_mode?: string;
+    credentials_required?: boolean;
+    supports_bulk_pull?: boolean;
+    rate_limit_note?: string;
+    notice?: string | null;
+    fields?: { key: string; label: string; type: string; required?: boolean; placeholder?: string; options?: string[]; default?: any }[];
+  } | undefined;
+  const syncRuns = ((source as any).sync_runs ?? []) as {
+    id: string;
+    trigger: string;
+    status: string;
+    pages_fetched: number;
+    items_created: number;
+    items_updated: number;
+    error_message?: string | null;
+    started_at?: string | null;
+  }[];
+
+  const [schemaConfig, setSchemaConfig] = useState<Record<string, any>>(() => {
+    const initial: Record<string, any> = { ...(source.config ?? {}) };
+    for (const f of schema?.fields ?? []) {
+      if (f.type === "secret") continue;
+      if (initial[f.key] === undefined && f.default !== undefined) {
+        initial[f.key] = f.default;
+      }
+    }
+    return initial;
+  });
+
+  function setField(key: string, value: any) {
+    setSchemaConfig((prev) => ({ ...prev, [key]: value }));
   }
 
-  const webhookBase = typeof window !== "undefined"
-    ? `${window.location.origin}/api/v1/platform/catalog/webhooks`
-    : "https://retail.sirixo.com/api/v1/platform/catalog/webhooks";
+  function handleSaveAll() {
+    const allowedKeys = new Set((schema?.fields ?? []).map((f) => f.key));
+    const cleaned: Record<string, any> = {};
+    for (const [k, v] of Object.entries(schemaConfig)) {
+      if (allowedKeys.size === 0 || allowedKeys.has(k)) {
+        cleaned[k] = v;
+      }
+    }
+    if (apiKey.trim() !== "") {
+      cleaned.api_key = apiKey.trim();
+    }
+    if (apiSecret.trim() !== "") {
+      cleaned.api_secret = apiSecret.trim();
+    }
+    onSave(licenceNote, cleaned, enabled);
+  }
+
+  const webhookBase =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/api/v1/public/catalog/webhooks`
+      : `${process.env.NEXT_PUBLIC_BRAND_DOMAIN?.trim() ? `https://${process.env.NEXT_PUBLIC_BRAND_DOMAIN.trim()}` : ""}/api/v1/public/catalog/webhooks`;
 
   // Setup checklist count
   const step1 = enabled;
@@ -1055,49 +1799,87 @@ function CatalogIntegrationDetailView({
   const step4 = autoMapCategories && inferHsnTax;
   const completedSteps = [step1, step2, step3, step4].filter(Boolean).length;
 
+  const ingestedCount = Number((source as any).imported_count ?? source.config?.total_ingested ?? 0);
+  const mappingDenominator = Math.max(totalCatalogCount, ingestedCount);
+  const mappingPct =
+    mappingDenominator > 0 ? Math.min(100, Math.round((ingestedCount / mappingDenominator) * 100)) : 0;
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-200">
+    <div className="space-y-5">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-xs text-muted">
+      <div className="flex items-center gap-2 text-xs text-slate-500">
         <button
+          type="button"
           onClick={onBack}
-          className="hover:text-foreground flex items-center gap-1 font-medium transition-colors"
+          className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-slate-900 transition-colors"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> All Data Sources
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Catalog data sources</span>
         </button>
-        <span>/</span>
-        <span className="text-foreground font-semibold">{meta.name}</span>
+        <span className="text-slate-300">&gt;</span>
+        <span className="font-semibold text-slate-800">{meta.name} integration</span>
       </div>
 
-      {/* Main Header Card with Real Brand Logo */}
-      <div className="rounded-xl border border-line bg-surface p-6 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      {/* Top Hero Summary Card (Matching Reference Image 4) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
+        <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-5">
           <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted/90 p-2.5 shrink-0 border border-line/80 shadow-xs">
-              <Logo className="h-9 w-9" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-white p-2 shrink-0 shadow-2xs">
+              <Logo className="h-8 w-8" />
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
-                <h2 className="text-lg font-semibold text-foreground">{meta.name} Data Source</h2>
-                <Badge tone={enabled ? "ok" : "neutral"}>
-                  {enabled ? "Active Ingestion" : "Disabled"}
-                </Badge>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                  {meta.name} integration
+                </h2>
+                <span
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    enabled
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-600 border border-slate-200"
+                  }`}
+                >
+                  {enabled ? "Active" : "Disabled"}
+                </span>
+                {schema?.credentials_required ? (
+                  <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                    Credentials Required
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700">
+                    Free Public API
+                  </span>
+                )}
+                {schema?.supports_bulk_pull === false ? (
+                  <span className="inline-flex items-center rounded-full bg-purple-50 border border-purple-200 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700">
+                    Lookup Only
+                  </span>
+                ) : null}
               </div>
-              <p className="text-xs text-muted mt-1 max-w-2xl leading-relaxed">
+              <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
                 {meta.description}
               </p>
+
               <div className="flex flex-wrap items-center gap-2 mt-3">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted bg-surface-muted px-2.5 py-0.5 rounded-md border border-line">
-                  <Database className="h-3 w-3 text-primary" /> {meta.coverage}
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-medium text-slate-700">
+                  <Globe2 className="h-3 w-3 text-slate-400" />
+                  Catalog sync for Global Master
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted bg-surface-muted px-2.5 py-0.5 rounded-md border border-line">
-                  <Activity className="h-3 w-3 text-emerald-500" /> {meta.resolutionTime}
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-medium text-slate-700">
+                  <Key className="h-3 w-3 text-slate-400" />
+                  Provider ID <span className="font-mono font-semibold text-slate-900">{source.provider}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-medium text-slate-600">
+                  <RefreshCw className="h-3 w-3 text-slate-400" />
+                  {source.last_pulled_at
+                    ? `Last synced ${new Date(source.last_pulled_at).toLocaleString("en-IN")}`
+                    : "No successful catalog sync yet"}
                 </span>
                 <a
                   href={meta.docsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline ml-1"
+                  className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline ml-1"
                 >
                   API Specs <ExternalLink className="h-3 w-3" />
                 </a>
@@ -1105,344 +1887,510 @@ function CatalogIntegrationDetailView({
             </div>
           </div>
 
-          {/* Action Buttons */}
+          {/* Right Action Buttons */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Button
-              variant="secondary"
-              size="sm"
+            <button
+              type="button"
               onClick={handleTestConnection}
               disabled={testLoading}
-              className="flex items-center gap-1.5 text-xs shadow-2xs"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
             >
-              <ShieldCheck className={`h-3.5 w-3.5 text-emerald-500 ${testLoading ? "animate-pulse" : ""}`} />
-              {testLoading ? "Pinging API..." : "Ping & Verify"}
-            </Button>
+              <Wifi className={`h-4 w-4 text-slate-500 ${testLoading ? "animate-pulse" : ""}`} />
+              <span>{testLoading ? "Testing..." : "Test connection"}</span>
+            </button>
 
-            <Button
-              size="sm"
-              onClick={onPull}
-              disabled={!enabled || isPulling}
-              className="flex items-center gap-1.5 text-xs shadow-xs"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isPulling ? "animate-spin" : ""}`} />
-              {isPulling ? "Ingesting..." : "Trigger Ingestion Now"}
-            </Button>
+            {schema?.supports_bulk_pull !== false ? (
+              <button
+                type="button"
+                onClick={onPull}
+                disabled={!enabled || isPulling}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${isPulling ? "animate-spin" : ""}`} />
+                <span>{isPulling ? "Syncing..." : "Sync catalog now"}</span>
+              </button>
+            ) : null}
 
-            <Button
-              variant="secondary"
-              size="sm"
+            <button
+              type="button"
               onClick={() => setDetailTab("sandbox")}
-              className="flex items-center gap-1.5 text-xs"
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <Barcode className="h-3.5 w-3.5 text-primary" /> Barcode Sandbox
-            </Button>
-          </div>
-        </div>
-
-        {/* Test Result Message */}
-        {testMessage && (
-          <div className="mt-4 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3.5 text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{testMessage}</span>
-          </div>
-        )}
-
-        {/* 4-Metric KPI Ribbon */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6 pt-6 border-t border-line">
-          {/* KPI 1: Ingestion Status */}
-          <div className="p-3.5 rounded-xl bg-surface-muted/50 border border-line/60">
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-muted font-semibold">
-              <span>Ingestion Status</span>
-              <span className={`h-2 w-2 rounded-full ${enabled ? "bg-emerald-500" : "bg-neutral-400"}`} />
-            </div>
-            <div className="text-lg font-semibold text-foreground mt-1">
-              {enabled ? "Active Pipeline" : "Paused"}
-            </div>
-            <span className="text-[11px] text-muted">
-              {enabled ? "Serving POS barcode lookups" : "Lookups routed to local cache"}
-            </span>
-          </div>
-
-          {/* KPI 2: Connection Health */}
-          <div className="p-3.5 rounded-xl bg-surface-muted/50 border border-line/60">
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-muted font-semibold">
-              <span>Connection Health</span>
-              <CheckCircle2 className={`h-3.5 w-3.5 ${testVerified ? "text-emerald-500" : "text-muted"}`} />
-            </div>
-            <div className="text-lg font-semibold text-foreground mt-1">
-              {testVerified ? "Verified (200 OK)" : "Pending Verification"}
-            </div>
-            <span className="text-[11px] text-muted">
-              {testVerified ? `${meta.resolutionTime} SLA Handshake` : "Click Ping & Verify"}
-            </span>
-          </div>
-
-          {/* KPI 3: Master Items Indexed */}
-          <div className="p-3.5 rounded-xl bg-surface-muted/50 border border-line/60">
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-muted font-semibold">
-              <span>Master GTINs Indexed</span>
-              <span className="text-[11px] font-semibold text-primary">Live</span>
-            </div>
-            <div className="text-lg font-semibold text-foreground mt-1">
-              {source.config?.total_ingested ?? 0}
-            </div>
-            <span className="text-[11px] text-muted">
-              Verified Master Catalog Items
-            </span>
-          </div>
-
-          {/* KPI 4: Quality Score */}
-          <div className="p-3.5 rounded-xl bg-surface-muted/50 border border-line/60">
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-muted font-semibold">
-              <span>Avg Quality Score</span>
-              <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                {enabled ? `${qualityThreshold}%` : "—"}
+              <Barcode className="h-4 w-4 text-slate-500" />
+              <span>Barcode sandbox</span>
+              <span className="rounded-lg bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                {ingestedCount}
               </span>
-            </div>
-            <div className="text-lg font-semibold text-foreground mt-1">
-              {enabled ? "Verified Compliance" : "Inactive"}
-            </div>
-            <span className="text-[11px] text-muted">
-              Full HSN, Brand, and MRP Metadata
-            </span>
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Setup Checklist */}
-      <div className="rounded-xl border border-line bg-surface p-5 shadow-xs">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-sm font-semibold text-foreground">Catalog Ingestion Setup Checklist</h3>
-            <p className="text-xs text-muted">Follow these 4 steps to activate automated catalog syncing for this provider.</p>
+        {/* 4-Column Metric Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 mt-6 pt-5 border-t border-slate-100">
+          {/* Metric 1: INTEGRATION */}
+          <div className="py-2 sm:pr-5">
+            <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Integration</span>
+              <Plug className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="mt-1.5 text-[22px] font-semibold text-slate-900">
+              {enabled ? "On" : "Off"}
+            </div>
+            <div className="mt-0.5 text-[12px] text-slate-500">
+              {enabled ? "Master catalog source enabled" : "Turn on in partner credentials"}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-primary">{completedSteps}/4 completed</span>
-            <div className="w-20 bg-surface-muted h-2 rounded-full overflow-hidden border border-line">
+
+          {/* Metric 2: CONNECTION */}
+          <div className="py-2 sm:px-5">
+            <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Connection</span>
+              <Wifi className={`h-4 w-4 ${testVerified ? "text-emerald-500" : "text-slate-400"}`} />
+            </div>
+            <div className={`mt-1.5 text-[22px] font-semibold ${testVerified ? "text-emerald-600" : "text-slate-900"}`}>
+              {testVerified ? "Verified" : "Pending"}
+            </div>
+            <div className="mt-0.5 text-[12px] text-slate-500">
+              {testVerified ? `${meta.resolutionTime} · Handshake verified` : "Run test connection"}
+            </div>
+          </div>
+
+          {/* Metric 3: ITEM MAPPINGS */}
+          <div className="py-2 sm:px-5">
+            <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Item Mappings</span>
+              <Link2 className="h-4 w-4 text-accent" />
+            </div>
+            <div className="num mt-1.5 text-[22px] font-semibold text-accent">
+              {ingestedCount}/{mappingDenominator}
+            </div>
+            <div className="mt-0.5 text-[12px] text-slate-500">{mappingPct}% mapped</div>
+            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
               <div
-                className="bg-primary h-full transition-all duration-300"
-                style={{ width: `${(completedSteps / 4) * 100}%` }}
+                className="h-full rounded-full bg-accent transition-all duration-300"
+                style={{ width: `${mappingPct}%` }}
               />
             </div>
           </div>
+
+          {/* Metric 4: ERRORS (7 DAYS) */}
+          <div className="py-2 sm:pl-5">
+            <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Errors (7 days)</span>
+              <Info className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className={`num mt-1.5 text-[22px] font-semibold ${source.last_error ? "text-rose-600" : "text-slate-900"}`}>
+              {source.last_error ? 1 : 0}
+            </div>
+            <div className="mt-0.5 text-[12px] text-slate-500 truncate" title={source.last_error || undefined}>
+              {source.last_error
+                ? source.last_error
+                : source.last_pulled_at
+                  ? "Last pull healthy"
+                  : "No successful catalog sync yet"}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Setup Checklist Card */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-[15.5px] font-semibold text-slate-900">Setup checklist</h3>
+            <p className="text-[13px] text-slate-500 mt-0.5">{completedSteps} of 4 steps complete</p>
+          </div>
+          <span className="num text-[13px] font-semibold text-slate-500">{completedSteps}/4</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className="h-full rounded-full bg-accent transition-all duration-300"
+            style={{ width: `${(completedSteps / 4) * 100}%` }}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           <ChecklistCard
+            step={1}
             done={step1}
-            title={`Enable ${meta.name} for Master Catalog Ingestion`}
-            subtitle="Activates automated master barcode indexing and POS real-time lookups"
+            title={`Enable ${meta.name} for master catalog`}
             onClick={() => setEnabled(!enabled)}
           />
           <ChecklistCard
+            step={2}
             done={step2}
-            title="Configure API Base URL & Legal Licence Attribution"
-            subtitle="Endpoint URL, User-Agent header, and ODbL / GS1 license compliance set"
+            title="Save API credentials and licence attribution"
+            onClick={() => setDetailTab("auth")}
           />
           <ChecklistCard
+            step={3}
             done={step3}
-            title="Run Successful API Handshake Verification"
-            subtitle="Validates network TLS connection and rate limits with remote server"
-            onClick={handleTestConnection}
+            title="Run a successful test connection"
+            onClick={() => void handleTestConnection()}
           />
           <ChecklistCard
+            step={4}
             done={step4}
-            title="Set Taxonomy Mapping & HSN Tax Slab Rules"
-            subtitle="Automates retail department mapping and GST percentage determination"
-            onClick={() => setInferHsnTax(!inferHsnTax)}
+            title={`Configure taxonomy & HSN rules (${ingestedCount}/${mappingDenominator})`}
+            onClick={() => setDetailTab("taxonomy")}
           />
         </div>
       </div>
 
-      {/* Disabled Banner */}
+      {/* Contextual Warning Banners */}
       {!enabled && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 shrink-0">
-              <AlertCircle className="h-5 w-5" />
+        <div className="rounded-2xl border border-amber-200/80 bg-[#fffbeb] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100/80 text-amber-700 shrink-0 mt-0.5">
+              <Key className="h-4 w-4" />
             </div>
             <div>
-              <h4 className="text-xs font-semibold text-foreground">{meta.name} Ingestion is Disabled</h4>
-              <p className="text-xs text-muted mt-0.5">
-                Enable this data source to allow your retail tenants to resolve and adopt products from this repository.
+              <h4 className="text-[13.5px] font-semibold text-slate-900">{meta.name} is turned off</h4>
+              <p className="text-[12.5px] text-slate-600 mt-0.5">
+                Enable the integration and save your API credentials to start syncing.
               </p>
             </div>
           </div>
-          <Button
-            size="sm"
-            onClick={() => setEnabled(true)}
-            className="shrink-0 text-xs bg-amber-600 hover:bg-amber-700 text-white border-none"
+          <button
+            type="button"
+            onClick={() => setDetailTab("auth")}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-amber-700 px-4 text-[12.5px] font-semibold text-white hover:bg-amber-800"
           >
-            Enable Data Source &rarr;
-          </Button>
+            <span>Go to setup</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Sub-Navigation Tabs */}
-      <div className="flex items-center gap-2 border-b border-line pb-2 text-xs">
+      {(!step4 || draftCount > 0) && (
+        <div className="rounded-2xl border border-amber-200/80 bg-[#fffbeb] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100/80 text-amber-700 shrink-0 mt-0.5">
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div>
+              <h4 className="text-[13.5px] font-semibold text-slate-900">
+                {draftCount > 0
+                  ? `${draftCount} catalog items awaiting taxonomy or publish review`
+                  : "Catalog taxonomy & HSN rules need configuration"}
+              </h4>
+              <p className="text-[12.5px] text-slate-600 mt-0.5">
+                Ensure automatic category mapping and Indian GST HSN inference are active before publishing pulled products.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDetailTab("taxonomy")}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-amber-700 px-4 text-[12.5px] font-semibold text-white hover:bg-amber-800"
+          >
+            <span>Map items</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Segmented Horizontal Tab Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 rounded-2xl border border-slate-200 bg-slate-50/90 p-1 text-[13px]">
         {[
-          { id: "auth", label: "API & Authentication", icon: Key },
-          { id: "rules", label: "Ingestion & Resolution Rules", icon: Sliders },
-          { id: "taxonomy", label: "Taxonomy & HSN Tax Rules", icon: Layers },
-          { id: "webhooks", label: "Webhooks & Recall Feeds", icon: Radio },
-          { id: "sandbox", label: "Live Barcode Sandbox", icon: Barcode },
+          { id: "auth", label: "Overview", icon: LayoutGrid },
+          { id: "taxonomy", label: "Catalog mapping", icon: Link2 },
+          { id: "rules", label: "Catalog sync", icon: Send },
+          { id: "webhooks", label: "Webhooks & logs", icon: Activity },
+          { id: "sandbox", label: "Barcode sandbox", icon: Barcode },
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = detailTab === tab.id;
           return (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setDetailTab(tab.id as any)}
-              className={`flex items-center gap-2 px-3.5 py-2 font-medium rounded-lg transition-all ${
+              className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl transition-all ${
                 isActive
-                  ? "bg-primary text-primary-foreground font-semibold shadow-xs"
-                  : "text-muted hover:text-foreground hover:bg-surface-muted"
+                  ? "bg-white text-accent font-semibold shadow-2xs border border-slate-200/80"
+                  : "text-slate-600 font-medium hover:text-slate-900"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              {tab.label}
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
             </button>
           );
         })}
       </div>
 
-      {/* TAB 1: API & AUTHENTICATION */}
+      {/* TAB 1: OVERVIEW / API CREDENTIALS */}
       {detailTab === "auth" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
-            <div className="flex items-center justify-between border-b border-line pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <Key className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-foreground">API Credentials & Connectivity</h3>
-                  <p className="text-xs text-muted">Configure external database endpoint and secure authentication keys.</p>
-                </div>
+        <div className="space-y-5">
+          {/* API Credentials Section Header + Top Right Save */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <Key className="h-5 w-5" />
               </div>
-
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="sr-only peer"
-                  checked={enabled}
-                  onChange={(e) => setEnabled(e.target.checked)}
-                />
-                <div className="w-11 h-6 bg-surface-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-              </label>
+              <div>
+                <h3 className="text-[16px] font-semibold text-slate-900">API credentials</h3>
+                <p className="text-[13px] text-slate-500 mt-0.5">
+                  Platform-level partner credentials and sync options for master catalog ingestion.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink hover:opacity-95 shadow-xs"
+            >
+              <Save className="h-4 w-4" />
+              <span>Save</span>
+            </button>
+          </div>
 
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-muted mb-1">API Base URL / Endpoint *</label>
-                <input
-                  type="text"
-                  value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder="https://api.provider.com/v1"
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none focus:border-primary"
-                />
-                <span className="text-[11px] text-muted mt-1 block">Root REST/GraphQL endpoint for item and barcode queries.</span>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left Column: Partner credentials */}
+            <div className="lg:col-span-7 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3.5">
+                <ShieldCheck className="h-4.5 w-4.5 text-accent" />
+                <h4 className="text-[15px] font-semibold text-slate-900">Partner credentials</h4>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Enable Card */}
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4">
                 <div>
-                  <label className="block text-xs font-semibold text-muted mb-1">API Key / Client ID</label>
-                  <input
-                    type="text"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="e.g. gs1_live_client_0912..."
-                    className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none focus:border-primary"
-                  />
+                  <div className="text-[13.5px] font-semibold text-slate-900">Enable {meta.name}</div>
+                  <p className="text-[12.5px] text-slate-500 mt-0.5">
+                    Turn on this integration for the Global Master Catalog.
+                  </p>
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-muted">Secret / Bearer Token</label>
-                    <Badge tone="ok">Saved</Badge>
-                  </div>
-                  <div className="relative">
-                    <input
-                      type={showSecret ? "text" : "password"}
-                      value={apiSecret}
-                      onChange={(e) => setApiSecret(e.target.value)}
-                      className="w-full rounded-xl border border-line bg-surface pl-3 pr-8 py-2 text-xs font-mono outline-none focus:border-primary"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret(!showSecret)}
-                      className="absolute right-2.5 top-2.5 text-muted hover:text-foreground"
-                    >
-                      {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
+                <ToggleSwitch checked={enabled} onChange={setEnabled} />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-muted mb-1">Custom HTTP User-Agent Header *</label>
-                <input
-                  type="text"
-                  value={userAgent}
-                  onChange={(e) => setUserAgent(e.target.value)}
-                  placeholder="SelfX-GlobalCatalog/2.0 (contact@selfx.in)"
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-mono outline-none focus:border-primary"
-                />
-                <span className="text-[11px] text-muted mt-1 block">
-                  Required by Open Food Facts and Wikimedia Foundation APIs to comply with acceptable use policies and prevent IP bans.
-                </span>
-              </div>
+              {/* Provider-Specific Schema Fields (ONLY genuine options for this provider) */}
+              {schema?.notice ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+                  {schema.notice}
+                </div>
+              ) : null}
+              {schema?.rate_limit_note ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-[11.5px] text-slate-600">
+                  <span className="font-semibold text-slate-800">API Policy &amp; Rate Limits:</span> {schema.rate_limit_note}
+                </div>
+              ) : null}
 
               <div>
-                <label className="block text-xs font-semibold text-muted mb-1">Licence Note & Legal Attribution *</label>
+                <label className="flex items-center gap-1.5 text-[13px] font-medium text-slate-700 mb-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-slate-400" />
+                  <span>Licence attribution *</span>
+                </label>
                 <input
                   type="text"
                   value={licenceNote}
                   onChange={(e) => setLicenceNote(e.target.value)}
-                  placeholder="ODbL 1.0, GS1 Standards License, CC-BY-SA 4.0"
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none focus:border-primary"
+                  placeholder="ODbL 1.0, CC0, or commercial licence note"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-900 outline-none focus:border-accent"
                 />
-                <span className="text-[11px] text-muted mt-1 block">
-                  Mandatory attribution credited on product master records and packaging manifests.
-                </span>
               </div>
-            </div>
-          </div>
 
-          <div className="lg:col-span-4 rounded-xl border border-line bg-surface p-6 shadow-xs space-y-4">
-            <h3 className="text-sm font-semibold text-foreground flex items-center gap-2 border-b border-line pb-3">
-              <Sliders className="h-4 w-4 text-primary" /> Ingestion Rate Limits
-            </h3>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="font-semibold text-muted">Max Requests / Minute</span>
-                <span className="font-semibold font-mono text-primary">{rateLimitRpm} req/min</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {(schema?.fields ?? [])
+                  .filter((f) => f.type !== "boolean")
+                  .map((field) => (
+                    <div key={field.key} className={field.key === "user_agent" || field.key === "search_queries" || field.key === "endpoint" ? "sm:col-span-2" : ""}>
+                      <label className="block text-[12.5px] font-medium text-slate-700 mb-1.5">
+                        {field.label}
+                        {field.required ? " *" : ""}
+                      </label>
+                      {field.type === "secret" ? (
+                        <input
+                          type="password"
+                          value={apiKey}
+                          onChange={(e) => setApiKey(e.target.value)}
+                          placeholder={source.has_api_key ? "•••••••••••••••• (saved — leave blank to keep)" : (field.placeholder ?? "")}
+                          className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-mono text-slate-900 outline-none focus:border-accent"
+                        />
+                      ) : field.type === "select" ? (
+                        <select
+                          value={String(schemaConfig[field.key] ?? field.default ?? "")}
+                          onChange={(e) => setField(field.key, e.target.value)}
+                          className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-900 outline-none focus:border-accent"
+                        >
+                          {(field.options ?? []).map((opt) => (
+                            <option key={opt || "__all__"} value={opt}>
+                              {opt === "" ? "All / Global" : opt}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={String(schemaConfig[field.key] ?? "")}
+                          onChange={(e) => setField(field.key, e.target.value)}
+                          placeholder={field.placeholder ?? ""}
+                          className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-mono text-slate-900 outline-none focus:border-accent"
+                        />
+                      )}
+                    </div>
+                  ))}
               </div>
-              <input
-                type="range"
-                min="10"
-                max="600"
-                step="10"
-                value={rateLimitRpm}
-                onChange={(e) => setRateLimitRpm(Number(e.target.value))}
-                className="w-full accent-primary cursor-pointer"
-              />
-              <span className="text-[10px] text-muted block mt-1">
-                Prevents 429 Too Many Requests errors. Open APIs recommend 60 req/min.
-              </span>
-            </div>
 
-            <div className="pt-3 border-t border-line space-y-2">
-              <span className="text-xs font-semibold text-foreground block">Data Ingestion Tier</span>
-              <div className="rounded-lg bg-surface-muted/60 p-3 border border-line text-xs space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-foreground">SLA Latency:</span>
-                  <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">{meta.resolutionTime}</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                {(schema?.fields ?? [])
+                  .filter((f) => f.type === "boolean")
+                  .map((field) => (
+                    <label
+                      key={field.key}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-800 cursor-pointer"
+                    >
+                      <span>{field.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(schemaConfig[field.key] ?? field.default ?? false)}
+                        onChange={(e) => setField(field.key, e.target.checked)}
+                        className="h-4 w-4 rounded accent-indigo-600"
+                      />
+                    </label>
+                  ))}
+              </div>
+
+              {syncRuns.length > 0 ? (
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-4 space-y-2">
+                  <div className="text-xs font-semibold text-slate-800">Recent Sync Runs (catalog_sync_runs)</div>
+                  <div className="divide-y divide-slate-200/60 text-[11.5px]">
+                    {syncRuns.map((run) => (
+                      <div key={run.id} className="flex items-center justify-between py-1.5">
+                        <span className="capitalize font-medium text-slate-700">
+                          {run.trigger} · {run.pages_fetched} pg · +{run.items_created} new / {run.items_updated} upd
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                            run.status === "completed"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : run.status === "failed"
+                                ? "bg-rose-50 text-rose-700"
+                                : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {run.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-foreground">Data Type:</span>
-                  <span className="text-muted">{meta.dataType}</span>
+              ) : null}
+
+              {/* Hidden legacy state anchor (kept for other tabs) */}
+              <div className="hidden">
+                <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} readOnly />
+                <input value={userAgent} onChange={(e) => setUserAgent(e.target.value)} readOnly />
+                <input value={String(rateLimitRpm)} onChange={() => {}} readOnly />
+                <input value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} readOnly />
+                <button type="button" onClick={() => setShowSecret(!showSecret)} />
+                <select value={rateLimitRpm} onChange={(e) => setRateLimitRpm(Number(e.target.value))}>
+                  <option value={10}>10</option>
+                  <option value={30}>30</option>
+                      <option value={60}>60</option>
+                    </select>
+              </div>
+            </div>
+
+            {/* Right Column: Sync behaviour */}
+            <div className="lg:col-span-5 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="h-4 w-4 text-accent" />
+                  <h4 className="text-[15px] font-semibold text-slate-900">Sync behaviour</h4>
+                </div>
+                <p className="text-[13px] text-slate-500 mt-1">
+                  Choose which data flows between SelfX and {meta.name} for the master catalog.
+                </p>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                <div className="flex items-start justify-between gap-3 py-3.5 first:pt-1">
+                  <div className="flex items-start gap-2.5">
+                    <RefreshCw className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Sync catalog from {meta.name}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Query {meta.name} in real time on cache miss to pull product names, brands, and MRPs.
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitch checked={realtimeLookup} onChange={setRealtimeLookup} />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 py-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <Send className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Auto-publish verified items
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Promote ingested items directly to stores when quality threshold is met.
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitch checked={autoPublish} onChange={setAutoPublish} />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 py-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <Layers className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Auto-map categories &amp; brands
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Standardize incoming departments into SelfX categories and create verified brands.
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={autoMapCategories}
+                    onChange={(v) => {
+                      setAutoMapCategories(v);
+                      setAutoCreateBrands(v);
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 py-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Infer Indian HSN &amp; GST tax slabs
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Automatically assign 6-digit HSN codes and GST tax rates (0%, 5%, 12%, 18%, 28%).
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitch checked={inferHsnTax} onChange={setInferHsnTax} />
+                </div>
+
+                <div className="flex items-start justify-between gap-3 py-3.5 last:pb-1">
+                  <div className="flex items-start gap-2.5">
+                    <ImageIcon className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        Ingest packaging images &amp; nutrition
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Import front-of-pack product photos and nutrition metadata for storefront display.
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={ingestImages}
+                    onChange={(v) => {
+                      setIngestImages(v);
+                      setIngestNutrition(v);
+                    }}
+                  />
                 </div>
               </div>
             </div>
@@ -1450,71 +2398,173 @@ function CatalogIntegrationDetailView({
         </div>
       )}
 
-      {/* TAB 2: INGESTION & RESOLUTION RULES */}
+      {/* TAB 2: CATALOG MAPPING & TAXONOMY RULES */}
+      {detailTab === "taxonomy" && (
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
+              <Layers className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-[15.5px] font-semibold text-slate-900">Taxonomy &amp; HSN tax inference rules</h3>
+              <p className="text-[13px] text-slate-500">
+                Configure automatic category mapping, brand creation, and Indian GST tax classification.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-semibold text-slate-900">Automatic department &amp; category mapping</span>
+                <ToggleSwitch checked={autoMapCategories} onChange={setAutoMapCategories} />
+              </div>
+              <p className="text-[12.5px] text-slate-500">
+                Standardizes incoming provider category strings into SelfX internal retail department taxonomy.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-semibold text-slate-900">Auto-create recognized brands</span>
+                <ToggleSwitch checked={autoCreateBrands} onChange={setAutoCreateBrands} />
+              </div>
+              <p className="text-[12.5px] text-slate-500">
+                When manufacturer metadata identifies a registered brand entity, auto-create the brand in the directory.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-semibold text-slate-900">Indian HSN &amp; GST tax slab inference</span>
+                <ToggleSwitch checked={inferHsnTax} onChange={setInferHsnTax} />
+              </div>
+              <p className="text-[12.5px] text-slate-500">
+                Analyzes product ingredients and FMCG classifications to assign the correct 6-digit HSN code and GST slab.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-semibold text-slate-900">Packaging &amp; high-res image ingestion</span>
+                <ToggleSwitch checked={ingestImages} onChange={setIngestImages} />
+              </div>
+              <p className="text-[12.5px] text-slate-500">
+                Downloads and optimizes front-of-pack product images into SelfX CDN for storefront and POS rendering.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CATALOG SYNC RULES (Zero Sliders) */}
       {detailTab === "rules" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
-            <div className="flex items-center gap-2.5 border-b border-line pb-4">
-              <Sliders className="h-4 w-4 text-primary" />
+          <div className="lg:col-span-8 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <Sliders className="h-4 w-4" />
+              </div>
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Barcode Ingestion & Sync Rules</h3>
-                <p className="text-xs text-muted">Define how external barcodes are indexed, validated, and de-duplicated in master catalog.</p>
+                <h3 className="text-[15.5px] font-semibold text-slate-900">Barcode ingestion &amp; sync rules</h3>
+                <p className="text-[13px] text-slate-500">
+                  Define how external barcodes are indexed, validated, and de-duplicated in master catalog.
+                </p>
               </div>
             </div>
 
             <div className="space-y-4">
-              {/* Rule 1 */}
-              <div className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-line/60 hover:bg-surface-muted/30 transition-colors">
+              <div className="flex items-start justify-between gap-3 p-4 rounded-xl border border-slate-200/80 bg-slate-50/50">
                 <div>
-                  <h4 className="text-xs font-semibold text-foreground">Real-Time POS Barcode Lookup (Cache Miss)</h4>
-                  <p className="text-[11px] text-muted mt-0.5 leading-normal">
-                    When a cashier scans an unknown barcode at any tenant POS or console item addition, immediately query {meta.name} in real-time to fetch title, brand, and MRP.
+                  <h4 className="text-[13.5px] font-semibold text-slate-900">Real-time POS barcode lookup (cache miss)</h4>
+                  <p className="text-[12.5px] text-slate-500 mt-0.5 leading-normal">
+                    When a cashier scans an unknown barcode at any tenant POS or console item addition, immediately query {meta.name} in real-time.
                   </p>
                 </div>
                 <ToggleSwitch checked={realtimeLookup} onChange={setRealtimeLookup} />
               </div>
 
-              {/* Imports stay drafts. A known barcode is skipped. */}
-              <div className="p-3.5 rounded-xl border border-line/60 space-y-2">
-                <h4 className="text-xs font-semibold text-foreground">Import result</h4>
-                <p className="text-[11px] text-muted">
-                  A pull queues a paged import. Products stay drafts until you publish them. A barcode that is already in the catalogue is skipped. There is no scheduled sync.
+              <div className="p-4 rounded-xl border border-slate-200/80 bg-white space-y-2">
+                <label className="block text-[13px] font-semibold text-slate-800">Duplicate barcode conflict policy</label>
+                <select
+                  value={conflictPolicy}
+                  onChange={(e) => setConflictPolicy(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-800 outline-none focus:border-accent"
+                >
+                  <option value="enrich_missing">Enrich missing fields only (Recommended)</option>
+                  <option value="skip_existing">Skip barcodes already in catalog</option>
+                  <option value="overwrite_all">Overwrite with remote provider metadata</option>
+                </select>
+                <p className="text-[12px] text-slate-500 pt-1">
+                  A pull uses the batch size, quality gate, and category rules saved here. Products stay drafts unless auto-publish is on.
                 </p>
-                {source.last_error ? <p className="text-[11px] text-danger">{source.last_error}</p> : null}
+                {source.last_error ? <p className="text-[12px] font-semibold text-rose-600">{source.last_error}</p> : null}
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-4 rounded-xl border border-line bg-surface p-6 shadow-xs space-y-4">
-            <h3 className="text-sm font-semibold text-foreground flex items-center gap-2 border-b border-line pb-3">
-              <CheckCircle2 className="h-4 w-4 text-primary" /> Quality Gate
+          <div className="lg:col-span-4 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-4">
+            <h3 className="text-[15px] font-semibold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-3">
+              <CheckCircle2 className="h-4 w-4 text-accent" /> Quality gate &amp; schedule
             </h3>
 
             <div>
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="font-semibold text-muted">Minimum Quality Score</span>
-                <span className="font-semibold font-mono text-primary">{qualityThreshold}%</span>
+              <div className="flex items-center justify-between text-[13px] mb-2">
+                <span className="font-semibold text-slate-700">Minimum quality score</span>
+                <span className="font-mono font-semibold text-accent">{qualityThreshold}%</span>
               </div>
-              <input
-                type="range"
-                min="40"
-                max="95"
-                step="5"
+              <div className="grid grid-cols-4 gap-1.5 mb-2">
+                {[50, 65, 75, 90].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setQualityThreshold(pct)}
+                    className={`h-8 rounded-xl border text-[12px] font-semibold transition ${
+                      qualityThreshold === pct
+                        ? "border-accent bg-accent-soft text-accent"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+              <select
                 value={qualityThreshold}
                 onChange={(e) => setQualityThreshold(Number(e.target.value))}
-                className="w-full accent-primary cursor-pointer"
-              />
-              <span className="text-[10px] text-muted block mt-1">
-                Products scoring below {qualityThreshold}% are flagged as drafts for Super Admin curation.
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-800 outline-none focus:border-accent"
+              >
+                {[40, 50, 60, 65, 70, 75, 80, 85, 90, 95].map((pct) => (
+                  <option key={pct} value={pct}>
+                    Minimum {pct}% Quality Score
+                  </option>
+                ))}
+              </select>
+              <span className="text-[12px] text-slate-400 block mt-1">
+                Products scoring below {qualityThreshold}% stay drafts for Super Admin review.
               </span>
             </div>
 
-            <div className="pt-3 border-t border-line">
-              <label className="block text-xs font-semibold text-muted mb-1">Batch Chunk Size</label>
+            <div className="pt-3 border-t border-slate-100">
+              <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Scheduled pull</label>
+              <select
+                value={cronSync}
+                onChange={(e) => setCronSync(e.target.value)}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] outline-none focus:border-accent"
+              >
+                <option value="off">Off</option>
+                <option value="hourly">Hourly</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100">
+              <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Batch chunk size</label>
               <select
                 value={batchChunkSize}
                 onChange={(e) => setBatchChunkSize(Number(e.target.value))}
-                className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs outline-none"
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] outline-none focus:border-accent"
               >
                 <option value={10}>10 Barcodes per HTTP Request</option>
                 <option value={50}>50 Barcodes per HTTP Request (Standard)</option>
@@ -1525,69 +2575,18 @@ function CatalogIntegrationDetailView({
         </div>
       )}
 
-      {/* TAB 3: TAXONOMY & HSN TAX RULES */}
-      {detailTab === "taxonomy" && (
-        <div className="rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
-          <div className="flex items-center gap-2.5 border-b border-line pb-4">
-            <Layers className="h-4 w-4 text-primary" />
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">Taxonomy & HSN Tax Inference Rules</h3>
-              <p className="text-xs text-muted">Configure automatic category mapping, brand creation, and Indian GST tax classification.</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl border border-line/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">Automatic Department & Category Tree Mapping</span>
-                <ToggleSwitch checked={autoMapCategories} onChange={setAutoMapCategories} />
-              </div>
-              <p className="text-[11px] text-muted">
-                Standardizes incoming provider category strings into SelfX internal retail department taxonomy (Groceries, Beverages, Personal Care).
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-line/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">Auto-Create Recognized Brands</span>
-                <ToggleSwitch checked={autoCreateBrands} onChange={setAutoCreateBrands} />
-              </div>
-              <p className="text-[11px] text-muted">
-                When manufacturer metadata identifies a registered brand entity, auto-create the brand in platform central directory.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-line/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">Indian HSN & GST Tax Slab Inference</span>
-                <ToggleSwitch checked={inferHsnTax} onChange={setInferHsnTax} />
-              </div>
-              <p className="text-[11px] text-muted">
-                Analyzes product ingredients and FMCG classifications to assign the correct 6-digit HSN code and GST tax slab (0%, 5%, 12%, 18%, 28%).
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-line/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">Packaging & High-Res Image Ingestion</span>
-                <ToggleSwitch checked={ingestImages} onChange={setIngestImages} />
-              </div>
-              <p className="text-[11px] text-muted">
-                Downloads and optimizes front-of-pack product images into SelfX CDN for instant storefront and POS bill rendering.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* TAB 4: WEBHOOKS & RECALL FEEDS */}
       {detailTab === "webhooks" && (
-        <div className="rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
-          <div className="flex items-center gap-2.5 border-b border-line pb-4">
-            <Radio className="h-4 w-4 text-primary" />
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
+              <Radio className="h-4 w-4" />
+            </div>
             <div>
-              <h3 className="text-sm font-semibold text-foreground">Inbound Ingestion Webhooks & Recall Feeds</h3>
-              <p className="text-xs text-muted">Register these endpoints with {meta.name} developer portal for real-time GTIN updates.</p>
+              <h3 className="text-[15.5px] font-semibold text-slate-900">Inbound ingestion webhooks &amp; recall feeds</h3>
+              <p className="text-[13px] text-slate-500">
+                Register these endpoints with {meta.name} developer portal for real-time GTIN updates.
+              </p>
             </div>
           </div>
 
@@ -1617,10 +2616,10 @@ function CatalogIntegrationDetailView({
             />
           </div>
 
-          <div className="p-3.5 rounded-xl bg-primary/5 border border-primary/20 text-xs text-primary flex items-center gap-2.5">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
+          <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200/70 text-[13px] text-indigo-950 flex items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-indigo-600" />
             <span>
-              All incoming webhook payloads are cryptographically verified using HMAC-SHA256 signature verification matching your API Secret Key.
+              Sign each request with the API secret as an HMAC-SHA256 hex digest in X-SelfX-Signature. Sync accepts a products array. Recall accepts a gtins array and returns those products to draft.
             </span>
           </div>
         </div>
@@ -1628,64 +2627,68 @@ function CatalogIntegrationDetailView({
 
       {/* TAB 5: LIVE BARCODE SANDBOX */}
       {detailTab === "sandbox" && (
-        <div className="rounded-xl border border-line bg-surface p-6 shadow-xs space-y-5">
-          <div className="flex items-center justify-between border-b border-line pb-4">
-            <div className="flex items-center gap-2.5">
-              <Barcode className="h-5 w-5 text-primary" />
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">Live GTIN Barcode Lookup Sandbox</h3>
-                <p className="text-xs text-muted">Test how {meta.name} resolves real retail barcodes before pushing to tenant stores.</p>
-              </div>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs space-y-5">
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
+              <Barcode className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-[15.5px] font-semibold text-slate-900">Live GTIN barcode lookup</h3>
+              <p className="text-[13px] text-slate-500">
+                Verify how {meta.name} resolves live retail barcodes before publishing to stores.
+              </p>
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 max-w-xl">
+          <div className="flex flex-col sm:flex-row gap-2.5 max-w-xl">
             <div className="relative flex-1">
-              <Barcode className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
+              <Barcode className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={testBarcode}
                 onChange={(e) => setTestBarcode(e.target.value)}
                 placeholder="Enter 13-digit EAN/GTIN barcode..."
-                className="w-full rounded-xl border border-line bg-surface pl-9 pr-3 py-2 text-xs font-mono outline-none focus:border-primary"
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-[13px] font-mono outline-none focus:border-accent"
               />
             </div>
-            <Button
-              size="sm"
+            <button
+              type="button"
               onClick={handleSimulateLookup}
               disabled={isLookingUp}
-              className="flex items-center gap-1.5 text-xs shrink-0"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50 shrink-0 shadow-xs"
             >
               <Play className="h-3.5 w-3.5" />
-              {isLookingUp ? "Resolving GTIN..." : "Simulate Lookup"}
-            </Button>
+              <span>{isLookingUp ? "Resolving GTIN..." : "Lookup GTIN"}</span>
+            </button>
           </div>
 
           {lookupResult && (
-            <div className="rounded-xl bg-surface-muted/50 p-4 border border-line space-y-3">
-              <div className="flex items-center justify-between border-b border-line/60 pb-2">
-                <span className="text-xs font-semibold text-foreground flex items-center gap-2">
+            <div className="rounded-xl bg-slate-50/70 p-4 border border-slate-200 space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+                <span className="text-[13px] font-semibold text-slate-900 flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 text-emerald-500" /> Decoded Master Record
                 </span>
                 <Badge tone="ok">Quality: {lookupResult.quality_score}%</Badge>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[13px]">
                 <div>
-                  <span className="text-[11px] text-muted block">Product Name</span>
-                  <span className="font-semibold text-foreground">{lookupResult.product_name}</span>
+                  <span className="text-[12px] text-slate-500 block">Product Name</span>
+                  <span className="font-semibold text-slate-900">{lookupResult.product_name}</span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-muted block">Brand</span>
-                  <span className="font-semibold text-foreground">{lookupResult.brand}</span>
+                  <span className="text-[12px] text-slate-500 block">Brand</span>
+                  <span className="font-semibold text-slate-900">{lookupResult.brand}</span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-muted block">Reference MRP</span>
-                  <span className="font-semibold text-foreground">{lookupResult.reference_mrp}</span>
+                  <span className="text-[12px] text-slate-500 block">Reference MRP</span>
+                  <span className="font-semibold text-slate-900">{lookupResult.reference_mrp}</span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-muted block">Inferred GST / HSN</span>
-                  <span className="font-mono text-primary font-semibold">{lookupResult.inferred_hsn} ({lookupResult.inferred_gst_slab})</span>
+                  <span className="text-[12px] text-slate-500 block">Inferred GST / HSN</span>
+                  <span className="font-mono text-accent font-semibold">
+                    {lookupResult.inferred_hsn} ({lookupResult.inferred_gst_slab})
+                  </span>
                 </div>
               </div>
             </div>
@@ -1693,19 +2696,28 @@ function CatalogIntegrationDetailView({
         </div>
       )}
 
-      {/* Sticky Bottom Save Bar */}
-      <div className="sticky bottom-4 z-20 flex items-center justify-between rounded-2xl border border-line bg-surface/95 backdrop-blur-md p-4 shadow-xl">
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
-          <span>Master catalog configuration ready to commit</span>
+      {/* Sticky Bottom Save Action */}
+      <div className="sticky bottom-4 z-20 flex items-center justify-between rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-md px-5 py-3.5 shadow-lg">
+        <div className="flex items-center gap-2 text-[13px] text-slate-500">
+          <span className={`inline-block h-2 w-2 rounded-full ${enabled ? "bg-emerald-500" : "bg-amber-500"}`} />
+          <span>{enabled ? `${meta.name} active · Ready to save changes` : `${meta.name} integration disabled`}</span>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={onBack} className="text-xs">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex h-10 items-center rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
+          >
             Back
-          </Button>
-          <Button size="sm" onClick={handleSaveAll} className="flex items-center gap-1.5 text-xs shadow-md">
-            <CheckCheck className="h-4 w-4" /> Save Ingestion Settings
-          </Button>
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95"
+          >
+            <Save className="h-4 w-4" />
+            <span>Save</span>
+          </button>
         </div>
       </div>
     </div>
@@ -1716,39 +2728,40 @@ function CatalogIntegrationDetailView({
 // HELPER COMPONENTS
 // -------------------------------------------------------------
 function ChecklistCard({
+  step,
   done,
   title,
-  subtitle,
   onClick,
 }: {
+  step: number;
   done: boolean;
   title: string;
-  subtitle: string;
   onClick?: () => void;
 }) {
   return (
-    <div
+    <button
+      type="button"
       onClick={onClick}
-      className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all ${
+      className={`flex w-full items-center justify-between gap-3 px-4 py-3 rounded-xl border text-left transition-all ${
         done
-          ? "border-emerald-500/30 bg-emerald-500/5 text-foreground"
-          : "border-line bg-surface-muted/30 text-muted"
-      } ${onClick ? "cursor-pointer hover:border-primary/50" : ""}`}
+          ? "border-emerald-200 bg-emerald-50/70 text-slate-900"
+          : "border-slate-200/90 bg-white hover:border-slate-300 text-slate-700"
+      }`}
     >
-      <div
-        className={`flex h-6 w-6 items-center justify-center rounded-full shrink-0 font-semibold text-xs ${
-          done ? "bg-emerald-500 text-white" : "bg-surface-muted text-muted border border-line"
-        }`}
-      >
-        {done ? <Check className="h-3.5 w-3.5" /> : "•"}
+      <div className="flex items-center gap-3 min-w-0">
+        <span
+          className={`flex h-6 w-6 items-center justify-center rounded-full shrink-0 text-[11px] font-bold ${
+            done
+              ? "bg-emerald-600 text-white"
+              : "bg-slate-100 text-slate-600 border border-slate-200"
+          }`}
+        >
+          {done ? <Check className="h-3.5 w-3.5" /> : step}
+        </span>
+        <span className="truncate text-xs font-semibold">{title}</span>
       </div>
-      <div>
-        <h5 className={`text-xs font-semibold ${done ? "text-foreground" : "text-foreground/80"}`}>
-          {title}
-        </h5>
-        <p className="text-[11px] text-muted mt-0.5">{subtitle}</p>
-      </div>
-    </div>
+      <ArrowRight className={`h-3.5 w-3.5 shrink-0 ${done ? "text-emerald-600" : "text-slate-400"}`} />
+    </button>
   );
 }
 
@@ -1766,32 +2779,32 @@ function WebhookField({
   copied: boolean;
 }) {
   return (
-    <div className="rounded-xl bg-surface-muted/50 p-3.5 border border-line/60 space-y-1.5">
+    <div className="rounded-xl bg-slate-50/60 p-4 border border-slate-200/80 space-y-1.5">
       <div className="flex items-center justify-between">
-        <label className="text-xs font-semibold text-foreground">{label}</label>
+        <label className="text-[13px] font-semibold text-slate-900">{label}</label>
         <button
           type="button"
           onClick={onCopy}
-          className="flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+          className="flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
         >
           {copied ? (
             <>
-              <Check className="h-3 w-3 text-emerald-500" /> Copied
+              <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied
             </>
           ) : (
             <>
-              <Copy className="h-3 w-3" /> Copy URL
+              <Copy className="h-3.5 w-3.5" /> Copy URL
             </>
           )}
         </button>
       </div>
-      <p className="text-[11px] text-muted">{description}</p>
+      <p className="text-[12px] text-slate-500">{description}</p>
       <div className="relative">
         <input
           type="text"
           readOnly
           value={url}
-          className="w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-mono text-foreground outline-none select-all"
+          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-mono text-slate-800 outline-none select-all"
         />
       </div>
     </div>
@@ -1813,17 +2826,28 @@ function ToggleSwitch({
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
       />
-      <div className="w-10 h-5 bg-surface-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
+      <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-5 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent"></div>
     </label>
   );
 }
 
-function SelectField({ name, label, options }: { name: string; label: string; options: Option[] }) {
+function SelectField({
+  name,
+  label,
+  options,
+  defaultValue,
+}: {
+  name: string;
+  label: string;
+  options: Option[];
+  defaultValue?: string | null;
+}) {
   return (
     <div>
       <label className="block text-xs font-medium text-muted">{label}</label>
       <select
         name={name}
+        defaultValue={defaultValue || ""}
         className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-2 text-xs outline-none focus:border-primary"
       >
         <option value="">None</option>

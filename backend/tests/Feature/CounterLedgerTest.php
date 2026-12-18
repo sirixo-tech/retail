@@ -50,6 +50,7 @@ class CounterLedgerTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 8]],
@@ -138,18 +139,20 @@ class CounterLedgerTest extends TestCase
         $held = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated()->json('data.id');
         $fresh = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Ravi',
             'customer_phone' => '9876543211',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated()->json('data.id');
-        $this->postJson("/api/v1/orders/{$held}/transitions", ['to' => 'accepted'])->assertOk();
         $this->postJson("/api/v1/orders/{$fresh}/transitions", ['to' => 'accepted'])->assertOk();
+        // Simulate an abandoned unpaid prepaid order (awaiting_payment) vs an active accepted COD order (INV-02)
+        DB::table('orders')->where('id', $held)->update(['status' => 'awaiting_payment', 'payment_status' => 'pending']);
         DB::table('stock_reservations')->where('order_id', $held)->update(['reserved_at' => now()->subHours(48)]);
+        DB::table('stock_reservations')->where('order_id', $fresh)->update(['reserved_at' => now()->subHours(48)]);
 
         $this->artisan('stock:release-reservations')->assertSuccessful();
 

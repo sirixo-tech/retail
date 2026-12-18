@@ -16,7 +16,28 @@ class SaleLine extends Model
 
     protected $table = 'sale_lines';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tenant_id',
+        'sale_id',
+        'store_item_id',
+        'description_snapshot',
+        'hsn_snapshot',
+        'qty',
+        'unit_price_paise',
+        'unit_cost_paise',
+        'discount_paise',
+        'taxable_paise',
+        'gst_bps',
+        'cess_bps',
+        'cgst_paise',
+        'sgst_paise',
+        'igst_paise',
+        'cess_paise',
+        'line_total_paise',
+        'serial',
+        'batch_number',
+        'expires_on',
+    ];
 
     public function newUniqueId(): string
     {

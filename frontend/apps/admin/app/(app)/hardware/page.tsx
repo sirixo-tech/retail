@@ -1,28 +1,21 @@
 "use client";
 
+import { ErrorStateBanner, confirmAction, notify } from "@selfx/ui";
 import { useEffect, useState } from "react";
 import {
   Cpu,
   Plus,
   Trash2,
   Pencil,
-  Check,
-  CheckCircle2,
   X,
   Truck,
-  RotateCcw,
   RefreshCw,
   Search,
-  Filter,
-  DollarSign,
   Layers,
   Calendar,
-  Eye,
-  AlertCircle,
-  ExternalLink,
-  ShieldCheck,
 } from "lucide-react";
-import { api, warmCsrf } from "../../lib/api";
+import { api, extractApiError, warmCsrf } from "../../lib/api";
+import { AdminPageHeader, AdminStatTile } from "../admin-ui";
 
 interface HardwareProduct {
   id: string;
@@ -82,7 +75,7 @@ export default function SuperAdminHardwarePage() {
   const [products, setProducts] = useState<HardwareProduct[]>([]);
   const [orders, setOrders] = useState<HardwareOrder[]>([]);
   const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
 
   // Search & Filters
   const [search, setSearch] = useState("");
@@ -114,6 +107,7 @@ export default function SuperAdminHardwarePage() {
 
   async function loadData() {
     setLoading(true);
+    setLoadError(null);
     try {
       await warmCsrf();
       const [prodRes, ordRes] = await Promise.all([
@@ -123,7 +117,7 @@ export default function SuperAdminHardwarePage() {
       if (prodRes?.data) setProducts(prodRes.data);
       if (ordRes?.data) setOrders(ordRes.data);
     } catch (e) {
-      console.error(e);
+      setLoadError(extractApiError(e, "Failed to load hardware catalog and orders."));
     } finally {
       setLoading(false);
     }
@@ -195,32 +189,38 @@ export default function SuperAdminHardwarePage() {
           method: "PUT",
           body: JSON.stringify(payload),
         });
-        setToast("Hardware product updated successfully!");
+        notify.success("Hardware product updated successfully!");
       } else {
         await api("/api/v1/platform/hardware", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        setToast("New hardware model published to tenant marketplace!");
+        notify.success("New hardware model published to tenant marketplace!");
       }
 
       setShowProductModal(false);
       loadData();
     } catch (err: any) {
-      alert(err?.error?.message || "Error saving hardware product");
+      notify.error(err?.error?.message || "Error saving hardware product");
     } finally {
       setFormSaving(false);
     }
   }
 
   async function handleDeleteProduct(id: string) {
-    if (!confirm("Are you sure you want to delete this hardware model?")) return;
+    const confirmed = await confirmAction({
+      title: "Delete hardware model?",
+      message: "Are you sure you want to delete this hardware model?",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await api(`/api/v1/platform/hardware/${id}`, { method: "DELETE" });
-      setToast("Hardware product deleted.");
+      notify.success("Hardware product deleted.");
       loadData();
     } catch (err) {
-      console.error(err);
+      notify.error(extractApiError(err, "Failed to delete hardware product.").message);
     }
   }
 
@@ -237,11 +237,11 @@ export default function SuperAdminHardwarePage() {
           tracking_number: trackingNumber,
         }),
       });
-      setToast("Hardware order status & tracking updated!");
+      notify.success("Hardware order status & tracking updated!");
       setSelectedOrder(null);
       loadData();
     } catch (err) {
-      alert("Failed to update order status");
+      notify.error(extractApiError(err, "Failed to update order status.").message);
     } finally {
       setSavingStatus(false);
     }
@@ -258,104 +258,102 @@ export default function SuperAdminHardwarePage() {
   const totalSales = orders.filter((o) => o.type === "buy" && o.status === "confirmed").length;
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 pb-8">
       {/* Header */}
-      <div className="flex flex-col gap-4 rounded-3xl bg-slate-900 p-6 text-white shadow-xl md:flex-row md:items-center md:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
-            <Cpu className="h-4 w-4 text-indigo-400" />
-            <span>Platform Hardware Operations</span>
-          </div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-white lg:text-3xl">
-            SelfX Hardware Marketplace & Rentals Hub
-          </h1>
-          <p className="mt-1 text-xs text-slate-300">
-            Manage first-party retail equipment (Kiosks, POS, Handhelds), stock levels, and tenant fulfillment.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
+      <AdminPageHeader
+        icon={Cpu}
+        iconClass="bg-indigo-600 text-white"
+        title="Hardware & rentals"
+        subtitle="Manage first-party retail equipment (Kiosks, POS terminals, handhelds), warehouse stock, and tenant fulfillment."
+        pills={
+          <>
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              {products.length} catalog models
+            </span>
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+              {totalUnits} units in stock
+            </span>
+          </>
+        }
+        actions={
           <button
+            type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-indigo-500"
+            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-4 text-[13.5px] font-semibold text-accent-ink shadow-sm transition hover:opacity-95"
           >
             <Plus className="h-4 w-4" />
-            <span>Add Hardware Model</span>
+            <span>Add hardware model</span>
           </button>
-        </div>
-      </div>
+        }
+      />
 
-      {toast && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 shadow-sm animate-in fade-in">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-            <span>{toast}</span>
-          </div>
-          <button onClick={() => setToast(null)} className="text-emerald-600 hover:text-emerald-800">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+      {loadError && (
+        <ErrorStateBanner
+          title="Could not load hardware catalog"
+          message={loadError.message}
+          code={loadError.code}
+          requestId={loadError.requestId}
+          onRetry={() => void loadData()}
+          retrying={loading}
+        />
       )}
 
       {/* Metrics Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Hardware Catalog Models
-          </span>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{products.length}</p>
-          <span className="text-xs text-slate-400">Across 6 retail categories</span>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Total Warehouse Units
-          </span>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{totalUnits}</p>
-          <span className="text-xs text-emerald-600 font-medium">Ready for dispatch</span>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Active Tenant Rentals
-          </span>
-          <p className="mt-2 text-2xl font-bold text-indigo-600">{totalRentals}</p>
-          <span className="text-xs text-slate-400">Monthly recurring billing</span>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Total Outright Orders
-          </span>
-          <p className="mt-2 text-2xl font-bold text-emerald-600">{totalSales}</p>
-          <span className="text-xs text-slate-400">Delivered & confirmed</span>
-        </div>
+        <AdminStatTile
+          icon={Cpu}
+          iconClass="bg-indigo-50 text-indigo-600"
+          label="Hardware catalog models"
+          value={products.length}
+          hint="Across 6 retail categories"
+        />
+        <AdminStatTile
+          icon={Layers}
+          iconClass="bg-emerald-50 text-emerald-600"
+          label="Total warehouse units"
+          value={totalUnits}
+          hint="Ready for dispatch"
+        />
+        <AdminStatTile
+          icon={Calendar}
+          iconClass="bg-violet-50 text-violet-600"
+          label="Active tenant rentals"
+          value={totalRentals}
+          hint="Monthly recurring billing"
+        />
+        <AdminStatTile
+          icon={Truck}
+          iconClass="bg-orange-50 text-accent"
+          label="Total outright orders"
+          value={totalSales}
+          hint="Delivered & confirmed"
+        />
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex space-x-2 border-b border-slate-200 pb-2">
+      <div className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-1.5">
         <button
           onClick={() => setActiveTab("catalog")}
-          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+          className={`flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2 text-[13px] transition ${
             activeTab === "catalog"
-              ? "bg-slate-900 text-white shadow-sm"
-              : "text-slate-600 hover:bg-slate-100"
+              ? "bg-white font-semibold text-slate-900 shadow-2xs border border-slate-200/80"
+              : "font-medium text-slate-600 hover:text-slate-900"
           }`}
         >
           <Layers className="h-4 w-4" />
-          <span>Hardware Catalog ({products.length})</span>
+          <span>Hardware catalog ({products.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab("orders")}
-          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+          className={`flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2 text-[13px] transition ${
             activeTab === "orders"
-              ? "bg-slate-900 text-white shadow-sm"
-              : "text-slate-600 hover:bg-slate-100"
+              ? "bg-white font-semibold text-slate-900 shadow-2xs border border-slate-200/80"
+              : "font-medium text-slate-600 hover:text-slate-900"
           }`}
         >
           <Truck className="h-4 w-4" />
-          <span>Tenant Orders & Fulfillment ({orders.length})</span>
+          <span>Store orders &amp; fulfillment ({orders.length})</span>
         </button>
       </div>
 
@@ -395,32 +393,32 @@ export default function SuperAdminHardwarePage() {
             {filteredProducts.map((p) => (
               <div
                 key={p.id}
-                className="flex flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:shadow-md"
+                className="flex flex-col justify-between overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs transition hover:border-slate-300"
               >
                 <div>
-                  <div className="relative aspect-video w-full overflow-hidden bg-slate-100 p-4 flex items-center justify-center">
+                  <div className="relative aspect-video w-full overflow-hidden bg-slate-50 p-4 flex items-center justify-center border-b border-slate-100">
                     <img src={p.image_url} alt={p.name} className="max-h-full max-w-full object-contain" />
-                    <span className="absolute top-2 left-2 rounded-lg bg-slate-900/80 px-2 py-0.5 text-[10px] font-bold uppercase text-white backdrop-blur">
+                    <span className="absolute top-3 left-3 rounded-full border border-slate-200 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold uppercase text-slate-700 shadow-2xs">
                       {p.category.replace("_", " ")}
                     </span>
-                    <span className="absolute top-2 right-2 rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white">
+                    <span className="absolute top-3 right-3 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
                       Stock: {p.stock_quantity}
                     </span>
                   </div>
 
                   <div className="p-5">
-                    <span className="font-mono text-xs text-slate-400">{p.model_code}</span>
-                    <h3 className="font-bold text-slate-900">{p.name}</h3>
-                    <p className="mt-1 text-xs text-slate-500 line-clamp-2">{p.description}</p>
+                    <span className="font-mono text-[12px] text-slate-400">{p.model_code}</span>
+                    <h3 className="mt-0.5 text-[15.5px] font-semibold text-slate-900">{p.name}</h3>
+                    <p className="mt-1 text-[13px] text-slate-500 line-clamp-2">{p.description}</p>
 
-                    <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs">
+                    <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-[13px]">
                       <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-semibold">Buy Price</span>
-                        <p className="font-bold text-slate-900">₹{(p.buy_price_paise / 100).toLocaleString("en-IN")}</p>
+                        <span className="text-[11px] text-slate-400 uppercase font-semibold">Buy price</span>
+                        <p className="num mt-0.5 font-semibold text-slate-900">₹{(p.buy_price_paise / 100).toLocaleString("en-IN")}</p>
                       </div>
                       <div>
-                        <span className="text-[10px] text-indigo-500 uppercase font-semibold">Rental Price</span>
-                        <p className="font-bold text-indigo-600">
+                        <span className="text-[11px] text-indigo-600 uppercase font-semibold">Rental</span>
+                        <p className="num mt-0.5 font-semibold text-indigo-600">
                           ₹{(p.rent_price_monthly_paise / 100).toLocaleString("en-IN")}/mo
                         </p>
                       </div>
@@ -428,19 +426,19 @@ export default function SuperAdminHardwarePage() {
                   </div>
                 </div>
 
-                <div className="p-5 pt-0 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                <div className="px-5 py-3.5 flex items-center justify-end gap-2 border-t border-slate-100">
                   <button
                     onClick={() => openEditModal(p)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-50"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="h-3.5 w-3.5" />
                     <span>Edit</span>
                   </button>
                   <button
                     onClick={() => handleDeleteProduct(p.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-[12.5px] font-semibold text-rose-700 hover:bg-rose-100"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                     <span>Delete</span>
                   </button>
                 </div>
@@ -450,20 +448,20 @@ export default function SuperAdminHardwarePage() {
             {filteredProducts.length === 0 && (
               <div className="col-span-full rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center">
                 <Cpu className="mx-auto h-12 w-12 text-slate-300" />
-                <h3 className="mt-4 text-base font-bold text-slate-800">
+                <h3 className="mt-4 text-[16px] font-semibold text-slate-900">
                   {search || categoryFilter !== "all"
                     ? "No hardware products matching your filter."
                     : "No hardware products in catalog yet."}
                 </h3>
-                <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
-                  Click the button below to upload your first hardware product (Kiosks, POS terminals, Printers) to the platform marketplace.
+                <p className="mt-1 text-[13px] text-slate-500 max-w-md mx-auto">
+                  Upload hardware models (Kiosks, POS terminals, Printers) to make them available in the tenant hardware store.
                 </p>
                 <button
                   onClick={openCreateModal}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-500"
+                  className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>Add First Hardware Product</span>
+                  <span>Add hardware product</span>
                 </button>
               </div>
             )}
@@ -473,59 +471,59 @@ export default function SuperAdminHardwarePage() {
 
       {/* Orders Tab */}
       {activeTab === "orders" && (
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        <div className="rounded-2xl border border-slate-200/90 bg-white shadow-2xs overflow-hidden">
           <div className="p-6 border-b border-slate-100">
-            <h2 className="text-base font-bold text-slate-900">Tenant Hardware Orders & Rentals</h2>
-            <p className="text-xs text-slate-500">Track equipment purchase orders, dispatch shipments, and assign courier tracking</p>
+            <h2 className="text-[16px] font-semibold text-slate-900">Store hardware orders &amp; rentals</h2>
+            <p className="text-[13px] text-slate-500">Track equipment purchase orders, dispatch shipments, and assign courier tracking</p>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-600">
-              <thead className="bg-slate-50/80 text-xs uppercase font-semibold text-slate-500">
+            <table className="w-full text-left text-[13px] text-slate-600">
+              <thead className="bg-slate-50/80 text-[11.5px] uppercase font-semibold tracking-wider text-slate-500 border-b border-slate-100">
                 <tr>
-                  <th className="px-6 py-3.5">Order #</th>
-                  <th className="px-6 py-3.5">Hardware Item</th>
-                  <th className="px-6 py-3.5">Type</th>
-                  <th className="px-6 py-3.5">Amount</th>
-                  <th className="px-6 py-3.5">Status</th>
-                  <th className="px-6 py-3.5">Courier Tracking</th>
-                  <th className="px-6 py-3.5 text-right">Actions</th>
+                  <th className="px-5 py-3.5">Order #</th>
+                  <th className="px-5 py-3.5">Hardware Item</th>
+                  <th className="px-5 py-3.5">Type</th>
+                  <th className="px-5 py-3.5">Amount</th>
+                  <th className="px-5 py-3.5">Status</th>
+                  <th className="px-5 py-3.5">Courier Tracking</th>
+                  <th className="px-5 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {orders.map((ord) => (
-                  <tr key={ord.id} className="hover:bg-slate-50/60 transition">
-                    <td className="px-6 py-4 font-mono font-bold text-slate-900">{ord.order_number}</td>
-                    <td className="px-6 py-4 font-semibold text-slate-900">{ord.product_name}</td>
-                    <td className="px-6 py-4 capitalize font-medium text-slate-700">
+                  <tr key={ord.id} className="hover:bg-slate-50/70 transition">
+                    <td className="px-5 py-3.5 font-mono font-semibold text-slate-900">{ord.order_number}</td>
+                    <td className="px-5 py-3.5 font-semibold text-slate-900">{ord.product_name}</td>
+                    <td className="px-5 py-3.5 capitalize font-medium text-slate-700">
                       {ord.type === "rent" ? "Monthly Rental" : "Outright Buy"}
                     </td>
-                    <td className="px-6 py-4 font-bold text-slate-900">
+                    <td className="num px-5 py-3.5 font-semibold text-slate-900">
                       ₹{(((ord.amount_paise || 0) + (ord.deposit_paise || 0)) / 100).toLocaleString("en-IN")}
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-5 py-3.5">
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                        className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium capitalize ${
                           ord.status === "confirmed" || ord.status === "active_rental"
                             ? "bg-emerald-50 text-emerald-700"
                             : ord.status === "shipped"
-                            ? "bg-blue-50 text-blue-700"
+                            ? "bg-indigo-50 text-indigo-700"
                             : "bg-slate-100 text-slate-600"
                         }`}
                       >
                         {ord.status.replace("_", " ")}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-xs font-mono">
+                    <td className="px-5 py-3.5 text-[12.5px] font-mono">
                       {ord.tracking_number ? (
-                        <span className="text-indigo-600 font-bold">
+                        <span className="text-indigo-600 font-semibold">
                           {ord.courier_name}: {ord.tracking_number}
                         </span>
                       ) : (
-                        <span className="text-slate-400">Not Assigned</span>
+                        <span className="text-slate-400">Not assigned</span>
                       )}
                     </td>
-                    <td className="px-6 py-4 text-right">
+                    <td className="px-5 py-3.5 text-right">
                       <button
                         onClick={() => {
                           setSelectedOrder(ord);
@@ -533,7 +531,7 @@ export default function SuperAdminHardwarePage() {
                           setCourierName(ord.courier_name || "Blue Dart Express");
                           setTrackingNumber(ord.tracking_number || "");
                         }}
-                        className="rounded-lg bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                        className="rounded-xl bg-accent-soft px-3 py-1.5 text-[12.5px] font-semibold text-accent hover:opacity-90"
                       >
                         Fulfill / Track
                       </button>
@@ -548,35 +546,35 @@ export default function SuperAdminHardwarePage() {
 
       {/* Product Create/Edit Modal */}
       {showProductModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="relative w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 my-8">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="relative w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl my-8">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-              <h3 className="text-lg font-bold text-slate-900">
-                {editingProduct ? "Edit Hardware Model" : "Add New Hardware Model"}
+              <h3 className="text-[16px] font-semibold text-slate-900">
+                {editingProduct ? "Edit hardware model" : "Add new hardware model"}
               </h3>
-              <button onClick={() => setShowProductModal(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+              <button onClick={() => setShowProductModal(false)} className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveProduct} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleSaveProduct} className="mt-5 space-y-4">
+              <div className="grid grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Product Name <span className="text-rose-500">*</span>
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Product name <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. SelfX Titan 32 Kiosk"
+                    placeholder="e.g. Titan 32 Kiosk"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Model Code <span className="text-rose-500">*</span>
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Model code <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -584,20 +582,20 @@ export default function SuperAdminHardwarePage() {
                     placeholder="e.g. SX-KSK-3200"
                     value={formModelCode}
                     onChange={(e) => setFormModelCode(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 font-mono focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 font-mono focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <label className="block text-[13px] font-medium text-slate-700">
                     Category <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   >
                     <option value="kiosk">Self-Ordering Kiosk</option>
                     <option value="pos_terminal">Dual-Screen POS Terminal</option>
@@ -609,85 +607,85 @@ export default function SuperAdminHardwarePage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Warehouse Stock Units
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Warehouse stock units
                   </label>
                   <input
                     type="number"
                     required
                     value={formStock}
                     onChange={(e) => setFormStock(parseInt(e.target.value) || 0)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                <label className="block text-[13px] font-medium text-slate-700">
                   Description
                 </label>
                 <textarea
                   rows={2}
                   value={formDescription}
                   onChange={(e) => setFormDescription(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 p-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Tech Specs (comma-separated tags)
+                <label className="block text-[13px] font-medium text-slate-700">
+                  Tech specs (comma-separated tags)
                 </label>
                 <input
                   type="text"
                   placeholder="32-inch 4K Touch, Intel i5, 8GB RAM, Thermal Printer"
                   value={formSpecs}
                   onChange={(e) => setFormSpecs(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Buy Price (₹)
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Buy price (₹)
                   </label>
                   <input
                     type="number"
                     required
                     value={formBuyPrice}
                     onChange={(e) => setFormBuyPrice(parseFloat(e.target.value) || 0)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Monthly Rental (₹)
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Monthly rental (₹)
                   </label>
                   <input
                     type="number"
                     required
                     value={formRentPrice}
                     onChange={(e) => setFormRentPrice(parseFloat(e.target.value) || 0)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Security Deposit (₹)
+                  <label className="block text-[13px] font-medium text-slate-700">
+                    Security deposit (₹)
                   </label>
                   <input
                     type="number"
                     required
                     value={formDeposit}
                     onChange={(e) => setFormDeposit(parseFloat(e.target.value) || 0)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                <label className="block text-[13px] font-medium text-slate-700">
                   Image URL
                 </label>
                 <input
@@ -696,7 +694,7 @@ export default function SuperAdminHardwarePage() {
                   placeholder="https://..."
                   value={formImageUrl}
                   onChange={(e) => setFormImageUrl(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                 />
               </div>
 
@@ -704,17 +702,17 @@ export default function SuperAdminHardwarePage() {
                 <button
                   type="button"
                   onClick={() => setShowProductModal(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  className="h-10 rounded-xl border border-slate-200 px-4 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={formSaving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95 disabled:opacity-50"
                 >
                   {formSaving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                  <span>{editingProduct ? "Update Product" : "Publish to Marketplace"}</span>
+                  <span>{editingProduct ? "Update product" : "Publish to marketplace"}</span>
                 </button>
               </div>
             </form>
@@ -724,27 +722,27 @@ export default function SuperAdminHardwarePage() {
 
       {/* Fulfillment Status Modal */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Order Fulfillment</span>
-                <h3 className="text-lg font-bold text-slate-900">{selectedOrder.order_number}</h3>
+                <span className="text-[11.5px] font-semibold uppercase tracking-wider text-accent">Order fulfillment</span>
+                <h3 className="text-[16px] font-semibold text-slate-900">{selectedOrder.order_number}</h3>
               </div>
-              <button onClick={() => setSelectedOrder(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+              <button onClick={() => setSelectedOrder(null)} className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleUpdateOrderStatus} className="mt-4 space-y-4">
+            <form onSubmit={handleUpdateOrderStatus} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Update Status
+                <label className="block text-[13px] font-medium text-slate-700">
+                  Update status
                 </label>
                 <select
                   value={orderStatus}
                   onChange={(e) => setOrderStatus(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                 >
                   <option value="pending_payment">Pending Payment</option>
                   <option value="confirmed">Confirmed / Packing</option>
@@ -757,28 +755,28 @@ export default function SuperAdminHardwarePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Courier Carrier
+                <label className="block text-[13px] font-medium text-slate-700">
+                  Courier carrier
                 </label>
                 <input
                   type="text"
                   placeholder="e.g. Blue Dart, Delhivery, DTDC"
                   value={courierName}
                   onChange={(e) => setCourierName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 focus:border-accent focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Tracking / AWB Consignment Number
+                <label className="block text-[13px] font-medium text-slate-700">
+                  Tracking / AWB consignment number
                 </label>
                 <input
                   type="text"
                   placeholder="e.g. BLUEDART771928374"
                   value={trackingNumber}
                   onChange={(e) => setTrackingNumber(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 font-mono focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13.5px] text-slate-900 font-mono focus:border-accent focus:outline-none"
                 />
               </div>
 
@@ -786,17 +784,17 @@ export default function SuperAdminHardwarePage() {
                 <button
                   type="button"
                   onClick={() => setSelectedOrder(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  className="h-10 rounded-xl border border-slate-200 px-4 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingStatus}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95 disabled:opacity-50"
                 >
                   {savingStatus && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Update Tracking & Status</span>
+                  <span>Update tracking &amp; status</span>
                 </button>
               </div>
             </form>

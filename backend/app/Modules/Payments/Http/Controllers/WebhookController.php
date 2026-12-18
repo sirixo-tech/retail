@@ -3,20 +3,20 @@
 namespace App\Modules\Payments\Http\Controllers;
 
 use App\Modules\Payments\Actions\CapturePrepaidPayment;
+use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use RuntimeException;
 
 class WebhookController
 {
-    public function __construct(private CapturePrepaidPayment $capture)
-    {
-    }
+    public function __construct(private CapturePrepaidPayment $capture) {}
 
-    public function store(Request $request, string $provider): JsonResponse|\Illuminate\Http\RedirectResponse
+    public function store(Request $request, string $provider): JsonResponse|RedirectResponse
     {
-        $native = app(\App\Modules\Payments\Services\PaymentGatewayService::class)->handleNativeWebhook(
+        $native = app(PaymentGatewayService::class)->handleNativeWebhook(
             $provider,
             $request->getContent(),
             $request->header('X-Razorpay-Signature')
@@ -49,7 +49,7 @@ class WebhookController
 
     public function testCapture(Request $request, string $payment): JsonResponse
     {
-        if (! app()->environment('local', 'testing') && ! $request->user()) {
+        if (! app()->environment('local', 'testing')) {
             return ApiResponse::error('permission.denied', 'Test capture endpoint is disabled in production.', 403);
         }
 

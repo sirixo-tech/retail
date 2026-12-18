@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -10,11 +11,17 @@ class MarketingSuiteSeeder extends Seeder
 {
     public function run(): void
     {
-        // Get all tenants or insert demo templates for all tenants
-        $tenants = DB::table('tenants')->get();
+        if (app()->isProduction()) {
+            throw new \RuntimeException('Refusing to run non-production seeder in production.');
+        }
+
+        $tenantContext = app(TenantContext::class);
+        $tenants = $tenantContext->withoutTenantScope(fn () => DB::table('tenants')->get(['id']));
 
         foreach ($tenants as $tenant) {
-            $this->seedTenantMarketing($tenant->id);
+            $tenantContext->actingAsTenant((string) $tenant->id, function () use ($tenant): void {
+                $this->seedTenantMarketing((string) $tenant->id);
+            });
         }
     }
 
@@ -111,7 +118,7 @@ class MarketingSuiteSeeder extends Seeder
                 'name' => 'Flash Sale Promo SMS (DLT Approved)',
                 'category' => 'promotional',
                 'subject' => null,
-                'content' => "Dear {{customer_name}}, enjoy 20% OFF on all items at {{store_name}}! Use code FLASH20 on {{store_url}}. Hurry, offer valid today! SelfX",
+                'content' => 'Dear {{customer_name}}, enjoy 20% OFF on all items at {{store_name}}! Use code FLASH20 on {{store_url}}. Hurry, offer valid today! SelfX',
                 'variables' => ['customer_name', 'store_name', 'store_url'],
                 'meta_payload' => [
                     'dlt_template_id' => '17071618294029182',
@@ -123,7 +130,7 @@ class MarketingSuiteSeeder extends Seeder
                 'name' => 'Loyalty Reward Points Reminder SMS',
                 'category' => 'loyalty_rewards',
                 'subject' => null,
-                'content' => "Hello {{customer_name}}, you have unclaimed reward points waiting at {{store_name}}! Redeem on your next order: {{store_url}}. SelfX",
+                'content' => 'Hello {{customer_name}}, you have unclaimed reward points waiting at {{store_name}}! Redeem on your next order: {{store_url}}. SelfX',
                 'variables' => ['customer_name', 'store_name', 'store_url'],
                 'meta_payload' => [
                     'dlt_template_id' => '17071618294029183',

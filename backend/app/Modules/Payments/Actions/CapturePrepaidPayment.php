@@ -2,11 +2,22 @@
 
 namespace App\Modules\Payments\Actions;
 
+use App\Jobs\DispatchIntegrationNotificationsJob;
+use App\Modules\Inventory\Actions\ReserveStock;
+use App\Modules\Loyalty\Services\LoyaltyProgramService;
+use App\Modules\Marketing\Services\MarketingDispatchService;
+use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Payments\Http\Controllers\GatewayController;
+use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Modules\Tenancy\Models\Store;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -23,9 +34,7 @@ class CapturePrepaidPayment
         'picked_up',
     ];
 
-    public function __construct(private InvoiceOrder $invoices)
-    {
-    }
+    public function __construct(private InvoiceOrder $invoices) {}
 
     public function fromWebhook(string $provider, string $raw, ?string $signature): int
     {
@@ -95,9 +104,26 @@ class CapturePrepaidPayment
                 return 400;
             }
             throw $e;
-        } catch (QueryException) {
-            return 200;
+        } catch (QueryException $e) {
+            if ($this->isWebhookDuplicateException($e)) {
+                return 200;
+            }
+            throw $e;
         }
+    }
+
+    private function isWebhookDuplicateException(QueryException $e): bool
+    {
+        $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+        if (! in_array($sqlState, ['23505', '23000'], true)) {
+            return false;
+        }
+        $msg = strtolower($e->getMessage());
+        $isUnique = $sqlState === '23505'
+            || str_contains($msg, 'unique')
+            || str_contains($msg, 'duplicate');
+
+        return $isUnique && (str_contains($msg, 'webhook_receipts') || str_contains($msg, 'provider_event_id'));
     }
 
     /**
@@ -170,28 +196,222 @@ class CapturePrepaidPayment
             throw new RuntimeException('resource.not_found');
         }
         if ((string) $order->payment_status !== 'captured') {
+            $wasAwaitingPayment = (string) $order->status === 'awaiting_payment';
+            $previousStatus = (string) $order->status;
             $orderUpdate = [
                 'payment_status' => 'captured',
                 'updated_at' => now(),
             ];
-            if ((string) $order->status === 'awaiting_payment') {
-                $orderUpdate['status'] = 'placed';
+            $nextStatus = null;
+            if ($wasAwaitingPayment) {
+                $store = Store::query()->withoutGlobalScopes()->find($order->store_id);
+                $auto = ($store?->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true;
+                $nextStatus = $auto ? 'accepted' : 'placed';
+                $orderUpdate['status'] = $nextStatus;
             }
             DB::table('orders')->where('id', $order->id)->update($orderUpdate);
+            if ($wasAwaitingPayment && $nextStatus !== null) {
+                DB::table('order_status_events')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'order_id' => $order->id,
+                    'from_status' => $previousStatus,
+                    'to_status' => $nextStatus,
+                    'actor_id' => null,
+                    'note' => $nextStatus === 'accepted'
+                        ? 'Prepaid payment captured — auto-confirmed'
+                        : 'Prepaid payment captured — awaiting store confirmation',
+                    'created_at' => now(),
+                ]);
+            }
             DB::table('payments')->where('order_id', $order->id)->where('status', 'created')->update([
                 'status' => 'captured',
                 'capture_token_hash' => null,
                 'updated_at' => now(),
             ]);
+            if (Schema::hasTable('coupon_redemptions')) {
+                DB::table('coupon_redemptions')
+                    ->where('order_id', $order->id)
+                    ->where('status', 'reserved')
+                    ->update(['status' => 'applied', 'updated_at' => now()]);
+            }
             $order = DB::table('orders')->where('id', $order->id)->first();
+            if ($order && (string) $order->status === 'accepted') {
+                app(ReserveStock::class)->reserve($order);
+            }
+
+            // Settle deferred prepaid loyalty earning + customer confirmation notifications once payment is genuinely captured.
+            if ($order && $wasAwaitingPayment) {
+                $branch = Store::query()->withoutGlobalScopes()->find($order->store_id);
+                if ($branch) {
+                    $this->creditDeferredLoyalty($branch, $order);
+                    $this->notifyCapturedOrder($branch, $order);
+                }
+            }
         }
-        if ($order->sale_id) {
+        $canInvoice = ! $order->sale_id && in_array((string) $order->status, self::INVOICE_STATUSES, true);
+        if ($canInvoice) {
+            app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order): void {
+                $this->invoices->create($order);
+            });
+        }
+
+        // Auto-print prepaid online orders immediately upon payment capture — even when
+        // orderAutoConfirm = false (status = 'placed') — routing to allocated_store_id (Warehouse)
+        // with the retail storefront's customer-facing branding!
+        try {
+            $channel = (string) ($order->channel ?? 'online');
+            if ($channel !== 'kiosk') {
+                $brandStore = Store::query()->withoutGlobalScopes()->find($order->store_id);
+                $dispatchStoreId = (string) ($order->allocated_store_id ?: $order->store_id);
+                $dispatchStore = Store::query()->withoutGlobalScopes()->find($dispatchStoreId) ?? $brandStore;
+
+                if ($brandStore) {
+                    DispatchIntegrationNotificationsJob::dispatchFor((string) $brandStore->id, 'payment_captured', [
+                        'number' => (string) $order->number,
+                        'total_paise' => (int) $order->total_paise,
+                    ]);
+                }
+
+                if ($dispatchStore) {
+                    app(TenantContext::class)->actingAsTenant((string) $dispatchStore->tenant_id, function () use ($dispatchStore, $brandStore, $order): void {
+                        app(ReceiptDispatch::class)->forOrder(
+                            $dispatchStore,
+                            (string) $order->id,
+                            'online',
+                            brandStore: $brandStore
+                        );
+                    });
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('CapturePrepaidPayment print dispatch failed', [
+                'order_id' => $order->id,
+                'store_id' => $order->store_id,
+                'allocated_store_id' => $order->allocated_store_id ?? null,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    private function creditDeferredLoyalty(Store $store, object $order): void
+    {
+        app(MarketingDispatchService::class)->attributeOrder(
+            (string) $store->tenant_id,
+            (string) $order->id,
+            $order->customer_phone ?? null,
+            $order->coupon_code ?? null,
+            (int) ($order->total_paise ?? 0),
+        );
+
+        $loyaltyService = app(LoyaltyProgramService::class);
+        $program = $loyaltyService->effectiveOnlineProgram($store);
+        if (empty($program['enabled']) || empty($program['onlineEnabled'])) {
             return;
         }
-        if (! in_array((string) $order->status, self::INVOICE_STATUSES, true)) {
+        if (((int) ($order->discount_paise ?? 0) > 0) && ! empty($program['excludeDiscountedItems'])) {
             return;
         }
-        $this->invoices->create($order);
+        if (DB::table('loyalty_entries')->where('sale_id', $order->id)->where('direction', 'earn')->exists()) {
+            return;
+        }
+
+        $customerRow = null;
+        $orderCustomerId = Schema::hasColumn('orders', 'customer_id')
+            ? ($order->customer_id ?? null)
+            : null;
+        if ($orderCustomerId) {
+            $customerRow = DB::table('customers')
+                ->where('id', $orderCustomerId)
+                ->where('tenant_id', $store->tenant_id)
+                ->whereNull('deleted_at')
+                ->first();
+        }
+        if (! $customerRow) {
+            $digits = substr(preg_replace('/\D+/', '', (string) ($order->customer_phone ?? '')) ?? '', -10);
+            if (strlen($digits) === 10) {
+                $customerRow = DB::table('customers')
+                    ->where('tenant_id', $store->tenant_id)
+                    ->whereNull('deleted_at')
+                    ->where(function ($q) use ($digits): void {
+                        $q->where('phone_e164', $digits)
+                            ->orWhere('phone_e164', '+91'.$digits)
+                            ->orWhere('phone_e164', '91'.$digits)
+                            ->orWhere('phone_e164', 'like', '%'.$digits);
+                    })
+                    ->first();
+            }
+        }
+        if (! $customerRow || empty($customerRow->loyalty_enrolled_at)) {
+            return;
+        }
+        $customerId = (string) $customerRow->id;
+
+        $minOrder = max(0, (int) ($program['minOrderToEarnRupees'] ?? 0)) * 100;
+        $spend = max(1, (int) ($program['earnRupeesPerPoint'] ?? $program['earn_rupees_per_point'] ?? 100));
+        $baseEarned = (int) $order->total_paise < $minOrder ? 0 : intdiv(max(0, (int) $order->total_paise), $spend * 100);
+        if ($baseEarned <= 0) {
+            return;
+        }
+
+        // VIP tier multipliers are disabled: always use flat 1.0x earn rate.
+        $earned = $baseEarned;
+        $expiryMonths = max(0, (int) ($program['expiryMonths'] ?? 0));
+
+        DB::table('customers')->where('id', $customerId)->lockForUpdate()->increment('loyalty_points', $earned);
+        DB::table('loyalty_entries')->insert([
+            'id' => (string) Str::uuid7(),
+            'tenant_id' => $store->tenant_id,
+            'customer_id' => $customerId,
+            'sale_id' => $order->id,
+            'direction' => 'earn',
+            'points' => $earned,
+            'channel' => 'online',
+            'expires_at' => $expiryMonths > 0 ? now()->addMonths($expiryMonths) : null,
+            'created_at' => now(),
+        ]);
+        $bonus = $loyaltyService->creditFirstOrderBonus((string) $store->tenant_id, (string) $customerId, (string) $order->id, $program, 'online');
+        if (Schema::hasColumn('orders', 'loyalty_points_earned')) {
+            DB::table('orders')->where('id', $order->id)->update([
+                'loyalty_points_earned' => $earned + $bonus,
+                'loyalty_settled_at' => now(),
+            ]);
+        }
+    }
+
+    private function notifyCapturedOrder(Store $store, object $order): void
+    {
+        try {
+            $eta = ! empty($order->estimated_delivery_label) ? ' '.$order->estimated_delivery_label.'.' : '';
+            app(TenantNotificationService::class)->sendSms(
+                (string) $store->tenant_id,
+                (string) ($order->customer_phone ?? ''),
+                'Payment confirmed! Your order '.$order->number.' at '.$store->name.' is placed.'.$eta,
+                [
+                    'store_id' => (string) $store->id,
+                    'event_key' => 'order.placed',
+                    'reference_id' => (string) $order->id,
+                ],
+            );
+        } catch (\Throwable) {
+        }
+        try {
+            $snap = is_string($order->address_snapshot ?? null)
+                ? (json_decode($order->address_snapshot, true) ?: [])
+                : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+            $lines = DB::table('order_lines')->where('order_id', $order->id)->get();
+            $built = [];
+            foreach ($lines as $l) {
+                $built[] = [(object) ['id' => $l->store_item_id, 'sku' => ''], (float) $l->qty, (int) $l->unit_price_paise, (string) $l->name_snapshot];
+            }
+            app(StoreOrderNotifier::class)->onOrderPlaced(
+                $store,
+                $order,
+                $built,
+                $snap,
+                (string) ($order->payment_method ?? 'prepaid')
+            );
+        } catch (\Throwable) {
+        }
     }
 
     private function secret(string $storeId, string $provider): ?string

@@ -64,7 +64,7 @@ class TenantCatalogTest extends TestCase
         ])->assertOk()->assertJsonPath('data.added', 1);
 
         $this->postJson('/api/v1/catalog/own/products/prices', [
-            'csv' => "code,cost,retail_price\nOJ-1,1.20,2.80\n",
+            'csv' => "code,cost,retail_price,effective_from\nOJ-1,1.20,2.80,2026-11-24 10:00:00\n",
         ])->assertOk()->assertJsonPath('data.updated', 1);
         $this->assertSame(1, DB::table('store_item_prices')->where('selling_price_paise', 280)->count());
 

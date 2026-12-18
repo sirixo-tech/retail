@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Modules\Pos\Models\Sale;
 use App\Services\EInvoiceService;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -23,36 +24,52 @@ class GenerateEInvoiceJob implements ShouldQueue
      */
     public array $backoff = [60, 300, 900];
 
+    public int $timeout = 90;
+
     public function __construct(public string $saleId)
     {
+        $this->onQueue('default');
     }
 
-    public function handle(EInvoiceService $service): void
+    public function handle(EInvoiceService $service, TenantContext $tenantContext): void
     {
-        $sale = Sale::withoutTenancy()->find($this->saleId);
+        $sale = $tenantContext->withoutTenantScope(
+            fn () => Sale::withoutTenancy()->find($this->saleId)
+        );
         if (! $sale) {
             return;
         }
 
-        try {
-            $result = $service->generateEInvoice($sale);
-            Log::info('E-Invoice processed', ['sale_id' => $sale->id, 'result' => $result]);
-        } catch (\Throwable $e) {
-            Log::error('E-Invoice generation failed: ' . $e->getMessage(), [
-                'sale_id' => $sale->id,
-            ]);
+        $tenantContext->actingAsTenant((string) $sale->tenant_id, function () use ($service, $sale): void {
+            try {
+                $result = $service->generateEInvoice($sale);
+                Log::info('E-Invoice processed', ['sale_id' => $sale->id, 'result' => $result]);
+            } catch (\Throwable $e) {
+                Log::error('E-Invoice generation failed: '.$e->getMessage(), [
+                    'sale_id' => $sale->id,
+                ]);
 
-            DB::table('e_invoices')->updateOrInsert(
-                ['sale_id' => $sale->id],
-                [
-                    'tenant_id' => $sale->tenant_id,
-                    'error_message' => $e->getMessage(),
-                    'status' => 'failed',
-                    'updated_at' => now(),
-                ]
-            );
+                DB::table('e_invoices')->updateOrInsert(
+                    ['sale_id' => $sale->id],
+                    [
+                        'tenant_id' => $sale->tenant_id,
+                        'error_message' => $e->getMessage(),
+                        'status' => 'failed',
+                        'updated_at' => now(),
+                    ]
+                );
 
-            throw $e;
-        }
+                throw $e;
+            }
+        });
+    }
+
+    public function failed(\Throwable $e): void
+    {
+        Log::error('GenerateEInvoiceJob failed permanently', [
+            'sale_id' => $this->saleId,
+            'error' => $e->getMessage(),
+            'exception' => $e::class,
+        ]);
     }
 }

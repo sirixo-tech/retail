@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 class ProvisionStep extends Model
 {
-    use HasUuids, BelongsToTenant;
+    use BelongsToTenant, HasUuids;
 
     protected $table = 'tenant_provision_steps';
 

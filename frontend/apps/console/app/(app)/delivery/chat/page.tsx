@@ -16,15 +16,16 @@ import {
   RefreshCw,
   Search,
   Send,
-  Sparkles,
   Truck,
   User,
   X,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { DeliveryNav } from "../delivery-nav";
+import { useSmartPoll } from "../../../lib/use-smart-poll";
 
 type Thread = {
   order_id: string;
@@ -189,20 +190,19 @@ function DeliveryChatContent() {
   };
 
   // Poll Inbox threads
-  useEffect(() => {
-    let stop = false;
-    const loadInbox = async () => {
+  useSmartPoll(
+    async (signal) => {
       try {
         const res = await fetch("/api/v1/delivery/inbox", {
           credentials: "include",
           headers: { Accept: "application/json" },
+          signal,
         });
-        if (!res.ok || stop) return;
+        if (!res.ok) return;
         const body = (await res.json()) as { data?: Thread[] };
         const rows = body.data ?? [];
         setThreads(rows);
 
-        // Auto-select thread if specified in URL query, or default to first with messages / first order
         setActiveId((curr) => {
           if (curr && rows.some((r) => r.order_id === curr || r.number === curr)) {
             return curr;
@@ -217,58 +217,49 @@ function DeliveryChatContent() {
       } catch {
         // Keep existing threads on background error
       } finally {
-        if (!stop) setThreadsLoading(false);
+        setThreadsLoading(false);
       }
-    };
-
-    void loadInbox();
-    const timer = window.setInterval(() => void loadInbox(), 4000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [paramOrderId]);
+    },
+    8000,
+    { immediate: true },
+  );
 
   // Poll active thread messages
+  const initialThreadRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeId) {
       setMessages([]);
-      return;
+      initialThreadRef.current = null;
     }
+  }, [activeId]);
 
-    let stop = false;
-    let initial = true;
-
-    const loadMessages = async () => {
-      if (initial) setMessagesLoading(true);
+  useSmartPoll(
+    async (signal) => {
+      if (!activeId) return;
+      const isInitial = initialThreadRef.current !== activeId;
+      if (isInitial) setMessagesLoading(true);
       try {
         const res = await fetch(`/api/v1/delivery/orders/${activeId}/messages`, {
           credentials: "include",
           headers: { Accept: "application/json" },
+          signal,
         });
-        if (!res.ok || stop) return;
+        if (!res.ok) return;
         const body = (await res.json()) as { data?: { messages?: Message[] } };
-        const newMessages = body.data?.messages ?? [];
-        setMessages(newMessages);
-
-        if (initial) {
+        setMessages(body.data?.messages ?? []);
+        if (isInitial) {
+          initialThreadRef.current = activeId;
           setTimeout(() => scrollToBottom("auto"), 50);
-          initial = false;
         }
       } catch {
         // Keep existing messages
       } finally {
-        if (!stop && initial) setMessagesLoading(false);
+        if (isInitial) setMessagesLoading(false);
       }
-    };
-
-    void loadMessages();
-    const timer = window.setInterval(() => void loadMessages(), 3000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [activeId]);
+    },
+    5000,
+    { enabled: Boolean(activeId), immediate: true },
+  );
 
   // Scroll to bottom when new messages arrive
   useEffect(() => {
@@ -379,7 +370,7 @@ function DeliveryChatContent() {
 
         <div className="flex items-center gap-2">
           <Link
-            href="/delivery"
+            href="/online-store/delivery-map"
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
           >
             <Truck size={14} className="text-slate-400" />
@@ -650,9 +641,9 @@ function DeliveryChatContent() {
                   )}
 
                   <Link
-                    href={`/delivery?orderId=${activeThread.order_id}`}
+                    href={`/online-store/delivery-map?orderId=${activeThread.order_id}`}
                     className="inline-flex h-9 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-                    title="View order in dispatch board"
+                    title="View order in delivery map"
                   >
                     <span>View Order</span>
                     <ExternalLink size={12} />
@@ -743,7 +734,7 @@ function DeliveryChatContent() {
               <div className="border-t border-slate-200/70 bg-white/90 px-4 py-2 backdrop-blur-xs">
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
                   <span className="flex items-center gap-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-400 pr-1">
-                    <Sparkles size={11} className="text-amber-500" />
+                    <Zap size={11} className="text-amber-500" />
                     Quick replies:
                   </span>
                   {QUICK_REPLIES.map((text) => (

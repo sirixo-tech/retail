@@ -54,7 +54,11 @@ export function humanizeFirebaseError(error: any): string {
   const code = error?.code || "";
   const msg = error?.message || "";
   if (code === "auth/unauthorized-domain") {
-    return "This domain (retail.sirixo.com) is not authorized in Firebase. Please open Firebase Console > Authentication > Settings > Authorized Domains and add 'retail.sirixo.com'.";
+    const activeHost =
+      typeof window !== "undefined" && window.location?.hostname
+        ? window.location.hostname
+        : "this domain";
+    return `This domain (${activeHost}) is not authorized in Firebase. Please open Firebase Console > Authentication > Settings > Authorized Domains and add '${activeHost}'.`;
   }
   if (code === "auth/invalid-phone-number") {
     return "The mobile number format is invalid. Please enter a valid 10-digit number.";

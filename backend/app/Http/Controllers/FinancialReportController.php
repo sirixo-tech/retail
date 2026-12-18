@@ -10,9 +10,7 @@ use Illuminate\Http\Request;
 
 class FinancialReportController
 {
-    public function __construct(private FinancialReportService $service)
-    {
-    }
+    public function __construct(private FinancialReportService $service) {}
 
     public function profitAndLoss(Request $request): JsonResponse
     {

@@ -43,17 +43,10 @@ export interface DeliveryOrderMapModalProps {
     store_address?: string | null;
     store_lat?: number | null;
     store_lng?: number | null;
+    delivery_otp?: string | null;
   } | null;
   googleMapsApiKey?: string | null;
   onStatusTransition?: (orderId: string, toStatus: string, otp?: string) => Promise<boolean | void>;
-}
-
-function computeVerificationCode(orderNumber?: string, id?: string): string {
-  const source = `${orderNumber ?? ""} ${id ?? ""}`;
-  const digits = source.replace(/\D+/g, "");
-  if (!digits) return "2045";
-  const lastFour = digits.slice(-4);
-  return lastFour.length === 4 ? lastFour : lastFour.padStart(4, "0");
 }
 
 export function DeliveryOrderMapModal({
@@ -174,19 +167,20 @@ export function DeliveryOrderMapModal({
   async function handleVerifyAndDeliver() {
     if (!order || !onStatusTransition) return;
     const clean = deliveryOtp.trim();
-    if (clean.length !== 4) {
-      setOtpError("Enter 4-digit OTP from customer");
+    if (clean.length < 4) {
+      setOtpError("Enter the delivery OTP from the customer.");
       return;
     }
-    const expected = computeVerificationCode(order.number, order.id);
-    if (clean !== expected) {
-      setOtpError("Incorrect OTP. Ask customer for 4-digit tracking code.");
+    if (order.delivery_otp && clean !== String(order.delivery_otp).trim()) {
+      setOtpError("Incorrect delivery OTP. Please verify the code with the customer.");
       return;
     }
     setTransitioning(true);
     try {
-      await onStatusTransition(order.id, "delivered", clean);
-      setOtpPromptOpen(false);
+      const result = await onStatusTransition(order.id, "delivered", clean);
+      if (result !== false) {
+        setOtpPromptOpen(false);
+      }
     } finally {
       setTransitioning(false);
     }
@@ -217,7 +211,9 @@ export function DeliveryOrderMapModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-muted hover:bg-slate-200/60 hover:text-ink transition"
+            aria-label="Close delivery map"
+            title="Close delivery map"
+            className="cursor-pointer rounded-lg p-1.5 text-muted hover:bg-slate-200/60 hover:text-ink transition"
           >
             <X size={18} />
           </button>
@@ -364,12 +360,12 @@ export function DeliveryOrderMapModal({
               <input
                 type="text"
                 inputMode="numeric"
-                maxLength={4}
+                maxLength={6}
                 autoFocus
-                placeholder="4-digit OTP"
+                placeholder="Delivery OTP"
                 value={deliveryOtp}
                 onChange={(e) => {
-                  setDeliveryOtp(e.target.value.replace(/\D/g, "").slice(0, 4));
+                  setDeliveryOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
                   setOtpError(null);
                 }}
                 className="h-8 w-28 rounded-lg border border-slate-300 px-2 text-center font-mono font-bold text-sm tracking-widest text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -378,7 +374,7 @@ export function DeliveryOrderMapModal({
                 type="button"
                 variant="primary"
                 size="sm"
-                disabled={transitioning || deliveryOtp.length !== 4}
+                disabled={transitioning || deliveryOtp.length < 4}
                 onClick={handleVerifyAndDeliver}
                 className="bg-emerald-600 hover:bg-emerald-700"
               >

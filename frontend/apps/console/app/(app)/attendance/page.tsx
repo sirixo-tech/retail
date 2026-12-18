@@ -1,7 +1,8 @@
 "use client";
 
-import { Clock, LogIn, LogOut, UserCheck, Users, X } from "lucide-react";
+import { LogIn, LogOut } from "lucide-react";
 import { useEffect, useState } from "react";
+import { notify } from "@selfx/ui";
 
 type Punch = {
   id: string;
@@ -21,15 +22,28 @@ function formatDuration(startIso: string, endIso: string | null): string {
 
 export default function AttendancePage() {
   const [rows, setRows] = useState<Punch[]>([]);
-  const [message, setMessage] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   async function load() {
+    setLoadError(null);
     const response = await fetch("/api/v1/attendance", {
       credentials: "include",
       headers: { Accept: "application/json" },
     });
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       window.location.href = "/login";
+      return;
+    }
+    if (response.status === 403) {
+      const errBody = (await response.json().catch(() => null)) as {
+        error?: { message?: string };
+        message?: string;
+      } | null;
+      setLoadError(
+        errBody?.error?.message ??
+          errBody?.message ??
+          "You don't have permission to view staff attendance. Contact your store owner if you need access.",
+      );
       return;
     }
     if (response.ok) setRows(((await response.json()) as { data: Punch[] }).data);
@@ -56,14 +70,12 @@ export default function AttendancePage() {
       },
     });
     const body = (await response.json()) as { error?: { message: string } };
-    setMessage(
-      response.ok
-        ? direction === "in"
-          ? "Punched in."
-          : "Punched out."
-        : (body.error?.message ?? "The punch was not saved."),
-    );
-    if (response.ok) await load();
+    if (response.ok) {
+      notify.success(direction === "in" ? "Punched in." : "Punched out.");
+      await load();
+    } else {
+      notify.error(body.error?.message ?? "The punch was not saved.");
+    }
   }
 
   const currentlyIn = rows.filter((r) => !r.punched_out_at).length;
@@ -100,16 +112,12 @@ export default function AttendancePage() {
         </div>
       </div>
 
-      {message ? (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
-          <span>{message}</span>
-          <button type="button" onClick={() => setMessage(null)}>
-            <X className="h-4 w-4" />
-          </button>
+      {/* KPIs */}
+      {loadError ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+          {loadError}
         </div>
       ) : null}
-
-      {/* KPIs */}
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">

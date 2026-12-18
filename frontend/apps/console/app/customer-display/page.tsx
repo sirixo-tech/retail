@@ -1,6 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
+import { DEFAULT_BRAND_CONFIG } from "@selfx/ui";
 import { CheckCircle2, Maximize2, Minimize2, QrCode, ShoppingBag, Store } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -28,7 +29,7 @@ interface CfdPayload {
 }
 
 const DEFAULT_STATE: CfdPayload = {
-  storeName: "SelfX Retail Flagship",
+  storeName: DEFAULT_BRAND_CONFIG.app_name,
   storeTagline: "Freshness & Value Guaranteed",
   customerName: null,
   items: [],

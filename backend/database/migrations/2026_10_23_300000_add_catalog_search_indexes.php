@@ -16,7 +16,7 @@ return new class extends Migration
             DB::statement("CREATE INDEX IF NOT EXISTS idx_products_name_search ON {$productsTable} USING gin(to_tsvector('english', name))");
         }
 
-        Schema::table($productsTable, function (Blueprint $table) use ($productsTable) {
+        Schema::table($productsTable, function (Blueprint $table) {
             $table->index(['status', 'category_id'], 'idx_products_status_category');
             $table->index('brand_id', 'idx_products_brand');
             $table->index('reference_mrp_paise', 'idx_products_reference_mrp');
@@ -36,7 +36,7 @@ return new class extends Migration
         $identifiersTable = $this->table('identifiers');
 
         if (Schema::getConnection()->getDriverName() === 'pgsql') {
-            DB::statement("DROP INDEX IF EXISTS idx_products_name_search");
+            DB::statement('DROP INDEX IF EXISTS idx_products_name_search');
         }
 
         Schema::table($productsTable, function (Blueprint $table) {
@@ -64,9 +64,10 @@ return new class extends Migration
                     return true;
                 }
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // fallback
         }
+
         return false;
     }
 };

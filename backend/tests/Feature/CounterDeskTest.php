@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -49,6 +50,7 @@ class CounterDeskTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
@@ -91,15 +93,26 @@ class CounterDeskTest extends TestCase
             'customer_id' => $customerId,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated();
+        // Unauthenticated phone query must NOT leak customer PII/points
         $this->getJson('/api/v1/public/stores/annapurna/loyalty?phone=9876543210')
             ->assertOk()
+            ->assertJsonPath('data.points', 0)
+            ->assertJsonPath('data.name', null);
+
+        $custAuth = app(StorefrontCustomerAuthService::class);
+        $tenantId = (string) DB::table('stores')->where('id', $this->storeId)->value('tenant_id');
+        $custToken = $custAuth->issueSession($tenantId, $this->storeId, (string) $customerId, 'otp');
+        $this->withHeader('X-Customer-Session-Token', $custToken)
+            ->getJson('/api/v1/public/stores/annapurna/loyalty')
+            ->assertOk()
             ->assertJsonPath('data.points', 105)
-            ->assertJsonPath('data.tier', 'bronze');
+            ->assertJsonPath('data.tiers_enabled', false)
+            ->assertJsonPath('data.tier', null);
 
         $orderId = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated()->json('data.id');
         $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'accepted'])->assertOk();

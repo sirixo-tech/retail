@@ -2,8 +2,9 @@
 
 namespace App\Modules\Billing\Http\Controllers;
 
+use App\Modules\Documents\Services\DocumentPdfService;
 use App\Support\ApiResponse;
-use App\Support\SimplePdf;
+use App\Support\AuditLog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -79,10 +80,8 @@ class LegalEntityController
                 'created_at' => now(),
             ]);
         }
-        DB::table('billing_invoices')->update([
-            'specimen' => $gstin === '',
-            'updated_at' => now(),
-        ]);
+        // Do NOT retroactively mutate specimen flag on historical invoices; each invoice preserves the state at issuance.
+        AuditLog::write(null, $request->user()?->id, 'platform.legal_entity_updated', $gstin !== '' ? $gstin : 'specimen');
 
         return ApiResponse::ok($this->row());
     }
@@ -96,25 +95,70 @@ class LegalEntityController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
         }
+
+        return $this->renderInvoicePdf($row);
+    }
+
+    public function platformPdf(string $invoice): Response|JsonResponse
+    {
+        $row = DB::table('billing_invoices')->where('id', $invoice)->first();
+        if (! $row) {
+            return ApiResponse::error('resource.not_found', 'Invoice not found.', 404);
+        }
+
+        return $this->renderInvoicePdf($row);
+    }
+
+    private function renderInvoicePdf(object $row): Response
+    {
         $legal = DB::table('platform_settings')->first();
+        $tenant = DB::table('tenants')->where('id', $row->tenant_id)->first();
         $gstin = is_object($legal) ? $legal->gstin : null;
-        $specimen = ! is_string($gstin) || $gstin === '';
+        $specimen = (bool) ($row->specimen ?? (! is_string($gstin) || $gstin === ''));
         $rupees = fn (int $paise): string => number_format($paise / 100, 2, '.', '');
         $sac = is_object($legal) ? $legal->sac : null;
+        $igst = (int) ($row->igst_paise ?? 0);
+        $currency = strtoupper(trim((string) ($row->currency ?? 'INR'))) ?: 'INR';
+        $titleLine = ! empty($row->title) ? 'Description: '.(string) $row->title : '';
         $lines = [
             $specimen ? 'SelfX Retail' : (string) ($legal->legal_name ?? 'SelfX Retail'),
             $specimen ? 'GSTIN not saved' : 'GSTIN '.$gstin,
             $sac ? 'SAC '.$sac : 'SAC not set',
             is_object($legal) ? (string) ($legal->address ?? '') : '',
-            'Invoice '.$row->number,
+            'Bill To: '.(is_object($tenant) ? (string) ($tenant->legal_name ?? $tenant->name) : 'Tenant'),
+            is_object($tenant) && ! empty($tenant->gstin) ? 'Customer GSTIN '.$tenant->gstin : '',
+            'Invoice '.$row->number.' ('.strtoupper((string) $row->status).')',
+            $titleLine,
             'Period '.$row->period_start.' to '.$row->period_end,
-            'Subtotal INR '.$rupees((int) $row->subtotal_paise),
-            'CGST INR '.$rupees((int) $row->cgst_paise),
-            'SGST INR '.$rupees((int) $row->sgst_paise),
-            'Total INR '.$rupees((int) $row->total_paise),
+            'Subtotal '.$currency.' '.$rupees((int) $row->subtotal_paise),
+            ...($igst > 0
+                ? ['IGST (18%) '.$currency.' '.$rupees($igst)]
+                : [
+                    'CGST (9%) '.$currency.' '.$rupees((int) $row->cgst_paise),
+                    'SGST (9%) '.$currency.' '.$rupees((int) $row->sgst_paise),
+                ]),
+            'Total '.$currency.' '.$rupees((int) $row->total_paise),
         ];
 
-        return response(SimplePdf::render(array_values(array_filter($lines, fn ($line) => $line !== '')), $specimen), 200, [
+        $docPdf = app(DocumentPdfService::class);
+        $safeLines = array_values(array_filter($lines, fn ($line) => $line !== ''));
+        $rows = '';
+        foreach ($safeLines as $idx => $line) {
+            $escaped = htmlspecialchars($line, ENT_QUOTES, 'UTF-8');
+            $style = $idx === 0 ? 'font-size:16px;font-weight:700;margin-bottom:6px;' : 'margin-bottom:4px;';
+            $rows .= "<div style=\"{$style}\">{$escaped}</div>";
+        }
+        $watermark = $specimen
+            ? '<div style="margin-bottom:12px;padding:6px 10px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-weight:700;font-size:10px;">SPECIMEN INVOICE — GSTIN NOT CONFIGURED</div>'
+            : '';
+        $docTitle = htmlspecialchars(
+            ($specimen ? 'SPECIMEN ' : '').'Invoice '.$row->number.($specimen ? '' : (' GSTIN '.$gstin)),
+            ENT_QUOTES,
+            'UTF-8'
+        );
+        $html = "<!doctype html><html><head><meta charset=\"UTF-8\"><title>{$docTitle}</title><style>@page{margin:28px 32px;}body{font-family:'DejaVu Sans',sans-serif;font-size:11px;color:#0f172a;line-height:1.5;}</style></head><body>{$watermark}{$rows}</body></html>";
+
+        return response($docPdf->renderHtml($html), 200, [
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => 'inline; filename="'.$row->number.'.pdf"',
         ]);

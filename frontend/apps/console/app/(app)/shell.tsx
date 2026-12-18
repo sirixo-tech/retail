@@ -1,97 +1,188 @@
 "use client";
 
-import { AppShell, type NavGroup } from "@selfx/ui";
-import { claimOrderAnnouncement, ToastContainer, useToast } from "../../components/pos-toast";
+import { AppShell, ErrorView, initObservability, setObservabilityContext, useBrandConfig, type NavGroup } from "@selfx/ui";
+import { claimOrderAnnouncement, useToast } from "../../components/pos-toast";
 import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Award,
   BarChart3,
   Bell,
   Boxes,
+  Briefcase,
   Building2,
+  Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   Clock,
+  CloudOff,
+  Cpu,
+  CreditCard,
+  DollarSign,
+  ExternalLink,
+  Eye,
+  Flame,
   Globe,
+  HelpCircle,
+  History,
+  Image as ImageIcon,
+  Languages,
   LayoutDashboard,
+  LifeBuoy,
+  Lock,
+  LogOut,
+  Mail,
   MapPin,
   Monitor,
+  Power,
   Printer,
   Plug,
   QrCode,
   RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  Shirt,
   ShoppingBag,
+  ShoppingCart,
+  SlidersHorizontal,
+  Smartphone,
   Store,
   Tablet,
-  Tag,
+  Trash2,
   Truck,
   Users,
-  Wallet,
-  Download,
+  Warehouse,
   Megaphone,
-  Cpu,
+  X,
 } from "lucide-react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSmartPoll } from "../lib/use-smart-poll";
 import { TenantAiAssistantWidget } from "./ai-assistant-widget";
 
 const groups: NavGroup[] = [
-  { label: "Main", items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }] },
   {
-    label: "Sell",
+    label: "Overview",
+    items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }],
+  },
+  {
+    label: "Sales & Channels",
     items: [
-      { href: "/orders", label: "Orders", icon: ShoppingBag },
       {
-        href: "/delivery",
-        label: "Delivery",
-        icon: Truck,
+        href: "/orders",
+        label: "Orders",
+        icon: ShoppingBag,
         children: [
-          { href: "/delivery", label: "Delivery orders" },
-          { href: "/delivery/dashboard", label: "Partner dashboard" },
-          { href: "/delivery/chat", label: "Customer chat" },
-          { href: "/delivery/settings", label: "Partner settings" },
+          { href: "/orders", label: "All Orders" },
+          { href: "/store-display", label: "Store Display", icon: Monitor, target: "_blank" },
+          { href: "/returns", label: "Returns & Refunds" },
         ],
       },
-      { href: "/customers", label: "Customers", icon: Users },
       {
-        href: "/products",
-        label: "Products",
-        icon: Boxes,
-        children: [
-          { href: "/products/create", label: "Create product" },
-          { href: "/products", label: "All products" },
-          { href: "/products/catalog", label: "Shared catalog" },
-          { href: "/products/import", label: "Import products" },
-          { href: "/products/prices", label: "Import prices" },
-          { href: "/products/opening", label: "Opening stock" },
-          { href: "/products/labels", label: "Print labels" },
-          { href: "/products/categories", label: "Category" },
-          { href: "/products/subcategories", label: "Sub category" },
-          { href: "/products/brands", label: "Brand" },
-          { href: "/products/units", label: "Unit" },
-        ],
+        href: "/fleet",
+        label: "Fleet",
+        icon: Truck,
       },
       {
         href: "/online-store",
         label: "Online Store",
         icon: Globe,
         children: [
-          { href: "/store", label: "Visit Online Store" },
+          { href: "/store", label: "Visit Store", target: "_blank" },
           { href: "/online-store/settings", label: "Settings" },
-          { href: "/online-store/loyalty", label: "Loyalty Points" },
-          { href: "/online-store/orders", label: "Online Orders" },
-          { href: "/online-store/coupons", label: "Coupons & Discounts" },
+          { href: "/online-store/help-faqs", label: "Help & FAQs", icon: HelpCircle },
+          { href: "/online-store/delivery-slots", label: "Delivery Slots" },
+          { href: "/online-store/delivery-map", label: "Delivery Map" },
+          { href: "/driver-app", label: "Driver App ↗", target: "_blank" },
           { href: "/online-store/collections", label: "Collections" },
           { href: "/online-store/banners", label: "Banners" },
-          { href: "/online-store/subscribers", label: "Subscribers" },
-          { href: "/online-store/messages", label: "Messages" },
-          { href: "/online-store/invite-codes", label: "Invite Codes" },
-          { href: "/online-store/pending-customers", label: "Pending Customers" },
-          { href: "/online-store/guest-customers", label: "Customers without Login" },
-          { href: "/online-store/registered-customers", label: "Customers with Login" },
-          { href: "/online-store/shipping", label: "Shipping Methods" },
+          { href: "/online-store/coupons", label: "Coupons" },
+          { href: "/online-store/shipping", label: "Shipping" },
           { href: "/online-store/taxes", label: "Tax Rates" },
+          { href: "/online-store/subscribers", label: "Subscribers" },
+        ],
+      },
+      {
+        href: "/loyalty",
+        label: "Loyalty",
+        icon: Award,
+        children: [
+          { href: "/loyalty", label: "Overview & Reports", icon: BarChart3 },
+          { href: "/loyalty/members", label: "Members & Balances", icon: Users },
+          { href: "/loyalty/ledger", label: "Points Ledger", icon: History },
+          { href: "/loyalty/rules", label: "Program Rules", icon: SlidersHorizontal },
+        ],
+      },
+    ],
+  },
+  {
+    label: "Catalog & Stock",
+    items: [
+      {
+        href: "/products",
+        label: "Products",
+        icon: Boxes,
+        children: [
+          { href: "/products/overview", label: "Overview" },
+          { href: "/products/create", label: "Add Product" },
+          { href: "/products", label: "All Products" },
+          { href: "/products/opening", label: "Opening Stock" },
+          { href: "/products/catalog", label: "Shared Catalog" },
+          { href: "/products/categories", label: "Categories" },
+          { href: "/products/subcategories", label: "Subcategories" },
+          { href: "/products/brands", label: "Brands" },
+          { href: "/products/size-guides", label: "Size Guides" },
+          { href: "/products/units", label: "Units" },
+          { href: "/popular-items", label: "Popular Items" },
+          { href: "/time-slots", label: "Time Slots" },
+          { href: "/products/labels", label: "Print Labels" },
+          { href: "/barcode-generator", label: "Barcodes" },
+          { href: "/products/import", label: "Import" },
+          { href: "/ai-upload", label: "AI Upload" },
+          { href: "/ai-bulk-actions", label: "AI Bulk" },
+        ],
+      },
+      {
+        href: "/inventory",
+        label: "Inventory",
+        icon: Warehouse,
+        children: [
+          { href: "/inventory/dashboard", label: "Dashboard" },
+          { href: "/inventory/warehouses", label: "Warehouses" },
+          { href: "/inventory/items", label: "Inventory Items" },
+          { href: "/stock", label: "Stock" },
+          { href: "/inventory/transfers", label: "Stock Transfers" },
+          { href: "/inventory/movements", label: "Stock Movements" },
+          { href: "/inventory/expiry", label: "Batch & Expiry" },
+          { href: "/inventory/reports", label: "Inventory Reports" },
+          { href: "/inventory/purchase-orders", label: "Purchase Orders" },
+          { href: "/inventory/damages", label: "Damages & Returns" },
+          { href: "/inventory/suppliers", label: "Suppliers" },
+        ],
+      },
+    ],
+  },
+  {
+    label: "People & Growth",
+    items: [
+      {
+        href: "/customers",
+        label: "Customers",
+        icon: Users,
+        children: [
+          { href: "/customers", label: "All Customers" },
+          { href: "/customers/deletion-requests", label: "Deletion Requests" },
+          { href: "/customers?action=create", label: "Add Customer" },
+          { href: "/customers?action=import", label: "Import" },
+          { href: "/customer-portal", label: "Customer Portal ↗", target: "_blank" },
         ],
       },
       {
@@ -99,113 +190,165 @@ const groups: NavGroup[] = [
         label: "Marketing",
         icon: Megaphone,
         children: [
-          { href: "/marketing", label: "Dashboard" },
+          { href: "/marketing", label: "Overview" },
           { href: "/marketing/campaigns", label: "Campaigns" },
-          { href: "/marketing/segments", label: "Customer Segments" },
-          { href: "/marketing/sms-templates", label: "SMS Templates" },
-          { href: "/marketing/whatsapp-templates", label: "WhatsApp Templates" },
-          { href: "/marketing/email-templates", label: "Email Templates" },
-          { href: "/marketing/reports", label: "Reports" },
-          { href: "/marketing/settings", label: "Marketing Settings" },
+          { href: "/marketing/segments", label: "Segments" },
+          { href: "/marketing/sms-templates", label: "SMS" },
+          { href: "/marketing/whatsapp-templates", label: "WhatsApp" },
+          { href: "/marketing/email-templates", label: "Email" },
+          { href: "/marketing/reports", label: "Analytics" },
+          { href: "/marketing/settings", label: "Settings" },
         ],
       },
-    ],
-  },
-  {
-    label: "Stock",
-    items: [
-      { href: "/inventory", label: "Inventory", icon: Store },
-      { href: "/purchases", label: "Purchases", icon: ShoppingBag },
-    ],
-  },
-  {
-    label: "Devices & channels",
-    items: [
-      { href: "/hardware-store", label: "SelfX Hardware Store", icon: Cpu },
-      { href: "/pos-terminals", label: "POS terminals", icon: Monitor },
-      { href: "/kiosks", label: "Self-Ordering Kiosks", icon: Tablet },
-      { href: "/apps", label: "Apps & Downloads", icon: Download },
-      { href: "/qr-builder", label: "QR Builder", icon: QrCode },
-      { href: "/printer-setup", label: "Printer Setup", icon: Printer },
-      { href: "/barcode-generator", label: "Barcode Generator", icon: QrCode },
       {
-        href: "/integrations",
-        label: "Integrations",
-        icon: Plug,
+        href: "/franchises",
+        label: "Franchise",
+        icon: Award,
         children: [
-          { href: "/integrations", label: "All Integrations" },
-          { href: "/integrations/woocommerce", label: "WooCommerce" },
-          { href: "/integrations/shopify", label: "Shopify" },
-          { href: "/integrations/telegram", label: "Telegram" },
-          { href: "/integrations/whatsapp", label: "WhatsApp Business" },
-          { href: "/integrations/webhooks", label: "Webhooks" },
-          { href: "/integrations/google_sheets", label: "Google Sheets" },
+          { href: "/franchises", label: "All Franchises" },
+          { href: "/franchise-portal", label: "Franchise Portal ↗", target: "_blank" },
+        ],
+      },
+      {
+        href: "/branches",
+        label: "Team",
+        icon: MapPin,
+        children: [
+          { href: "/branches", label: "Branches" },
+          { href: "/staff", label: "Staff" },
+          { href: "/staff/roles", label: "Permissions" },
+        ],
+      },
+      {
+        href: "/hrm/company",
+        label: "HRM",
+        icon: Briefcase,
+        children: [
+          { href: "/hrm/company", label: "Company" },
+          { href: "/hrm/departments", label: "Departments" },
+          { href: "/hrm/designations", label: "Designations" },
+          { href: "/hrm/office-shift", label: "Office Shift" },
+          { href: "/hrm/employees", label: "Employees" },
+          { href: "/hrm/attendance", label: "Attendance" },
+          { href: "/hrm/leave-request", label: "Leave Request" },
+          { href: "/hrm/holidays", label: "Holidays" },
+          { href: "/hrm/payroll", label: "Payroll" },
+          { href: "/hrm/contracts", label: "Contracts" },
+          { href: "/hrm/staff-qr", label: "Staff Check-In QR" },
+        ],
+      },
+      {
+        href: "/attendance",
+        label: "Self Attendance",
+        icon: Clock,
+      },
+    ],
+  },
+  {
+    label: "POS & Devices",
+    items: [
+      {
+        href: "/pos-terminals",
+        label: "POS",
+        icon: ShoppingCart,
+        children: [
+          { href: "/pos", label: "POS", icon: ShoppingCart },
+          { href: "/pos-terminals", label: "POS Terminals", icon: Smartphone },
+          { href: "/pos/offline-sales", label: "Offline Sales", icon: CloudOff },
+        ],
+      },
+      {
+        href: "/printers",
+        label: "Devices",
+        icon: Cpu,
+        children: [
+          { href: "/printers", label: "Printers", icon: Printer },
+          { href: "/printer-setup", label: "Printer Setup", icon: SlidersHorizontal },
+          { href: "/kiosks", label: "Kiosks", icon: Smartphone },
+          { href: "/qr-builder", label: "QR Builder", icon: QrCode },
+          { href: "/apps", label: "Apps" },
+          { href: "/hardware-store", label: "Hardware" },
         ],
       },
     ],
   },
   {
-    label: "Team & locations",
+    label: "Analytics & Setup",
     items: [
-      { href: "/branches", label: "Branches", icon: MapPin },
-      { href: "/staff", label: "Staff", icon: Users },
-      { href: "/attendance", label: "Attendance", icon: Clock },
-    ],
-  },
-  {
-    label: "Setup",
-    items: [
-      { href: "/printer-setup", label: "Printer Setup", icon: Printer },
-      { href: "/barcode-generator", label: "Barcode Generator", icon: QrCode },
       {
         href: "/reports",
         label: "Reports",
         icon: BarChart3,
         children: [
-          { href: "/reports?tab=users", label: "Users Report" },
-          { href: "/reports?tab=sales", label: "Sales Summary" },
-          { href: "/reports?tab=products", label: "Product-Wise Sales" },
-          { href: "/reports?tab=profit", label: "Profit & Margin" },
-          { href: "/reports?tab=gst", label: "GST & Tax Report" },
-          { href: "/reports?tab=hsn", label: "HSN-Wise GST (GSTR-1)" },
-          { href: "/reports?tab=daybook", label: "Day Book & Cash Book" },
-          { href: "/reports?tab=staff-sales", label: "Staff & Counter Sales" },
-          { href: "/reports?tab=discounts", label: "Discounts & Voids" },
-          { href: "/reports?tab=category-sales", label: "Category & Brand Sales" },
-          { href: "/reports?tab=item-ledger", label: "Item Ledger (Stock Journal)" },
-          { href: "/reports?tab=purchase-register", label: "Purchase Register & ITC" },
-          { href: "/reports?tab=payments", label: "Payment Modes" },
-          { href: "/reports?tab=shifts", label: "Shift & Z-Reports" },
-          { href: "/reports?tab=stock", label: "Stock Valuation" },
-          { href: "/reports?tab=alerts", label: "Low Stock & Expiry" },
-          { href: "/reports?tab=customers", label: "Customer & Khata" },
-          { href: "/reports?tab=purchases", label: "Purchase & Suppliers" },
-          { href: "/reports?tab=audit", label: "Audit Trail" },
+          { href: "/reports/ai", label: "AI Reports" },
+          { href: "/reports/payments/purchases", label: "Payments — Purchases" },
+          { href: "/reports/payments/sales", label: "Payments — Sales" },
+          { href: "/reports/payments/sales-return", label: "Payments — Sales Return" },
+          { href: "/reports/payments/purchases-return", label: "Payments — Purchases Return" },
+          { href: "/reports/cash-flow", label: "Cash Flow Report" },
+          { href: "/reports/attendance", label: "Attendance Summary" },
+          { href: "/reports/profit-loss", label: "Profit and Loss" },
+          { href: "/reports/profit/category", label: "Profit by Category" },
+          { href: "/reports/profit/product", label: "Profit by Product" },
+          { href: "/reports/profit/unit", label: "Profit by Unit" },
+          { href: "/reports/stock", label: "Stock Report" },
+          { href: "/reports/products", label: "Products Report" },
+          { href: "/reports/expiry", label: "Expiry Report" },
+          { href: "/reports/pos-sales", label: "POS Sales Report" },
+          { href: "/reports/sales", label: "Sales Report" },
+          { href: "/reports/settings", label: "Report Settings" },
         ],
       },
-      { href: "/notifications", label: "Notifications", icon: Bell },
-      { href: "/coupons", label: "Coupons", icon: Tag },
-      { href: "/billing", label: "Billing & Plans", icon: Wallet },
+      {
+        href: "/activity",
+        label: "Activity",
+        icon: Activity,
+      },
       {
         href: "/settings",
         label: "Settings",
-        icon: Settings,
+        icon: SlidersHorizontal,
         children: [
-          { href: "/settings/profile", label: "Store Profile" },
-          { href: "/settings/pos", label: "POS & Terminal" },
-          { href: "/settings/taxes", label: "GST & Tax Slabs" },
-          { href: "/settings/receipt", label: "Receipt & Invoice" },
-          { href: "/settings/loyalty", label: "Loyalty Points" },
-          { href: "/settings/hours", label: "Business Hours" },
-          { href: "/settings/gateways", label: "Payment Gateways" },
-          { href: "/settings/theme", label: "Theme & Appearance" },
-          { href: "/settings/api", label: "API & Webhooks" },
-          { href: "/settings/security", label: "Security & Password" },
+          { href: "/settings/hours", label: "Hours & availability", icon: Calendar },
+          { href: "/settings", label: "General", icon: SlidersHorizontal },
+          { href: "/settings/localization", label: "Languages & Currency", icon: Languages },
+          { href: "/settings/gateways", label: "Payments", icon: CreditCard },
+          { href: "/settings/whitelabel", label: "White-Label & Domain", icon: Globe },
+          { href: "/integrations", label: "Integrations", icon: Plug },
+          { href: "/billing", label: "Billing", icon: DollarSign },
         ],
+      },
+      {
+        href: "/support",
+        label: "Support",
+        icon: LifeBuoy,
       },
     ],
   },
 ];
+
+interface ConsoleNotice {
+  id: string;
+  channel: string;
+  template: string;
+  status: string;
+  reference_id?: string | null;
+  detail: string;
+  created_at: string;
+}
+
+interface ConsoleNoticeSummary {
+  total: number;
+  sent: number;
+  not_configured: number;
+  failed: number;
+  channels: {
+    sms: number;
+    whatsapp: number;
+    email: number;
+    system: number;
+  };
+}
 
 interface TodaySummaryData {
   sales_paise: number;
@@ -251,40 +394,189 @@ function formatInrPaise(paise: number): string {
 
 const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/": ["*"],
-  "/orders": ["orders.manage", "orders.view"],
-  "/delivery/dashboard": ["delivery.dashboard", "orders.delivery", "orders.manage"],
-  "/delivery/chat": ["delivery.chat", "orders.delivery", "orders.manage"],
-  "/delivery/settings": ["delivery.settings", "orders.delivery", "orders.manage"],
-  "/delivery": ["orders.delivery", "orders.manage"],
-  "/customers": ["customers.view", "customers.khata", "customers.edit"],
-  "/products": ["catalog.view", "catalog.manage", "products.view", "products.create"],
+  "/orders": ["orders.view", "orders.manage", "orders.delivery", "delivery.dispatch"],
+  "/returns": ["pos.returns", "orders.returns", "storefront.manage"],
+  "/store-display": ["orders.view", "orders.manage"],
+  "/delivery/dashboard": ["delivery.dashboard", "orders.delivery", "delivery.dispatch", "orders.manage"],
+  "/delivery/chat": ["delivery.chat", "orders.delivery", "delivery.dispatch", "orders.manage"],
+  "/delivery/settings": ["delivery.settings", "orders.delivery", "delivery.dispatch", "storefront.manage"],
+  "/delivery": ["orders.delivery", "delivery.dispatch", "orders.manage"],
+  "/fleet": ["delivery.dashboard", "delivery.dispatch", "orders.delivery", "orders.manage"],
+  "/driver-app": ["orders.delivery", "delivery.driver_app", "delivery.dashboard"],
+  "/online-store/help-faqs": ["storefront.manage", "settings.manage"],
+  "/online-store/delivery-slots": ["storefront.manage", "catalog.time_slots", "settings.hours"],
+  "/online-store/delivery-map": ["delivery.dispatch", "orders.delivery", "storefront.manage"],
+  "/online-store/coupons": ["coupons.manage", "storefront.manage"],
   "/online-store": ["storefront.manage", "settings.manage"],
-  "/marketing": ["settings.manage", "storefront.manage", "*"],
-  "/hardware-store": ["settings.manage", "*"],
-  "/inventory": ["inventory.view", "inventory.adjust", "inventory.manage"],
-  "/purchases": ["purchases.manage", "purchases.view"],
-  "/pos-terminals": ["settings.manage", "pos.shift", "pos.access"],
-  "/kiosks": ["settings.manage", "kiosk.manage"],
-  "/apps": ["*"],
-  "/qr-builder": ["catalog.view", "settings.manage"],
-  "/printer-setup": ["settings.manage", "pos.access"],
+  "/store": ["storefront.manage", "settings.manage", "pos.sell"],
+  "/fashion-store": ["fashion.manage", "storefront.manage"],
+  "/fashion": ["fashion.manage", "storefront.manage"],
+  "/integrations/tryon": ["fashion.manage", "integrations.manage"],
+  "/integrations": ["integrations.manage", "settings.manage"],
+  "/customers/deletion-requests": ["customers.manage", "customers.delete", "settings.manage"],
+  "/customers": ["customers.view", "customers.manage", "customers.khata", "customers.edit"],
+  "/customer-portal": ["customers.view", "customers.manage", "customers.khata", "customers.edit"],
+  "/popular-items": ["catalog.manage", "storefront.manage", "catalog.view"],
+  "/suppliers": ["purchases.manage", "purchases.view"],
+  "/products/overview": ["catalog.view", "catalog.manage", "products.view", "products.create"],
+  "/products/create": ["catalog.manage"],
+  "/products/categories": ["catalog.manage", "catalog.view"],
+  "/products/subcategories": ["catalog.manage", "catalog.view"],
+  "/products/brands": ["catalog.manage", "catalog.view"],
+  "/products/size-guides": ["catalog.manage", "catalog.view", "fashion.manage"],
+  "/products/units": ["catalog.manage", "catalog.view"],
+  "/products/import": ["products.import_export", "catalog.manage"],
+  "/inventory/dashboard": ["inventory.view", "inventory.adjust", "inventory.manage", "warehouse.manage"],
+  "/inventory/warehouses": ["warehouse.manage", "warehouse.bins", "warehouse.putaway", "orders.pick", "inventory.view"],
+  "/inventory/items": ["inventory.view", "inventory.adjust", "inventory.manage", "warehouse.manage"],
+  "/inventory/transfers": ["inventory.transfer", "inventory.transfers", "inventory.adjust", "inventory.view", "warehouse.manage"],
+  "/inventory/movements": ["inventory.view", "inventory.adjust", "warehouse.manage", "reports.view"],
+  "/inventory/expiry": ["inventory.view", "inventory.adjust", "warehouse.manage"],
+  "/inventory/reports": ["reports.view"],
+  "/inventory/purchase-orders": ["purchases.manage", "purchases.view", "purchases.receive", "inventory.view"],
+  "/inventory/damages": ["purchases.manage", "purchases.view", "inventory.adjust", "warehouse.manage"],
+  "/inventory/suppliers": ["purchases.manage", "suppliers.view"],
+  "/stock": ["inventory.view", "inventory.adjust", "inventory.manage", "warehouse.manage"],
+  "/products/opening": ["inventory.opening_stock", "catalog.manage"],
+  "/products/labels": ["catalog.view", "catalog.manage"],
+  "/products": ["catalog.view", "catalog.manage", "products.view", "products.create"],
+  "/time-slots": ["catalog.time_slots", "catalog.manage"],
+  "/ai-upload": ["ai.tools"],
+  "/ai-bulk-actions": ["ai.tools"],
+  "/inventory": ["inventory.view", "inventory.adjust", "inventory.manage", "warehouse.manage"],
+  "/purchases/create": ["purchases.manage"],
+  "/purchases/damages": ["purchases.manage", "purchases.view", "inventory.adjust", "warehouse.manage"],
+  "/purchases": ["purchases.manage", "purchases.view", "purchases.receive"],
+  "/suppliers/dashboard": ["supplier.dashboard", "purchases.view", "purchases.manage"],
+  "/suppliers/orders": ["supplier.orders", "purchases.view", "purchases.manage"],
+  "/suppliers/quotations": ["supplier.quotations", "purchases.view", "purchases.manage"],
+  "/suppliers/new": ["purchases.manage"],
   "/barcode-generator": ["catalog.view", "catalog.manage"],
-  "/integrations": ["settings.manage"],
-  "/branches": ["settings.manage"],
-  "/staff": ["staff.manage"],
-  "/attendance": ["*"],
-  "/reports": ["reports.view", "reports.sales"],
+  "/marketing": ["marketing.manage"],
+  "/loyalty/members": ["loyalty.manage", "storefront.manage", "marketing.manage"],
+  "/loyalty/ledger": ["loyalty.manage", "storefront.manage", "marketing.manage"],
+  "/loyalty/rules": ["loyalty.manage", "storefront.manage", "marketing.manage"],
+  "/loyalty": ["loyalty.manage", "storefront.manage", "marketing.manage"],
+  "/pos/offline-sales": ["pos.offline_sales.view", "pos.offline_sales.manage", "pos.sell", "reports.view"],
+  "/pos": ["pos.sell"],
+  "/pos-terminals": ["devices.terminals", "settings.manage", "pos.shift"],
+  "/activity": ["activity.view", "reports.view", "settings.manage"],
+  "/warehouse": ["warehouse.manage", "warehouse.bins", "warehouse.putaway", "orders.pick", "inventory.view"],
+  "/kiosks": ["devices.terminals", "kiosk.manage", "settings.manage"],
+  "/printers/queue": ["settings.printer", "settings.manage"],
+  "/printers": ["settings.printer", "settings.manage"],
+  "/printer-setup": ["settings.printer", "settings.manage"],
+  "/qr-builder": ["catalog.view", "storefront.manage", "settings.manage", "devices.terminals"],
+  "/apps": ["hardware.manage", "devices.terminals", "settings.manage"],
+  "/hardware-store": ["hardware.manage", "settings.manage"],
+  "/organization/stores": ["settings.view", "settings.manage", "branches.manage"],
+  "/organization/locations": ["settings.view", "settings.manage", "branches.manage"],
+  "/organization/central-supply": ["settings.view", "settings.manage", "branches.manage", "warehouse.manage"],
+  "/organization/warehouses": ["settings.view", "settings.manage", "branches.manage", "warehouse.manage"],
+  "/organization/inventory": ["settings.view", "settings.manage", "branches.manage", "warehouse.manage", "inventory.view"],
+  "/organization/enrollments": ["settings.view", "settings.manage", "branches.manage", "warehouse.manage"],
+  "/organization/indents": ["settings.view", "settings.manage", "branches.manage", "warehouse.manage", "inventory.transfer"],
+  "/organization/kiosk": ["settings.view", "settings.manage", "branches.manage"],
+  "/organization/banners": ["settings.view", "settings.manage", "storefront.manage"],
+  "/organization/team": ["settings.view", "settings.manage", "staff.view", "staff.manage"],
+  "/organization/reports": ["reports.view", "settings.view", "settings.manage"],
+  "/branches": ["branches.manage", "settings.manage"],
+  "/franchises": ["branches.manage", "settings.manage"],
+  "/franchise-portal": ["branches.manage", "settings.manage"],
+  "/hrm": ["hrm.view", "hrm.manage", "staff.manage"],
+  "/staff/roles": ["staff.view", "staff.manage"],
+  "/staff": ["staff.view", "staff.manage"],
+  "/attendance": ["staff.attendance", "staff.manage", "hrm.view"],
+  "/reports": ["reports.view", "reports.sales", "reports.export"],
   "/notifications": ["*"],
-  "/coupons": ["catalog.manage", "settings.manage"],
-  "/online-store/coupons": ["catalog.manage", "settings.manage", "storefront.manage"],
-  "/billing": ["settings.manage"],
-  "/settings": ["settings.manage"],
+  "/settings/account": ["*"],
+  "/settings/hours": ["settings.hours", "settings.manage"],
+  "/settings/gateways": ["settings.gateways", "settings.manage"],
+  "/settings/localization": ["settings.manage", "settings.store", "storefront.manage"],
+  "/settings/whitelabel": ["settings.manage"],
+  "/settings": ["settings.manage", "settings.store"],
+  "/billing": ["settings.billing", "settings.manage"],
+  "/support": ["*"],
 };
+
+// Mirrors backend/config/modules_nav.php — ordered longest-prefix-first.
+const ROUTE_MODULE_KEYS: Array<[string, string]> = [
+  ["/online-store/delivery-map", "delivery"],
+  ["/online-store/delivery-slots", "online_store"],
+  ["/online-store/help-faqs", "online_store"],
+  ["/online-store/collections", "online_store"],
+  ["/online-store/banners", "online_store"],
+  ["/online-store/coupons", "online_store"],
+  ["/products/overview", "products"],
+  ["/products/opening", "inventory"],
+  ["/products/labels", "products"],
+  ["/barcode-generator", "products"],
+  ["/time-slots", "products"],
+  ["/pos/offline-sales", "pos"],
+  ["/pos-terminals", "pos"],
+  ["/pos", "pos"],
+  ["/printer-setup", "devices"],
+  ["/store-display", "devices"],
+  ["/printers", "devices"],
+  ["/kiosks", "kiosks"],
+  ["/qr-builder", "kiosks"],
+  ["/hardware-store", "hardware_store"],
+  ["/hardware", "devices"],
+  ["/online-store", "online_store"],
+  ["/popular-items", "online_store"],
+  ["/store", "online_store"],
+  ["/orders", "orders"],
+  ["/returns", "orders"],
+  ["/products", "products"],
+  ["/inventory/purchase-orders", "purchases"],
+  ["/inventory/damages", "purchases"],
+  ["/inventory/suppliers", "suppliers"],
+  ["/inventory/warehouses", "warehouse"],
+  ["/inventory", "inventory"],
+  ["/stock", "inventory"],
+  ["/warehouse", "warehouse"],
+  ["/purchases", "purchases"],
+  ["/suppliers", "suppliers"],
+  ["/supplier-portal", "suppliers"],
+  ["/delivery", "delivery"],
+  ["/driver-app", "delivery"],
+  ["/fleet", "delivery"],
+  ["/customers", "customers"],
+  ["/marketing", "marketing"],
+  ["/loyalty", "loyalty"],
+  ["/organization", "organization"],
+  ["/franchises", "franchise"],
+  ["/franchise-portal", "franchise"],
+  ["/branches", "branches"],
+  ["/staff", "branches"],
+  ["/hrm", "hrm"],
+  ["/attendance", "hrm"],
+  ["/reports/ai", "ai_assistant"],
+  ["/reports", "reports"],
+  ["/activity", "activity"],
+  ["/integrations", "integrations"],
+  ["/apps", "integrations"],
+  ["/ai-upload", "ai_assistant"],
+  ["/ai-bulk-actions", "ai_assistant"],
+  ["/support", "support"],
+];
+
+function moduleKeyForHref(href: string): string | null {
+  const clean = href.split("?")[0] || "/";
+  for (const [prefix, modKey] of ROUTE_MODULE_KEYS) {
+    if (clean === prefix || clean.startsWith(prefix + "/")) {
+      return modKey;
+    }
+  }
+  return null;
+}
+
+const SORTED_ROUTE_KEYS = Object.keys(ROUTE_PERMISSIONS).sort((a, b) => b.length - a.length);
 
 function canAccessRoute(href: string, perms: string[], isOwner: boolean): boolean {
   if (isOwner || perms.includes("*")) return true;
   const cleanPath = href.split("?")[0];
-  const matchedRoute = Object.keys(ROUTE_PERMISSIONS).find(
+  const matchedRoute = SORTED_ROUTE_KEYS.find(
     (k) => k !== "/" && (cleanPath === k || cleanPath.startsWith(k + "/")),
   );
   if (!matchedRoute) {
@@ -298,8 +590,21 @@ function canAccessRoute(href: string, perms: string[], isOwner: boolean): boolea
 
 export function ConsoleShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const brandConfig = useBrandConfig();
   const [brand, setBrand] = useState("Store");
+  const [logoUrl, setLogoUrl] = useState<string>("");
+  const [darkLogoUrl, setDarkLogoUrl] = useState<string>("");
+  const [logoWidthPx, setLogoWidthPx] = useState<number>(40);
+  const [showStoreNameWithLogo, setShowStoreNameWithLogo] = useState<boolean>(true);
   const [storeSlug, setStoreSlug] = useState<string | null>(null);
+
+  useEffect(() => {
+    initObservability({ app: "console" });
+  }, []);
+
+  useEffect(() => {
+    setObservabilityContext({ app: "console", route: pathname, tenantSlug: storeSlug });
+  }, [pathname, storeSlug]);
   const [user, setUser] = useState<{
     name: string;
     role: string;
@@ -313,29 +618,98 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   });
   const [viewing, setViewing] = useState<string | null>(null);
   const [features, setFeatures] = useState<Record<string, boolean>>({});
+  const [businessModules, setBusinessModules] = useState<Record<string, boolean>>({});
+  const [sharedCatalogEnabled, setSharedCatalogEnabled] = useState<boolean>(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryData, setSummaryData] = useState<TodaySummaryData | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsList, setNotificationsList] = useState<ConsoleNotice[]>([]);
+  const [notificationsSummary, setNotificationsSummary] = useState<ConsoleNoticeSummary | null>(null);
+  const [notifChannelFilter, setNotifChannelFilter] = useState<"all" | "system" | "sms" | "whatsapp" | "email">("all");
+  const [notifSearch, setNotifSearch] = useState("");
+  const [notifClearing, setNotifClearing] = useState(false);
+  const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
 
-  // Active Branch Switcher State (Matching Image 2)
-  const [allStores, setAllStores] = useState<{ id: string; name: string; code: string; is_default?: boolean }[]>([]);
-  const [currentStore, setCurrentStore] = useState<{ id: string; name: string; code: string } | null>(null);
+  // Active Branch / Warehouse Switcher State
+  const [allStores, setAllStores] = useState<
+    { id: string; name: string; code: string; is_default?: boolean; location_role?: string | null }[]
+  >([]);
+  const [currentStore, setCurrentStore] = useState<{
+    id: string;
+    name: string;
+    code: string;
+    location_role?: string | null;
+  } | null>(null);
+  const [isLocationScoped, setIsLocationScoped] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
+  const [hoursStatus, setHoursStatus] = useState<{
+    open_now: boolean;
+    is_open: boolean;
+    enforce_weekly_schedule: boolean;
+    status_reason?: "open" | "manually_closed" | "outside_hours";
+    next_open_label?: string | null;
+  } | null>(null);
+  const [hoursDropdownOpen, setHoursDropdownOpen] = useState(false);
+  const [hoursToggling, setHoursToggling] = useState(false);
+  const { showToast } = useToast();
   const [maintenanceInfo, setMaintenanceInfo] = useState<{ active: boolean; message?: string; until?: string } | null>(null);
-  const [authState, setAuthState] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
+  const [authState, setAuthState] = useState<"checking" | "authenticated" | "unauthenticated" | "forbidden" | "error">("checking");
+  const [authErrorTitle, setAuthErrorTitle] = useState<string | null>(null);
+  const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
+  const [authRetryTick, setAuthRetryTick] = useState(0);
   const [isOrganization, setIsOrganization] = useState(false);
+  const [isFranchisee, setIsFranchisee] = useState(false);
+  const [isSupplier, setIsSupplier] = useState(false);
+  const [supplierLabel, setSupplierLabel] = useState<string | null>(null);
   const [orgSlug, setOrgSlug] = useState<string | null>(null);
+  const [trialBanner, setTrialBanner] = useState<{
+    is_trial: boolean;
+    is_trial_expired: boolean;
+    trial_starts_at: string | null;
+    trial_ends_at: string | null;
+    trial_days_remaining: number;
+    plan_name: string;
+    covered_by_org: boolean;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const response = await fetch("/api/v1/auth/staff/me", {
-          credentials: "include",
-          headers: { Accept: "application/json" },
-        });
+        // Only a genuine 401 means "signed out". Transient 429 (rate limit), 5xx, 403, or network
+        // blips must NEVER bounce the user to /login (that caused an auto-logout redirect loop).
+        let response: Response | null = null;
+        const backoffs = [0, 800, 1600, 3200, 5000];
+        for (let attempt = 0; attempt < backoffs.length; attempt++) {
+          if (backoffs[attempt] > 0) {
+            await new Promise((r) => setTimeout(r, backoffs[attempt]));
+          }
+          if (!active) return;
+          try {
+            response = await fetch("/api/v1/auth/staff/me", {
+              credentials: "include",
+              headers: { Accept: "application/json" },
+            });
+          } catch {
+            response = null;
+          }
+          if (response && (response.ok || response.status === 401 || response.status === 403 || response.status === 503)) {
+            break;
+          }
+        }
 
         if (!active) return;
+
+        if (!response) {
+          // Backend unreachable after retries — fail closed into a clean recovery state instead of exposing empty chrome.
+          setAuthErrorMessage(
+            `Unable to reach the ${brandConfig.app_name} server. Check your connection and retry to continue your session.`,
+          );
+          setAuthState("error");
+          return;
+        }
 
         if (response.status === 503) {
           const err = (await response.json().catch(() => ({}))) as {
@@ -350,7 +724,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           return;
         }
 
-        if (response.status === 401 || response.status === 403 || !response.ok) {
+        if (response.status === 401) {
           if (typeof window !== "undefined" && "caches" in window) {
             caches.keys().then((keys) => {
               keys.forEach((k) => {
@@ -363,70 +737,254 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           return;
         }
 
+        if (response.status === 403) {
+          const err = (await response.json().catch(() => ({}))) as {
+            error?: { code?: string; message?: string };
+            message?: string;
+          };
+          if (err.error?.code === "tenant.suspended") {
+            setAuthErrorTitle("Account suspended");
+            setAuthErrorMessage(
+              err.error?.message ||
+                err.message ||
+                "This store account is currently suspended. Contact your administrator or support to restore access.",
+            );
+          } else {
+            setAuthErrorTitle("Access restricted");
+            setAuthErrorMessage(
+              err.error?.message ||
+                err.message ||
+                "You don't have permission to access this console. Contact your store owner if you need access.",
+            );
+          }
+          setAuthState("forbidden");
+          return;
+        }
+
+        if (!response.ok) {
+          // Persistent 429/5xx: do NOT log out and do NOT fail open with empty permissions.
+          setAuthErrorMessage(
+            response.status === 429
+              ? "Too many requests right now. Wait a moment and retry loading your workspace."
+              : `The server returned an unexpected error (HTTP ${response.status}). Your session is preserved — retry below.`,
+          );
+          setAuthState("error");
+          return;
+        }
+
         const body = (await response.json()) as {
           data?: {
             name?: string;
             role?: string | null;
             permissions?: string[];
             is_super_admin?: boolean;
+            is_supplier?: boolean;
+            supplier_id?: string | null;
+            supplier_name?: string | null;
+            is_franchisee?: boolean;
+            is_location_scoped?: boolean;
+            assigned_store_ids?: string[];
+            franchise_access_policy?: {
+              portal_mandatory?: boolean;
+              store_console_enabled?: boolean;
+              pos_enabled?: boolean;
+              online_store_enabled?: boolean;
+            };
             tenant?: { slug?: string; name?: string; kind?: string };
-            store?: { id: string; name: string; code: string; slug?: string };
-            stores?: { id: string; name: string; code: string; is_default?: boolean }[];
+            store?: { id: string; name: string; code: string; slug?: string; location_role?: string | null };
+            stores?: { id: string; name: string; code: string; is_default?: boolean; location_role?: string | null }[];
             impersonation?: { tenant_name?: string } | null;
+            logo_url?: string | null;
+            logo_dark_url?: string | null;
+            logo_width_px?: number | null;
+            show_store_name_with_logo?: boolean | null;
+            business_modules?: Record<string, boolean>;
+            shared_catalog_enabled?: boolean;
           };
         };
 
         const isOrg = body.data?.tenant?.kind === "organization";
         const perms = body.data?.permissions ?? [];
         const rawRole = body.data?.role ?? (isOrg ? "Organization Owner" : "Staff");
-        const isOwner =
-          rawRole?.toLowerCase() === "owner" ||
-          rawRole?.toLowerCase() === "platform" ||
-          rawRole?.toLowerCase() === "organization owner" ||
-          perms.includes("*") ||
-          body.data?.is_super_admin === true;
+        const isOwner = perms.includes("*") || body.data?.is_super_admin === true || rawRole.toLowerCase() === "owner";
+        const displayRole =
+          rawRole.toLowerCase() === "warehouse_manager" ? "Warehouse Manager" : rawRole;
+        const locationScoped = !isOwner && Boolean(body.data?.is_location_scoped);
+        const assignedStoreIdSet = new Set(
+          Array.isArray(body.data?.assigned_store_ids) ? body.data.assigned_store_ids : [],
+        );
+        setIsLocationScoped(locationScoped);
+
+        const isSupplierAccount = !isOwner && Boolean(body.data?.is_supplier);
+        setIsSupplier(isSupplierAccount);
+        setSupplierLabel(body.data?.supplier_name ?? null);
+        if (
+          isSupplierAccount &&
+          typeof window !== "undefined" &&
+          !window.location.pathname.startsWith("/suppliers") &&
+          !window.location.pathname.startsWith("/settings/account")
+        ) {
+          window.location.replace("/suppliers/dashboard");
+          return;
+        }
+
+        if (!isOwner && body.data?.is_franchisee && body.data?.franchise_access_policy?.store_console_enabled === false) {
+          window.location.replace("/franchise-portal");
+          return;
+        }
+        setIsFranchisee(!isOwner && Boolean(body.data?.is_franchisee));
 
         setIsOrganization(isOrg);
         setOrgSlug(body.data?.tenant?.slug ?? null);
         setBrand(body.data?.tenant?.name ?? body.data?.store?.name ?? "Store");
+        if (body.data?.logo_url) {
+          setLogoUrl(body.data.logo_url);
+          try { window.localStorage.setItem("selfx.logo", body.data.logo_url); } catch {}
+        }
+        if (body.data?.logo_dark_url) {
+          setDarkLogoUrl(body.data.logo_dark_url);
+          try { window.localStorage.setItem("selfx.logo_dark", body.data.logo_dark_url); } catch {}
+        }
+        if (typeof body.data?.logo_width_px === "number") {
+          setLogoWidthPx(body.data.logo_width_px);
+          try { window.localStorage.setItem("selfx.logo_width_px", String(body.data.logo_width_px)); } catch {}
+        }
+        if (typeof body.data?.show_store_name_with_logo === "boolean") {
+          setShowStoreNameWithLogo(body.data.show_store_name_with_logo);
+          try { window.localStorage.setItem("selfx.logo_show_name", body.data.show_store_name_with_logo ? "1" : "0"); } catch {}
+        }
         setStoreSlug(body.data?.store?.slug ?? body.data?.tenant?.slug ?? null);
+        if (body.data?.business_modules && typeof body.data.business_modules === "object") {
+          setBusinessModules(body.data.business_modules);
+        }
+        setSharedCatalogEnabled(Boolean(body.data?.shared_catalog_enabled));
         setUser({
           name: body.data?.name ?? "Staff",
-          role: rawRole,
+          role: displayRole,
           permissions: perms,
           isOwner,
         });
         setViewing(body.data?.impersonation?.tenant_name ?? null);
+        if ((body.data as { must_enable_two_factor?: boolean } | undefined)?.must_enable_two_factor && !window.location.pathname.includes("/settings/account")) {
+          window.location.replace("/settings/account");
+          return;
+        }
         if (body.data?.store) {
-          setCurrentStore({ id: body.data.store.id, name: body.data.store.name, code: body.data.store.code });
+          setCurrentStore({
+            id: body.data.store.id,
+            name: body.data.store.name,
+            code: body.data.store.code,
+            location_role: body.data.store.location_role ?? null,
+          });
         }
         if (body.data?.stores && body.data.stores.length > 0) {
-          setAllStores(body.data.stores);
-        } else {
+          const scopedList =
+            locationScoped && assignedStoreIdSet.size > 0
+              ? body.data.stores.filter((s) => assignedStoreIdSet.has(s.id))
+              : body.data.stores;
+          setAllStores(scopedList);
+        } else if (body.data?.tenant?.kind !== "organization") {
           void fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } })
-            .then((r) => r.json())
+            .then((r) => (r.ok ? r.json() : null))
             .then((stBody) => {
-              if (active && stBody.data?.stores) setAllStores(stBody.data.stores);
+              const rawList = Array.isArray(stBody?.data?.stores) ? stBody.data.stores : [];
+              if (active && rawList.length > 0) {
+                const scopedList =
+                  locationScoped && assignedStoreIdSet.size > 0
+                    ? rawList.filter((s: { id: string }) => assignedStoreIdSet.has(s.id))
+                    : rawList;
+                setAllStores(scopedList);
+              }
             })
             .catch(() => {});
         }
         void fetch("/api/v1/billing/features", { credentials: "include", headers: { Accept: "application/json" } })
           .then((r) => (r.ok ? r.json() : null))
           .then((flags) => {
-            if (active && flags?.data) setFeatures(flags.data);
+            if (active && flags?.data) {
+              setFeatures(flags.data);
+              if (flags.data.business_modules && typeof flags.data.business_modules === "object") {
+                setBusinessModules(flags.data.business_modules);
+              }
+            }
           })
           .catch(() => {});
 
+        if (isOwner || perms.includes("settings.billing") || perms.includes("settings.manage")) {
+          void fetch("/api/v1/billing", { credentials: "include", headers: { Accept: "application/json" } })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((bRes) => {
+              const sub = bRes?.data?.subscription;
+              const ctx = bRes?.data?.billing_context;
+              if (active && sub && (sub.is_trial || sub.is_trial_expired)) {
+                setTrialBanner({
+                  is_trial: Boolean(sub.is_trial),
+                  is_trial_expired: Boolean(sub.is_trial_expired),
+                  trial_starts_at: sub.trial_starts_at ?? null,
+                  trial_ends_at: sub.trial_ends_at ?? null,
+                  trial_days_remaining: Number(sub.trial_days_remaining ?? 0),
+                  plan_name: sub.plan?.name ?? "Trial Plan",
+                  covered_by_org: Boolean(ctx?.covered_by_organization),
+                });
+              }
+            })
+            .catch(() => {});
+        }
+
+        setAuthErrorMessage(null);
         setAuthState("authenticated");
-      } catch {
+      } catch (err) {
         if (!active) return;
-        setAuthState("unauthenticated");
-        window.location.replace("/login");
+        // A profile-processing error is NOT a sign-out, and must NOT fail open with default permissions.
+        if (process.env.NODE_ENV !== "production") {
+          console.error("[Shell] Failed to process staff profile", err);
+        }
+        setAuthErrorMessage(
+          "We could not verify your workspace profile right now. Retry below without losing your session.",
+        );
+        setAuthState("error");
       }
     })();
 
     return () => {
       active = false;
+    };
+  }, [authRetryTick]);
+
+  useEffect(() => {
+    const syncStoredLogo = () => {
+      try {
+        const l = window.localStorage.getItem("selfx.logo") ?? "";
+        const d = window.localStorage.getItem("selfx.logo_dark") ?? "";
+        const w = Number(window.localStorage.getItem("selfx.logo_width_px") || "40");
+        const sn = window.localStorage.getItem("selfx.logo_show_name");
+        setLogoUrl(l);
+        setDarkLogoUrl(d);
+        if (Number.isFinite(w) && w >= 24) setLogoWidthPx(w);
+        if (sn !== null) setShowStoreNameWithLogo(sn !== "0");
+      } catch {
+        // ignore
+      }
+    };
+    syncStoredLogo();
+    const onLogoEvt = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (typeof detail === "string") {
+        setLogoUrl(detail);
+      } else if (detail && typeof detail === "object") {
+        if ("logoUrl" in detail) setLogoUrl(detail.logoUrl || "");
+        if ("darkLogoUrl" in detail) setDarkLogoUrl(detail.darkLogoUrl || "");
+        if ("logoWidthPx" in detail) setLogoWidthPx(Number(detail.logoWidthPx) || 40);
+        if ("showStoreNameWithLogo" in detail) setShowStoreNameWithLogo(detail.showStoreNameWithLogo !== false);
+      } else {
+        syncStoredLogo();
+      }
+    };
+    window.addEventListener("selfx-logo-changed", onLogoEvt);
+    window.addEventListener("storage", syncStoredLogo);
+    return () => {
+      window.removeEventListener("selfx-logo-changed", onLogoEvt);
+      window.removeEventListener("storage", syncStoredLogo);
     };
   }, []);
 
@@ -455,20 +1013,151 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   }
 
   async function handleSwitchBranch(storeId: string) {
-    const token = decodeURIComponent(
-      document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
-    );
-    await fetch("/api/v1/auth/switch-store", {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "X-XSRF-TOKEN": token,
-      },
-      body: JSON.stringify({ store_id: storeId }),
-    });
-    window.location.reload();
+    try {
+      const token = decodeURIComponent(
+        document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+      );
+      const res = await fetch("/api/v1/auth/switch-store", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": token,
+        },
+        body: JSON.stringify({ store_id: storeId }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        showToast(body?.error?.message || body?.message || "Could not switch store right now.", "error");
+        return;
+      }
+      window.location.reload();
+    } catch {
+      showToast("Network error while switching store.", "error");
+    }
+  }
+
+  useEffect(() => {
+    if (
+      isOrganization ||
+      !currentStore?.id ||
+      (!user.isOwner &&
+        !user.permissions.includes("settings.hours") &&
+        !user.permissions.includes("settings.manage"))
+    ) {
+      return;
+    }
+    let cancelled = false;
+    async function loadHoursStatus() {
+      try {
+        const res = await fetch(`/api/v1/stores/${currentStore!.id}/hours`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as {
+          data?: {
+            open_now?: boolean;
+            is_open?: boolean;
+            enforce_weekly_schedule?: boolean;
+            status_reason?: "open" | "manually_closed" | "outside_hours";
+            next_open_label?: string | null;
+          };
+        };
+        if (!cancelled && body.data) {
+          setHoursStatus({
+            open_now: body.data.open_now ?? true,
+            is_open: body.data.is_open ?? true,
+            enforce_weekly_schedule: body.data.enforce_weekly_schedule ?? false,
+            status_reason: body.data.status_reason,
+            next_open_label: body.data.next_open_label ?? null,
+          });
+        }
+      } catch {}
+    }
+    void loadHoursStatus();
+
+    const onHoursChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<{
+        open_now?: boolean;
+        is_open?: boolean;
+        enforce_weekly_schedule?: boolean;
+        status_reason?: "open" | "manually_closed" | "outside_hours";
+        next_open_label?: string | null;
+      }>;
+      if (custom.detail) {
+        setHoursStatus((prev) => ({
+          open_now: custom.detail.open_now ?? prev?.open_now ?? true,
+          is_open: custom.detail.is_open ?? prev?.is_open ?? true,
+          enforce_weekly_schedule: custom.detail.enforce_weekly_schedule ?? prev?.enforce_weekly_schedule ?? false,
+          status_reason: custom.detail.status_reason ?? prev?.status_reason,
+          next_open_label: custom.detail.next_open_label ?? prev?.next_open_label ?? null,
+        }));
+      } else {
+        void loadHoursStatus();
+      }
+    };
+    window.addEventListener("selfx-hours-changed", onHoursChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("selfx-hours-changed", onHoursChanged);
+    };
+  }, [currentStore, isOrganization, user.isOwner, user.permissions]);
+
+  async function handleToggleOrderingStatus(nextOpen: boolean) {
+    if (!currentStore?.id || hoursToggling) return;
+    setHoursToggling(true);
+    try {
+      const token = decodeURIComponent(
+        document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+      );
+      const res = await fetch(`/api/v1/stores/${currentStore.id}/ordering-status`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": token,
+        },
+        body: JSON.stringify({ is_open: nextOpen }),
+      });
+      const body = (await res.json()) as {
+        data?: {
+          open_now?: boolean;
+          is_open?: boolean;
+          enforce_weekly_schedule?: boolean;
+          status_reason?: "open" | "manually_closed" | "outside_hours";
+          next_open_label?: string | null;
+        };
+      };
+      if (res.ok && body.data) {
+        const updated = {
+          open_now: body.data.open_now ?? nextOpen,
+          is_open: body.data.is_open ?? nextOpen,
+          enforce_weekly_schedule: body.data.enforce_weekly_schedule ?? false,
+          status_reason: body.data.status_reason,
+          next_open_label: body.data.next_open_label ?? null,
+        };
+        setHoursStatus(updated);
+        window.dispatchEvent(new CustomEvent("selfx-hours-changed", { detail: body.data }));
+        showToast(
+          updated.open_now
+            ? "Storefront & kiosk ordering is now Open"
+            : nextOpen
+              ? "Opened manually (still outside scheduled shifts)"
+              : "Storefront & kiosk ordering is now Closed",
+          "ok",
+        );
+        setHoursDropdownOpen(false);
+      } else {
+        showToast("Could not update ordering status", "error");
+      }
+    } catch {
+      showToast("Network error updating ordering status", "error");
+    } finally {
+      setHoursToggling(false);
+    }
   }
 
   async function loadTodaySummary() {
@@ -492,21 +1181,141 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     void loadTodaySummary();
   }
 
-  const { toasts, showToast, dismissToast } = useToast();
+  const loadNotifications = useCallback(async () => {
+    setNotificationsLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set("with_summary", "1");
+      if (notifChannelFilter !== "all") params.set("channel", notifChannelFilter);
+      if (notifSearch.trim()) params.set("search", notifSearch.trim());
+      const res = await fetch(`/api/v1/notifications?${params.toString()}`, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const data = json.data;
+        if (data && typeof data === "object" && "items" in data) {
+          setNotificationsList(data.items || []);
+          setNotificationsSummary(data.summary || null);
+        } else if (Array.isArray(data)) {
+          setNotificationsList(data);
+        }
+      }
+    } catch {
+      // ignore transient notification load errors
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, [notifChannelFilter, notifSearch]);
+
+  function openNotificationsDrawer() {
+    setNotificationsOpen(true);
+    void loadNotifications();
+  }
+
+  async function handleDeleteNotification(id: string) {
+    setDeletingNotifId(id);
+    const xsrf = decodeURIComponent(
+      document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+    );
+    try {
+      const res = await fetch(`/api/v1/notifications/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": xsrf },
+      });
+      if (res.ok) {
+        setNotificationsList((prev) => prev.filter((r) => r.id !== id));
+        setNotificationsSummary((prev) => (prev ? { ...prev, total: Math.max(0, prev.total - 1) } : prev));
+      }
+    } finally {
+      setDeletingNotifId(null);
+    }
+  }
+
+  async function handleClearAllNotifications() {
+    setNotifClearing(true);
+    const xsrf = decodeURIComponent(
+      document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+    );
+    try {
+      const res = await fetch("/api/v1/notifications/clear", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": xsrf },
+      });
+      if (res.ok) {
+        setNotificationsList([]);
+        setNotificationsSummary({
+          total: 0,
+          sent: 0,
+          not_configured: 0,
+          failed: 0,
+          channels: { sms: 0, whatsapp: 0, email: 0, system: 0 },
+        });
+      }
+    } finally {
+      setNotifClearing(false);
+    }
+  }
 
   useEffect(() => {
-    const seen = new Set<string>();
-    let ready = false;
-    const tick = async () => {
-      const response = await fetch("/api/v1/orders", { credentials: "include", headers: { Accept: "application/json" } });
+    if (authState !== "authenticated") return;
+    const timer = window.setTimeout(() => {
+      void loadNotifications();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [authState, loadNotifications]);
+
+  useEffect(() => {
+    const onNewOrder = () => {
+      void loadNotifications();
+    };
+    window.addEventListener("selfx-new-order", onNewOrder);
+    return () => window.removeEventListener("selfx-new-order", onNewOrder);
+  }, [loadNotifications]);
+
+  const seenOrderIdsRef = useRef<Set<string>>(new Set());
+  const orderPollReadyRef = useRef(false);
+  const canPollOrders =
+    authState === "authenticated" &&
+    !isOrganization &&
+    businessModules.orders !== false &&
+    (user.isOwner ||
+      user.permissions.includes("orders.view") ||
+      user.permissions.includes("orders.manage") ||
+      user.permissions.includes("orders.delivery") ||
+      user.permissions.includes("delivery.dispatch") ||
+      user.permissions.includes("pos.sell"));
+
+  useSmartPoll(
+    async (signal) => {
+      const response = await fetch("/api/v1/orders/poll-summary", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        signal,
+      });
       if (!response.ok) return;
-      const rows = ((await response.json()) as { data: { id: string; status: string; number?: string; customer_name?: string; total_paise?: number; channel?: string; fulfillment?: string; payment_status?: string }[] }).data ?? [];
+      const payload = (await response.json()) as {
+        data?: {
+          items?: {
+            id: string;
+            status: string;
+            number?: string;
+            channel?: string;
+            payment_status?: string;
+          }[];
+        };
+      };
+      const rows = payload.data?.items ?? [];
       const fresh = rows.filter((row) => {
         if (row.channel === "counter") return row.status !== "voided";
         return row.payment_status === "captured" || ["placed", "accepted", "packing", "ready", "ready_for_pickup", "out_for_delivery"].includes(row.status);
       });
+      const seen = seenOrderIdsRef.current;
       const arrived = fresh.filter((row) => !seen.has(row.id));
-      if (!ready) {
+      if (!orderPollReadyRef.current) {
         fresh.forEach((row) => claimOrderAnnouncement(`paid:${row.id}`));
       } else if (arrived.length > 0) {
         let played = false;
@@ -522,28 +1331,42 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       }
       seen.clear();
       fresh.forEach((row) => seen.add(row.id));
-      ready = true;
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 5000);
-    return () => window.clearInterval(timer);
-  }, [showToast]);
+      orderPollReadyRef.current = true;
+    },
+    12_000,
+    { enabled: canPollOrders },
+  );
 
   async function stopViewing() {
     const token = decodeURIComponent(document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "");
-    await fetch("/api/v1/auth/impersonation/stop", {
+    const res = await fetch("/api/v1/auth/impersonation/stop", {
       method: "POST",
       credentials: "include",
       headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": token },
     });
+    const body = (await res.json().catch(() => ({}))) as { data?: { redirect_to?: string } };
+    const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    const resolveAdminPath = (path: string) =>
+      path.startsWith("/superadmin") && isLocal
+        ? `${window.location.protocol}//${window.location.hostname}:3001${path}`
+        : path;
+
+    if (body?.data?.redirect_to) {
+      window.location.href = resolveAdminPath(body.data.redirect_to);
+      return;
+    }
     if (isOrganization) {
-      window.location.href = "/superadmin/organizations";
+      window.location.href = resolveAdminPath("/superadmin/organizations");
     } else {
-      window.location.href = "/superadmin/impersonation-logs";
+      window.location.href = resolveAdminPath("/superadmin/tenants");
     }
   }
 
-  const visitStoreHref = storeSlug ? `/store?store=${encodeURIComponent(storeSlug)}` : "/store";
+  const visitStoreHref = storeSlug ? `/store/${encodeURIComponent(storeSlug)}` : "/store";
+  const fashionQs = new URLSearchParams();
+  if (storeSlug) fashionQs.set("store", storeSlug);
+  if (currentStore?.id) fashionQs.set("branch_id", currentStore.id);
+  const fashionStoreHref = fashionQs.toString() ? `/fashion-store?${fashionQs.toString()}` : "/fashion-store";
 
   const ts = summaryData?.today_summary;
   const netSalesPaise = ts?.net_sales_paise ?? ((summaryData?.sales_paise ?? 0) - (summaryData?.returns_paise ?? 0));
@@ -577,6 +1400,186 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   const outOfStockCount = ts?.out_of_stock_count ?? 0;
   const newCustomersToday = ts?.new_customers_today ?? 0;
   const onDutyCount = ts?.on_duty_count ?? 1;
+  const orgDirectoryHref = orgSlug ? `/org/${encodeURIComponent(orgSlug)}` : "/store";
+
+  const shellGroups = useMemo<NavGroup[]>(() => {
+    if (isSupplier) {
+      return [
+        {
+          label: "Supplier Portal",
+          items: [
+            { href: "/suppliers/dashboard", label: "Dashboard", icon: LayoutDashboard },
+            { href: "/suppliers/orders", label: "Purchase Orders", icon: ShoppingBag },
+            { href: "/suppliers/quotations", label: "Quotations", icon: Send },
+          ],
+        },
+      ];
+    }
+
+    if (isOrganization) {
+      const isOrgHrefEnabled = (href: string) => {
+        const mod = moduleKeyForHref(href);
+        return !mod || businessModules[mod] !== false;
+      };
+
+      const orgOwnerChildren = [
+        { href: "/billing", label: "Billing", icon: CreditCard },
+        { href: "/organization/banners", label: "Promo banners", icon: ImageIcon },
+        { href: "/settings", label: "Settings", icon: Settings },
+      ].filter((child) => isOrgHrefEnabled(child.href) && canAccessRoute(child.href, user.permissions, user.isOwner));
+
+      const orgSupplyChildren = [
+        { href: "/organization/warehouses", label: "Warehouses", icon: Warehouse },
+        { href: "/organization/inventory", label: "Central inventory", icon: Boxes },
+        { href: "/organization/enrollments", label: "Store enrollment", icon: Store },
+        { href: "/organization/indents", label: "Indents & orders", icon: Truck },
+      ].filter((child) => isOrgHrefEnabled(child.href) && canAccessRoute(child.href, user.permissions, user.isOwner));
+
+      const orgItems = [
+        { href: "/", label: "Dashboard", icon: LayoutDashboard },
+        { href: "/organization/stores", label: "Member stores", icon: Store },
+        { href: "/organization/locations", label: "Locations", icon: MapPin },
+        ...(orgSupplyChildren.length > 0
+          ? [
+              {
+                href: "/organization/warehouses",
+                label: "Central supply",
+                icon: Warehouse,
+                children: orgSupplyChildren,
+              },
+            ]
+          : []),
+        { href: "/fleet", label: "Fleet", icon: Truck },
+        { href: "/organization/kiosk", label: "Hub kiosk", icon: Tablet },
+        {
+          href: orgDirectoryHref,
+          label: "Directory",
+          icon: Globe,
+          target: "_blank" as const,
+          external: true,
+        },
+        { href: "/organization/team", label: "Team", icon: Users },
+        { href: "/organization/reports", label: "Reports", icon: BarChart3 },
+        ...(orgOwnerChildren.length > 0
+          ? [
+              {
+                href: "/settings",
+                label: "Owner settings",
+                icon: Settings,
+                children: orgOwnerChildren,
+              },
+            ]
+          : []),
+      ].filter(
+        (item) =>
+          item.external ||
+          item.children ||
+          (isOrgHrefEnabled(item.href) && canAccessRoute(item.href, user.permissions, user.isOwner)),
+      );
+
+      return [{ label: "", items: orgItems }];
+    }
+
+    const hasFullHrmAccess = canAccessRoute("/hrm", user.permissions, user.isOwner);
+    const hasStoreSettingsAccess =
+      user.isOwner ||
+      user.permissions.includes("settings.manage") ||
+      user.permissions.includes("settings.store") ||
+      user.permissions.includes("settings.hours") ||
+      user.permissions.includes("settings.gateways") ||
+      user.permissions.includes("settings.billing") ||
+      user.permissions.includes("integrations.manage");
+
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items
+          .map((item) => {
+            if (item.href === "/customers" && features["module.customers"] === false) {
+              return null;
+            }
+            if (item.href === "/attendance" && hasFullHrmAccess) {
+              return null;
+            }
+            const itemMod = moduleKeyForHref(item.href);
+            if (itemMod && businessModules[itemMod] === false) {
+              return null;
+            }
+
+            if (item.children && item.children.length > 0) {
+              const allowedChildren = item.children.filter((child) => {
+                if (child.href === "/products/catalog" && !sharedCatalogEnabled) return false;
+                const childMod = moduleKeyForHref(child.href);
+                if (childMod && businessModules[childMod] === false) return false;
+                return canAccessRoute(child.href, user.permissions, user.isOwner);
+              });
+              if (allowedChildren.length === 0) return null;
+              const mappedChildren =
+                item.href === "/online-store"
+                  ? allowedChildren.map((child) =>
+                      child.href === "/store" ? { ...child, href: visitStoreHref } : child,
+                    )
+                  : item.href === "/orders" && isLocationScoped && currentStore?.id
+                    ? allowedChildren.map((child) =>
+                        child.href === "/store-display"
+                          ? { ...child, href: `/store-display?store_id=${currentStore.id}` }
+                          : child,
+                      )
+                    : allowedChildren;
+              return {
+                ...item,
+                children: mappedChildren,
+              };
+            }
+
+            if (!canAccessRoute(item.href, user.permissions, user.isOwner)) {
+              return null;
+            }
+            return item;
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [
+    isSupplier,
+    isOrganization,
+    orgDirectoryHref,
+    features,
+    businessModules,
+    sharedCatalogEnabled,
+    user.permissions,
+    user.isOwner,
+    visitStoreHref,
+    isLocationScoped,
+    currentStore?.id,
+  ]);
+
+  const renderConsoleLink = useCallback(
+    (linkProps: {
+      href: string;
+      target?: string;
+      rel?: string;
+      className?: string;
+      title?: string;
+      "aria-label"?: string;
+      onClick?: () => void;
+      children: ReactNode;
+    }) => (
+      <Link
+        href={linkProps.href}
+        target={linkProps.target}
+        rel={linkProps.target === "_blank" ? linkProps.rel ?? "noopener noreferrer" : linkProps.rel}
+        className={linkProps.className}
+        title={linkProps.title}
+        aria-label={linkProps["aria-label"]}
+        onClick={linkProps.onClick}
+      >
+        {linkProps.children}
+      </Link>
+    ),
+    [],
+  );
+
   if (maintenanceInfo?.active) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-900 p-6 text-white">
@@ -594,7 +1597,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             </h1>
             <p className="text-xs text-slate-400 leading-relaxed">
               {maintenanceInfo.message ||
-                "SelfX Retail Cloud is currently undergoing scheduled infrastructure upgrades. All data, sales ledgers, and transactions are securely preserved."}
+                `${brandConfig.app_name} is currently undergoing scheduled infrastructure upgrades. All data, sales ledgers, and transactions are securely preserved.`}
             </p>
           </div>
 
@@ -641,130 +1644,172 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const orgDirectoryHref = orgSlug ? `/org/${encodeURIComponent(orgSlug)}` : "/store";
+  if (authState === "forbidden") {
+    return (
+      <ErrorView
+        accent="violet"
+        portalLabel="Store Console"
+        title={authErrorTitle || "Access restricted"}
+        description={
+          authErrorMessage ||
+          "You don't have permission to access this console. Contact your store owner if you need access."
+        }
+        onRetry={() => {
+          setAuthErrorTitle(null);
+          setAuthErrorMessage(null);
+          setAuthState("checking");
+          setAuthRetryTick((n) => n + 1);
+        }}
+        retryLabel="Check Access Again"
+        homeHref="/login"
+        homeLabel="Switch Account"
+      />
+    );
+  }
 
-  const organizationNavGroups: NavGroup[] = [
-    {
-      label: "Main",
-      items: [
-        { href: "/", label: "Dashboard", icon: LayoutDashboard },
-        { href: "/branches", label: "Member Stores", icon: Store },
-        { href: "/branches", label: "Locations", icon: MapPin },
-        { href: "/staff", label: "Team", icon: Users },
-      ],
-    },
-    {
-      label: "Analytics & Sales",
-      items: [
-        {
-          href: "/reports",
-          label: "Combined Reports",
-          icon: BarChart3,
-          children: [
-            { href: "/reports?tab=sales", label: "Sales Summary" },
-            { href: "/reports?tab=products", label: "Product-Wise Sales" },
-            { href: "/reports?tab=gst", label: "GST & Tax Report" },
-            { href: "/reports?tab=payments", label: "Payment Modes" },
-          ],
-        },
-        {
-          href: orgDirectoryHref,
-          label: "Combined Storefront",
-          icon: Globe,
-        },
-      ],
-    },
-    {
-      label: "Settings",
-      items: [
-        { href: "/settings/profile", label: "Owner Settings", icon: Settings },
-      ],
-    },
-  ];
+  if (authState === "error") {
+    return (
+      <ErrorView
+        accent="violet"
+        portalLabel="Store Console"
+        title="Service temporarily unavailable"
+        description={
+          authErrorMessage ||
+          "We could not load your store session right now. Your sign-in is preserved — retry below."
+        }
+        onRetry={() => {
+          setAuthErrorTitle(null);
+          setAuthErrorMessage(null);
+          setAuthState("checking");
+          setAuthRetryTick((n) => n + 1);
+        }}
+        retryLabel="Retry Connection"
+        homeHref="/login"
+        homeLabel="Sign In Again"
+      />
+    );
+  }
+
+  const activeStoreRole =
+    currentStore?.location_role ??
+    allStores.find((s) => s.id === currentStore?.id)?.location_role ??
+    allStores[0]?.location_role ??
+    null;
+  const isPinnedWarehouse = activeStoreRole === "warehouse" || activeStoreRole === "dark_store";
+  const canManageLanguages = canAccessRoute("/settings/localization", user.permissions, user.isOwner);
 
   return (
     <AppShell
-      product={brand}
-      accent={isOrganization ? "emerald" : "violet"}
+      product={brand === "Store" && brandConfig.white_label ? brandConfig.app_name : brand}
+      logoUrl={logoUrl || brandConfig.logo_light_url || undefined}
+      darkLogoUrl={darkLogoUrl || brandConfig.logo_dark_url || undefined}
+      logoWidthPx={Math.max(120, logoWidthPx || 136)}
+      showStoreNameWithLogo={showStoreNameWithLogo}
+      showSidebarClock={false}
+      accent="violet"
+      storageKeyPrefix="console"
+      showChildCounts={isOrganization}
       onLogout={handleLogout}
-      groups={
-        isOrganization
-          ? organizationNavGroups
-          : groups
-              .map((group) => ({
-                ...group,
-                items: group.items
-                  .filter((item) => {
-                    if (item.href === "/customers" && features["module.customers"] === false) return false;
-                    return canAccessRoute(item.href, user.permissions, user.isOwner);
-                  })
-                  .map((item) => {
-                    const withDynamicHrefs =
-                      item.href === "/online-store" && item.children
-                        ? {
-                            ...item,
-                            children: item.children.map((child) =>
-                              child.label === "Visit Online Store" ? { ...child, href: visitStoreHref } : child,
-                            ),
-                          }
-                        : item;
-
-                    if (withDynamicHrefs.children) {
-                      const allowedChildren = withDynamicHrefs.children.filter((child) =>
-                        canAccessRoute(child.href, user.permissions, user.isOwner),
-                      );
-                      return {
-                        ...withDynamicHrefs,
-                        children: allowedChildren.length > 0 ? allowedChildren : undefined,
-                      };
-                    }
-
-                    return withDynamicHrefs;
-                  }),
-              }))
-              .filter((group) => group.items.length > 0)
-      }
+      profileHref="/settings/account"
+      manageLanguagesHref={canManageLanguages ? "/settings/localization" : undefined}
+      manageLanguagesLabel="Store language settings"
+      groups={shellGroups}
+      renderLink={renderConsoleLink}
       pathname={pathname}
       user={user}
-      actions={
-        isOrganization ? (
-          <div className="flex items-center gap-2">
-            <a
-              href={orgDirectoryHref}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink shadow-2xs transition hover:bg-bg"
-            >
-              <Globe className="h-3.5 w-3.5 text-emerald-600" />
-              <span className="hidden sm:inline">Combined Storefront</span>
-            </a>
+      locationSlot={
+        isSupplier ? (
+          <div
+            className="flex w-full items-center gap-2.5 rounded-2xl border border-accent/25 bg-accent-soft/60 px-2.5 py-2 text-left"
+            title="Supplier Portal Workspace"
+          >
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent text-accent-ink">
+              <Truck size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-accent">
+                Supplier Portal
+              </span>
+              <span className="block truncate text-[13px] font-semibold text-ink">
+                {supplierLabel || user.name}
+              </span>
+            </span>
+          </div>
+        ) : isOrganization ? (
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-accent/20 bg-accent-soft px-2.5 py-1 text-[11.5px] font-semibold text-accent">
+            <Building2 size={13} />
+            <span>Organization</span>
+          </div>
+        ) : isFranchisee ? (
+          <div
+            className="flex w-full items-center gap-2.5 rounded-2xl border border-orange-200 bg-orange-50/70 px-2.5 py-2 text-left"
+            title="Pinned franchise branch outlet"
+          >
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-orange-100 text-[#ea580c]">
+              <Building2 size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-[#c2410c]">
+                Franchise Outlet
+              </span>
+              <span className="block truncate text-[13px] font-semibold text-ink">
+                {currentStore?.name || brand}
+              </span>
+            </span>
+          </div>
+        ) : isLocationScoped && allStores.length <= 1 ? (
+          <div
+            className="flex w-full items-center gap-2.5 rounded-2xl border border-sky-200 bg-sky-50/75 px-2.5 py-2 text-left dark:border-sky-900/60 dark:bg-sky-950/35"
+            title={
+              isPinnedWarehouse
+                ? "Assigned warehouse (locked to your account)"
+                : "Assigned branch location (locked to your account)"
+            }
+          >
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
+              {isPinnedWarehouse ? <Warehouse size={15} /> : <Store size={15} />}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-sky-700 dark:text-sky-300">
+                <Lock size={10} />
+                {isPinnedWarehouse ? "Assigned Warehouse" : "Assigned Branch"}
+              </span>
+              <span className="block truncate text-[13px] font-semibold text-ink">
+                {currentStore?.name || allStores[0]?.name || brand}
+              </span>
+            </span>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            {/* Branch Location Switcher (Matching Image 2) */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-ink transition hover:bg-bg cursor-pointer"
-                title="Switch branch location"
-              >
-                <MapPin size={13} className="text-orange-600 shrink-0" />
-                <span className="text-[10.5px] uppercase font-semibold text-muted">Branch:</span>
-                <span className="font-semibold text-ink uppercase tracking-wide max-w-[120px] truncate">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl border border-line bg-bg px-2.5 py-2 text-left transition hover:border-accent/40"
+              title={isLocationScoped ? "Switch assigned location" : "Switch branch location"}
+            >
+              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent">
+                {isPinnedWarehouse ? <Warehouse size={15} /> : <MapPin size={15} />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+                  {isPinnedWarehouse ? "Warehouse" : "Branch"}
+                </span>
+                <span className="block truncate text-[13px] font-semibold text-ink">
                   {currentStore?.name || brand}
                 </span>
-                <ChevronDown size={13} className="text-muted" />
-              </button>
-
-              {branchDropdownOpen ? (
-                <div className="absolute top-full right-0 sm:left-0 sm:right-auto z-50 mt-1.5 w-60 rounded-xl border border-line bg-surface p-1.5 shadow-xl animate-in fade-in zoom-in-95 duration-150">
-                  <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                    Active Branch Location
-                  </div>
-                  <div className="max-h-48 overflow-y-auto space-y-0.5">
-                    {allStores.length > 0 ? (
-                      allStores.map((st) => (
+              </span>
+              <ChevronDown size={15} className={`shrink-0 text-muted transition-transform ${branchDropdownOpen ? "rotate-180" : ""}`} />
+            </button>
+            {branchDropdownOpen ? (
+              <div className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-xl border border-line bg-surface p-1.5 shadow-xl">
+                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                  {isLocationScoped ? "Assigned locations" : "Active branch"}
+                </div>
+                <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                  {allStores.length > 0 ? (
+                    allStores.map((st) => {
+                      const isWh = st.location_role === "warehouse" || st.location_role === "dark_store";
+                      return (
                         <button
                           key={st.id}
                           type="button"
@@ -772,114 +1817,331 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                             setBranchDropdownOpen(false);
                             void handleSwitchBranch(st.id);
                           }}
-                          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer text-left ${
-                            currentStore?.id === st.id
-                              ? "bg-accent-soft text-accent"
-                              : "text-ink hover:bg-bg"
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                            currentStore?.id === st.id ? "bg-accent-soft text-accent" : "text-ink hover:bg-bg"
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">{st.name}</span>
-                            <span className="rounded bg-surface-muted px-1 font-mono text-[9.5px] text-muted">
-                              {st.code}
-                            </span>
-                          </div>
-                          {currentStore?.id === st.id ? <Check size={13} /> : null}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {isWh ? (
+                              <Warehouse size={13} className="shrink-0 opacity-75" />
+                            ) : (
+                              <Store size={13} className="shrink-0 opacity-75" />
+                            )}
+                            <span className="min-w-0 truncate">{st.name}</span>
+                          </span>
+                          {currentStore?.id === st.id ? <Check size={13} className="shrink-0" /> : null}
                         </button>
-                      ))
-                    ) : (
-                      <div className="px-2.5 py-2 text-xs text-muted">No other branches registered</div>
-                    )}
-                  </div>
+                      );
+                    })
+                  ) : (
+                    <div className="px-2.5 py-2 text-xs text-muted">No other branches registered</div>
+                  )}
+                </div>
+                {(user.isOwner ||
+                  user.permissions.includes("branches.manage") ||
+                  user.permissions.includes("settings.manage")) ? (
                   <div className="mt-1 border-t border-line/70 pt-1">
                     <a
                       href="/branches"
                       onClick={() => setBranchDropdownOpen(false)}
-                      className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-muted hover:bg-bg hover:text-ink cursor-pointer"
+                      className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-muted hover:bg-bg hover:text-ink"
                     >
                       <Building2 size={12} />
-                      Manage locations &rarr;
+                      Manage locations
                     </a>
                   </div>
-                </div>
-              ) : null}
-            </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        )
+      }
+      actions={
+        isSupplier ? (
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11.5px] font-semibold text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+              <CheckCircle2 size={13} />
+              Connected to {brand}
+            </span>
+          </div>
+        ) : isOrganization ? (
+          <div className="flex items-center gap-2">
+            {trialBanner?.is_trial ? (
+              <Link
+                href="/billing"
+                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-3 text-[11.5px] font-semibold text-amber-900 transition hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200"
+              >
+                <Clock size={13} />
+                <span>
+                  {trialBanner.trial_days_remaining}d left in trial
+                </span>
+              </Link>
+            ) : trialBanner?.is_trial_expired ? (
+              <Link
+                href="/billing"
+                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-rose-300/80 bg-rose-50 px-3 text-[11.5px] font-semibold text-rose-800 transition hover:bg-rose-100 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200"
+              >
+                <AlertTriangle size={13} />
+                <span>Trial ended</span>
+              </Link>
+            ) : null}
+            {viewing ? (
+              <div className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/90 pl-3 pr-1 text-[12px] font-medium text-amber-900 shadow-2xs dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+                <Eye size={13} className="text-amber-600 dark:text-amber-400" />
+                <span className="max-w-[160px] truncate">Viewing as {viewing}</span>
+                <button
+                  type="button"
+                  onClick={() => void stopViewing()}
+                  className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-amber-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-amber-600"
+                >
+                  <LogOut size={12} />
+                  Exit
+                </button>
+              </div>
+            ) : null}
+            <a
+              href={orgDirectoryHref}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink shadow-2xs transition hover:bg-bg"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-muted" />
+              <span className="hidden sm:inline">Open directory</span>
+            </a>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            {isFranchisee ? (
+              <a
+                href="/franchise-portal"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-2.5 text-[12px] font-semibold text-[#ea580c] transition hover:bg-orange-100"
+              >
+                <Building2 size={13} />
+                <span className="hidden sm:inline">Franchise Portal</span>
+                <ExternalLink size={11} />
+              </a>
+            ) : null}
+            {viewing && !isOrganization ? (
+              <>
+                {trialBanner?.is_trial ? (
+                  <span className="inline-flex h-8 items-center gap-1 rounded-full border border-orange-200 bg-[#fff4e8] px-2.5 text-[11.5px] font-semibold text-[#c2410c]">
+                    <Clock size={13} />
+                    {trialBanner.trial_days_remaining} day{trialBanner.trial_days_remaining === 1 ? "" : "s"} left in trial
+                  </span>
+                ) : trialBanner?.is_trial_expired ? (
+                  <span className="inline-flex h-8 items-center gap-1 rounded-full border border-orange-200 bg-[#fff4e8] px-2.5 text-[11.5px] font-semibold text-[#c2410c]">
+                    <Clock size={13} />
+                    Trial ended
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void stopViewing()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#f3e2a4] bg-[#fff6d4] px-2.5 text-[12px] font-semibold text-[#8a5a2b] transition hover:bg-[#ffefb8]"
+                >
+                  <LogOut size={14} strokeWidth={2.25} />
+                  Leave impersonation
+                </button>
+              </>
+            ) : null}
+            {hoursStatus &&
+            (user.isOwner ||
+              user.permissions.includes("settings.hours") ||
+              user.permissions.includes("settings.manage")) ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setHoursDropdownOpen((v) => !v)}
+                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition ${
+                    hoursStatus.open_now
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80"
+                      : "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100/80"
+                  }`}
+                  title="Online storefront & kiosk ordering availability"
+                >
+                  <span
+                    className={`size-2 rounded-full ${
+                      hoursStatus.open_now ? "bg-emerald-500" : "bg-rose-500"
+                    }`}
+                  />
+                  <span>{hoursStatus.open_now ? "Open" : "Closed"}</span>
+                  <ChevronDown size={13} className="opacity-75" />
+                </button>
 
+                {hoursDropdownOpen ? (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setHoursDropdownOpen(false)} />
+                    <div className="absolute right-0 top-10 z-40 w-72 rounded-2xl border border-line bg-surface p-2 shadow-xl">
+                      <div className="border-b border-line/70 px-2.5 py-2">
+                        <p className="text-[12px] font-semibold uppercase tracking-wider text-muted">
+                          Customer ordering
+                        </p>
+                        <p className="mt-0.5 text-[12.5px] text-muted">
+                          Controls online storefront &amp; self-order kiosks. Staff POS always stays open.
+                        </p>
+                      </div>
+                      <div className="mt-1.5 space-y-1">
+                        <button
+                          type="button"
+                          disabled={hoursToggling}
+                          onClick={() => void handleToggleOrderingStatus(true)}
+                          className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left transition ${
+                            hoursStatus.is_open
+                              ? "bg-emerald-50 text-emerald-800"
+                              : "text-ink hover:bg-bg"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <Power size={14} className="text-emerald-600" />
+                            <div>
+                              <p className="text-[13.5px] font-semibold">Open</p>
+                              <p className="text-[12px] text-muted">Accepting storefront &amp; kiosk orders</p>
+                            </div>
+                          </div>
+                          {hoursStatus.is_open ? <Check size={14} className="text-emerald-600" /> : null}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={hoursToggling}
+                          onClick={() => void handleToggleOrderingStatus(false)}
+                          className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left transition ${
+                            !hoursStatus.is_open
+                              ? "bg-rose-50 text-rose-800"
+                              : "text-ink hover:bg-bg"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <Power size={14} className="text-rose-600" />
+                            <div>
+                              <p className="text-[13.5px] font-semibold">Closed</p>
+                              <p className="text-[12px] text-muted">Pause customer ordering immediately</p>
+                            </div>
+                          </div>
+                          {!hoursStatus.is_open ? <Check size={14} className="text-rose-600" /> : null}
+                        </button>
+                      </div>
+                      {!hoursStatus.open_now && hoursStatus.status_reason === "outside_hours" && hoursStatus.next_open_label ? (
+                        <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800">
+                          Outside weekly shifts · {hoursStatus.next_open_label}
+                        </div>
+                      ) : null}
+                      <div className="mt-1.5 border-t border-line/70 pt-1.5">
+                        <Link
+                          href="/settings/hours"
+                          onClick={() => setHoursDropdownOpen(false)}
+                          className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-bg"
+                        >
+                          <span>Hours &amp; availability settings</span>
+                          <ArrowRight size={13} />
+                        </Link>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
             {(user.isOwner ||
               user.permissions.includes("pos.sell") ||
               user.permissions.includes("pos.access") ||
               user.permissions.includes("*")) && (
               <a
                 href="/pos"
-                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-accent px-3.5 text-[13px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95"
               >
                 POS
               </a>
             )}
 
-            {/* Today's Summary Trigger Button in Top Header (Matches Image 1 & 2) */}
+            {/* Notifications Trigger Button in Top Header */}
             <button
               type="button"
-              onClick={openSummaryDrawer}
-              title="Today's Summary (Day Ledger)"
-              aria-label="Today's Summary"
-              className="group relative inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-muted transition-colors hover:bg-bg hover:text-ink"
+              onClick={openNotificationsDrawer}
+              title="Notifications & Alerts"
+              aria-label="Notifications"
+              className="group relative inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink cursor-pointer"
             >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 text-accent" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
-                <path d="M22 12A10 10 0 0 0 12 2v10z" />
-              </svg>
-              <span className="hidden sm:inline">Today&apos;s Summary</span>
+              <Bell className="h-4 w-4" />
+              {(notificationsSummary?.total ?? notificationsList.length) > 0 ? (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-accent-ink shadow-2xs">
+                  {(notificationsSummary?.total ?? notificationsList.length) > 99
+                    ? "99+"
+                    : (notificationsSummary?.total ?? notificationsList.length)}
+                </span>
+              ) : null}
             </button>
+
+            {/* Today's Summary Trigger Button in Top Header */}
+            {(user.isOwner || user.permissions.includes("reports.view")) && (
+              <button
+                type="button"
+                onClick={openSummaryDrawer}
+                title="Today's Summary (Day Ledger)"
+                aria-label="Today's Summary"
+                className="group relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 text-[12px] font-semibold text-muted transition-colors hover:bg-bg hover:text-ink"
+              >
+                <svg viewBox="0 0 24 24" className="h-4 w-4 text-accent" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                  <path d="M22 12A10 10 0 0 0 12 2v10z" />
+                </svg>
+                <span className="hidden sm:inline">Today&apos;s Summary</span>
+              </button>
+            )}
           </div>
         )
       }
     >
-      {viewing ? (
-        isOrganization ? (
-          <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-950 dark:text-emerald-100 shadow-xs animate-in fade-in duration-200">
+      {trialBanner && !trialBanner.covered_by_org ? (
+        trialBanner.is_trial_expired ? (
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-900 dark:text-red-100 shadow-xs">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                <Building2 className="h-4 w-4" />
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-500/20 text-red-700 dark:text-red-300">
+                <Clock className="h-4 w-4" />
               </span>
               <div>
-                <span className="font-semibold text-foreground">Impersonating {viewing}</span>
-                <span className="ml-2 text-muted hidden md:inline text-[11px] font-medium">
-                  (Campus Organization Administrative View)
-                </span>
+                <span className="font-bold">Trial Expired:</span> Your free trial of{" "}
+                <strong>{trialBanner.plan_name}</strong> ended
+                {trialBanner.trial_ends_at ? ` on ${new Date(trialBanner.trial_ends_at).toLocaleDateString()}` : ""}.
+                Upgrade your subscription to restore full premium access.
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void stopViewing()}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200 hover:bg-emerald-500/10 transition-colors shadow-2xs shrink-0 cursor-pointer"
+            <a
+              href="/billing"
+              className="inline-flex items-center justify-center rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 transition-colors shrink-0"
             >
-              Leave impersonation
-            </button>
+              Upgrade Subscription
+            </a>
           </div>
-        ) : (
-          <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-100 shadow-xs animate-in fade-in duration-200">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300">
-                <ShieldCheck className="h-4 w-4" />
+        ) : trialBanner.is_trial ? (
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-950 dark:text-indigo-100 shadow-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                <Clock className="h-3 w-3" /> Trial Version
               </span>
-              <div>
-                <span className="font-semibold text-foreground">Security Audit Active:</span> Currently impersonating tenant workspace{" "}
-                <strong className="font-semibold underline decoration-amber-500/50">{viewing}</strong> as Platform Super Admin.
-                <span className="ml-1.5 hidden md:inline text-[11px] text-muted">
-                  (Financial secrets and password modifications are restricted)
+              <span className="font-semibold text-foreground">{trialBanner.plan_name}</span>
+              {trialBanner.trial_starts_at && (
+                <span className="text-muted">
+                  Started: <strong className="text-foreground">{new Date(trialBanner.trial_starts_at).toLocaleDateString()}</strong>
                 </span>
-              </div>
+              )}
+              {trialBanner.trial_ends_at && (
+                <span className="text-muted">
+                  Expires: <strong className="text-foreground">{new Date(trialBanner.trial_ends_at).toLocaleDateString()}</strong>
+                </span>
+              )}
+              <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                {trialBanner.trial_days_remaining} day{trialBanner.trial_days_remaining === 1 ? "" : "s"} remaining
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => void stopViewing()}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-500/10 transition-colors shadow-2xs shrink-0 cursor-pointer"
+            <a
+              href="/billing"
+              className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 transition-colors shrink-0"
             >
-              Exit Impersonation
-            </button>
+              Upgrade Now &rarr;
+            </a>
           </div>
-        )
+        ) : null
       ) : null}
       {authState === "authenticated" && !canAccessRoute(pathname, user.permissions, user.isOwner) ? (
         <div className="flex min-h-[50vh] flex-col items-center justify-center p-6 text-center">
@@ -903,12 +2165,32 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               user.permissions.includes("*")) && (
               <a
                 href="/pos"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex h-9 items-center justify-center rounded-[8px] bg-accent px-4 text-xs font-semibold text-accent-ink shadow-2xs hover:opacity-95"
               >
                 Open POS Register
               </a>
             )}
           </div>
+        </div>
+      ) : authState === "authenticated" &&
+        moduleKeyForHref(pathname) &&
+        businessModules[moduleKeyForHref(pathname)!] === false ? (
+        <div className="flex min-h-[50vh] flex-col items-center justify-center p-6 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-500/10 text-slate-600 mb-4 border border-slate-500/20">
+            <ShieldCheck className="h-7 w-7" />
+          </div>
+          <h2 className="text-lg font-bold text-ink mb-1">Module Disabled by Platform Administrator</h2>
+          <p className="max-w-md text-xs text-muted mb-6">
+            The <span className="font-semibold text-ink">{moduleKeyForHref(pathname)}</span> business module is currently turned off for this store. Contact {brandConfig.short_name} platform support if you need it enabled.
+          </p>
+          <a
+            href="/"
+            className="inline-flex h-9 items-center justify-center rounded-[8px] border border-line bg-surface px-4 text-xs font-semibold text-ink shadow-2xs hover:bg-bg"
+          >
+            Return to Dashboard
+          </a>
         </div>
       ) : (
         children
@@ -1224,8 +2506,271 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           </aside>
         </div>
       ) : null}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      <TenantAiAssistantWidget />
+      {/* NOTIFICATIONS RIGHT-SIDE SLIDE-OVER PANEL */}
+      {notificationsOpen ? (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px]">
+          <div className="fixed inset-0" onClick={() => setNotificationsOpen(false)} />
+          <aside className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-slate-200 bg-[#f8fafc] text-slate-900 shadow-2xl">
+            {/* Drawer Header */}
+            <div className="flex items-start justify-between border-b border-slate-200 bg-white px-5 py-4">
+              <div className="flex items-start gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+                  <Bell className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                    ACTIVITY &amp; ALERTS
+                  </div>
+                  <h2 className="mt-0.5 text-base font-semibold tracking-tight text-slate-900">
+                    Notifications
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                      {notificationsSummary?.total ?? notificationsList.length} Total
+                    </span>
+                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                      {notificationsSummary?.sent ?? 0} Sent
+                    </span>
+                    {(notificationsSummary?.failed ?? 0) > 0 ? (
+                      <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                        {notificationsSummary?.failed} Failed
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void loadNotifications()}
+                  title="Refresh notifications"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${notificationsLoading ? "animate-spin" : ""}`} />
+                </button>
+                {notificationsList.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAllNotifications()}
+                    disabled={notifClearing}
+                    title="Clear all notifications"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Clear</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setNotificationsOpen(false)}
+                  title="Close notifications"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Channel Filter & Search Bar */}
+            <div className="border-b border-slate-200 bg-white px-4 py-3 space-y-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={notifSearch}
+                  onChange={(e) => setNotifSearch(e.target.value)}
+                  placeholder="Search orders, alerts, or recipients..."
+                  className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-accent focus:bg-white"
+                />
+                {notifSearch ? (
+                  <button
+                    type="button"
+                    onClick={() => setNotifSearch("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "system", label: "System" },
+                    { id: "sms", label: "SMS" },
+                    { id: "whatsapp", label: "WhatsApp" },
+                    { id: "email", label: "Email" },
+                  ] as const
+                ).map((ch) => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => setNotifChannelFilter(ch.id)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                      notifChannelFilter === ch.id
+                        ? "bg-accent text-accent-ink shadow-2xs"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {ch.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Scrollable Notifications Feed */}
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+              {notificationsLoading && notificationsList.length === 0 ? (
+                <div className="space-y-2.5">
+                  {[1, 2, 3].map((k) => (
+                    <div key={k} className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white p-3.5" />
+                  ))}
+                </div>
+              ) : notificationsList.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-14 text-center">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                    <Bell className="h-5 w-5" />
+                  </div>
+                  <p className="mt-3 text-xs font-semibold text-slate-800">No notifications yet</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {notifSearch || notifChannelFilter !== "all"
+                      ? "Try clearing your search or channel filter."
+                      : "Order confirmations, delivery alerts, and gateway events appear here."}
+                  </p>
+                </div>
+              ) : (
+                notificationsList.map((row) => {
+                  const ch = row.channel?.toLowerCase() ?? "system";
+                  const ChannelIcon =
+                    ch === "sms" ? Smartphone : ch === "whatsapp" ? Send : ch === "email" ? Mail : Bell;
+                  const channelStyle =
+                    ch === "sms"
+                      ? "bg-blue-50 text-blue-600 border-blue-200"
+                      : ch === "whatsapp"
+                        ? "bg-emerald-50 text-emerald-600 border-emerald-200"
+                        : ch === "email"
+                          ? "bg-amber-50 text-amber-600 border-amber-200"
+                          : "bg-accent-soft text-accent border-line";
+                  const tplTitle =
+                    row.template === "order.placed"
+                      ? "Online Order Placed"
+                      : row.template === "customer.otp"
+                        ? "Customer Phone OTP"
+                        : row.template === "order.dispatched"
+                          ? "Order Out for Delivery"
+                          : row.template === "order.delivered"
+                            ? "Order Delivered"
+                            : row.template === "report.scheduled"
+                              ? "Daily Scheduled Report"
+                              : row.template || "System Alert";
+                  const orderMatch = row.detail?.match(/ON-\d{5,6}/)?.[0] ?? null;
+
+                  return (
+                    <div
+                      key={row.id}
+                      className="group rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs transition hover:border-slate-300"
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <span
+                            className={`grid size-8 shrink-0 place-items-center rounded-lg border ${channelStyle}`}
+                          >
+                            <ChannelIcon className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-slate-900">{tplTitle}</span>
+                              {row.status === "sent" ? (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  Sent
+                                </span>
+                              ) : row.status === "not_configured" ? (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 border border-amber-200">
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  Not Configured
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 border border-rose-200">
+                                  <ShieldAlert className="h-2.5 w-2.5" />
+                                  Failed
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11.5px] leading-relaxed text-slate-600">{row.detail}</p>
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400">
+                                <Clock className="h-2.5 w-2.5" />
+                                {new Date(row.created_at).toLocaleString("en-IN", {
+                                  day: "numeric",
+                                  month: "short",
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                              {orderMatch ? (
+                                <Link
+                                  href="/orders"
+                                  onClick={() => setNotificationsOpen(false)}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  <span>{orderMatch}</span>
+                                  <ArrowRight className="h-2.5 w-2.5" />
+                                </Link>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteNotification(row.id)}
+                          disabled={deletingNotifId === row.id}
+                          title="Dismiss notification"
+                          className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Drawer Footer */}
+            <div className="flex items-center justify-between border-t border-slate-200 bg-white px-5 py-3">
+              {canAccessRoute("/marketing", user.permissions, user.isOwner) ? (
+                <Link
+                  href="/marketing/settings"
+                  onClick={() => setNotificationsOpen(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Gateway Settings</span>
+                </Link>
+              ) : (
+                <span />
+              )}
+              <Link
+                href="/notifications"
+                onClick={() => setNotificationsOpen(false)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95"
+              >
+                <span>View Full Log</span>
+                <ArrowRight className="h-3 w-3" />
+              </Link>
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
+      {!isSupplier &&
+        (isOrganization || user.isOwner || user.permissions.includes("ai.tools")) &&
+        businessModules.ai_assistant !== false && (
+        <TenantAiAssistantWidget />
+      )}
     </AppShell>
   );
 }

@@ -6,6 +6,7 @@ use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanFeature;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,21 +14,32 @@ use Illuminate\Support\Str;
 
 class PlanController
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $subCounts = DB::table('subscriptions')
-            ->selectRaw('plan_id, count(*) as total')
-            ->groupBy('plan_id')
-            ->pluck('total', 'plan_id');
+        $isPlatform = $request->user() !== null && method_exists($request->user(), 'isPlatform') && $request->user()->isPlatform();
+
+        $subCounts = $isPlatform
+            ? DB::table('subscriptions')
+                ->selectRaw('plan_id, count(*) as total')
+                ->groupBy('plan_id')
+                ->pluck('total', 'plan_id')
+            : collect();
 
         $allFeatures = DB::table('features')->orderBy('key')->get(['id', 'key', 'name', 'value_type']);
 
-        $plans = Plan::query()
-            ->where('status', 'active')
+        $query = Plan::query()
+            ->when(! ($isPlatform && $request->boolean('include_inactive')), fn ($q) => $q->where('status', 'active'))
             ->with(['prices', 'features.feature'])
-            ->orderBy('sort')
+            ->orderBy('sort');
+
+        if ($request->filled('target_kind') && in_array($request->query('target_kind'), ['single_store', 'organization'], true)) {
+            $tk = (string) $request->query('target_kind');
+            $query->where('target_kind', $tk);
+        }
+
+        $plans = $query
             ->get()
-            ->map(function (Plan $plan) use ($subCounts, $allFeatures) {
+            ->map(function (Plan $plan) use ($subCounts, $allFeatures, $isPlatform) {
                 $featureMap = $plan->features->keyBy(fn ($row) => $row->feature?->key ?? '');
 
                 $limits = $allFeatures
@@ -56,21 +68,39 @@ class PlanController
                         ];
                     })->values();
 
-                return [
-                    'id' => $plan->id,
-                    'code' => $plan->code,
-                    'name' => $plan->name,
-                    'status' => $plan->status,
-                    'subscribers_count' => (int) ($subCounts[$plan->id] ?? 0),
-                    'prices' => $plan->prices->map(fn ($price) => [
-                        'cycle' => $price->cycle,
+                $isMultiStore = ($featureMap->get('module.multi_store')?->value ?? 0) > 0;
+                $targetKind = ($plan->target_kind ?? '') === 'organization' || $isMultiStore ? 'organization' : 'single_store';
+
+                $monthlyPrice = $plan->prices->firstWhere('cycle', 'monthly');
+                $annualPrice = $plan->prices->firstWhere('cycle', 'annual')
+                    ?? $plan->prices->firstWhere('cycle', 'yearly');
+
+                $normalizedPrices = collect([$monthlyPrice, $annualPrice])
+                    ->filter()
+                    ->map(fn ($price) => [
+                        'cycle' => $price->cycle === 'yearly' ? 'annual' : $price->cycle,
                         'amount_paise' => (int) $price->amount_paise,
                         'compare_at_paise' => $price->compare_at_paise ? (int) $price->compare_at_paise : null,
                         'trial_days' => (int) $price->trial_days,
-                    ]),
+                    ])
+                    ->values();
+
+                $payload = [
+                    'id' => $plan->id,
+                    'code' => $plan->code,
+                    'name' => $plan->name,
+                    'description' => $plan->description ?? '',
+                    'target_kind' => $targetKind,
+                    'status' => $plan->status,
+                    'prices' => $normalizedPrices,
                     'limits' => $limits,
                     'features' => $features,
                 ];
+                if ($isPlatform) {
+                    $payload['subscribers_count'] = (int) ($subCounts[$plan->id] ?? 0);
+                }
+
+                return $payload;
             });
 
         return ApiResponse::ok($plans);
@@ -81,6 +111,8 @@ class PlanController
         $data = $request->validate([
             'name' => ['required', 'string', 'max:80'],
             'code' => ['required', 'string', 'max:40'],
+            'description' => ['nullable', 'string', 'max:500'],
+            'target_kind' => ['nullable', 'in:single_store,organization'],
             'monthly_paise' => ['required', 'integer', 'min:0'],
             'annual_paise' => ['nullable', 'integer', 'min:0'],
             'trial_days' => ['nullable', 'integer', 'min:0', 'max:365'],
@@ -93,10 +125,20 @@ class PlanController
             return ApiResponse::error('conflict.duplicate', 'A plan with that code already exists.', 422);
         }
 
+        $features = is_array($data['features'] ?? null) ? $data['features'] : [];
+        $targetKind = $data['target_kind'] ?? (! empty($features['module.multi_store']) ? 'organization' : 'single_store');
+        if ($targetKind === 'organization') {
+            $features['module.multi_store'] = 1;
+        } else {
+            $features['module.multi_store'] = 0;
+        }
+
         $maxSort = (int) Plan::query()->max('sort');
         $plan = Plan::query()->create([
             'code' => $code,
             'name' => $data['name'],
+            'description' => $data['description'] ?? null,
+            'target_kind' => $targetKind,
             'status' => 'active',
             'sort' => $maxSort + 1,
             'is_public' => true,
@@ -120,9 +162,10 @@ class PlanController
             'trial_days' => $trial,
         ]);
 
-        $this->syncPlanFeatures($plan->id, $data['limits'] ?? [], $data['features'] ?? []);
+        $this->syncPlanFeatures($plan->id, $data['limits'] ?? [], $features);
+        AuditLog::write(null, $request->user()?->id, 'platform.plan_created', $plan->code);
 
-        return ApiResponse::ok(['id' => $plan->id, 'code' => $plan->code], 201);
+        return ApiResponse::ok(['id' => $plan->id, 'code' => $plan->code, 'target_kind' => $targetKind], 201);
     }
 
     public function update(Request $request, string $code): JsonResponse
@@ -134,6 +177,9 @@ class PlanController
 
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:80'],
+            'description' => ['nullable', 'string', 'max:500'],
+            'target_kind' => ['nullable', 'in:single_store,organization'],
+            'status' => ['nullable', 'in:active,inactive,archived'],
             'monthly_paise' => ['nullable', 'integer', 'min:0'],
             'annual_paise' => ['nullable', 'integer', 'min:0'],
             'trial_days' => ['nullable', 'integer', 'min:0', 'max:365'],
@@ -145,11 +191,22 @@ class PlanController
 
         if (isset($data['name'])) {
             $plan->name = $data['name'];
-            $plan->save();
         }
+        if (array_key_exists('description', $data)) {
+            $plan->description = $data['description'];
+        }
+        if (isset($data['target_kind'])) {
+            $plan->target_kind = $data['target_kind'];
+            $data['features'] = is_array($data['features'] ?? null) ? $data['features'] : [];
+            $data['features']['module.multi_store'] = $data['target_kind'] === 'organization' ? 1 : 0;
+        }
+        if (isset($data['status'])) {
+            $plan->status = $data['status'];
+        }
+        $plan->save();
 
+        $monthly = PlanPrice::query()->where('plan_id', $plan->id)->where('cycle', 'monthly')->first();
         if (isset($data['monthly_paise'])) {
-            $monthly = PlanPrice::query()->where('plan_id', $plan->id)->where('cycle', 'monthly')->first();
             if ($monthly) {
                 $monthly->amount_paise = (int) $data['monthly_paise'];
                 if (isset($data['trial_days'])) {
@@ -157,28 +214,44 @@ class PlanController
                 }
                 $monthly->save();
             } else {
-                PlanPrice::query()->create([
+                $monthly = PlanPrice::query()->create([
                     'plan_id' => $plan->id,
                     'cycle' => 'monthly',
                     'amount_paise' => (int) $data['monthly_paise'],
                     'trial_days' => (int) ($data['trial_days'] ?? 14),
                 ]);
             }
+        } elseif (isset($data['trial_days']) && $monthly) {
+            $monthly->trial_days = (int) $data['trial_days'];
+            $monthly->save();
         }
 
+        $annual = PlanPrice::query()->where('plan_id', $plan->id)->where('cycle', 'annual')->first()
+            ?? PlanPrice::query()->where('plan_id', $plan->id)->where('cycle', 'yearly')->first();
         if (isset($data['annual_paise'])) {
-            $annual = PlanPrice::query()->where('plan_id', $plan->id)->whereIn('cycle', ['annual', 'yearly'])->first();
+            $compareAt = isset($data['monthly_paise']) ? ((int) $data['monthly_paise'] * 12) : ($monthly ? ((int) $monthly->amount_paise * 12) : null);
             if ($annual) {
+                $annual->cycle = 'annual';
                 $annual->amount_paise = (int) $data['annual_paise'];
+                if ($compareAt !== null) {
+                    $annual->compare_at_paise = $compareAt;
+                }
+                if (isset($data['trial_days'])) {
+                    $annual->trial_days = (int) $data['trial_days'];
+                }
                 $annual->save();
             } else {
                 PlanPrice::query()->create([
                     'plan_id' => $plan->id,
                     'cycle' => 'annual',
                     'amount_paise' => (int) $data['annual_paise'],
-                    'trial_days' => (int) ($data['trial_days'] ?? 14),
+                    'compare_at_paise' => $compareAt,
+                    'trial_days' => (int) ($data['trial_days'] ?? ($monthly?->trial_days ?? 14)),
                 ]);
             }
+        } elseif (isset($data['trial_days']) && $annual) {
+            $annual->trial_days = (int) $data['trial_days'];
+            $annual->save();
         }
 
         if (! empty($data['new_features']) && is_array($data['new_features'])) {
@@ -216,6 +289,7 @@ class PlanController
         }
 
         $this->syncPlanFeatures($plan->id, $data['limits'] ?? [], $data['features'] ?? []);
+        AuditLog::write(null, $request->user()?->id, 'platform.plan_updated', $plan->code);
 
         return ApiResponse::ok(['code' => $plan->code, 'updated' => true]);
     }
@@ -231,15 +305,14 @@ class PlanController
         if (! $plan || ! $featureId) {
             return ApiResponse::error('resource.not_found', 'Plan feature not found.', 404);
         }
-        $updated = PlanFeature::query()->where('plan_id', $plan->id)->where('feature_id', $featureId)->update([
-            'value' => $data['value'],
-            'updated_at' => now(),
-        ]);
-        if ($updated === 0) {
-            return ApiResponse::error('resource.not_found', 'Plan feature not found.', 404);
-        }
+        PlanFeature::query()->updateOrCreate(
+            ['plan_id' => $plan->id, 'feature_id' => $featureId],
+            ['value' => (int) $data['value']],
+        );
 
-        return ApiResponse::ok(['code' => $plan->code, 'key' => $data['key'], 'value' => $data['value']]);
+        AuditLog::write(null, $request->user()?->id, 'platform.plan_feature_updated', $plan->code.':'.$data['key']);
+
+        return ApiResponse::ok(['code' => $plan->code, 'key' => $data['key'], 'value' => (int) $data['value']]);
     }
 
     /**

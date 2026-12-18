@@ -1,30 +1,59 @@
-name: SelfX CI Pipeline
+name: SelfX Retail Enterprise CI Pipeline
 
 on:
   push:
-    branches: [main, master, develop]
+    branches: [main, master, develop, staging]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, develop, staging]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  backend-tests:
-    name: Backend Tests & Type Checks (PHP 8.3)
+  backend-pgsql-tests:
+    name: Backend PHPUnit, PostgreSQL 16 RLS & OpenAPI Drift (PHP 8.3)
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: selfx_test
+          POSTGRES_USER: selfx
+          POSTGRES_PASSWORD: selfx_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U selfx -d selfx_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup PHP
+      - name: Setup PHP 8.3
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: mbstring, xml, ctype, iconv, intl, pdo, sqlite, pdo_sqlite, bcmath, zip, gd, fileinfo
+          extensions: mbstring, xml, ctype, iconv, intl, pdo, pgsql, pdo_pgsql, sqlite, pdo_sqlite, redis, sodium, bcmath, zip, gd, fileinfo
           coverage: none
+
+      - name: Setup Node.js 22 (for OpenAPI coverage guard)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Get Composer Cache Directory
         id: composer-cache
@@ -38,44 +67,188 @@ jobs:
           key: ${{ runner.os }}-composer-${{ hashFiles('**/backend/composer.lock') }}
           restore-keys: ${{ runner.os }}-composer-
 
-      - name: Install Composer Dependencies
-        run: composer install --prefer-dist --no-progress --no-interaction
-        working-directory: backend
-
-      - name: Prepare Database & Env
+      - name: Install Composer Dependencies & Audit Advisories
         run: |
-          cp .env.example .env 2>/dev/null || true
-          touch database/database.sqlite
-          php artisan key:generate --no-interaction || true
+          composer install --prefer-dist --no-progress --no-interaction
+          composer audit --locked --abandoned=report --no-interaction
+        working-directory: backend
+
+      - name: Verify Laravel Route & Config Caching
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:7o4eL1hM7uR+R9v2cQ3wX5yZ8aB0dE2fG4hI6jK8lM0=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ":memory:"
+        run: |
+          php artisan route:cache
+          php artisan route:clear
+          php artisan config:cache
+          php artisan config:clear
+        working-directory: backend
+
+      - name: Prepare PostgreSQL Environment, Non-Superuser RLS Role & Verify Reversible Migrations
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:7o4eL1hM7uR+R9v2cQ3wX5yZ8aB0dE2fG4hI6jK8lM0=
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_DATABASE: selfx_test
+          DB_USERNAME: selfx
+          DB_PASSWORD: selfx_test_password
+          PGPASSWORD: selfx_test_password
+          CACHE_STORE: redis
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+        run: |
           php artisan migrate --force
+          php artisan migrate:rollback --step=5 --force
+          php artisan migrate --force
+          php artisan db:seed --class=StagingSeeder --force
+          php artisan db:seed --class=StagingSeeder --force
+          psql -h 127.0.0.1 -U selfx -d selfx_test -v ON_ERROR_STOP=1 <<'SQL'
+            DO $$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'selfx_app') THEN
+                CREATE ROLE selfx_app LOGIN PASSWORD 'selfx_app_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+              END IF;
+            END $$;
+            GRANT CONNECT ON DATABASE selfx_test TO selfx_app;
+            GRANT USAGE ON SCHEMA public TO selfx_app;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO selfx_app;
+            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO selfx_app;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO selfx_app;
+            DO $$ BEGIN
+              IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'catalog') THEN
+                EXECUTE 'GRANT USAGE ON SCHEMA catalog TO selfx_app';
+                EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA catalog TO selfx_app';
+              END IF;
+            END $$;
+          SQL
         working-directory: backend
 
-      - name: Run Test Suite
-        run: php artisan test --parallel
+      - name: Run Full PHPUnit Suite on PostgreSQL 16 (incl. RLS & Concurrency)
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:7o4eL1hM7uR+R9v2cQ3wX5yZ8aB0dE2fG4hI6jK8lM0=
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_DATABASE: selfx_test
+          DB_USERNAME: selfx
+          DB_PASSWORD: selfx_test_password
+          CACHE_STORE: array
+          QUEUE_CONNECTION: sync
+          SESSION_DRIVER: array
+        run: php -d memory_limit=1024M artisan test
         working-directory: backend
 
-  frontend-build:
-    name: Frontend Monorepo Typecheck & Build
+      - name: Verify PostgreSQL FORCE RLS Enforcement Under Non-Superuser Role (selfx_app)
+        env:
+          PGPASSWORD: selfx_app_password
+        run: |
+          psql -h 127.0.0.1 -U selfx_app -d selfx_test -v ON_ERROR_STOP=1 <<'SQL'
+            -- Without app.tenant_id set, non-superuser role MUST see 0 tenant rows across RLS-protected tables
+            DO $$
+            DECLARE
+              tbl text;
+              cnt bigint;
+            BEGIN
+              FOREACH tbl IN ARRAY ARRAY['stores', 'store_items', 'orders', 'sales', 'customers', 'stock_ledger_entries'] LOOP
+                EXECUTE format('SELECT count(*) FROM %I', tbl) INTO cnt;
+                IF cnt <> 0 THEN
+                  RAISE EXCEPTION 'RLS leak on table %: non-superuser saw % rows without app.tenant_id', tbl, cnt;
+                END IF;
+              END LOOP;
+            END $$;
+          SQL
+
+      - name: OpenAPI 3.1 Export & Zero-Drift Guard
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:7o4eL1hM7uR+R9v2cQ3wX5yZ8aB0dE2fG4hI6jK8lM0=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ":memory:"
+        run: |
+          cd backend && php -d memory_limit=512M artisan openapi:export
+          cd .. && node scripts/check-openapi-coverage.mjs
+          git diff --exit-code docs/api/openapi.json
+
+  frontend-quality:
+    name: Frontend Typecheck, Design Tokens, Unit Tests & Build (Node 22 + pnpm 12)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v3
+      - name: Install pnpm 12
+        uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 12.11.2
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
           cache: 'pnpm'
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Frontend Dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Production Build
+      - name: Design Token Guard (Q1 — Zero Hardcoded Hex/Font Drift)
+        run: node scripts/check-design-tokens.mjs
+
+      - name: TypeScript Check (Admin, Console, Storefront)
+        run: |
+          pnpm --filter @selfx/admin exec tsc --noEmit
+          pnpm --filter @selfx/console exec tsc --noEmit
+          pnpm --filter @selfx/storefront exec tsc --noEmit
+
+      - name: Frontend Security, Scale Parser & Procurement Unit Tests
+        run: |
+          node --test frontend/tests/security-and-scale.test.mjs
+          node --experimental-strip-types --test frontend/apps/console/components/procurement/*.test.mts
+
+      - name: Production Build (All Next.js Apps)
         run: pnpm run -r build
+
+  print-agent-go:
+    name: Print Agent v2 Race Tests & Cross-Compile Verification (Go)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run Go Race Detector Unit Tests
+        working-directory: print-agent
+        run: go test -race ./...
+
+      - name: Cross-Compile Print Agent v2 (Linux, Windows, macOS)
+        working-directory: print-agent
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o /tmp/selfx-print-agent-linux .
+          GOOS=windows GOARCH=amd64 go build -o /tmp/selfx-print-agent.exe .
+          GOOS=darwin GOARCH=arm64 go build -o /tmp/selfx-print-agent-darwin .
+
+  shell-scripts-lint:
+    name: Deployment & Ops Shell Script Syntax Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Validate Shell Scripts
+        run: |
+          bash -n deploy/*.sh
+          bash -n scripts/*.sh
+          if compgen -G "pos_app/scripts/*.sh" > /dev/null; then
+            bash -n pos_app/scripts/*.sh
+          fi

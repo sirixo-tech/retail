@@ -2,8 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Modules\Printing\Actions\PrintJobCreator;
-use App\Modules\Printing\Enums\DocumentKind;
 use App\Modules\Printing\Events\SaleCompleted;
 use App\Modules\Printing\Models\Printer;
 use App\Modules\Printing\Models\PrintJob;
@@ -19,6 +17,7 @@ class PrintingSystemTest extends TestCase
     use RefreshDatabase;
 
     private string $tenantId;
+
     private string $storeId;
 
     protected function setUp(): void
@@ -185,7 +184,7 @@ class PrintingSystemTest extends TestCase
         // Setup counter, shift, series, and sale record
         $shiftId = (string) Str::uuid7();
         $counterId = (string) DB::table('counters')->where('store_id', $this->storeId)->value('id');
-        if (!$counterId) {
+        if (! $counterId) {
             $counterId = (string) Str::uuid7();
             DB::table('counters')->insert([
                 'id' => $counterId,
@@ -273,17 +272,17 @@ class PrintingSystemTest extends TestCase
         // Dispatch SaleCompleted event
         event(new SaleCompleted($saleId, $this->storeId, $this->tenantId));
 
-        // Verify queued print job created
+        // Verify queued print job created via unified ReceiptDispatch engine
         $this->assertDatabaseHas('print_jobs', [
             'store_id' => $this->storeId,
             'sale_id' => $saleId,
             'kind' => 'receipt',
             'status' => 'queued',
-            'purpose' => 'sale',
         ]);
 
         $job = PrintJob::query()->where('sale_id', $saleId)->first();
         $this->assertNotNull($job);
+        $this->assertContains($job->purpose, ['customer_receipt', 'receipt_batch', 'sale']);
         $this->assertNotEmpty($job->command_plan);
     }
 

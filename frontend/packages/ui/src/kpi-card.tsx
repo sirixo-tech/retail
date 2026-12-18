@@ -25,8 +25,8 @@ export function KpiCard({
       <div
         className="flex size-12 shrink-0 items-center justify-center rounded-[12px] transition-transform duration-150 group-hover:scale-105"
         style={{
-          backgroundColor: badgeBg || "rgba(108, 71, 255, 0.1)",
-          color: iconColor || "#6c47ff",
+          backgroundColor: badgeBg || "var(--accent-soft)",
+          color: iconColor || "var(--accent)",
         }}
       >
         <Icon size={22} strokeWidth={1.85} />

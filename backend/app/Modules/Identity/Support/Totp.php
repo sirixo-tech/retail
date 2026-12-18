@@ -2,13 +2,46 @@
 
 namespace App\Modules\Identity\Support;
 
+use Illuminate\Support\Facades\Cache;
+
 class Totp
 {
-    public static function verify(string $secret, string $code): bool
+    public static function generateSecret(int $length = 16): string
     {
+        $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+        $secret = '';
+        for ($i = 0; $i < $length; $i++) {
+            $secret .= $alphabet[random_int(0, 31)];
+        }
+
+        return $secret;
+    }
+
+    public static function provisioningUri(string $account, string $secret, string $issuer = 'SelfX'): string
+    {
+        $label = rawurlencode($issuer.':'.$account);
+
+        return 'otpauth://totp/'.$label.'?secret='.$secret.'&issuer='.rawurlencode($issuer).'&digits=6&period=30';
+    }
+
+    public static function verify(string $secret, string $code, ?string $replayScope = null): bool
+    {
+        $cleanCode = trim($code);
+        if (! preg_match('/^\d{6}$/', $cleanCode)) {
+            return false;
+        }
         $slice = intdiv(time(), 30);
         foreach ([-1, 0, 1] as $offset) {
-            if (hash_equals(self::code($secret, $slice + $offset), $code)) {
+            $step = $slice + $offset;
+            if (hash_equals(self::code($secret, $step), $cleanCode)) {
+                // SEC-29: Prevent 30s-window TOTP replay for 90 seconds per user
+                if ($replayScope !== null && $replayScope !== '') {
+                    $replayKey = 'totp_used:'.hash('sha256', $replayScope).':'.$step;
+                    if (! Cache::add($replayKey, true, now()->addSeconds(90))) {
+                        return false;
+                    }
+                }
+
                 return true;
             }
         }

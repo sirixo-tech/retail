@@ -4,6 +4,94 @@
 @source "./**/*.{ts,tsx}";
 @source "../../../packages/ui/src/**/*.{ts,tsx}";
 
+@theme inline {
+  --font-sans: var(--font-dm-sans), var(--font-jakarta), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-te: "Noto Sans Telugu", -apple-system, sans-serif;
+  --font-hi: "Noto Sans Devanagari", -apple-system, sans-serif;
+}
+
+/* Desktop left sidebar rail removed across ALL 5 themes (D3) */
+[data-sf-nav-dock="true"] {
+  --sf-rail-offset: 0px;
+}
+
+/* Storefront 5-Theme Visual Design Tokens */
+[data-sf-theme="default"] {
+  --sf-bg: #f8f9fc;
+  --sf-surface: #ffffff;
+  --sf-surface-muted: #fef1e8;
+  --sf-border: #e6e8ef;
+  --sf-text: #0f172a;
+  --sf-text-muted: #475569;
+  --sf-primary: #f26b21;
+  --sf-primary-cta: #c84a0a;
+  --sf-primary-strong: #c2410c;
+  --sf-primary-fg: #ffffff;
+  --sf-secondary: #15803d;
+  --sf-secondary-vivid: #16a34a;
+  --sf-secondary-soft: #ecfdf5;
+  --sf-secondary-fg: #166534;
+  --sf-font-display: var(--font-dm-sans), var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif;
+  --sf-font-body: var(--font-dm-sans), var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--sf-font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+[data-sf-theme="technova"] {
+  --sf-bg: #f8fafc;
+  --sf-surface: #ffffff;
+  --sf-surface-muted: #eff6ff;
+  --sf-text: #0f172a;
+  --sf-text-muted: #475569;
+  --sf-primary: #2563eb;
+  --sf-primary-fg: #ffffff;
+  --sf-font-display: var(--font-outfit), var(--font-jakarta), sans-serif;
+  --sf-font-body: var(--font-jakarta), sans-serif;
+}
+
+[data-sf-theme="littlejoy"] {
+  --sf-bg: #fffaf6;
+  --sf-surface: #ffffff;
+  --sf-surface-muted: #fce7f3;
+  --sf-text: #1e1b4b;
+  --sf-text-muted: #5b5478;
+  --sf-primary: #7c5cfa;
+  --sf-primary-fg: #ffffff;
+  --sf-font-display: var(--font-fredoka), var(--font-nunito), sans-serif;
+  --sf-font-body: var(--font-nunito), sans-serif;
+}
+
+[data-sf-theme="freshmart"] {
+  --sf-bg: #f4faf6;
+  --sf-surface: #ffffff;
+  --sf-surface-muted: #dcfce7;
+  --sf-text: #0f172a;
+  --sf-text-muted: #475569;
+  --sf-primary: #16a34a;
+  --sf-primary-fg: #ffffff;
+  --sf-font-display: var(--font-jakarta), sans-serif;
+  --sf-font-body: var(--font-jakarta), sans-serif;
+}
+
+[data-sf-theme="littlejoy"] h1,
+[data-sf-theme="littlejoy"] h2,
+[data-sf-theme="littlejoy"] .sf-display {
+  font-family: var(--font-fredoka), var(--font-nunito), sans-serif;
+}
+
+[data-sf-theme="technova"] h1,
+[data-sf-theme="technova"] h2,
+[data-sf-theme="technova"] .sf-display {
+  font-family: var(--font-outfit), var(--font-jakarta), sans-serif;
+}
+
+.sf-kids-scallop {
+  background-image: radial-gradient(circle at 12px 12px, #ffffff 8px, transparent 8.5px);
+  background-size: 24px 12px;
+  background-repeat: repeat-x;
+}
+
 @layer base {
   a,
   button,
@@ -32,4 +120,537 @@
   select:disabled {
     cursor: not-allowed !important;
   }
+}
+
+/* Complete high-contrast dark mode across all storefront pages, drawers, modals, cards, and inputs */
+[data-storefront-theme="dark"] {
+  --sf-tint-base: #111827;
+  color-scheme: dark;
+  background-color: #0b1120;
+  color: #f8fafc;
+}
+
+[data-storefront-theme="dark"] .bg-\[\#f6f5f2\],
+[data-storefront-theme="dark"] .bg-\[\#f8fafc\],
+[data-storefront-theme="dark"] .bg-\[\#f8f9fc\],
+[data-storefront-theme="dark"] .bg-\[\#f4f6fb\],
+[data-storefront-theme="dark"] .bg-\[\#f4faf6\],
+[data-storefront-theme="dark"] .bg-\[\#fffaf6\] {
+  background-color: #0b1120 !important;
+}
+
+[data-storefront-theme="dark"] .bg-white,
+[data-storefront-theme="dark"] .bg-white\/95,
+[data-storefront-theme="dark"] .bg-white\/90,
+[data-storefront-theme="dark"] .bg-white\/80 {
+  background-color: #111827 !important;
+}
+
+[data-storefront-theme="dark"] .bg-slate-50,
+[data-storefront-theme="dark"] .bg-slate-50\/70,
+[data-storefront-theme="dark"] .bg-slate-50\/75,
+[data-storefront-theme="dark"] .bg-slate-50\/80,
+[data-storefront-theme="dark"] .bg-slate-50\/90,
+[data-storefront-theme="dark"] .bg-\[\#f5f7fb\],
+[data-storefront-theme="dark"] .bg-\[\#f6f7fb\],
+[data-storefront-theme="dark"] .bg-\[\#fff6fb\],
+[data-storefront-theme="dark"] .bg-\[\#f3fbf5\],
+[data-storefront-theme="dark"] .bg-\[\#fff4cc\],
+[data-storefront-theme="dark"] .bg-\[\#ffe4f1\],
+[data-storefront-theme="dark"] .bg-\[\#fffcf7\] {
+  background-color: #172033 !important;
+}
+
+[data-storefront-theme="dark"] .bg-slate-100,
+[data-storefront-theme="dark"] .hover\:bg-slate-100:hover,
+[data-storefront-theme="dark"] .hover\:bg-slate-50:hover {
+  background-color: #1e293b !important;
+}
+
+[data-storefront-theme="dark"] .bg-gradient-to-b.from-\[\#fff7ed\] {
+  background-image: linear-gradient(to bottom, #172033, #111827) !important;
+}
+
+[data-storefront-theme="dark"] .border-slate-100,
+[data-storefront-theme="dark"] .border-slate-200,
+[data-storefront-theme="dark"] .border-slate-200\/80,
+[data-storefront-theme="dark"] .border-slate-200\/85,
+[data-storefront-theme="dark"] .border-slate-200\/90,
+[data-storefront-theme="dark"] .border-slate-300,
+[data-storefront-theme="dark"] .border-black\/5,
+[data-storefront-theme="dark"] .border-black\/10,
+[data-storefront-theme="dark"] .border-orange-100,
+[data-storefront-theme="dark"] .divide-slate-100 > :not(:last-child) {
+  border-color: #26334a !important;
+}
+
+[data-storefront-theme="dark"] .bg-slate-200 {
+  background-color: #293548 !important;
+}
+
+[data-storefront-theme="dark"] .text-slate-900,
+[data-storefront-theme="dark"] .text-slate-950 {
+  color: #f8fafc !important;
+}
+
+[data-storefront-theme="dark"] .text-slate-800,
+[data-storefront-theme="dark"] .text-slate-700 {
+  color: #e2e8f0 !important;
+}
+
+[data-storefront-theme="dark"] .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+[data-storefront-theme="dark"] .text-slate-500,
+[data-storefront-theme="dark"] .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+[data-storefront-theme="dark"] input,
+[data-storefront-theme="dark"] textarea,
+[data-storefront-theme="dark"] select {
+  color: #f8fafc;
+}
+
+[data-storefront-theme="dark"] input::placeholder,
+[data-storefront-theme="dark"] textarea::placeholder {
+  color: #64748b !important;
+}
+
+/* ============================================================================
+   Plain Solid Surface Design System (Zero Glassmorphism / Zero Backdrop Blur)
+   Clean white surfaces in light mode & crisp slate surfaces in dark mode.
+   ============================================================================ */
+.sf-glass {
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: #e6e8ef;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+[data-storefront-theme="dark"] .sf-glass {
+  background: #111827 !important;
+  border-color: #1e293b !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35) !important;
+}
+
+.sf-glass-strong {
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #e6e8ef;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.12);
+}
+
+[data-storefront-theme="dark"] .sf-glass-strong {
+  background: #111827 !important;
+  border-color: #1e293b !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55) !important;
+}
+
+.sf-glass-pill {
+  background: #0f172a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #334155;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+}
+
+.sf-glass-card {
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #e6e8ef;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.sf-glass-card:hover {
+  border-color: #fed7aa;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+}
+
+[data-storefront-theme="dark"] .sf-glass-card {
+  background: #111827 !important;
+  border-color: #1e293b !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32) !important;
+}
+
+[data-storefront-theme="dark"] .sf-glass-card:hover {
+  border-color: #9a3412 !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45) !important;
+}
+
+.sf-glass-dock {
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #e6e8ef;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+[data-storefront-theme="dark"] .sf-glass-dock {
+  background: #111827 !important;
+  border-color: #1e293b !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55) !important;
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* AI Chat Avatar & Voice Agent Refined Animations */
+@keyframes sfAiOrbFloat {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.04) rotate(180deg);
+    filter: brightness(1.08);
+  }
+}
+
+@keyframes sfAiSparklePulse {
+  0%, 100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes sfVoiceAura {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.88;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes sfVoiceRing {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+}
+
+.sf-ai-orb-spin {
+  animation: sfAiOrbFloat 10s ease-in-out infinite;
+}
+
+.sf-ai-sparkle-pulse {
+  animation: sfAiSparklePulse 2.8s ease-in-out infinite;
+}
+
+.sf-voice-aura {
+  animation: sfVoiceAura 3.4s ease-in-out infinite;
+}
+
+.sf-voice-ring {
+  animation: sfVoiceRing 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes marquee {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes sfSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sfFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.sf-ann-marquee {
+  display: inline-flex;
+  animation: marquee 18s linear infinite;
+}
+
+.sf-ann-slide {
+  animation: sfSlideIn 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sf-ann-fade {
+  animation: sfFadeIn 0.5s ease-out both;
+}
+
+/* Smooth Add-to-Cart, Payment Transition & Modal Micro-Animations */
+@keyframes sfCartPop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes sfFlyPlus {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.75);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.95);
+  }
+}
+
+@keyframes sfSheetIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sfCartBarBounce {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-4px) scale(1.03);
+  }
+  65% {
+    transform: translateY(1px) scale(0.99);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+.sf-cart-pop {
+  animation: sfCartPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sf-fly-plus {
+  animation: sfFlyPlus 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.sf-sheet-in {
+  animation: sfSheetIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sf-cart-bar-bounce {
+  animation: sfCartBarBounce 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sfCartDropCatch {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  28% {
+    transform: translateY(5px) scale(1.055, 0.94);
+  }
+  58% {
+    transform: translateY(-4px) scale(0.985, 1.03);
+  }
+  80% {
+    transform: translateY(1px) scale(1.015, 0.99);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sfCartRippleRing {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18, 1.45);
+  }
+}
+
+.sf-cart-drop-catch {
+  animation: sfCartDropCatch 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sf-cart-ripple-ring {
+  animation: sfCartRippleRing 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes sfPlaceholderSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sfCaretBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.sf-placeholder-slide {
+  animation: sfPlaceholderSlideUp 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sf-caret-blink {
+  animation: sfCaretBlink 0.9s step-end infinite;
+}
+
+@keyframes sfBannerFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sfBannerSlideLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sfBannerZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.sf-banner-fade-up {
+  animation: sfBannerFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sf-banner-slide-left {
+  animation: sfBannerSlideLeft 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sf-banner-zoom-in {
+  animation: sfBannerZoomIn 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Refined modern 3D push-button for product card "+ Add" & "− qty +" stepper (preserves exact --btn-cta color) */
+.sf-add-3d {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--btn-cta, #c84a0a) 94%, #ffffff) 0%,
+    var(--btn-cta, #c84a0a) 55%,
+    color-mix(in srgb, var(--btn-cta, #c84a0a) 93%, #000000) 100%
+  );
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1.5px 0 rgba(0, 0, 0, 0.16),
+    0 2px 0 0 color-mix(in srgb, var(--btn-cta, #c84a0a) 68%, #000000),
+    0 4px 10px -2px rgba(0, 0, 0, 0.24),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+  transform: translateY(0);
+  transition:
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.12s ease;
+}
+
+.sf-add-3d:hover {
+  filter: brightness(1.05);
+  transform: translateY(-0.5px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1.5px 0 rgba(0, 0, 0, 0.16),
+    0 2.5px 0 0 color-mix(in srgb, var(--btn-cta, #c84a0a) 66%, #000000),
+    0 6px 12px -2px rgba(0, 0, 0, 0.26),
+    0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.sf-add-3d:active {
+  transform: translateY(1.5px);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.16),
+    0 0.5px 0 0 color-mix(in srgb, var(--btn-cta, #c84a0a) 68%, #000000),
+    0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.sf-stepper-3d {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--btn-cta, #c84a0a) 94%, #ffffff) 0%,
+    var(--btn-cta, #c84a0a) 55%,
+    color-mix(in srgb, var(--btn-cta, #c84a0a) 93%, #000000) 100%
+  );
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1.5px 0 rgba(0, 0, 0, 0.16),
+    0 2px 0 0 color-mix(in srgb, var(--btn-cta, #c84a0a) 68%, #000000),
+    0 4px 10px -2px rgba(0, 0, 0, 0.24),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+  transition:
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }

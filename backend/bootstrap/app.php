@@ -1,9 +1,40 @@
 <?php
 
+use App\Http\Middleware\CheckPlatformMaintenance;
+use App\Http\Middleware\DeprecatedRoute;
+use App\Http\Middleware\EnforceLicenseValidity;
+use App\Http\Middleware\EnforceSessionLifetime;
+use App\Http\Middleware\EnforceTenantContext;
+use App\Http\Middleware\EnsureDeploymentMode;
+use App\Http\Middleware\EnsureKind;
+use App\Http\Middleware\EnsurePasswordChanged;
+use App\Http\Middleware\HydrateSessionFromHeader;
+use App\Http\Middleware\IdempotencyMiddleware;
+use App\Http\Middleware\PerformanceMonitoring;
+use App\Http\Middleware\RecordApiResponse;
+use App\Http\Middleware\RequireBusinessModule;
+use App\Http\Middleware\RequireEntitlement;
+use App\Http\Middleware\RequirePermission;
+use App\Http\Middleware\RequirePlatformPermission;
+use App\Http\Middleware\SecurityHeaders;
+use App\Http\Middleware\VerifyBrowserCsrf;
+use App\Support\ApiResponse;
+use App\Support\ErrorCode;
+use App\Support\Observability\ErrorReporter;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Session\TokenMismatchException;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -11,54 +42,174 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
         then: function () {
-            \Illuminate\Support\Facades\Route::middleware('web')
+            Route::middleware('web')
                 ->prefix('api/v1')
                 ->group(base_path('routes/api.php'));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->validateCsrfTokens(except: [
-            'api/*',
-            'api/v1/*',
-            'api/v1/auth/*',
-            'api/v1/public/*',
-            'api/v1/platform/*',
-        ]);
+        $trustedProxies = app()->bound('config')
+            ? config('app.trusted_proxies', '*')
+            : (env('TRUSTED_PROXIES', '*') ?: '*');
+        if (is_string($trustedProxies) && $trustedProxies !== '*' && $trustedProxies !== '**') {
+            $trustedProxies = array_values(array_filter(array_map('trim', explode(',', $trustedProxies))));
+        }
+        $middleware->trustProxies(
+            at: $trustedProxies ?: '*',
+            headers: Request::HEADER_X_FORWARDED_FOR
+                | Request::HEADER_X_FORWARDED_HOST
+                | Request::HEADER_X_FORWARDED_PORT
+                | Request::HEADER_X_FORWARDED_PROTO
+                | Request::HEADER_X_FORWARDED_AWS_ELB,
+        );
+
+        $trustedHosts = app()->bound('config')
+            ? (array) config('app.trusted_hosts', [])
+            : array_values(array_filter(array_map('trim', explode(',', (string) env('APP_TRUSTED_HOSTS', '')))));
+        if ($trustedHosts !== []) {
+            $middleware->trustHosts(at: fn () => (array) config('app.trusted_hosts', $trustedHosts));
+        }
+
+        $middleware->replaceInGroup(
+            'web',
+            PreventRequestForgery::class,
+            VerifyBrowserCsrf::class,
+        );
         $middleware->alias([
-            'kind' => \App\Http\Middleware\EnsureKind::class,
-            'password.changed' => \App\Http\Middleware\EnsurePasswordChanged::class,
-            'tenant.enforce' => \App\Http\Middleware\EnforceTenantContext::class,
+            'kind' => EnsureKind::class,
+            'password.changed' => EnsurePasswordChanged::class,
+            'tenant.enforce' => EnforceTenantContext::class,
+            'session.lifetime' => EnforceSessionLifetime::class,
+            'perm' => RequirePermission::class,
+            'platform.perm' => RequirePlatformPermission::class,
+            'module' => RequireBusinessModule::class,
+            'entitlement' => RequireEntitlement::class,
+            'idempotent' => IdempotencyMiddleware::class,
+            'deprecated' => DeprecatedRoute::class,
+            'deployment.saas' => EnsureDeploymentMode::class,
         ]);
-        $middleware->prependToGroup('web', \App\Http\Middleware\HydrateSessionFromHeader::class);
-        $middleware->append(\App\Http\Middleware\CheckPlatformMaintenance::class);
-        $middleware->append(\App\Http\Middleware\PerformanceMonitoring::class);
-        $middleware->append(\App\Http\Middleware\RecordApiResponse::class);
-        $middleware->appendToGroup('web', \App\Http\Middleware\EnforceTenantContext::class);
+        $middleware->prependToGroup('web', HydrateSessionFromHeader::class);
+        $middleware->append(SecurityHeaders::class);
+        $middleware->append(CheckPlatformMaintenance::class);
+        $middleware->append(EnforceLicenseValidity::class);
+        $middleware->append(PerformanceMonitoring::class);
+        $middleware->append(RecordApiResponse::class);
+        $middleware->appendToGroup('web', EnforceTenantContext::class);
+        $middleware->appendToGroup('web', EnforceSessionLifetime::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->report(function (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::error('[SelfX Error Tracker] ' . $e->getMessage(), [
-                'class' => get_class($e),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-                'url' => request()?->fullUrl(),
-                'method' => request()?->method(),
-                'ip' => request()?->ip(),
-                'user_id' => request()?->user()?->id,
-            ]);
+        $exceptions->report(function (Throwable $e) {
+            ErrorReporter::report($e);
         });
 
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
 
-        $exceptions->render(function (\Illuminate\Validation\ValidationException $e, Request $request) {
+        $exceptions->render(function (ValidationException $e, Request $request) {
             if ($request->is('api/*') || $request->expectsJson()) {
-                return \App\Support\ApiResponse::error(
-                    'validation.failed',
+                return ApiResponse::error(
+                    ErrorCode::VALIDATION_FAILED,
                     'Check the highlighted fields.',
                     422,
                     $e->errors(),
+                );
+            }
+        });
+
+        $exceptions->render(function (AuthenticationException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::AUTH_UNAUTHORIZED,
+                    'Authentication required.',
+                    401,
+                );
+            }
+        });
+
+        $exceptions->render(function (AuthorizationException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::PERMISSION_DENIED,
+                    $e->getMessage() ?: 'You do not have permission to perform this action.',
+                    403,
+                );
+            }
+        });
+
+        $exceptions->render(function (TokenMismatchException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::CSRF_MISMATCH,
+                    'Session security token expired. Please refresh and try again.',
+                    419,
+                );
+            }
+        });
+
+        $exceptions->render(function (NotFoundHttpException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::RESOURCE_NOT_FOUND,
+                    'The requested resource was not found.',
+                    404,
+                );
+            }
+        });
+
+        $exceptions->render(function (MethodNotAllowedHttpException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::HTTP_METHOD_NOT_ALLOWED,
+                    'HTTP method not allowed for this endpoint.',
+                    405,
+                );
+            }
+        });
+
+        $exceptions->render(function (ThrottleRequestsException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                $response = ApiResponse::error(
+                    ErrorCode::RATE_LIMIT_EXCEEDED,
+                    'Too many requests. Please slow down and try again shortly.',
+                    429,
+                );
+                foreach ($e->getHeaders() as $k => $v) {
+                    $response->headers->set((string) $k, (string) $v);
+                }
+
+                return $response;
+            }
+        });
+
+        $exceptions->render(function (HttpExceptionInterface $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                $status = $e->getStatusCode();
+                $code = match ($status) {
+                    401 => ErrorCode::AUTH_UNAUTHORIZED,
+                    403 => ErrorCode::PERMISSION_DENIED,
+                    404 => ErrorCode::RESOURCE_NOT_FOUND,
+                    405 => ErrorCode::HTTP_METHOD_NOT_ALLOWED,
+                    419 => ErrorCode::CSRF_MISMATCH,
+                    429 => ErrorCode::RATE_LIMIT_EXCEEDED,
+                    503 => ErrorCode::PLATFORM_MAINTENANCE,
+                    default => ErrorCode::SERVER_ERROR,
+                };
+
+                return ApiResponse::error(
+                    $code,
+                    $e->getMessage() ?: 'Request could not be completed.',
+                    $status,
+                );
+            }
+        });
+
+        $exceptions->render(function (Throwable $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::SERVER_ERROR,
+                    config('app.debug') ? $e->getMessage() : 'An unexpected server error occurred.',
+                    500,
                 );
             }
         });

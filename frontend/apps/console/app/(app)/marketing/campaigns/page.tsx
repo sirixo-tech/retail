@@ -1,529 +1,858 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import {
-  Megaphone,
-  Smartphone,
-  MessageSquare,
-  Mail,
-  Plus,
-  Play,
-  Clock,
+  Button,
+  DateTimePicker,
+  ErrorStateBanner,
+  InfoTooltip,
+  StatusBadge,
+  notify,
+} from "@selfx/ui";
+import {
   CheckCircle2,
-  AlertCircle,
-  Search,
-  Filter,
-  Send,
-  Sparkles,
-  Users,
-  Eye,
-  RefreshCw,
-  X,
+  Clock,
   ExternalLink,
+  Filter,
+  ListChecks,
+  Mail,
+  Megaphone,
+  MessageSquare,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Smartphone,
+  Tag,
+  Trash2,
+  Users,
+  X,
+  Zap,
 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildSafeEmailPreviewDoc,
+  formatCouponDiscount,
+  formatDateTime,
+  formatInrFromPaise,
+  interpolatePreviewText,
+  mapCampaignStatusBadge,
+  MARKETING_VARIABLES,
+  MarketingApiError,
+  marketingFetch,
+  stripHtmlToPlainText,
+  toLocalDateTimeInput,
+  type Campaign,
+  type CampaignDispatchResult,
+  type MarketingChannel,
+  type MarketingSegment,
+  type MarketingTemplate,
+  type StoreCoupon,
+  type TestSendResult,
+} from "../marketing-api";
 import { MarketingNav } from "../marketing-nav";
+import { CampaignRecipientsDrawer, ConfirmDialog } from "../recipients-drawer";
 
-interface Campaign {
-  id: string;
-  name: string;
-  channel: "whatsapp" | "sms" | "email";
-  target_segment: string;
-  target_count: number;
-  sent_count: number;
-  failed_count: number;
-  status: "draft" | "scheduled" | "sent" | "failed";
-  subject: string | null;
-  message_body: string;
-  scheduled_at: string | null;
-  sent_at: string | null;
-  metrics?: {
-    delivered?: number;
-    clicks?: number;
-    conversions?: number;
-    estimated_revenue_paise?: number;
-  };
-  created_at: string;
-}
+type DispatchMode = "now" | "schedule" | "draft";
 
-interface Segment {
-  id: string;
-  name: string;
-  description: string;
-  estimated_count: number;
-}
+function CampaignsWorkspace() {
+  const searchParams = useSearchParams();
+  const handledUrlParamsRef = useRef(false);
 
-interface Template {
-  id: string;
-  name: string;
-  channel: string;
-  subject?: string;
-  content: string;
-}
-
-export default function MarketingCampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [segments, setSegments] = useState<Segment[]>([]);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [segments, setSegments] = useState<MarketingSegment[]>([]);
+  const [templates, setTemplates] = useState<MarketingTemplate[]>([]);
+  const [coupons, setCoupons] = useState<StoreCoupon[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<{
+    message: string;
+    code?: string;
+    requestId?: string;
+  } | null>(null);
 
   // Filters
   const [channelFilter, setChannelFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
 
-  // Modal State
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  // Composer Modal (Create & Edit)
+  const [showModal, setShowModal] = useState(false);
+  const [editingCampaign, setEditingCampaign] = useState<Campaign | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  // Form State
+  // Composer Form State
   const [formName, setFormName] = useState("");
-  const [formChannel, setFormChannel] = useState<"whatsapp" | "sms" | "email">("whatsapp");
+  const [formChannel, setFormChannel] = useState<MarketingChannel>("whatsapp");
   const [formSegment, setFormSegment] = useState("");
+  const [formTemplateId, setFormTemplateId] = useState("");
+  const [formDltTemplateId, setFormDltTemplateId] = useState("");
+  const [formCouponId, setFormCouponId] = useState("");
   const [formSubject, setFormSubject] = useState("");
   const [formBody, setFormBody] = useState("");
-  const [formSendNow, setFormSendNow] = useState(true);
+  const [dispatchMode, setDispatchMode] = useState<DispatchMode>("now");
   const [formScheduleTime, setFormScheduleTime] = useState("");
 
-  // Test sending
+  // Test Sending
   const [testRecipient, setTestRecipient] = useState("");
   const [testSending, setTestSending] = useState(false);
-  const [testSuccessMsg, setTestSuccessMsg] = useState<string | null>(null);
+  const [lastPreviewText, setLastPreviewText] = useState<string | null>(null);
 
-  async function loadData() {
+  // Row Actions
+  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Campaign | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [drawerCampaign, setDrawerCampaign] = useState<{ id: string; name: string } | null>(null);
+
+  const loadData = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    setLoadError(null);
     try {
-      const [cRes, sRes, tRes] = await Promise.all([
-        fetch("/api/v1/marketing/campaigns", { credentials: "include" }),
-        fetch("/api/v1/marketing/segments", { credentials: "include" }),
-        fetch("/api/v1/marketing/templates", { credentials: "include" }),
+      const [cRes, sRes, tRes, cpRes] = await Promise.all([
+        marketingFetch<Campaign[]>("/api/v1/marketing/campaigns"),
+        marketingFetch<MarketingSegment[]>("/api/v1/marketing/segments"),
+        marketingFetch<MarketingTemplate[]>("/api/v1/marketing/templates"),
+        marketingFetch<StoreCoupon[]>("/api/v1/coupons").catch(() => ({ data: [] as StoreCoupon[] })),
       ]);
 
-      const cJson = await cRes.json();
-      const sJson = await sRes.json();
-      const tJson = await tRes.json();
+      setCampaigns(Array.isArray(cRes.data) ? cRes.data : []);
+      const segList = Array.isArray(sRes.data) ? sRes.data : [];
+      setSegments(segList);
+      setTemplates(Array.isArray(tRes.data) ? tRes.data : []);
+      const couponList = Array.isArray(cpRes.data) ? cpRes.data : [];
+      setCoupons(couponList);
 
-      if (cJson.data) setCampaigns(cJson.data);
-      if (sJson.data) {
-        setSegments(sJson.data);
-        if (sJson.data.length > 0 && !formSegment) {
-          setFormSegment(sJson.data[0].name);
-        }
-      }
-      if (tJson.data) setTemplates(tJson.data);
+      setFormSegment((prev) => prev || segList[0]?.name || "");
     } catch (err) {
-      console.error(err);
+      setLoadError({
+        message:
+          err instanceof MarketingApiError
+            ? err.message
+            : "Unable to load campaigns and audience segments.",
+        code: err instanceof MarketingApiError ? err.code : undefined,
+        requestId: err instanceof MarketingApiError ? err.requestId : undefined,
+      });
     } finally {
       setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadData();
-    // Check if URL has ?new=true
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("new") === "true") {
-        setShowCreateModal(true);
-      }
+      setRefreshing(false);
     }
   }, []);
 
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  // Honor ?new=true and ?segment=<name> when navigating from Segments or Overview
+  useEffect(() => {
+    if (handledUrlParamsRef.current || loading) return;
+    const paramNew = searchParams.get("new");
+    const paramSegment = searchParams.get("segment");
+
+    if (paramSegment) {
+      const matched = segments.find(
+        (s) => s.name.toLowerCase() === paramSegment.toLowerCase(),
+      );
+      setFormSegment(matched ? matched.name : paramSegment);
+      setEditingCampaign(null);
+      setShowModal(true);
+      handledUrlParamsRef.current = true;
+    } else if (paramNew === "true") {
+      setEditingCampaign(null);
+      setShowModal(true);
+      handledUrlParamsRef.current = true;
+    }
+  }, [loading, searchParams, segments]);
+
+  const selectableCoupons = useMemo(
+    () => coupons.filter((c) => c.status === "active" || c.id === formCouponId),
+    [coupons, formCouponId],
+  );
+
+  const selectedCoupon = useMemo(
+    () => coupons.find((c) => c.id === formCouponId) ?? null,
+    [coupons, formCouponId],
+  );
+
+  const channelTemplates = useMemo(
+    () => templates.filter((t) => t.channel === formChannel),
+    [templates, formChannel],
+  );
+
+  const activeSegmentObj = useMemo(
+    () => segments.find((s) => s.name === formSegment),
+    [segments, formSegment],
+  );
+
+  function resetComposer(preferredSegment?: string) {
+    setEditingCampaign(null);
+    setFormName("");
+    setFormChannel("whatsapp");
+    setFormSegment(preferredSegment || segments[0]?.name || "");
+    setFormTemplateId("");
+    setFormDltTemplateId("");
+    setFormCouponId("");
+    setFormSubject("");
+    setFormBody("");
+    setDispatchMode("now");
+    setFormScheduleTime("");
+    setTestRecipient("");
+    setLastPreviewText(null);
+  }
+
+  function openCreateModal() {
+    resetComposer();
+    setShowModal(true);
+  }
+
+  function openEditModal(camp: Campaign) {
+    setEditingCampaign(camp);
+    setFormName(camp.name);
+    setFormChannel(camp.channel);
+    setFormSegment(camp.target_segment);
+    setFormTemplateId(camp.template_id || "");
+    setFormDltTemplateId(camp.dlt_template_id || "");
+    setFormCouponId(camp.coupon_id || "");
+    setFormSubject(camp.subject || "");
+    setFormBody(camp.message_body);
+    setDispatchMode(camp.scheduled_at ? "schedule" : "draft");
+    setFormScheduleTime(toLocalDateTimeInput(camp.scheduled_at));
+    setTestRecipient("");
+    setLastPreviewText(null);
+    setShowModal(true);
+  }
+
   function handleSelectTemplate(tplId: string) {
+    setFormTemplateId(tplId);
+    if (!tplId) return;
     const tpl = templates.find((t) => t.id === tplId);
     if (!tpl) return;
     setFormBody(tpl.content);
     if (tpl.subject) setFormSubject(tpl.subject);
-    if (tpl.channel === "whatsapp" || tpl.channel === "sms" || tpl.channel === "email") {
-      setFormChannel(tpl.channel as any);
+    if (tpl.channel === "sms" && tpl.meta_payload?.dlt_template_id) {
+      setFormDltTemplateId(String(tpl.meta_payload.dlt_template_id));
     }
+    notify.info(`Applied template "${tpl.name}".`);
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  function insertVariable(tag: string) {
+    setFormBody((prev) => {
+      if (!prev) return tag;
+      return prev.endsWith(" ") || prev.endsWith("\n") ? `${prev}${tag}` : `${prev} ${tag}`;
+    });
+  }
+
+  async function handleSubmitCampaign(e: React.FormEvent) {
     e.preventDefault();
-    setCreating(true);
-    setFeedback(null);
+    if (!formName.trim()) {
+      notify.error("Please enter a campaign name.");
+      return;
+    }
+    if (!formSegment.trim()) {
+      notify.error("Please select a target audience segment.");
+      return;
+    }
+    if (formChannel === "email" && !formSubject.trim()) {
+      notify.error("Email subject line is required.");
+      return;
+    }
+    if (!formBody.trim()) {
+      notify.error("Please enter message content.");
+      return;
+    }
+    if (dispatchMode === "schedule" && !formScheduleTime) {
+      notify.error("Please choose a scheduled date & time.");
+      return;
+    }
 
+    setSaving(true);
     try {
-      const payload = {
-        name: formName,
-        channel: formChannel,
-        target_segment: formSegment,
-        subject: formChannel === "email" ? formSubject : null,
-        message_body: formBody,
-        send_now: formSendNow,
-        scheduled_at: !formSendNow && formScheduleTime ? formScheduleTime : null,
-      };
+      const couponCode =
+        selectedCoupon?.code ||
+        (editingCampaign && formCouponId === editingCampaign.coupon_id
+          ? editingCampaign.coupon_code || null
+          : null);
 
-      const res = await fetch("/api/v1/marketing/campaigns", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(payload),
-      });
+      if (editingCampaign) {
+        await marketingFetch<Campaign>(`/api/v1/marketing/campaigns/${editingCampaign.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            name: formName.trim(),
+            channel: formChannel,
+            target_segment: formSegment,
+            subject: formChannel === "email" ? formSubject.trim() : null,
+            message_body: formBody,
+            template_id: formTemplateId || null,
+            coupon_id: formCouponId || null,
+            coupon_code: couponCode,
+            dlt_template_id:
+              formChannel === "sms" && formDltTemplateId.trim()
+                ? formDltTemplateId.trim()
+                : null,
+            scheduled_at:
+              dispatchMode === "schedule" && formScheduleTime ? formScheduleTime : null,
+          }),
+        });
+        notify.success(`Campaign "${formName.trim()}" updated.`);
+      } else {
+        const res = await marketingFetch<Campaign>("/api/v1/marketing/campaigns", {
+          method: "POST",
+          body: JSON.stringify({
+            name: formName.trim(),
+            channel: formChannel,
+            target_segment: formSegment,
+            subject: formChannel === "email" ? formSubject.trim() : null,
+            message_body: formBody,
+            template_id: formTemplateId || null,
+            coupon_id: formCouponId || null,
+            coupon_code: couponCode,
+            dlt_template_id:
+              formChannel === "sms" && formDltTemplateId.trim()
+                ? formDltTemplateId.trim()
+                : null,
+            send_now: dispatchMode === "now",
+            scheduled_at:
+              dispatchMode === "schedule" && formScheduleTime ? formScheduleTime : null,
+          }),
+        });
 
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.message || "Failed to create campaign");
+        const created = res.data;
+        if (dispatchMode === "now") {
+          const summary = created.dispatch_summary;
+          if (summary?.queued) {
+            notify.success(
+              `Campaign queued for ${summary.target_count ?? created.target_count} shoppers.`,
+            );
+          } else if ((created.sent_count ?? 0) > 0) {
+            if ((created.failed_count ?? 0) > 0) {
+              notify.warning(
+                `Dispatched to ${created.sent_count} shoppers (${created.failed_count} failed).`,
+              );
+            } else {
+              notify.success(`Campaign dispatched to ${created.sent_count} shoppers!`);
+            }
+          } else {
+            notify.warning(
+              "Campaign saved, but 0 messages were delivered. Check delivery logs or channel configuration.",
+            );
+          }
+        } else if (dispatchMode === "schedule") {
+          notify.success(`Campaign scheduled for ${formatDateTime(formScheduleTime)}.`);
+        } else {
+          notify.success(`Campaign "${created.name}" saved as draft.`);
+        }
       }
 
-      setFeedback(
-        formSendNow
-          ? `Campaign broadcast dispatched to ${json.data.sent_count} customers successfully!`
-          : "Campaign scheduled successfully!"
+      setShowModal(false);
+      resetComposer();
+      void loadData(false);
+    } catch (err) {
+      notify.error(
+        err instanceof MarketingApiError ? err.message : "Failed to save campaign.",
       );
-      setShowCreateModal(false);
-      resetForm();
-      loadData();
-    } catch (err: any) {
-      setFeedback(err.message || "Error creating campaign");
     } finally {
-      setCreating(false);
+      setSaving(false);
     }
   }
 
-  async function handleDispatch(id: string) {
+  async function handleDispatch(camp: Campaign) {
+    setDispatchingId(camp.id);
     try {
-      const res = await fetch(`/api/v1/marketing/campaigns/${id}/dispatch`, {
-        method: "POST",
-        credentials: "include",
-      });
-      const json = await res.json();
-      if (json.data) {
-        setFeedback(`Campaign launched successfully! Dispatched to ${json.data.sent_count} recipients.`);
-        loadData();
+      const res = await marketingFetch<CampaignDispatchResult>(
+        `/api/v1/marketing/campaigns/${camp.id}/dispatch`,
+        { method: "POST" },
+      );
+      if (res.data.failed_count > 0) {
+        notify.warning(
+          `"${camp.name}" partially sent: ${res.data.sent_count} delivered, ${res.data.failed_count} failed.`,
+        );
+      } else {
+        notify.success(`"${camp.name}" sent to ${res.data.sent_count} shoppers.`);
       }
+      void loadData(false);
     } catch (err) {
-      console.error(err);
+      notify.error(
+        err instanceof MarketingApiError
+          ? err.message
+          : "Campaign was not sent. Verify channel integration.",
+      );
+    } finally {
+      setDispatchingId(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await marketingFetch<{ deleted: boolean }>(
+        `/api/v1/marketing/campaigns/${deleteTarget.id}`,
+        { method: "DELETE" },
+      );
+      notify.success(`Campaign "${deleteTarget.name}" deleted.`);
+      setDeleteTarget(null);
+      void loadData(false);
+    } catch (err) {
+      notify.error(
+        err instanceof MarketingApiError ? err.message : "Could not delete campaign.",
+      );
+    } finally {
+      setDeleting(false);
     }
   }
 
   async function handleTestSend() {
-    if (!testRecipient || !formBody) {
-      alert("Please enter a test recipient and message content first.");
+    if (!testRecipient.trim() || !formBody.trim()) {
+      notify.warning("Enter both a test recipient and message content before testing.");
       return;
     }
     setTestSending(true);
-    setTestSuccessMsg(null);
     try {
-      const res = await fetch("/api/v1/marketing/campaigns/test-send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          channel: formChannel,
-          recipient: testRecipient,
-          message_body: formBody,
-          subject: formSubject,
-        }),
-      });
-      const json = await res.json();
-      if (json.data) {
-        setTestSuccessMsg(json.data.message);
+      const res = await marketingFetch<TestSendResult>(
+        "/api/v1/marketing/campaigns/test-send",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            channel: formChannel,
+            recipient: testRecipient.trim(),
+            message_body: formBody,
+            subject: formChannel === "email" ? formSubject : undefined,
+            coupon_code: selectedCoupon?.code || undefined,
+            dlt_template_id:
+              formChannel === "sms" && formDltTemplateId.trim()
+                ? formDltTemplateId.trim()
+                : undefined,
+          }),
+        },
+      );
+
+      if (res.data.preview_text) {
+        setLastPreviewText(res.data.preview_text);
+      }
+
+      if (res.data.sent === true) {
+        notify.success(res.data.message || `Test ${formChannel} sent to ${testRecipient.trim()}.`);
+      } else {
+        notify.error(
+          res.data.message ||
+            `Test ${formChannel} could not be sent. Verify your ${formChannel.toUpperCase()} integration.`,
+        );
       }
     } catch (err) {
-      alert("Failed to send test message");
+      notify.error(
+        err instanceof MarketingApiError ? err.message : "Test send failed.",
+      );
     } finally {
       setTestSending(false);
     }
   }
 
-  function resetForm() {
-    setFormName("");
-    setFormBody("");
-    setFormSubject("");
-    setTestRecipient("");
-    setTestSuccessMsg(null);
-  }
+  const filteredCampaigns = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return campaigns.filter((c) => {
+      if (channelFilter !== "all" && c.channel !== channelFilter) return false;
+      if (statusFilter !== "all") {
+        if (statusFilter === "sent" && c.status !== "sent" && c.status !== "partial") return false;
+        if (statusFilter !== "sent" && c.status !== statusFilter) return false;
+      }
+      if (
+        q &&
+        !c.name.toLowerCase().includes(q) &&
+        !c.target_segment.toLowerCase().includes(q) &&
+        !(c.coupon_code || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [campaigns, channelFilter, statusFilter, search]);
 
-  // Filtered campaigns
-  const filteredCampaigns = campaigns.filter((c) => {
-    if (channelFilter !== "all" && c.channel !== channelFilter) return false;
-    if (statusFilter !== "all" && c.status !== statusFilter) return false;
-    if (search && !c.name.toLowerCase().includes(search.toLowerCase())) return false;
-    return true;
-  });
+  const previewInterpolatedBody = useMemo(
+    () =>
+      lastPreviewText ||
+      interpolatePreviewText(formBody, {
+        couponCode: selectedCoupon?.code || "WELCOME10",
+      }),
+    [formBody, lastPreviewText, selectedCoupon],
+  );
 
-  // Selected segment details
-  const activeSegmentObj = segments.find((s) => s.name === formSegment);
+  const previewEmailDoc = useMemo(
+    () => buildSafeEmailPreviewDoc(previewInterpolatedBody),
+    [previewInterpolatedBody],
+  );
 
   return (
     <div className="space-y-6 pb-12">
       <MarketingNav
         title="Marketing Campaigns"
-        subtitle="Create, schedule, and automate promotional campaigns across WhatsApp, SMS and Email."
+        subtitle="Create, schedule, edit, test-send, and track multi-channel store campaigns with coupon attribution."
         actionButton={
-          <button
-            onClick={() => {
-              resetForm();
-              setShowCreateModal(true);
-            }}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:bg-indigo-500 hover:shadow-indigo-500/25 active:scale-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Create Campaign</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => void loadData(true)}
+              disabled={refreshing}
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+            <Button variant="primary" size="md" onClick={openCreateModal}>
+              <Plus className="h-4 w-4" />
+              <span>Create Campaign</span>
+            </Button>
+          </div>
         }
       />
 
-      {feedback && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 shadow-sm animate-in fade-in">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-            <span>{feedback}</span>
-          </div>
-          <button onClick={() => setFeedback(null)} className="text-emerald-600 hover:text-emerald-800">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {loadError ? (
+        <ErrorStateBanner
+          title="Could not load campaigns"
+          message={loadError.message}
+          code={loadError.code}
+          requestId={loadError.requestId}
+          onRetry={() => void loadData(true)}
+          retrying={refreshing}
+        />
+      ) : null}
 
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm md:flex-row md:items-center md:justify-between">
-        <div className="flex flex-1 items-center gap-3">
-          <div className="relative flex-1 max-w-sm">
-            <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-4 shadow-2xs md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-1 flex-wrap items-center gap-3">
+          <div className="relative min-w-[220px] flex-1 max-w-sm">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
             <input
               type="text"
-              placeholder="Search campaigns..."
+              placeholder="Search campaign, segment, or coupon..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-4 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="h-9 w-full rounded-xl border border-line bg-bg pl-9 pr-4 text-sm text-ink placeholder:text-muted focus:border-accent focus:outline-none"
             />
           </div>
 
-          {/* Channel Filter */}
-          <div className="flex items-center gap-1 rounded-xl border border-slate-200 p-1">
-            {["all", "whatsapp", "sms", "email"].map((ch) => (
+          <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-bg p-1">
+            {(["all", "whatsapp", "sms", "email"] as const).map((ch) => (
               <button
                 key={ch}
+                type="button"
                 onClick={() => setChannelFilter(ch)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
                   channelFilter === ch
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    ? "bg-accent-btn text-accent-ink shadow-2xs"
+                    : "text-muted hover:bg-surface-muted hover:text-ink"
                 }`}
               >
-                {ch}
+                {ch === "all" ? "All" : ch}
               </button>
             ))}
           </div>
         </div>
 
-        {/* Status Filter */}
         <div className="flex items-center gap-2">
-          <Filter className="h-4 w-4 text-slate-400" />
+          <Filter className="h-4 w-4 text-faint" />
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 py-2 pl-3 pr-8 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+            className="h-9 cursor-pointer rounded-xl border border-line bg-surface pl-3 pr-8 text-xs font-semibold text-ink focus:border-accent focus:outline-none"
           >
             <option value="all">All Statuses</option>
-            <option value="sent">Sent</option>
+            <option value="sent">Sent / Partial</option>
             <option value="scheduled">Scheduled</option>
             <option value="draft">Draft</option>
+            <option value="failed">Failed</option>
           </select>
         </div>
       </div>
 
-      {/* Campaigns Grid / Cards */}
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-        {filteredCampaigns.map((c) => {
-          const isWa = c.channel === "whatsapp";
-          const isSms = c.channel === "sms";
-          const isEmail = c.channel === "email";
-
-          return (
+      {/* Campaigns Grid */}
+      {loading ? (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3].map((i) => (
             <div
-              key={c.id}
-              className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm transition hover:shadow-md hover:border-slate-300"
-            >
-              <div>
-                {/* Header row */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div
-                      className={`rounded-xl p-2.5 ${
-                        isWa
-                          ? "bg-emerald-50 text-emerald-600"
-                          : isSms
-                          ? "bg-amber-50 text-amber-600"
-                          : "bg-violet-50 text-violet-600"
-                      }`}
+              key={i}
+              className="h-64 animate-pulse rounded-2xl border border-line bg-surface"
+            />
+          ))}
+        </div>
+      ) : filteredCampaigns.length > 0 ? (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {filteredCampaigns.map((c) => {
+            const isWa = c.channel === "whatsapp";
+            const isSms = c.channel === "sms";
+            const statusDef = mapCampaignStatusBadge(c.status);
+            const canEdit = c.status !== "sent" && c.status !== "partial";
+            const isDispatched = c.status === "sent" || c.status === "partial";
+            const isBusy = dispatchingId === c.id;
+
+            return (
+              <div
+                key={c.id}
+                className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-5 shadow-2xs transition hover:border-accent/40 hover:shadow-sm"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className={`shrink-0 rounded-xl p-2.5 ${
+                          isWa
+                            ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400"
+                            : isSms
+                              ? "bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400"
+                              : "bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400"
+                        }`}
+                      >
+                        {isWa ? (
+                          <Smartphone className="h-5 w-5" />
+                        ) : isSms ? (
+                          <MessageSquare className="h-5 w-5" />
+                        ) : (
+                          <Mail className="h-5 w-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[10.5px] font-bold uppercase tracking-wider text-faint">
+                          {c.channel}
+                        </span>
+                        <h3 className="truncate font-bold text-ink">{c.name}</h3>
+                      </div>
+                    </div>
+
+                    <StatusBadge status={statusDef.status} label={statusDef.label} />
+                  </div>
+
+                  {/* Segment + Coupon metadata */}
+                  <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-2.5 py-1 font-medium text-ink">
+                      <Users className="h-3.5 w-3.5 text-faint" />
+                      {c.target_segment}
+                    </span>
+                    {c.coupon_code ? (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-accent/25 bg-accent-soft px-2 py-1 font-mono text-[11px] font-semibold text-accent">
+                        <Tag className="h-3 w-3" />
+                        {c.coupon_code}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {/* Snippet */}
+                  <div className="mt-3 rounded-xl border border-line bg-bg p-3 text-xs text-muted">
+                    {c.subject ? (
+                      <p className="mb-1 truncate font-semibold text-ink">{c.subject}</p>
+                    ) : null}
+                    <p className="line-clamp-2 leading-relaxed">
+                      {c.channel === "email"
+                        ? stripHtmlToPlainText(c.message_body)
+                        : c.message_body}
+                    </p>
+                  </div>
+
+                  {/* Metrics if dispatched */}
+                  {isDispatched || c.sent_count > 0 || c.failed_count > 0 ? (
+                    <div className="mt-3.5 grid grid-cols-3 gap-2 rounded-xl border border-line bg-bg p-2.5 text-center text-xs">
+                      <div>
+                        <span className="block text-[10px] font-semibold uppercase text-faint">
+                          Delivered
+                        </span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          {c.sent_count}
+                        </span>
+                        {c.failed_count > 0 ? (
+                          <span className="ml-1 text-[10px] text-rose-600 dark:text-rose-400">
+                            ({c.failed_count} fail)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-semibold uppercase text-faint">
+                          Clicks
+                        </span>
+                        <span className="font-bold text-accent">
+                          {c.metrics?.clicks ?? 0}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-semibold uppercase text-faint">
+                          Sales
+                        </span>
+                        <span className="font-bold text-ink">
+                          {formatInrFromPaise(c.metrics?.estimated_revenue_paise ?? 0)}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Bottom Actions */}
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5 text-xs">
+                  <span className="font-medium text-muted">
+                    {c.sent_at
+                      ? `Sent ${formatDateTime(c.sent_at)}`
+                      : c.scheduled_at
+                        ? `Scheduled ${formatDateTime(c.scheduled_at)}`
+                        : `${c.target_count} est. contacts`}
+                  </span>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerCampaign({ id: c.id, name: c.name })}
+                      title="Recipient Delivery Logs"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-muted transition hover:bg-surface-muted hover:text-ink"
                     >
-                      {isWa ? (
-                        <Smartphone className="h-5 w-5" />
-                      ) : isSms ? (
-                        <MessageSquare className="h-5 w-5" />
-                      ) : (
-                        <Mail className="h-5 w-5" />
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                        {c.channel}
-                      </span>
-                      <h3 className="font-bold text-slate-900 line-clamp-1">{c.name}</h3>
-                    </div>
+                      <ListChecks className="h-3.5 w-3.5" />
+                      <span>Logs</span>
+                    </button>
+
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(c)}
+                        title="Edit campaign"
+                        className="cursor-pointer rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:bg-surface-muted hover:text-ink"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(c)}
+                      title="Delete campaign"
+                      className="cursor-pointer rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+
+                    {canEdit ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => void handleDispatch(c)}
+                        disabled={isBusy}
+                      >
+                        {isBusy ? (
+                          <RefreshCw className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Play className="h-3 w-3" />
+                        )}
+                        <span>Send</span>
+                      </Button>
+                    ) : null}
                   </div>
-
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                      c.status === "sent"
-                        ? "bg-emerald-50 text-emerald-700"
-                        : c.status === "scheduled"
-                        ? "bg-blue-50 text-blue-700"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {c.status}
-                  </span>
                 </div>
-
-                {/* Target Segment */}
-                <div className="mt-4 flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                  <Users className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Segment: </span>
-                  <span className="font-semibold text-slate-800">{c.target_segment}</span>
-                </div>
-
-                {/* Content preview snippet */}
-                <p className="mt-2.5 text-xs text-slate-500 line-clamp-2 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
-                  {c.subject ? <strong className="text-slate-700 block mb-0.5">{c.subject}</strong> : null}
-                  {c.message_body}
-                </p>
-
-                {/* Conversion metrics pill if sent */}
-                {c.metrics && c.status === "sent" && (
-                  <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs">
-                    <div>
-                      <span className="block text-[10px] uppercase font-semibold text-slate-400">Delivered</span>
-                      <span className="font-bold text-emerald-600">{c.metrics.delivered ?? c.sent_count}</span>
-                    </div>
-                    <div>
-                      <span className="block text-[10px] uppercase font-semibold text-slate-400">Clicks</span>
-                      <span className="font-bold text-indigo-600">{c.metrics.clicks ?? 0}</span>
-                    </div>
-                    <div>
-                      <span className="block text-[10px] uppercase font-semibold text-slate-400">Sales</span>
-                      <span className="font-bold text-slate-900">
-                        ₹{(((c.metrics.estimated_revenue_paise || 0) / 100)).toLocaleString("en-IN")}
-                      </span>
-                    </div>
-                  </div>
-                )}
               </div>
-
-              {/* Bottom control row */}
-              <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                <span className="text-slate-400 font-medium">
-                  {c.sent_at
-                    ? `Sent ${new Date(c.sent_at).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}`
-                    : c.scheduled_at
-                    ? `Runs ${new Date(c.scheduled_at).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}`
-                    : "Draft"}
-                </span>
-
-                {c.status !== "sent" ? (
-                  <button
-                    onClick={() => handleDispatch(c.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500"
-                  >
-                    <Play className="h-3 w-3" />
-                    <span>Send Now</span>
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Delivered ({c.sent_count})</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {filteredCampaigns.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center">
-          <Megaphone className="mx-auto h-10 w-10 text-slate-300" />
-          <h3 className="mt-3 text-sm font-semibold text-slate-800">No campaigns found</h3>
-          <p className="mt-1 text-xs text-slate-500">
-            {search ? "Try adjusting your search criteria." : "Get started by creating your first promotional broadcast."}
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-dashed border-line bg-surface p-12 text-center">
+          <Megaphone className="mx-auto h-10 w-10 text-faint" />
+          <h3 className="mt-3 text-sm font-bold text-ink">No campaigns found</h3>
+          <p className="mt-1 text-xs text-muted">
+            {search || channelFilter !== "all" || statusFilter !== "all"
+              ? "Try adjusting your search or channel filters."
+              : "Create your first WhatsApp, SMS, or Email broadcast to engage retail shoppers."}
           </p>
-          <button
-            onClick={() => {
-              resetForm();
-              setShowCreateModal(true);
-            }}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Create Campaign</span>
-          </button>
+          <div className="mt-4">
+            <Button variant="primary" size="sm" onClick={openCreateModal}>
+              <Plus className="h-4 w-4" />
+              <span>Create Campaign</span>
+            </Button>
+          </div>
         </div>
       )}
 
-      {/* Professional Campaign Creator Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="relative w-full max-w-4xl rounded-2xl bg-white shadow-2xl overflow-hidden my-8 animate-in fade-in zoom-in-95">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-6 py-4">
+      {/* Campaign Composer Modal (Create / Edit) */}
+      {showModal ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs">
+          <div className="my-6 w-full max-w-5xl overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
+            <div className="flex items-center justify-between border-b border-line bg-bg px-6 py-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">Create Marketing Campaign</h3>
-                <p className="text-xs text-slate-500">Configure your broadcast content, channel, audience and scheduling.</p>
+                <h2 className="text-lg font-bold text-ink">
+                  {editingCampaign ? "Edit Marketing Campaign" : "Create Marketing Campaign"}
+                </h2>
+                <p className="text-xs text-muted">
+                  Configure channel, audience segment, coupon offer, message copy, and delivery timing.
+                </p>
               </div>
               <button
-                onClick={() => setShowCreateModal(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                type="button"
+                onClick={() => setShowModal(false)}
+                aria-label="Close modal"
+                className="cursor-pointer rounded-xl p-1.5 text-muted transition hover:bg-surface-muted hover:text-ink"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 max-h-[80vh] overflow-y-auto">
-              {/* Form Side */}
-              <form onSubmit={handleCreate} className="p-6 space-y-5 lg:col-span-7 border-r border-slate-100">
+            <div className="grid max-h-[82vh] grid-cols-1 overflow-y-auto lg:grid-cols-12">
+              {/* Left Form */}
+              <form
+                onSubmit={handleSubmitCampaign}
+                className="space-y-5 border-b border-line p-6 lg:col-span-7 lg:border-b-0 lg:border-r"
+              >
                 {/* Campaign Name */}
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-muted">
                     Campaign Name <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Weekend Flash Sale 20% OFF"
+                    placeholder="e.g. Weekend Mega Sale 20% OFF"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none"
                   />
                 </div>
 
-                {/* Target Channel Selector */}
+                {/* Delivery Channel */}
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
+                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted">
                     Delivery Channel <span className="text-rose-500">*</span>
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { id: "whatsapp", label: "WhatsApp", icon: Smartphone, color: "text-emerald-600" },
-                      { id: "sms", label: "SMS", icon: MessageSquare, color: "text-amber-600" },
-                      { id: "email", label: "Email", icon: Mail, color: "text-violet-600" },
-                    ].map((ch) => {
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        {
+                          id: "whatsapp",
+                          label: "WhatsApp",
+                          icon: Smartphone,
+                          iconColor: "text-emerald-600 dark:text-emerald-400",
+                        },
+                        {
+                          id: "sms",
+                          label: "SMS (DLT)",
+                          icon: MessageSquare,
+                          iconColor: "text-amber-600 dark:text-amber-400",
+                        },
+                        {
+                          id: "email",
+                          label: "Email",
+                          icon: Mail,
+                          iconColor: "text-violet-600 dark:text-violet-400",
+                        },
+                      ] as const
+                    ).map((ch) => {
                       const Icon = ch.icon;
                       const active = formChannel === ch.id;
                       return (
                         <button
-                          type="button"
                           key={ch.id}
-                          onClick={() => setFormChannel(ch.id as any)}
-                          className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-xs font-semibold transition ${
+                          type="button"
+                          onClick={() => {
+                            setFormChannel(ch.id);
+                            setFormTemplateId("");
+                            setLastPreviewText(null);
+                          }}
+                          className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border p-3 text-xs font-semibold transition ${
                             active
-                              ? "border-indigo-600 bg-indigo-50/50 text-indigo-900 shadow-sm ring-1 ring-indigo-600"
-                              : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                              ? "border-accent bg-accent-soft text-accent shadow-2xs ring-1 ring-accent"
+                              : "border-line bg-bg text-muted hover:bg-surface-muted hover:text-ink"
                           }`}
                         >
-                          <Icon className={`h-4 w-4 ${ch.color}`} />
+                          <Icon className={`h-4 w-4 ${ch.iconColor}`} />
                           <span>{ch.label}</span>
                         </button>
                       );
@@ -533,18 +862,18 @@ export default function MarketingCampaignsPage() {
 
                 {/* Target Segment */}
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-muted">
                       Target Audience Segment <span className="text-rose-500">*</span>
                     </label>
-                    <span className="text-xs font-bold text-indigo-600">
-                      {activeSegmentObj?.estimated_count ?? 0} recipients estimated
+                    <span className="text-xs font-bold text-accent">
+                      {activeSegmentObj?.estimated_count.toLocaleString("en-IN") ?? 0} shoppers est.
                     </span>
                   </div>
                   <select
                     value={formSegment}
                     onChange={(e) => setFormSegment(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    className="h-10 w-full cursor-pointer rounded-xl border border-line bg-surface px-3.5 text-sm text-ink focus:border-accent focus:outline-none"
                   >
                     {segments.map((seg) => (
                       <option key={seg.id} value={seg.name}>
@@ -552,78 +881,147 @@ export default function MarketingCampaignsPage() {
                       </option>
                     ))}
                   </select>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {activeSegmentObj?.description || "Online store buyers & POS counter customers."}
-                  </p>
+                  {activeSegmentObj?.description ? (
+                    <p className="mt-1 text-[11.5px] text-muted">{activeSegmentObj.description}</p>
+                  ) : null}
                 </div>
 
-                {/* Template Preset Selector */}
-                {templates.filter((t) => t.channel === formChannel).length > 0 && (
+                {/* Preset Template + Attach Coupon */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
-                      Use Preset Template (Optional)
+                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted">
+                      Preset Template
                     </label>
                     <select
+                      value={formTemplateId}
                       onChange={(e) => handleSelectTemplate(e.target.value)}
-                      defaultValue=""
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
+                      className="h-10 w-full cursor-pointer rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink focus:border-accent focus:outline-none"
                     >
-                      <option value="">-- Choose a template to autofill --</option>
-                      {templates
-                        .filter((t) => t.channel === formChannel)
-                        .map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
+                      <option value="">— Write custom message —</option>
+                      {channelTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
                     </select>
                   </div>
-                )}
 
-                {/* Email Subject if Email channel */}
-                {formChannel === "email" && (
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Email Subject <span className="text-rose-500">*</span>
+                    <label className="mb-1.5 flex items-center text-xs font-semibold uppercase tracking-wider text-muted">
+                      Attach Store Coupon
+                      <InfoTooltip
+                        title="Coupon Attribution"
+                        content="Orders redeemed with this coupon code are automatically attributed to this campaign in Analytics."
+                      />
+                    </label>
+                    <select
+                      value={formCouponId}
+                      onChange={(e) => {
+                        setFormCouponId(e.target.value);
+                        setLastPreviewText(null);
+                      }}
+                      className="h-10 w-full cursor-pointer rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink focus:border-accent focus:outline-none"
+                    >
+                      <option value="">— No coupon attached —</option>
+                      {selectableCoupons.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          {cp.code} · {formatCouponDiscount(cp)}
+                          {cp.status !== "active" ? ` (${cp.status})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {selectedCoupon ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft px-3.5 py-2.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      <Tag className="h-4 w-4 text-accent" />
+                      <span className="font-semibold text-ink">
+                        Attached: <span className="font-mono text-accent">{selectedCoupon.code}</span>{" "}
+                        ({formatCouponDiscount(selectedCoupon)})
+                      </span>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => insertVariable("{{coupon_code}}")}
+                    >
+                      + Insert {"{{coupon_code}}"}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {/* SMS DLT Template ID */}
+                {formChannel === "sms" ? (
+                  <div>
+                    <label className="mb-1.5 flex items-center text-xs font-semibold uppercase tracking-wider text-muted">
+                      TRAI DLT Template ID
+                      <InfoTooltip
+                        title="India TRAI DLT"
+                        content="Auto-filled when choosing a DLT-registered SMS template. Required by Indian SMS gateways for commercial broadcasts."
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 17071618294029182"
+                      value={formDltTemplateId}
+                      onChange={(e) => setFormDltTemplateId(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-line bg-bg px-3.5 font-mono text-xs text-ink placeholder:text-faint focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                ) : null}
+
+                {/* Email Subject */}
+                {formChannel === "email" ? (
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-muted">
+                      Email Subject Line <span className="text-rose-500">*</span>
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Exclusive Weekend Treat Just For You!"
+                      placeholder="e.g. Exclusive Weekend Offer at {{store_name}}"
                       value={formSubject}
                       onChange={(e) => setFormSubject(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
+                      className="mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none"
                     />
                   </div>
-                )}
+                ) : null}
 
                 {/* Message Body */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-muted">
                       Message Content <span className="text-rose-500">*</span>
                     </label>
-                    <span className="text-[11px] text-slate-400 font-mono">
-                      {formBody.length} chars {formChannel === "sms" ? `(${Math.ceil(formBody.length / 160)} SMS)` : ""}
+                    <span className="font-mono text-[11px] text-faint">
+                      {formBody.length} chars
+                      {formChannel === "sms"
+                        ? ` · ${Math.max(1, Math.ceil(formBody.length / 160))} SMS`
+                        : ""}
                     </span>
                   </div>
                   <textarea
-                    rows={4}
+                    rows={5}
                     required
-                    placeholder="Write your broadcast message here..."
+                    placeholder="Write your personalized retail offer here..."
                     value={formBody}
-                    onChange={(e) => setFormBody(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 p-3 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none font-mono"
+                    onChange={(e) => {
+                      setFormBody(e.target.value);
+                      setLastPreviewText(null);
+                    }}
+                    className="w-full rounded-xl border border-line bg-bg p-3 font-mono text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none"
                   />
-                  {/* Dynamic Tags Insertion */}
+
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-semibold text-slate-400">Personalize:</span>
-                    {["{{customer_name}}", "{{store_name}}", "{{store_url}}", "{{discount_code}}"].map((tag) => (
+                    <span className="text-[11px] font-semibold text-faint">Variables:</span>
+                    {MARKETING_VARIABLES.map((tag) => (
                       <button
-                        type="button"
                         key={tag}
-                        onClick={() => setFormBody((prev) => prev + " " + tag)}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-mono text-slate-600 hover:bg-indigo-50 hover:text-indigo-600"
+                        type="button"
+                        onClick={() => insertVariable(tag)}
+                        className="cursor-pointer rounded-lg border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                       >
                         {tag}
                       </button>
@@ -631,170 +1029,253 @@ export default function MarketingCampaignsPage() {
                   </div>
                 </div>
 
-                {/* Send Now vs Schedule */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
-                  <div className="flex items-center gap-6">
-                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="radio"
-                        checked={formSendNow}
-                        onChange={() => setFormSendNow(true)}
-                        name="dispatch_mode"
-                        className="text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <span>Dispatch Instantly</span>
-                    </label>
+                {/* Delivery Timing */}
+                <div className="space-y-3 rounded-xl border border-line bg-bg p-4">
+                  <span className="block text-xs font-semibold uppercase tracking-wider text-muted">
+                    Delivery Timing
+                  </span>
+                  <div className="flex flex-wrap items-center gap-4">
+                    {!editingCampaign ? (
+                      <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
+                        <input
+                          type="radio"
+                          name="dispatch_mode"
+                          checked={dispatchMode === "now"}
+                          onChange={() => setDispatchMode("now")}
+                          className="accent-accent"
+                        />
+                        <span>Dispatch Now</span>
+                      </label>
+                    ) : null}
 
-                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
                       <input
                         type="radio"
-                        checked={!formSendNow}
-                        onChange={() => setFormSendNow(false)}
                         name="dispatch_mode"
-                        className="text-indigo-600 focus:ring-indigo-500"
+                        checked={dispatchMode === "schedule"}
+                        onChange={() => setDispatchMode("schedule")}
+                        className="accent-accent"
                       />
                       <span>Schedule for Later</span>
                     </label>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
+                      <input
+                        type="radio"
+                        name="dispatch_mode"
+                        checked={dispatchMode === "draft"}
+                        onChange={() => setDispatchMode("draft")}
+                        className="accent-accent"
+                      />
+                      <span>Save as Draft</span>
+                    </label>
                   </div>
 
-                  {!formSendNow && (
-                    <div className="pt-2 border-t border-slate-200">
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Select Broadcast Date & Time
+                  {dispatchMode === "schedule" ? (
+                    <div className="border-t border-line pt-3">
+                      <label className="mb-1.5 block text-xs font-medium text-muted">
+                        Broadcast Date &amp; Time
                       </label>
-                      <input
-                        type="datetime-local"
-                        required={!formSendNow}
+                      <DateTimePicker
                         value={formScheduleTime}
-                        onChange={(e) => setFormScheduleTime(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                        onChange={setFormScheduleTime}
+                        placeholder="Choose broadcast date & time"
                       />
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
-                {/* Submit button */}
-                <div className="flex items-center justify-end gap-3 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateModal(false)}
-                    className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                {/* Footer Actions */}
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    onClick={() => setShowModal(false)}
+                    disabled={saving}
                   >
                     Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={creating}
-                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md transition hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    {creating ? (
+                  </Button>
+                  <Button type="submit" variant="primary" size="md" disabled={saving}>
+                    {saving ? (
                       <RefreshCw className="h-4 w-4 animate-spin" />
-                    ) : formSendNow ? (
+                    ) : editingCampaign ? (
+                      <CheckCircle2 className="h-4 w-4" />
+                    ) : dispatchMode === "now" ? (
                       <Send className="h-4 w-4" />
                     ) : (
                       <Clock className="h-4 w-4" />
                     )}
-                    <span>{formSendNow ? "Dispatch Campaign" : "Schedule Campaign"}</span>
-                  </button>
+                    <span>
+                      {editingCampaign
+                        ? "Save Changes"
+                        : dispatchMode === "now"
+                          ? "Dispatch Campaign"
+                          : dispatchMode === "schedule"
+                            ? "Schedule Campaign"
+                            : "Save Draft"}
+                    </span>
+                  </Button>
                 </div>
               </form>
 
-              {/* Live Preview & Test Sending Side */}
-              <div className="p-6 bg-slate-50/50 flex flex-col justify-between space-y-6 lg:col-span-5">
+              {/* Right Preview & Test-Send Panel */}
+              <div className="flex flex-col justify-between space-y-6 bg-bg p-6 lg:col-span-5">
                 <div>
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Live Customer Preview
+                  <div className="flex items-center justify-between border-b border-line pb-3">
+                    <span className="text-xs font-bold uppercase tracking-wider text-muted">
+                      Live Shopper Preview
                     </span>
-                    <span className="text-[11px] font-semibold text-indigo-600 capitalize">
-                      {formChannel} Mockup
+                    <span className="text-[11px] font-semibold capitalize text-accent">
+                      {formChannel} Preview
                     </span>
                   </div>
 
-                  {/* WhatsApp Handset Preview */}
-                  {formChannel === "whatsapp" && (
-                    <div className="mt-4 mx-auto max-w-[280px] rounded-3xl border-4 border-slate-800 bg-[#EFEAE2] p-3 shadow-xl text-xs">
-                      <div className="mb-2 flex items-center justify-between border-b border-[#075E54]/20 pb-1.5 text-[10px] text-slate-600">
-                        <span className="font-bold text-[#075E54]">Official Store Channel</span>
-                        <span>12:30 PM</span>
+                  {/* WhatsApp Preview */}
+                  {formChannel === "whatsapp" ? (
+                    <div className="mx-auto mt-4 max-w-[300px] rounded-3xl border-4 border-line bg-surface-muted p-3 shadow-md">
+                      <div className="mb-2 flex items-center justify-between border-b border-line pb-1.5 text-[10.5px] text-muted">
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          Official Store WhatsApp
+                        </span>
+                        <span>Now</span>
                       </div>
-                      <div className="rounded-xl bg-white p-3 shadow-sm text-slate-800 space-y-2">
-                        <p className="whitespace-pre-wrap font-sans text-xs text-slate-500 italic">
-                          {formBody || "Enter message content on the left to preview..."}
+                      <div className="space-y-2 rounded-2xl border border-line bg-surface p-3.5 text-xs text-ink shadow-2xs">
+                        <p className="whitespace-pre-wrap leading-relaxed">
+                          {previewInterpolatedBody ||
+                            "Write your WhatsApp broadcast copy on the left to preview it here."}
                         </p>
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-emerald-600 font-semibold">
-                          <span>Visit Online Store</span>
+                        <div className="flex items-center justify-between border-t border-line pt-2 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span>Shop Online Store</span>
                           <ExternalLink className="h-3 w-3" />
                         </div>
                       </div>
                     </div>
-                  )}
+                  ) : null}
 
-                  {/* SMS Handset Preview */}
-                  {formChannel === "sms" && (
-                    <div className="mt-4 mx-auto max-w-[280px] rounded-3xl border-4 border-slate-800 bg-slate-100 p-3 shadow-xl text-xs">
-                      <div className="mb-2 text-center text-[10px] font-bold text-slate-500">
-                        SMS · VM-SELFX
+                  {/* SMS Preview */}
+                  {formChannel === "sms" ? (
+                    <div className="mx-auto mt-4 max-w-[300px] rounded-3xl border-4 border-line bg-surface-muted p-3 shadow-md">
+                      <div className="mb-2 text-center font-mono text-[10px] font-bold text-muted">
+                        SMS · TRAI DLT
                       </div>
-                      <div className="rounded-2xl bg-blue-600 p-3 shadow-sm text-white">
-                        <p className="whitespace-pre-wrap font-sans text-xs">
-                          {formBody || "Enter SMS text to see live preview..."}
+                      <div className="rounded-2xl bg-accent-btn p-3.5 text-xs text-accent-ink shadow-2xs">
+                        <p className="whitespace-pre-wrap leading-relaxed">
+                          {previewInterpolatedBody ||
+                            "Enter SMS message text on the left to see preview."}
                         </p>
                       </div>
                     </div>
-                  )}
+                  ) : null}
 
-                  {/* Email Preview */}
-                  {formChannel === "email" && (
-                    <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm text-xs">
-                      <div className="border-b border-slate-100 pb-2 mb-2">
-                        <p className="text-[10px] text-slate-400">Subject:</p>
-                        <p className="font-bold text-slate-900">{formSubject || "Enter email subject..."}</p>
+                  {/* Email Preview (Sandboxed iframe) */}
+                  {formChannel === "email" ? (
+                    <div className="mt-4 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+                      <div className="border-b border-line bg-surface-muted/60 px-3.5 py-2.5 text-xs">
+                        <span className="text-[10.5px] font-semibold uppercase text-faint">
+                          Subject:
+                        </span>
+                        <p className="font-bold text-ink">
+                          {interpolatePreviewText(formSubject, {
+                            couponCode: selectedCoupon?.code || "WELCOME10",
+                          }) || "Enter email subject line..."}
+                        </p>
                       </div>
-                      <div className="prose prose-sm text-slate-700 whitespace-pre-wrap">
-                        {formBody || "Enter email body to preview..."}
-                      </div>
+                      <iframe
+                        title="Campaign email preview"
+                        sandbox=""
+                        srcDoc={previewEmailDoc}
+                        className="h-60 w-full border-0 bg-white"
+                      />
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
-                {/* Send a Test Message box */}
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                    <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                    <span>Send a Test Message</span>
+                {/* Test Send Card */}
+                <div className="space-y-2.5 rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                    <Zap className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Send a Live Test</span>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Dispatch a sample directly to your phone/email to verify styling and wording.
+                  <p className="text-[11.5px] text-muted">
+                    Send one sample message to your own phone or email before broadcasting to customers.
                   </p>
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      placeholder={formChannel === "email" ? "admin@yourstore.com" : "+91 98765 43210"}
+                      placeholder={
+                        formChannel === "email" ? "you@yourstore.com" : "+91 98765 43210"
+                      }
                       value={testRecipient}
                       onChange={(e) => setTestRecipient(e.target.value)}
-                      className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none"
+                      className="h-9 flex-1 rounded-xl border border-line bg-bg px-3 text-xs text-ink placeholder:text-faint focus:border-accent focus:outline-none"
                     />
-                    <button
-                      type="button"
-                      onClick={handleTestSend}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleTestSend()}
                       disabled={testSending}
-                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
                     >
-                      {testSending ? "Sending..." : "Test"}
-                    </button>
+                      {testSending ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      <span>{testSending ? "Sending…" : "Test"}</span>
+                    </Button>
                   </div>
-                  {testSuccessMsg && (
-                    <p className="text-[11px] font-medium text-emerald-600 animate-in fade-in">
-                      {testSuccessMsg}
-                    </p>
-                  )}
                 </div>
               </div>
             </div>
           </div>
         </div>
-      )}
+      ) : null}
+
+      {/* Recipient Delivery Logs Slide-Over */}
+      <CampaignRecipientsDrawer
+        campaignId={drawerCampaign?.id ?? null}
+        campaignName={drawerCampaign?.name}
+        onClose={() => setDrawerCampaign(null)}
+      />
+
+      {/* Delete Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Campaign?"
+        description={
+          deleteTarget
+            ? `Permanently delete "${deleteTarget.name}" and its recipient delivery logs? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete Campaign"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
+  );
+}
+
+export default function MarketingCampaignsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-6 pb-12">
+          <MarketingNav
+            title="Marketing Campaigns"
+            subtitle="Loading campaigns workspace..."
+          />
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            {[1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className="h-56 animate-pulse rounded-2xl border border-line bg-surface"
+              />
+            ))}
+          </div>
+        </div>
+      }
+    >
+      <CampaignsWorkspace />
+    </Suspense>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRAND_CONFIG, useBrandConfig } from "@selfx/ui";
 import {
   Activity,
   ArrowRight,
@@ -24,7 +25,8 @@ import {
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { resolveConsolePath } from "../lib/api";
 
 const CAPABILITY_TABS = [
   {
@@ -191,7 +193,7 @@ const VERTICALS = [
 
 const FAQS = [
   {
-    q: "How does SelfX connect Counter POS billing and the Online Storefront?",
+    q: `How does ${DEFAULT_BRAND_CONFIG.short_name} connect Counter POS billing and the Online Storefront?`,
     a: "Both Counter POS and the Online Storefront operate on the exact same real-time Store Item and Stock Batch database. When a cashier bills an item at the counter or a customer places an order online, inventory is deducted immediately using FIFO batch rules.",
   },
   {
@@ -203,8 +205,8 @@ const FAQS = [
     a: "Yes. The dedicated Printer Setup module supports 58mm (2-inch), 80mm (3-inch), and A4 GST tax invoices via Browser Print, USB/WebUSB ESC/POS, and LAN Network IP printers, complete with custom store logos, GSTIN headers, item HSN columns, and dynamic UPI QR codes.",
   },
   {
-    q: "How do Super Admin and Store Tenant logins differ?",
-    a: "Super Admin (Port 3001) governs the entire SaaS platform—managing merchant tenants, subscription plans, feature flags, global master catalog items, payment gateways, and platform health logs. Store Tenant Console (Port 3002) is where merchants run their daily POS billing, inventory, purchases, staff, reports, and online store settings.",
+    q: "How do Super Admin and Store logins work?",
+    a: "All users sign in through the single unified /login page. Platform administrators are routed directly to Super Admin (managing stores, subscription plans, feature flags, global master catalog, payment gateways, and platform health), while store owners and staff are routed to their Store Console and POS workspace.",
   },
   {
     q: "Are all reports and dashboards powered by real database transactions?",
@@ -213,8 +215,30 @@ const FAQS = [
 ];
 
 export default function EnterpriseLandingPage() {
+  const brand = useBrandConfig();
+  const brandShort = brand.short_name || brand.app_name;
+  const brandInitials = brandShort.slice(0, 2).toUpperCase() || "RC";
   const [activeCapId, setActiveCapId] = useState<string>("pos");
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [allowed, setAllowed] = useState<boolean>(false);
+
+  useEffect(() => {
+    const isPreview = new URLSearchParams(window.location.search).get("preview") === "1";
+    fetch("/api/v1/public/landing-cms", { headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { data?: { landing_cms?: { enabled?: boolean } } } | null) => {
+        if (body?.data?.landing_cms?.enabled === false && !isPreview) {
+          window.location.replace(resolveConsolePath("/login"));
+          return;
+        }
+        setAllowed(true);
+      })
+      .catch(() => setAllowed(true));
+  }, []);
+
+  if (!allowed) {
+    return null;
+  }
 
   const activeCap =
     CAPABILITY_TABS.find((c) => c.id === activeCapId) ?? CAPABILITY_TABS[0];
@@ -229,11 +253,11 @@ export default function EnterpriseLandingPage() {
           <div className="flex items-center gap-8">
             <Link href="/welcome" className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-sm font-semibold text-white">
-                SX
+                {brandInitials}
               </div>
               <div>
                 <span className="text-base font-semibold tracking-tight text-slate-900">
-                  SelfX Retail
+                  {brand.app_name}
                 </span>
                 <span className="ml-2 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-600">
                   ERP &amp; POS
@@ -273,18 +297,11 @@ export default function EnterpriseLandingPage() {
               Live Storefront
             </a>
             <a
-              href="/superadmin/login"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-slate-700" />
-              Super Admin Login
-            </a>
-            <a
-              href="/login"
+              href={resolveConsolePath("/login")}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white transition hover:bg-slate-800"
             >
               <Store className="h-3.5 w-3.5" />
-              Store Console Login
+              Sign In
               <ArrowRight className="h-3.5 w-3.5" />
             </a>
           </div>
@@ -309,25 +326,18 @@ export default function EnterpriseLandingPage() {
               </h1>
 
               <p className="mt-4 text-sm leading-relaxed text-slate-600 sm:text-base">
-                SelfX unifies high-speed Counter POS billing, multi-warehouse FIFO inventory, supplier GRN purchases, GST &amp; Tally accounting, Customer Khata, and a live hyperlocal Online Storefront into a single production-grade system.
+                {brandShort} unifies high-speed Counter POS billing, multi-warehouse FIFO inventory, supplier GRN purchases, GST &amp; Tally accounting, Customer Khata, and a live hyperlocal Online Storefront into a single production-grade system.
               </p>
 
               {/* Login & Portal CTA Row */}
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <a
-                  href="/login"
+                  href={resolveConsolePath("/login")}
                   className="inline-flex h-11 items-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
                 >
                   <Store className="h-4 w-4" />
-                  Login to Store Console
+                  Sign In to Platform
                   <ArrowRight className="h-4 w-4" />
-                </a>
-                <a
-                  href="/superadmin/login"
-                  className="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
-                >
-                  <ShieldCheck className="h-4 w-4 text-slate-700" />
-                  Super Admin Portal
                 </a>
                 <a
                   href="/store"
@@ -377,7 +387,7 @@ export default function EnterpriseLandingPage() {
                     <span className="h-2.5 w-2.5 rounded-full bg-slate-600" />
                     <span className="h-2.5 w-2.5 rounded-full bg-slate-600" />
                     <span className="ml-2 text-xs font-semibold tracking-tight text-slate-200">
-                      SelfX Retail ERP — Live Operations Overview
+                      {brand.app_name} ERP — Live Operations Overview
                     </span>
                   </div>
                   <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
@@ -500,17 +510,10 @@ export default function EnterpriseLandingPage() {
                     </span>
                     <div className="flex items-center gap-2">
                       <a
-                        href="/login"
+                        href={resolveConsolePath("/login")}
                         className="font-semibold text-slate-900 underline hover:text-slate-700"
                       >
-                        Tenant Login →
-                      </a>
-                      <span className="text-slate-300">|</span>
-                      <a
-                        href="/superadmin/login"
-                        className="font-semibold text-slate-900 underline hover:text-slate-700"
-                      >
-                        Super Admin →
+                        Sign in →
                       </a>
                     </div>
                   </div>
@@ -534,7 +537,7 @@ export default function EnterpriseLandingPage() {
               One Complete Retail Stack. Zero Disconnected Tools.
             </h2>
             <p className="mt-2 text-sm text-slate-600">
-              Every module in SelfX shares a single source of truth—from barcode scanning at the billing counter to warehouse batch tracking, GST tax ledgers, and your online store.
+              Every module in {brandShort} shares a single source of truth—from barcode scanning at the billing counter to warehouse batch tracking, GST tax ledgers, and your online store.
             </p>
           </div>
 
@@ -681,7 +684,7 @@ export default function EnterpriseLandingPage() {
               System Architecture &amp; Flow
             </div>
             <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
-              How SelfX Connects Every Step of Your Store Workflow
+              How {brandShort} Connects Every Step of Your Store Workflow
             </h2>
           </div>
 
@@ -689,7 +692,7 @@ export default function EnterpriseLandingPage() {
             {[
               {
                 step: "01",
-                title: "Tenant & Store Setup",
+                title: "Store & Store Setup",
                 desc: "Provision store profile, GSTIN, warehouses, tax slabs, thermal printer settings, and staff RBAC roles.",
               },
               {
@@ -903,7 +906,7 @@ export default function EnterpriseLandingPage() {
               Frequently Asked Questions
             </h2>
             <p className="mt-2 text-xs text-slate-500">
-              Architectural and operational answers about SelfX Retail ERP &amp; POS.
+              Architectural and operational answers about {brand.app_name} ERP &amp; POS.
             </p>
           </div>
 
@@ -948,31 +951,24 @@ export default function EnterpriseLandingPage() {
             <div>
               <div className="flex items-center gap-2.5">
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-xs font-semibold text-slate-900">
-                  SX
+                  {brandInitials}
                 </div>
                 <span className="text-base font-semibold text-white">
-                  SelfX Retail ERP &amp; POS
+                  {brand.app_name} ERP &amp; POS
                 </span>
               </div>
               <p className="mt-2 max-w-md text-xs text-slate-400">
-                Production-grade multi-tenant retail POS, FIFO inventory ledger, GST accounting, and online storefront platform.
+                Production-grade multi-store retail POS, FIFO inventory ledger, GST accounting, and online storefront platform.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
               <a
-                href="/login"
+                href={resolveConsolePath("/login")}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-4 text-xs font-semibold text-slate-900 hover:bg-slate-100"
               >
                 <Store className="h-3.5 w-3.5" />
-                Store Console Login
-              </a>
-              <a
-                href="/superadmin/login"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-white hover:bg-slate-700"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Super Admin Login
+                Sign In
               </a>
               <a
                 href="/store"
@@ -985,7 +981,7 @@ export default function EnterpriseLandingPage() {
           </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-400">
-            <span>© {new Date().getFullYear()} SelfX Retail Platform. All rights reserved.</span>
+            <span>© {new Date().getFullYear()} {brand.legal_name}. All rights reserved.</span>
             <span>Built for High-Volume Retail &amp; Multi-Store Operations</span>
           </div>
         </div>

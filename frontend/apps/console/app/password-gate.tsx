@@ -1,16 +1,22 @@
 "use client";
 
 import { Button } from "@selfx/ui";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 export function PasswordGate({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<"loading" | "change" | "ready">("loading");
+  const [state, setState] = useState<"loading" | "change" | "ready" | "error">("loading");
+  const [checkError, setCheckError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void (async () => {
+  const checkAccount = useCallback(async () => {
+    setState("loading");
+    setCheckError(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    try {
       const response = await fetch("/api/v1/auth/staff/me", {
         credentials: "include",
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
       if (response.status === 403) {
         const body = (await response.json()) as { error?: { code?: string } };
@@ -31,11 +37,37 @@ export function PasswordGate({ children }: { children: ReactNode }) {
         }
       }
       setState("ready");
-    })();
+    } catch (error) {
+      setCheckError(
+        error instanceof DOMException && error.name === "AbortError"
+          ? "Backend took longer than 10s to respond."
+          : "Unable to reach the backend server.",
+      );
+      setState("error");
+    } finally {
+      window.clearTimeout(timer);
+    }
   }, []);
+
+  useEffect(() => {
+    void checkAccount();
+  }, [checkAccount]);
 
   if (state === "loading") {
     return <main className="grid min-h-screen place-items-center bg-bg text-sm text-muted">Checking your account</main>;
+  }
+  if (state === "error") {
+    return (
+      <main className="grid min-h-screen place-items-center bg-bg px-4">
+        <div className="w-full max-w-sm rounded-[10px] border border-line bg-surface p-6 text-center">
+          <p className="text-sm font-medium text-ink">Account check timed out</p>
+          <p className="mt-1 text-xs text-muted">{checkError}</p>
+          <div className="mt-4 flex justify-center gap-2">
+            <Button onClick={() => void checkAccount()}>Retry</Button>
+          </div>
+        </div>
+      </main>
+    );
   }
   if (state === "change") {
     return <ChangePassword onDone={() => setState("ready")} />;

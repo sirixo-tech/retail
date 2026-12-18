@@ -2,6 +2,8 @@
 
 namespace App\Modules\Notifications;
 
+use App\Modules\Billing\Http\Controllers\BillingController;
+use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Support\PlatformConfig;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -83,7 +85,7 @@ class PlatformMailer
     public function templates(): array
     {
         $stored = PlatformConfig::all()['email_templates'] ?? [];
-        $billing = app(\App\Modules\Billing\Http\Controllers\BillingController::class);
+        $billing = app(BillingController::class);
         $defaults = $billing->defaultPlatformSettings()['email_templates'] ?? [];
 
         if (! is_array($stored) || empty($stored)) {
@@ -173,6 +175,259 @@ class PlatformMailer
             return ['status' => 'sent', 'detail' => "Email delivered successfully to {$to}."];
         } catch (\Throwable $e) {
             Log::warning('Outbound mail dispatch failed', [
+                'template' => $templateKey,
+                'to' => $to,
+                'error' => $e->getMessage(),
+            ]);
+
+            $this->logNotification($tenantId, $templateKey, 'failed', $referenceId, mb_substr($e->getMessage(), 0, 240));
+
+            return ['status' => 'failed', 'detail' => 'Mail delivery refused by server: '.$e->getMessage()];
+        }
+    }
+
+    /**
+     * Send a direct HTML email using Super Admin's platform SMTP (used for auth OTPs & platform-level alerts).
+     *
+     * @return array{status: string, detail: string}
+     */
+    public function sendHtml(
+        string $to,
+        string $subject,
+        string $htmlContent,
+        ?string $tenantId = null,
+        ?string $referenceId = null,
+        string $templateKey = 'platform.auth_email'
+    ): array {
+        $to = trim($to);
+        if ($to === '' || ! filter_var($to, FILTER_VALIDATE_EMAIL)) {
+            return ['status' => 'failed', 'detail' => 'Invalid recipient email address.'];
+        }
+
+        if (! $this->applyConfig()) {
+            $this->logNotification($tenantId, $templateKey, 'not_configured', $referenceId, "SMTP not configured ({$to})");
+
+            return ['status' => 'not_configured', 'detail' => 'Outbound SMTP mailer is not configured by Super Admin.'];
+        }
+
+        try {
+            Mail::html($htmlContent, function ($message) use ($to, $subject): void {
+                $message->to($to)->subject($subject);
+            });
+
+            $this->logNotification($tenantId, $templateKey, 'sent', $referenceId, "Delivered to {$to}");
+
+            return ['status' => 'sent', 'detail' => "Email delivered successfully to {$to}."];
+        } catch (\Throwable $e) {
+            Log::warning('Outbound platform HTML mail dispatch failed', [
+                'template' => $templateKey,
+                'to' => $to,
+                'error' => $e->getMessage(),
+            ]);
+
+            $this->logNotification($tenantId, $templateKey, 'failed', $referenceId, mb_substr($e->getMessage(), 0, 240));
+
+            return ['status' => 'failed', 'detail' => 'Mail delivery refused by server: '.$e->getMessage()];
+        }
+    }
+
+    /**
+     * Send a customized storefront email using Super Admin's SMTP transport with store branding,
+     * optional sender display name / reply-to, item summary rows, and tracking CTA.
+     *
+     * @param  array<string, mixed>  $templateConfig
+     * @param  array<string, mixed>  $variables
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  array<string, mixed>  $senderConfig
+     * @return array{status: string, detail: string}
+     */
+    public function sendStorefrontMail(
+        string $to,
+        string $templateKey,
+        array $templateConfig,
+        array $variables,
+        array $items = [],
+        array $senderConfig = [],
+        ?string $tenantId = null,
+        ?string $referenceId = null
+    ): array {
+        $to = trim($to);
+        if ($to === '' || ! filter_var($to, FILTER_VALIDATE_EMAIL)) {
+            return ['status' => 'failed', 'detail' => 'Invalid recipient email address.'];
+        }
+
+        if ($tenantId === null && ! $this->applyConfig()) {
+            $this->logNotification($tenantId, $templateKey, 'not_configured', $referenceId, "SMTP not configured ({$to})");
+
+            return ['status' => 'not_configured', 'detail' => 'Outbound SMTP mailer is not configured by Super Admin.'];
+        }
+
+        $variables['platform_name'] = $variables['platform_name'] ?? 'SelfX Retail';
+        $variables['app_name'] = $variables['app_name'] ?? 'SelfX';
+        $variables['year'] = $variables['year'] ?? date('Y');
+
+        $subject = $this->interpolate((string) ($templateConfig['subject'] ?? 'Your order {{order_number}}'), $variables);
+        $headerTitle = $this->interpolate((string) ($templateConfig['header_title'] ?? 'Order confirmation'), $variables);
+        $introText = $this->interpolate((string) ($templateConfig['intro'] ?? ''), $variables);
+        $textAboveButton = $this->interpolate((string) ($templateConfig['text_above_button'] ?? ''), $variables);
+        $buttonLabel = $this->interpolate((string) ($templateConfig['button_label'] ?? 'Track your order'), $variables);
+        $footerLine = $this->interpolate((string) ($templateConfig['footer_line'] ?? '© {{year}} {{store_name}}. Powered by {{app_name}}.'), $variables);
+
+        $headerColor = trim((string) ($templateConfig['header_color'] ?? '#ea580c'));
+        if (! preg_match('/^#[0-9A-Fa-f]{3,8}$/', $headerColor) || strtolower($headerColor) === '#111827') {
+            $headerColor = '#ea580c';
+        }
+        $showItems = ($templateConfig['show_items'] ?? true) !== false;
+        $showTracking = ($templateConfig['show_tracking_button'] ?? true) !== false;
+
+        $storeUpper = strtoupper(htmlspecialchars((string) ($variables['store_name'] ?? 'STORE'), ENT_QUOTES, 'UTF-8'));
+        $escSubject = htmlspecialchars($subject, ENT_QUOTES, 'UTF-8');
+        $escTitle = htmlspecialchars($headerTitle, ENT_QUOTES, 'UTF-8');
+        $escOrderNo = htmlspecialchars((string) ($variables['order_number'] ?? ''), ENT_QUOTES, 'UTF-8');
+        $escStatus = htmlspecialchars((string) ($variables['status'] ?? 'Confirmed'), ENT_QUOTES, 'UTF-8');
+        $escTotal = htmlspecialchars((string) ($variables['total'] ?? $variables['total_amount'] ?? ''), ENT_QUOTES, 'UTF-8');
+        $escFooter = htmlspecialchars($footerLine, ENT_QUOTES, 'UTF-8');
+        $trackingUrl = htmlspecialchars((string) ($variables['tracking_url'] ?? 'https://retail.sirixo.com/track'), ENT_QUOTES, 'UTF-8');
+
+        $introHtml = '';
+        foreach (preg_split('/\r?\n/', trim($introText)) ?: [] as $line) {
+            $trim = trim($line);
+            if ($trim === '') {
+                continue;
+            }
+            $introHtml .= '<p style="margin:0 0 8px 0; font-size:13.5px; color:#475569; line-height:20px; text-align:center;">'.htmlspecialchars($trim, ENT_QUOTES, 'UTF-8').'</p>';
+        }
+
+        $otpHtml = '';
+        if (! empty($variables['pickup_otp'])) {
+            $otpEsc = htmlspecialchars((string) $variables['pickup_otp'], ENT_QUOTES, 'UTF-8');
+            $otpHtml = "<div style=\"margin:14px 0; padding:10px 14px; border-radius:10px; background:#fff7ed; border:1px dashed #ea580c; text-align:center;\"><div style=\"font-size:10px; font-weight:700; text-transform:uppercase; color:#c2410c;\">Verification Code</div><div style=\"font-family:monospace; font-size:22px; font-weight:800; color:#ea580c; letter-spacing:4px; margin-top:2px;\">{$otpEsc}</div></div>";
+        }
+
+        $itemsHtml = '';
+        if ($showItems && ! empty($items)) {
+            $rows = '';
+            foreach ($items as $it) {
+                $iName = htmlspecialchars((string) ($it['name'] ?? $it['name_snapshot'] ?? 'Item'), ENT_QUOTES, 'UTF-8');
+                $iQty = rtrim(rtrim(number_format((float) ($it['qty'] ?? 1), 2, '.', ''), '0'), '.');
+                $linePaise = (int) ($it['total_paise'] ?? $it['line_total_paise'] ?? ((int) ($it['unit_price_paise'] ?? 0) * (float) ($it['qty'] ?? 1)));
+                $lineFmt = '₹'.number_format($linePaise / 100, 2);
+                $rows .= "<tr><td style=\"padding:6px 0; font-size:12.5px; color:#334155;\">{$iName} <span style=\"color:#94a3b8;\">&times; {$iQty}</span></td><td align=\"right\" style=\"padding:6px 0; font-size:12.5px; font-weight:600; color:#0f172a;\">{$lineFmt}</td></tr>";
+            }
+            $itemsHtml = <<<HTML
+            <div style="margin:18px 0 8px 0; border-top:1px solid #f1f5f9; padding-top:14px;">
+                <div style="font-size:10px; font-weight:700; letter-spacing:0.8px; color:#94a3b8; text-transform:uppercase; margin-bottom:6px;">ITEMS</div>
+                <table width="100%" cellpadding="0" cellspacing="0" border="0">{$rows}
+                    <tr>
+                        <td style="padding:8px 0 0 0; border-top:1px solid #f1f5f9; font-size:12.5px; font-weight:700; color:#0f172a;">Total:</td>
+                        <td align="right" style="padding:8px 0 0 0; border-top:1px solid #f1f5f9; font-size:13px; font-weight:800; color:#0f172a;">{$escTotal}</td>
+                    </tr>
+                </table>
+            </div>
+HTML;
+        }
+
+        $aboveBtnHtml = trim($textAboveButton) !== ''
+            ? '<p style="margin:18px 0 14px 0; font-size:12.5px; color:#64748b; text-align:center;">'.htmlspecialchars($textAboveButton, ENT_QUOTES, 'UTF-8').'</p>'
+            : '';
+
+        $btnHtml = $showTracking
+            ? "<div style=\"text-align:center; margin:14px 0 6px 0;\"><a href=\"{$trackingUrl}\" target=\"_blank\" style=\"display:inline-block; background-color:{$headerColor}; color:#ffffff !important; font-size:12.5px; font-weight:700; text-decoration:none; padding:11px 24px; border-radius:10px;\">".htmlspecialchars($buttonLabel ?: 'Track your order', ENT_QUOTES, 'UTF-8').'</a></div>'
+            : '';
+
+        $htmlContent = <<<HTML
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{$escSubject}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f5f7; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="padding:32px 16px;">
+        <tr>
+            <td align="center">
+                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px; background-color:#ffffff; border-radius:16px; border:1px solid #e2e8f0; overflow:hidden;">
+                    <tr>
+                        <td style="height:6px; background-color:{$headerColor}; font-size:0; line-height:0;">&nbsp;</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:28px 28px 24px 28px;">
+                            <div style="text-align:center; font-size:10px; font-weight:700; letter-spacing:1.4px; color:#94a3b8; text-transform:uppercase;">{$storeUpper}</div>
+                            <h1 style="margin:6px 0 14px 0; text-align:center; font-size:20px; font-weight:800; color:#0f172a; letter-spacing:-0.3px;">{$escTitle}</h1>
+                            {$introHtml}
+                            <div style="margin:18px 0; background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px 16px;">
+                                <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                                    <tr>
+                                        <td style="padding:4px 0; font-size:12px; color:#64748b;">Order number:</td>
+                                        <td align="right" style="padding:4px 0; font-size:12px; font-weight:700; color:#0f172a;">{$escOrderNo}</td>
+                                    </tr>
+                                    <tr>
+                                        <td style="padding:4px 0; font-size:12px; color:#64748b;">Status:</td>
+                                        <td align="right" style="padding:4px 0;"><span style="display:inline-block; background:{$headerColor}; color:#ffffff; font-size:10.5px; font-weight:700; padding:2px 9px; border-radius:9999px;">{$escStatus}</span></td>
+                                    </tr>
+                                    <tr>
+                                        <td style="padding:4px 0; font-size:12px; color:#64748b;">Total:</td>
+                                        <td align="right" style="padding:4px 0; font-size:14px; font-weight:800; color:#0f172a;">{$escTotal}</td>
+                                    </tr>
+                                </table>
+                            </div>
+                            {$otpHtml}
+                            {$itemsHtml}
+                            {$aboveBtnHtml}
+                            {$btnHtml}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="background-color:#f8fafc; padding:18px 24px; border-top:1px solid #f1f5f9; text-align:center;">
+                            <div style="font-size:12px; font-weight:900; letter-spacing:1px; color:#ea580c; margin-bottom:4px;">SELFX</div>
+                            <p style="margin:0; font-size:11px; color:#94a3b8;">{$escFooter}</p>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>
+HTML;
+
+        $customFromName = trim((string) ($senderConfig['from_name'] ?? ''));
+        $customReplyTo = trim((string) ($senderConfig['reply_to_email'] ?? ''));
+
+        if ($tenantId !== null) {
+            return app(TenantNotificationService::class)->sendEmail(
+                $tenantId,
+                $to,
+                $subject,
+                $htmlContent,
+                [
+                    'from_name' => $customFromName !== '' ? $customFromName : null,
+                    'reply_to' => $customReplyTo !== '' ? $customReplyTo : null,
+                    'event_key' => $templateKey,
+                    'reference_id' => $referenceId,
+                ]
+            );
+        }
+
+        $smtpFromAddress = (string) config('mail.from.address');
+
+        try {
+            Mail::html($htmlContent, function ($message) use ($to, $subject, $smtpFromAddress, $customFromName, $customReplyTo): void {
+                $message->to($to)->subject($subject);
+                if ($customFromName !== '' && $smtpFromAddress !== '') {
+                    $message->from($smtpFromAddress, $customFromName);
+                }
+                if ($customReplyTo !== '' && filter_var($customReplyTo, FILTER_VALIDATE_EMAIL)) {
+                    $message->replyTo($customReplyTo);
+                }
+            });
+
+            $this->logNotification($tenantId, $templateKey, 'sent', $referenceId, "Delivered to {$to}");
+
+            return ['status' => 'sent', 'detail' => "Email delivered successfully to {$to}."];
+        } catch (\Throwable $e) {
+            Log::warning('Storefront mail dispatch failed', [
                 'template' => $templateKey,
                 'to' => $to,
                 'error' => $e->getMessage(),

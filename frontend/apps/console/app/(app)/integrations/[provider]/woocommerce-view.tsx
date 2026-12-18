@@ -28,7 +28,8 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { notify } from "@selfx/ui";
 
 export interface WooIntegrationData {
   store?: { id: string; name: string; code: string };
@@ -192,6 +193,12 @@ export function WooCommerceIntegrationView({
 }) {
   const [activeTab, setActiveTab] = useState<WooTab>("status");
 
+  useEffect(() => {
+    if (!notice) return;
+    if (notice.type === "error") notify.error(notice.text);
+    else notify.success(notice.text);
+  }, [notice]);
+
   // Credentials state
   const [storeUrl, setStoreUrl] = useState(data.integration.fields?.store_url ?? "");
   const [consumerKey, setConsumerKey] = useState(
@@ -333,22 +340,6 @@ export function WooCommerceIntegrationView({
             );
           })}
         </div>
-
-        {/* Feedback Banner */}
-        {notice && (
-          <div
-            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:text-sm font-medium ${
-              notice.type === "ok"
-                ? "border-emerald-200 bg-emerald-50/90 text-emerald-800"
-                : "border-rose-200 bg-rose-50/90 text-rose-700"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {notice.type === "ok" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-              <span>{notice.text}</span>
-            </div>
-          </div>
-        )}
 
         {/* =================================================================
             TAB 1: STATUS (Matches Image 3)

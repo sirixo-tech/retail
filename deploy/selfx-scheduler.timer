@@ -1,0 +1,10 @@
+[Unit]
+Description=Run SelfX Retail Scheduler Every Minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+Unit=selfx-scheduler.service
+
+[Install]
+WantedBy=timers.target

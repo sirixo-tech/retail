@@ -1,130 +1,529 @@
 "use client";
 
 import {
+  ArrowRight,
+  BadgePercent,
   Check,
   ChevronDown,
+  Clock,
+  FileBarChart,
+  FileText,
+  FolderTree,
+  Globe,
+  Image as ImageIcon,
+  KeyRound,
+  Languages,
+  LayoutDashboard,
   Lightbulb,
+  List,
   LogOut,
+  Mail,
+  Menu,
+  MessageSquare,
   Moon,
+  Package,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Percent,
+  Plus,
+  Scale,
+  Search,
+  Settings2,
+  ShoppingBag,
+  Smartphone,
   Sun,
+  Tags,
+  Truck,
+  Upload,
+  UserRound,
+  Users,
+  Webhook,
+  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cn } from "./cn";
+import { toUiLanguageOptions, usePlatformLocalization } from "./localization";
+import { translateNavLabel, type UiLanguageOption } from "./nav-i18n";
+import { UnsavedChangesProvider } from "./unsaved-changes";
 
 export type NavItem = {
   href: string;
   label: string;
   icon: LucideIcon;
+  exact?: boolean;
   target?: string;
   external?: boolean;
-  children?: { href: string; label: string; target?: string }[];
+  children?: { href: string; label: string; target?: string; icon?: LucideIcon }[];
 };
 export type NavGroup = { label: string; items: NavItem[] };
 
 export type AccentPalette =
   | "green"
+  | "orange"
   | "emerald"
   | "violet"
   | "blue"
   | "indigo"
   | "teal"
+  | "cyan"
   | "rose"
+  | "red"
   | "amber"
   | "slate";
 
+export type SidebarLayout = "default" | "large" | "flat" | "dark";
+
 const ACCENT_OPTIONS: { id: AccentPalette; label: string; hex: string }[] = [
-  { id: "violet", label: "Royal Violet", hex: "#6c47ff" },
+  { id: "violet", label: "Royal Violet", hex: "#6d28d9" },
   { id: "blue", label: "Enterprise Blue", hex: "#2563eb" },
-  { id: "emerald", label: "Emerald Green", hex: "#059669" },
-  { id: "indigo", label: "Deep Indigo", hex: "#4f46e5" },
-  { id: "teal", label: "Ocean Teal", hex: "#0d9488" },
-  { id: "rose", label: "Crimson Rose", hex: "#e11d48" },
-  { id: "amber", label: "Warm Amber", hex: "#d97706" },
-  { id: "slate", label: "Graphite Slate", hex: "#334155" },
+  { id: "emerald", label: "Emerald Green", hex: "#10b981" },
+  { id: "rose", label: "Magenta Rose", hex: "#e11d48" },
+  { id: "orange", label: "Warm Orange", hex: "#f26b21" },
+  { id: "red", label: "Vivid Red", hex: "#ef4444" },
+  { id: "cyan", label: "Sky Cyan", hex: "#06b6d4" },
+  { id: "slate", label: "Midnight Slate", hex: "#111827" },
 ];
 
-function readTheme(): "light" | "dark" {
-  if (typeof document === "undefined") return "light";
-  const stored = window.localStorage.getItem("selfx-theme");
-  const target: "light" | "dark" =
-    stored === "dark" || stored === "light"
-      ? stored
-      : document.documentElement.dataset.theme === "dark"
-        ? "dark"
-        : "light";
-  document.documentElement.dataset.theme = target;
-  document.documentElement.classList.toggle("dark", target === "dark");
-  return target;
+const SIDEBAR_LAYOUT_OPTIONS: { id: SidebarLayout; label: string }[] = [
+  { id: "default", label: "Default" },
+  { id: "large", label: "Large" },
+  { id: "flat", label: "Flat" },
+  { id: "dark", label: "Dark" },
+];
+
+function normalizeAccent(accent: AccentPalette): AccentPalette {
+  return accent === "green" ? "emerald" : accent;
 }
 
-function readAccent(fallback: AccentPalette): AccentPalette {
-  if (typeof document === "undefined") return fallback;
-  const stored = window.localStorage.getItem("selfx-accent") as AccentPalette | null;
-  if (stored && ACCENT_OPTIONS.some((o) => o.id === stored)) {
-    document.documentElement.dataset.accent = stored;
-    return stored;
+function getAccentHex(accent: AccentPalette): string {
+  const norm = normalizeAccent(accent);
+  const found = ACCENT_OPTIONS.find((o) => o.id === norm);
+  if (found) return found.hex;
+  if (norm === "indigo") return "#4f46e5";
+  if (norm === "teal") return "#0d9488";
+  if (norm === "amber") return "#d97706";
+  return "#6d28d9";
+}
+
+function isValidHexColor(hex: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(hex);
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function applyCustomAccentCss(hex: string, theme: "light" | "dark") {
+  if (typeof document === "undefined" || !isValidHexColor(hex)) return;
+  const root = document.documentElement;
+  root.style.setProperty("--accent", hex);
+  root.style.setProperty("--accent-soft", hexToRgba(hex, theme === "dark" ? 0.2 : 0.12));
+  const clean = hex.replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  root.style.setProperty("--accent-ink", lum > 0.72 ? "#0f172a" : "#ffffff");
+}
+
+function clearCustomAccentCss() {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.style.removeProperty("--accent");
+  root.style.removeProperty("--accent-soft");
+  root.style.removeProperty("--accent-ink");
+}
+
+function gmtLabel(date: Date) {
+  const mins = -date.getTimezoneOffset();
+  const sign = mins >= 0 ? "+" : "-";
+  const abs = Math.abs(mins);
+  return `GMT${sign}${String(Math.floor(abs / 60))}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+function childIcon(label: string): LucideIcon {
+  const name = label.toLowerCase();
+  if (/(create|add|new)/.test(name)) return Plus;
+  if (/import|upload/.test(name)) return Upload;
+  if (/setting/.test(name)) return Settings2;
+  if (/order/.test(name)) return ShoppingBag;
+  if (/coupon|discount|offer/.test(name)) return BadgePercent;
+  if (/categor|sub /.test(name)) return FolderTree;
+  if (/brand|tag/.test(name)) return Tags;
+  if (/unit/.test(name)) return Scale;
+  if (/price|ledger|purchase/.test(name)) return FileText;
+  if (/stock|opening|inventory/.test(name)) return Package;
+  if (/banner|image|collection/.test(name)) return ImageIcon;
+  if (/message/.test(name)) return MessageSquare;
+  if (/subscriber|customer|staff|partner|supplier/.test(name)) return Users;
+  if (/invite|code|otp/.test(name)) return KeyRound;
+  if (/ship|deliver/.test(name)) return Truck;
+  if (/tax|gst/.test(name)) return Percent;
+  if (/report|sales|profit|audit|margin/.test(name)) return FileBarChart;
+  if (/sms|whatsapp|email|campaign|segment/.test(name)) return Mail;
+  if (/webhook/.test(name)) return Webhook;
+  if (/dashboard|overview/.test(name)) return LayoutDashboard;
+  if (/visit|storefront|store/.test(name)) return Globe;
+  if (/pwa|driver|app|kiosk|terminal/.test(name)) return Smartphone;
+  if (/time|slot|shift/.test(name)) return Clock;
+  if (/all |list/.test(name)) return List;
+  return FileText;
+}
+
+function storageKeys(prefix: string) {
+  const p = prefix ? `selfx-${prefix}` : "selfx";
+  return {
+    theme: `${p}-theme`,
+    accent: `${p}-accent`,
+    customColor: `${p}-custom-color`,
+    sidebarLayout: `${p}-sidebar-v2`,
+    sidebarOpen: `${p}-sidebar-open`,
+    rtl: `${p}-rtl`,
+    lang: `${p}-lang`,
+  };
+}
+
+function readStoredTheme(key: string): "light" | "dark" {
+  if (typeof document === "undefined") return "light";
+  try {
+    const stored = window.localStorage.getItem(key);
+    const target: "light" | "dark" =
+      stored === "dark" || stored === "light"
+        ? stored
+        : document.documentElement.dataset.theme === "dark"
+          ? "dark"
+          : "light";
+    document.documentElement.dataset.theme = target;
+    document.documentElement.classList.toggle("dark", target === "dark");
+    return target;
+  } catch {
+    return "light";
   }
-  const normalized = fallback === "green" ? "emerald" : fallback;
+}
+
+function readStoredAccent(key: string, fallback: AccentPalette): AccentPalette {
+  const normalized = normalizeAccent(fallback);
+  if (typeof document === "undefined") return normalized;
+  try {
+    const stored = window.localStorage.getItem(key) as AccentPalette | null;
+    if (stored) {
+      const normStored = normalizeAccent(stored);
+      document.documentElement.dataset.accent = normStored;
+      return normStored;
+    }
+  } catch {}
   document.documentElement.dataset.accent = normalized;
   return normalized;
+}
+
+function SidebarMiniPreview({
+  mode,
+  accentHex,
+}: {
+  mode: SidebarLayout;
+  accentHex: string;
+}) {
+  if (mode === "default") {
+    return (
+      <div className="flex h-11 w-full overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100">
+        <div className="h-full w-6 shrink-0" style={{ backgroundColor: accentHex }} />
+        <div className="flex-1 p-1.5">
+          <div className="h-1.5 w-8 rounded-full bg-slate-200" />
+          <div className="mt-1 h-1.5 w-5 rounded-full bg-slate-200/80" />
+        </div>
+      </div>
+    );
+  }
+  if (mode === "large") {
+    return (
+      <div className="flex h-11 w-full overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100">
+        <div className="h-full w-3.5 shrink-0" style={{ backgroundColor: accentHex }} />
+        <div
+          className="h-full w-5 shrink-0 opacity-30"
+          style={{ backgroundColor: accentHex }}
+        />
+        <div className="flex-1 p-1.5">
+          <div className="h-1.5 w-7 rounded-full bg-slate-200" />
+          <div className="mt-1 h-1.5 w-4 rounded-full bg-slate-200/80" />
+        </div>
+      </div>
+    );
+  }
+  if (mode === "flat") {
+    return (
+      <div className="flex h-11 w-full overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100">
+        <div className="flex h-full w-7 shrink-0 flex-col justify-center gap-1 border-e border-slate-200/80 bg-white px-1.5">
+          <span className="h-1 w-full rounded-full" style={{ backgroundColor: accentHex }} />
+          <span className="h-1 w-3 rounded-full opacity-55" style={{ backgroundColor: accentHex }} />
+          <span className="h-1 w-3.5 rounded-full opacity-55" style={{ backgroundColor: accentHex }} />
+        </div>
+        <div className="flex-1 p-1.5">
+          <div className="h-1.5 w-7 rounded-full bg-slate-200" />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-11 w-full overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100">
+      <div className="h-full w-6 shrink-0 bg-slate-900" />
+      <div className="flex-1 p-1.5">
+        <div className="h-1.5 w-8 rounded-full bg-slate-200" />
+        <div className="mt-1 h-1.5 w-5 rounded-full bg-slate-200/80" />
+      </div>
+    </div>
+  );
 }
 
 export function AppShell({
   product,
   logoUrl,
+  darkLogoUrl,
+  logoWidthPx,
+  showStoreNameWithLogo = true,
   groups,
   user,
   pathname,
-  accent = "green",
+  accent = "violet",
+  storageKeyPrefix = "console",
+  showGroupHeaders = false,
+  showChildCounts = false,
+  showSidebarLogout = false,
+  showSidebarClock = true,
   children,
   actions,
   onLogout,
+  profileHref,
+  locationSlot,
+  manageLanguagesHref,
+  manageLanguagesLabel = "Manage languages",
+  renderLink,
 }: {
   product: string;
   logoUrl?: string;
+  darkLogoUrl?: string;
+  logoWidthPx?: number;
+  showStoreNameWithLogo?: boolean;
   groups: NavGroup[];
   user: { name: string; role: string };
   pathname: string;
   accent?: AccentPalette;
+  storageKeyPrefix?: string;
+  showGroupHeaders?: boolean;
+  showChildCounts?: boolean;
+  showSidebarLogout?: boolean;
+  showSidebarClock?: boolean;
   children: ReactNode;
   actions?: ReactNode;
   onLogout?: () => void | Promise<void>;
+  profileHref?: string;
+  locationSlot?: ReactNode;
+  manageLanguagesHref?: string;
+  manageLanguagesLabel?: string;
+  renderLink?: (props: {
+    href: string;
+    target?: string;
+    rel?: string;
+    className?: string;
+    title?: string;
+    "aria-label"?: string;
+    onClick?: () => void;
+    children: ReactNode;
+  }) => ReactNode;
 }) {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [activeAccent, setActiveAccent] = useState<AccentPalette>(
-    accent === "green" ? "emerald" : accent,
+  const keys = storageKeys(storageKeyPrefix);
+  const localization = usePlatformLocalization();
+  const managedLanguages: UiLanguageOption[] = useMemo(
+    () => toUiLanguageOptions(localization.languages),
+    [localization.languages],
   );
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [activeAccent, setActiveAccent] = useState<AccentPalette>(() => normalizeAccent(accent));
+  const [customColor, setCustomColor] = useState<string>("");
+  const [sidebarLayout, setSidebarLayout] = useState<SidebarLayout>("large");
+  const [rtlEnabled, setRtlEnabled] = useState(false);
+  const [lang, setLang] = useState("en");
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [langSearch, setLangSearch] = useState("");
+  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({});
+  const [railFlyout, setRailFlyout] = useState<null | { href: string; top: number; left: number }>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [now, setNow] = useState<Date | null>(null);
+
+  const activeLangOption = useMemo(
+    () =>
+      managedLanguages.find((l) => l.code === lang) ??
+      managedLanguages.find((l) => l.code === localization.default_language?.code) ??
+      managedLanguages[0],
+    [managedLanguages, lang, localization.default_language?.code],
+  );
+
+  const filteredHeaderLanguages = useMemo(() => {
+    const q = langSearch.trim().toLowerCase();
+    if (!q) return managedLanguages;
+    return managedLanguages.filter(
+      (l) =>
+        l.label.toLowerCase().includes(q) ||
+        l.nativeLabel.toLowerCase().includes(q) ||
+        l.code.toLowerCase().includes(q),
+    );
+  }, [managedLanguages, langSearch]);
+
+  function tNav(label: string): string {
+    return translateNavLabel(label, lang, activeLangOption?.translations);
+  }
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
+
+  const isDarkSidebar = sidebarLayout === "dark";
+  const effectiveLogoUrl =
+    ((theme === "dark" || isDarkSidebar) && darkLogoUrl ? darkLogoUrl : logoUrl) || darkLogoUrl;
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [effectiveLogoUrl]);
+  const displayAccentHex = isValidHexColor(customColor)
+    ? customColor
+    : getAccentHex(activeAccent);
+
+  const SINGLE_PAGE_SETTINGS_PATHS = new Set([
+    "/settings",
+    "/settings/regional",
+    "/settings/pos",
+    "/settings/taxes",
+    "/settings/receipt",
+    "/settings/theme",
+    "/settings/api",
+    "/settings/security",
+  ]);
+
+  const bestActiveHref = useMemo(() => {
+    const allHrefs: string[] = [];
+    for (const g of groups) {
+      for (const item of g.items) {
+        if (item.children && item.children.length > 0) {
+          for (const child of item.children) {
+            allHrefs.push(child.href);
+          }
+        } else {
+          allHrefs.push(item.href);
+        }
+      }
+    }
+
+    let winner: string | null = null;
+    let bestScore = -1;
+    for (const href of allHrefs) {
+      if (!href || href.startsWith("http")) continue;
+      const clean = href.split("?")[0];
+      let score = -1;
+      if (clean === "/") {
+        if (pathname === "/") score = 10001;
+      } else if (clean === "/settings" && SINGLE_PAGE_SETTINGS_PATHS.has(pathname)) {
+        score = pathname === "/settings" ? 10000 + clean.length : clean.length;
+      } else if (
+        clean.endsWith("/mail-settings") &&
+        (pathname.endsWith("/email-templates") || pathname.endsWith("/templates"))
+      ) {
+        score = 5000 + clean.length;
+      } else if (clean.endsWith("/sms-settings") && pathname.endsWith("/sms-templates")) {
+        score = 5000 + clean.length;
+      } else if (pathname === clean) {
+        score = 10000 + clean.length;
+      } else if (pathname.startsWith(clean + "/")) {
+        score = clean.length;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        winner = href;
+      }
+    }
+    return winner;
+  }, [groups, pathname]);
+
+  function isChildRouteMatch(_currentPath: string, childHref: string): boolean {
+    return bestActiveHref !== null && childHref === bestActiveHref;
+  }
 
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem("selfx-sidebar-open");
-      if (stored !== null) {
-        setSidebarOpen(stored === "true");
+      const storedOpen = window.localStorage.getItem(keys.sidebarOpen);
+      if (storedOpen !== null) {
+        setSidebarOpen(storedOpen === "true");
+      }
+      const storedLayout = window.localStorage.getItem(keys.sidebarLayout) as SidebarLayout | null;
+      if (storedLayout && ["default", "large", "flat", "dark"].includes(storedLayout)) {
+        setSidebarLayout(storedLayout);
+        document.documentElement.dataset.sidebar = storedLayout;
+      } else {
+        setSidebarLayout("large");
+        document.documentElement.dataset.sidebar = "large";
+      }
+      const storedRtl = window.localStorage.getItem(keys.rtl);
+      const nextRtl = storedRtl === "true";
+      setRtlEnabled(nextRtl);
+      document.documentElement.dir = nextRtl ? "rtl" : "ltr";
+
+      const storedLang = window.localStorage.getItem(keys.lang);
+      if (storedLang) {
+        setLang(storedLang);
+        document.documentElement.lang = storedLang;
       }
     } catch {}
-  }, []);
+  }, [keys.sidebarOpen, keys.sidebarLayout, keys.rtl, keys.lang]);
+
+  // Keep active language strictly synced to Super Admin's active languages
+  useEffect(() => {
+    if (!localization.loaded || managedLanguages.length === 0) return;
+    if (!managedLanguages.some((l) => l.code === lang)) {
+      const fallback = localization.default_language?.code || managedLanguages[0].code;
+      setLang(fallback);
+      document.documentElement.lang = fallback;
+      try {
+        window.localStorage.setItem(keys.lang, fallback);
+      } catch {}
+    }
+  }, [localization.loaded, localization.default_language?.code, managedLanguages, lang, keys.lang]);
 
   function handleToggleSidebar(next?: boolean) {
     setSidebarOpen((prev) => {
       const val = next !== undefined ? next : !prev;
       try {
-        window.localStorage.setItem("selfx-sidebar-open", String(val));
+        window.localStorage.setItem(keys.sidebarOpen, String(val));
       } catch {}
       return val;
     });
   }
 
   useEffect(() => {
-    setTheme(readTheme());
-    setActiveAccent(readAccent(accent));
-  }, [accent]);
+    const loadedTheme = readStoredTheme(keys.theme);
+    const loadedAccent = readStoredAccent(keys.accent, accent);
+    setTheme(loadedTheme);
+    setActiveAccent(loadedAccent);
+    try {
+      const storedCustom = window.localStorage.getItem(keys.customColor) || "";
+      if (isValidHexColor(storedCustom)) {
+        setCustomColor(storedCustom);
+        applyCustomAccentCss(storedCustom, loadedTheme);
+      } else {
+        setCustomColor("");
+        clearCustomAccentCss();
+      }
+    } catch {}
+    setNow(new Date());
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [accent, keys.theme, keys.accent, keys.customColor]);
 
   useEffect(() => {
     const activeParents: Record<string, boolean> = {};
@@ -134,20 +533,61 @@ export function AppShell({
           item.children &&
           (pathname === item.href ||
             pathname.startsWith(item.href + "/") ||
-            item.children.some((c) => pathname === c.href || c.href.startsWith(pathname + "?")))
+            item.children.some((c) => isChildRouteMatch(pathname, c.href)))
         ) {
           activeParents[item.href] = true;
         }
       }
     }
-    setOpenMenus((prev) => ({ ...prev, ...activeParents }));
+    setOpenMenus((prev) => {
+      for (const k of Object.keys(activeParents)) {
+        if (!prev[k]) {
+          return { ...prev, ...activeParents };
+        }
+      }
+      return prev;
+    });
   }, [pathname, groups]);
+
+  function renderNavLink(props: {
+    href: string;
+    target?: string;
+    rel?: string;
+    className?: string;
+    title?: string;
+    "aria-label"?: string;
+    onClick?: () => void;
+    children: ReactNode;
+  }) {
+    const isExternal = props.href.startsWith("http") || props.target === "_blank";
+    if (!isExternal && renderLink) {
+      return renderLink(props);
+    }
+    return (
+      <a
+        href={props.href}
+        target={props.target}
+        rel={props.rel}
+        className={props.className}
+        title={props.title}
+        aria-label={props["aria-label"]}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </a>
+    );
+  }
 
   function applyTheme(next: "light" | "dark") {
     document.documentElement.dataset.theme = next;
     document.documentElement.classList.toggle("dark", next === "dark");
-    localStorage.setItem("selfx-theme", next);
+    try {
+      window.localStorage.setItem(keys.theme, next);
+    } catch {}
     setTheme(next);
+    if (isValidHexColor(customColor)) {
+      applyCustomAccentCss(customColor, next);
+    }
   }
 
   function toggleTheme() {
@@ -155,9 +595,66 @@ export function AppShell({
   }
 
   function applyAccent(next: AccentPalette) {
-    document.documentElement.dataset.accent = next;
-    localStorage.setItem("selfx-accent", next);
-    setActiveAccent(next);
+    const normalized = normalizeAccent(next);
+    clearCustomAccentCss();
+    setCustomColor("");
+    try {
+      window.localStorage.removeItem(keys.customColor);
+      window.localStorage.setItem(keys.accent, normalized);
+    } catch {}
+    document.documentElement.dataset.accent = normalized;
+    setActiveAccent(normalized);
+  }
+
+  function applyCustomHex(hex: string) {
+    if (!isValidHexColor(hex)) return;
+    setCustomColor(hex);
+    try {
+      window.localStorage.setItem(keys.customColor, hex);
+    } catch {}
+    applyCustomAccentCss(hex, theme);
+  }
+
+  function resetAppearanceAccent() {
+    applyAccent(accent);
+  }
+
+  function applySidebarLayout(next: SidebarLayout) {
+    setSidebarLayout(next);
+    document.documentElement.dataset.sidebar = next;
+    try {
+      window.localStorage.setItem(keys.sidebarLayout, next);
+    } catch {}
+  }
+
+  function applyRtl(next: boolean) {
+    setRtlEnabled(next);
+    document.documentElement.dir = next ? "rtl" : "ltr";
+    try {
+      window.localStorage.setItem(keys.rtl, String(next));
+    } catch {}
+  }
+
+  function applyLanguage(code: string) {
+    setLang(code);
+    document.documentElement.lang = code;
+    try {
+      window.localStorage.setItem(keys.lang, code);
+    } catch {}
+    const selectedLang = managedLanguages.find((l) => l.code === code);
+    const shouldBeRtl = Boolean(selectedLang?.rtl);
+    if (shouldBeRtl !== rtlEnabled) {
+      applyRtl(shouldBeRtl);
+    }
+    setLangMenuOpen(false);
+    setLangSearch("");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("selfx-lang-changed", {
+          detail: { code, rtl: shouldBeRtl },
+        }),
+      );
+    }
   }
 
   function toggleMenu(href: string) {
@@ -168,332 +665,842 @@ export function AppShell({
 
   useEffect(() => {
     setLogoFailed(false);
-  }, [logoUrl]);
+  }, [effectiveLogoUrl]);
+
+  const expandedWidthClass = sidebarLayout === "large" ? "w-[276px]" : "w-[244px]";
+  const collapsedWidthClass = sidebarLayout === "large" ? "w-[80px]" : "w-[76px]";
+  const gridColsClass = sidebarOpen
+    ? sidebarLayout === "large"
+      ? "grid-cols-1 lg:grid-cols-[276px_1fr]"
+      : "grid-cols-1 lg:grid-cols-[244px_1fr]"
+    : sidebarLayout === "large"
+      ? "grid-cols-1 lg:grid-cols-[80px_1fr]"
+      : "grid-cols-1 lg:grid-cols-[76px_1fr]";
+
+  const navRowHeight = sidebarLayout === "large" ? "h-10" : "h-8";
+  const navTextSize = sidebarLayout === "large" ? "text-[13.5px]" : "text-[12.5px]";
+  const childTextSize = sidebarLayout === "large" ? "text-[13px]" : "text-[12px]";
+  const navIconSize = sidebarLayout === "large" ? 18 : 16;
 
   return (
+    <UnsavedChangesProvider>
     <div
       className="min-h-screen bg-bg text-ink transition-colors duration-150"
       data-accent={activeAccent}
     >
-      <div
-        className={cn(
-          "grid min-h-screen transition-[grid-template-columns] duration-200 ease-in-out",
-          sidebarOpen ? "grid-cols-[256px_1fr]" : "grid-cols-1 md:grid-cols-[0px_1fr]",
-        )}
-      >
+      {/* Mobile Navigation Backdrop */}
+      {mobileNavOpen ? (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      ) : null}
+
+      <div className={cn("grid min-h-screen transition-[grid-template-columns] duration-200 ease-in-out", gridColsClass)}>
         <aside
           className={cn(
-            "sticky top-0 flex h-screen flex-col border-r border-line bg-surface transition-all duration-200 overflow-hidden",
-            sidebarOpen ? "w-64 opacity-100" : "w-0 opacity-0 border-r-0 pointer-events-none",
+            "selfx-sidebar flex flex-col border border-line/90 bg-surface shadow-sm transition-all duration-200 overflow-hidden",
+            "fixed inset-y-2.5 start-2.5 z-50 w-[276px] max-w-[85vw] rounded-2xl shadow-2xl lg:static lg:sticky lg:top-2.5 lg:z-auto lg:m-2.5 lg:h-[calc(100vh-20px)] lg:w-[calc(100%-20px)] lg:max-w-none lg:shadow-sm",
+            mobileNavOpen ? "translate-x-0 opacity-100" : "-translate-x-[120%] opacity-0 pointer-events-none lg:translate-x-0 lg:opacity-100 lg:pointer-events-auto",
           )}
         >
-          <div className="flex h-16 shrink-0 items-center justify-between border-b border-line/60 px-4">
-            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
-              {logoUrl && !logoFailed ? (
-                <a href="/" className="flex items-center gap-2 overflow-hidden py-1">
-                  <img
-                    src={logoUrl}
-                    alt={product}
-                    onError={() => setLogoFailed(true)}
-                    className="h-9 w-auto max-w-[170px] object-contain transition-transform hover:scale-[1.02]"
-                  />
-                </a>
-              ) : (
-                <>
-                  <span className="grid size-8 place-items-center rounded-[9px] bg-accent text-[13px] font-semibold text-accent-ink shadow-xs">
-                    {product.slice(0, 1).toUpperCase() || "S"}
-                  </span>
-                  <span className="truncate text-[15px] font-semibold tracking-tight text-ink">
-                    {product}
-                  </span>
-                </>
-              )}
+          <div className="shrink-0 px-3 pt-3 pb-2.5">
+            <div className={cn("flex items-center gap-3", sidebarOpen ? "justify-between" : "flex-col")}>
+              <div className="flex min-w-0 items-center gap-2.5">
+                {effectiveLogoUrl && !logoFailed ? (
+                  renderNavLink({
+                    href: "/",
+                    className: "flex min-w-0 items-center gap-2.5",
+                    title: product,
+                    children: (
+                      <>
+                        <img
+                          src={effectiveLogoUrl}
+                          alt={product}
+                          onError={() => setLogoFailed(true)}
+                          style={{
+                            maxWidth: sidebarOpen ? `${Math.max(104, Math.min(180, logoWidthPx || 136))}px` : "38px",
+                          }}
+                          className="h-10 w-auto shrink-0 rounded-lg object-contain"
+                        />
+                        {sidebarOpen && showStoreNameWithLogo !== false ? (
+                          <span className="selfx-sidebar-brand truncate text-[15.5px] font-semibold tracking-tight text-ink">
+                            {product}
+                          </span>
+                        ) : null}
+                      </>
+                    ),
+                  })
+                ) : (
+                  <>
+                    <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent text-sm font-semibold text-accent-ink shadow-2xs">
+                      {product.slice(0, 1).toUpperCase() || "S"}
+                    </span>
+                    {sidebarOpen ? (
+                      <span className="selfx-sidebar-brand truncate text-[15.5px] font-semibold tracking-tight text-ink">
+                        {product}
+                      </span>
+                    ) : null}
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleToggleSidebar()}
+                title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+                aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+                className="selfx-nav-muted inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line text-muted transition-colors hover:bg-bg hover:text-ink"
+              >
+                {sidebarOpen ? <PanelLeftClose size={15} strokeWidth={1.85} /> : <PanelLeftOpen size={15} strokeWidth={1.85} />}
+              </button>
             </div>
-
-            {/* Close Sidebar Option */}
-            <button
-              type="button"
-              onClick={() => handleToggleSidebar(false)}
-              title="Close navigation sidebar"
-              aria-label="Close navigation sidebar"
-              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-bg hover:text-ink"
-            >
-              <PanelLeftClose size={18} strokeWidth={1.85} />
-            </button>
+            {sidebarOpen && locationSlot ? <div className="mt-2.5">{locationSlot}</div> : null}
           </div>
-          <nav className="flex-1 overflow-y-auto px-3 py-3">
-            {groups.map((group) => (
-              <div key={group.label} className="mb-4">
-                <p className="px-3 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-faint">
-                  {group.label}
-                </p>
-                <ul className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const hasChildren = Boolean(item.children && item.children.length > 0);
-                    const childActive =
-                      item.children?.some((child) => pathname === child.href) ?? false;
-                    const active =
-                      !hasChildren &&
-                      (pathname === item.href ||
-                        (item.href !== "/" && pathname.startsWith(item.href)));
-                    const isExpanded = Boolean(openMenus[item.href]);
-                    const Icon = item.icon;
 
-                    if (hasChildren) {
-                      return (
-                        <li key={item.href}>
-                          <button
-                            type="button"
-                            onClick={() => toggleMenu(item.href)}
-                            aria-expanded={isExpanded}
+          <nav className="flex-1 overflow-y-auto px-2.5 pb-3">
+            {groups.map((group, groupIdx) => {
+              const groupLabel = tNav(group.label);
+              return (
+                <div key={group.label} className={cn(groupIdx > 0 ? "mt-2" : "", "last:mb-0")}>
+                  {showGroupHeaders && sidebarOpen && group.label ? (
+                    <p className="selfx-nav-muted px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-faint">
+                      {groupLabel}
+                    </p>
+                  ) : null}
+                  <ul className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const hasChildren = Boolean(item.children?.length);
+                      const childActive =
+                        hasChildren &&
+                        item.children!.some(
+                          (c) => pathname === c.href || isChildRouteMatch(pathname, c.href),
+                        );
+                      const isRootHref =
+                        Boolean(item.exact) || item.href === "/" || item.href === "/superadmin";
+                      const directActive =
+                        !hasChildren &&
+                        (isRootHref
+                          ? pathname === item.href
+                          : pathname === item.href || pathname.startsWith(item.href + "/"));
+                      const isExpanded = Boolean(openMenus[item.href]);
+                      const Icon = item.icon;
+                      const translatedItemLabel = tNav(item.label);
+
+                      if (hasChildren) {
+                        const expandedWrapper =
+                          isExpanded && sidebarOpen && sidebarLayout !== "flat";
+                        return (
+                          <li
+                            key={item.href}
                             className={cn(
-                              "flex h-9.5 w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-3 text-left text-[13.5px] transition-colors",
-                              childActive || isExpanded
-                                ? "bg-accent-soft font-semibold text-accent"
-                                : "text-muted hover:bg-bg hover:text-ink",
+                              "transition-colors",
+                              expandedWrapper
+                                ? "selfx-nav-sub rounded-xl bg-slate-50/75 py-1 dark:bg-white/[0.03]"
+                                : "",
                             )}
                           >
-                            <Icon size={16} strokeWidth={1.85} />
-                            <span className="flex-1">{item.label}</span>
-                            <ChevronDown
-                              size={15}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                if (!sidebarOpen) {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const isRtl = document.documentElement.dir === "rtl";
+                                  setRailFlyout((prev) =>
+                                    prev?.href === item.href
+                                      ? null
+                                      : {
+                                          href: item.href,
+                                          top: Math.min(rect.top, window.innerHeight - 240),
+                                          left: isRtl
+                                            ? Math.max(8, rect.left - 232)
+                                            : rect.right + 10,
+                                        },
+                                  );
+                                  return;
+                                }
+                                toggleMenu(item.href);
+                              }}
+                              title={!sidebarOpen ? translatedItemLabel : undefined}
+                              aria-label={!sidebarOpen ? translatedItemLabel : undefined}
                               className={cn(
-                                "transition-transform duration-200",
-                                isExpanded ? "rotate-180" : "rotate-0",
+                                "selfx-nav-row relative flex cursor-pointer items-center rounded-xl transition-colors",
+                                navRowHeight,
+                                navTextSize,
+                                sidebarOpen
+                                  ? "w-full gap-2.5 px-2.5 text-start"
+                                  : "mx-auto w-10 justify-center px-0",
+                                childActive
+                                  ? "font-semibold text-accent-strong"
+                                  : isExpanded
+                                    ? "font-medium text-ink"
+                                    : "selfx-nav-label font-normal text-ink/85 hover:bg-bg hover:text-ink",
+                                !sidebarOpen && (childActive || railFlyout?.href === item.href)
+                                  ? "bg-accent-soft text-accent-strong"
+                                  : "",
                               )}
-                            />
-                          </button>
-                          {isExpanded ? (
-                            <ul className="mt-1 mb-1.5 ml-4 space-y-0.5 border-l border-line pl-2.5">
-                              {item.children!.map((child) => {
-                                const isChildCurrent = pathname === child.href;
-                                const isExternal = child.href.startsWith("http");
-                                return (
-                                  <li key={child.href + child.label}>
-                                    <a
-                                      href={child.href}
-                                      target={isExternal ? "_blank" : undefined}
-                                      rel={isExternal ? "noreferrer" : undefined}
-                                      className={cn(
-                                        "flex h-8 cursor-pointer items-center gap-2 rounded-[6px] px-2.5 text-[13px] transition-colors",
-                                        isChildCurrent
-                                          ? "bg-accent-soft/70 font-semibold text-accent"
-                                          : "text-muted hover:bg-bg hover:text-ink",
-                                      )}
-                                    >
-                                      <span
-                                        className={cn(
-                                          "size-1.5 rounded-full transition-colors",
-                                          isChildCurrent ? "bg-accent" : "bg-faint/50",
-                                        )}
-                                      />
-                                      <span className="truncate">{child.label}</span>
-                                    </a>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          ) : null}
+                            >
+                              <Icon
+                                size={navIconSize}
+                                strokeWidth={1.75}
+                                className={cn(
+                                  "shrink-0 transition-colors",
+                                  childActive
+                                    ? "text-accent"
+                                    : "selfx-nav-muted text-ink/70",
+                                )}
+                              />
+                              {sidebarOpen ? (
+                                <>
+                                  <span className="flex-1 truncate">{translatedItemLabel}</span>
+                                  {showChildCounts && item.children && item.children.length > 0 ? (
+                                    <span className="rounded-md bg-bg px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
+                                      {item.children.length}
+                                    </span>
+                                  ) : null}
+                                  <ChevronDown
+                                    size={14}
+                                    strokeWidth={1.85}
+                                    className={cn(
+                                      "shrink-0 transition-transform duration-200",
+                                      isExpanded ? "rotate-180" : "",
+                                      childActive || isExpanded
+                                        ? "text-accent"
+                                        : "selfx-nav-muted text-faint",
+                                    )}
+                                  />
+                                </>
+                              ) : null}
+                            </button>
+                            {sidebarOpen && isExpanded ? (
+                              <ul className="mt-0.5 space-y-0.5 px-1.5 pb-0.5">
+                                {item.children!.map((child) => {
+                                  const isChildCurrent =
+                                    pathname === child.href || isChildRouteMatch(pathname, child.href);
+                                  const isExternal = child.href.startsWith("http");
+                                  const ChildIcon = child.icon ?? childIcon(child.label);
+                                  const translatedChildLabel = tNav(child.label);
+                                  return (
+                                    <li key={child.href + child.label}>
+                                      {renderNavLink({
+                                        href: child.href,
+                                        target: isExternal || child.target === "_blank" ? "_blank" : undefined,
+                                        rel: isExternal || child.target === "_blank" ? "noopener noreferrer" : undefined,
+                                        className: cn(
+                                          "selfx-nav-row relative flex items-center gap-2.5 ps-4 pe-2.5 transition-colors",
+                                          sidebarLayout === "large" ? "h-9.5" : "h-8.5",
+                                          childTextSize,
+                                          sidebarLayout === "flat" ? "rounded-md" : "rounded-xl",
+                                          isChildCurrent
+                                            ? "bg-accent-soft font-semibold text-accent-strong"
+                                            : "selfx-nav-label font-normal text-ink/80 hover:bg-bg/80 hover:text-ink",
+                                        ),
+                                        children: (
+                                          <>
+                                            {isChildCurrent ? (
+                                              <span
+                                                aria-hidden="true"
+                                                className="absolute start-1 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
+                                              />
+                                            ) : null}
+                                            {isChildCurrent ? (
+                                              <span className="grid size-6 shrink-0 place-items-center rounded-lg bg-accent text-accent-ink shadow-2xs">
+                                                <ChildIcon size={13.5} strokeWidth={2} />
+                                              </span>
+                                            ) : (
+                                              <ChildIcon
+                                                size={15}
+                                                strokeWidth={1.75}
+                                                className="selfx-nav-muted shrink-0 text-ink/60"
+                                              />
+                                            )}
+                                            <span className="truncate">{translatedChildLabel}</span>
+                                          </>
+                                        ),
+                                      })}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            ) : null}
+                          </li>
+                        );
+                      }
+
+                      return (
+                        <li key={item.href}>
+                          {renderNavLink({
+                            href: item.href,
+                            target: item.external || item.target === "_blank" ? "_blank" : undefined,
+                            rel: item.external || item.target === "_blank" ? "noopener noreferrer" : undefined,
+                            title: !sidebarOpen ? translatedItemLabel : undefined,
+                            "aria-label": !sidebarOpen ? translatedItemLabel : undefined,
+                            className: cn(
+                              "selfx-nav-row relative flex items-center transition-colors",
+                              navRowHeight,
+                              navTextSize,
+                              sidebarLayout === "flat" ? "rounded-md" : "rounded-xl",
+                              sidebarOpen ? "gap-2.5 px-2.5" : "mx-auto w-10 justify-center px-0",
+                              directActive
+                                ? "bg-accent-soft font-semibold text-accent-strong"
+                                : "selfx-nav-label font-normal text-ink/85 hover:bg-bg hover:text-ink",
+                            ),
+                            children: (
+                              <>
+                                {directActive && sidebarOpen ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute start-0.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
+                                  />
+                                ) : null}
+                                {directActive ? (
+                                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent text-accent-ink shadow-2xs">
+                                    <Icon size={15} strokeWidth={2} />
+                                  </span>
+                                ) : (
+                                  <Icon
+                                    size={navIconSize}
+                                    strokeWidth={1.75}
+                                    className="selfx-nav-muted shrink-0 text-ink/70"
+                                  />
+                                )}
+                                {sidebarOpen ? <span className="truncate">{translatedItemLabel}</span> : null}
+                              </>
+                            ),
+                          })}
                         </li>
                       );
-                    }
-
-                    return (
-                      <li key={item.href}>
-                        <a
-                          href={item.href}
-                          target={item.target || (item.external ? "_blank" : undefined)}
-                          rel={item.target === "_blank" || item.external ? "noopener noreferrer" : undefined}
-                          className={cn(
-                            "flex h-9.5 cursor-pointer items-center gap-2.5 rounded-[8px] px-3 text-[13.5px] transition-colors",
-                            active
-                              ? "bg-accent-soft font-semibold text-accent"
-                              : "text-muted hover:bg-bg hover:text-ink",
-                          )}
-                        >
-                          <Icon size={16} strokeWidth={1.85} />
-                          <span className="flex-1">{item.label}</span>
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ))}
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
           </nav>
-          <div className="border-t border-line p-3">
-            {onLogout ? (
+
+          <div className="shrink-0 p-3 space-y-2 border-t border-line/60">
+            {showSidebarClock ? (
+              sidebarOpen ? (
+                <div className="selfx-sidebar-footer-card rounded-2xl border border-line bg-bg px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                      <span className="size-1.5 rounded-full bg-emerald-500" />
+                      {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
+                    </p>
+                    <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-strong">
+                      {now ? gmtLabel(now) : ""}
+                    </span>
+                  </div>
+                  <p className="selfx-nav-muted mt-0.5 truncate ps-3 text-[11px] text-muted">
+                    {now ? Intl.DateTimeFormat().resolvedOptions().timeZone : ""}
+                  </p>
+                  <p className="selfx-nav-muted mt-1.5 truncate text-[11px] font-medium uppercase tracking-wide text-muted">
+                    {user.name} · {user.role}
+                  </p>
+                </div>
+              ) : (
+                <p className="selfx-nav-label text-center text-[10px] font-semibold leading-tight tabular-nums text-ink">
+                  {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
+                </p>
+              )
+            ) : null}
+            {showSidebarLogout && onLogout ? (
               <button
                 type="button"
                 onClick={() => void onLogout()}
-                className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[8px] px-3 text-left text-[13.5px] text-muted transition-colors hover:bg-bg hover:text-ink"
+                title={!sidebarOpen ? tNav("Log out") : undefined}
+                className={cn(
+                  "selfx-nav-row selfx-nav-label flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-[12.5px] font-medium text-ink/80 transition-colors hover:border-line hover:bg-bg hover:text-ink",
+                  !sidebarOpen && "justify-center px-0",
+                )}
               >
-                <LogOut size={16} strokeWidth={1.75} />
-                Log out
+                <LogOut size={15} strokeWidth={1.8} className="selfx-nav-muted shrink-0 text-muted" />
+                {sidebarOpen ? <span>{tNav("Log out")}</span> : null}
               </button>
-            ) : (
-              <a
-                href="/login"
-                className="flex h-9 cursor-pointer items-center gap-2 rounded-[8px] px-3 text-[13.5px] text-muted transition-colors hover:bg-bg hover:text-ink"
-              >
-                <LogOut size={16} strokeWidth={1.75} />
-                Log out
-              </a>
-            )}
+            ) : null}
           </div>
         </aside>
-        <div className="min-w-0 flex flex-col">
-          <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-line/60 bg-surface/95 px-4 sm:px-6 backdrop-blur-xs">
-            <div className="flex items-center gap-2.5">
-              {!sidebarOpen && (
-                <button
-                  type="button"
-                  onClick={() => handleToggleSidebar(true)}
-                  title="Open navigation sidebar"
-                  aria-label="Open navigation sidebar"
-                  className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink shadow-2xs hover:bg-bg transition-colors"
-                >
-                  <PanelLeftOpen size={16} strokeWidth={1.85} className="text-accent" />
-                  <span className="hidden sm:inline">Open Sidebar</span>
-                </button>
-              )}
-              {!sidebarOpen && logoUrl && (
-                <a href="/" className="flex items-center">
-                  <img
-                    src={logoUrl}
-                    alt={product}
-                    className="h-7 w-auto max-w-[140px] object-contain"
-                  />
-                </a>
-              )}
+
+        {railFlyout && !sidebarOpen ? (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setRailFlyout(null)} />
+            <div
+              className="fixed z-40 w-56 rounded-2xl border border-line bg-surface p-2 shadow-xl"
+              style={{ top: railFlyout.top, left: railFlyout.left }}
+            >
+              <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
+                {tNav(
+                  groups.flatMap((group) => group.items).find((item) => item.href === railFlyout.href)?.label || "",
+                )}
+              </p>
+              <ul className="space-y-0.5">
+                {groups
+                  .flatMap((group) => group.items)
+                  .find((item) => item.href === railFlyout.href)
+                  ?.children?.map((child) => {
+                    const isChildCurrent = pathname === child.href || isChildRouteMatch(pathname, child.href);
+                    const isExternal = child.href.startsWith("http");
+                    const ChildIcon = child.icon ?? childIcon(child.label);
+                    return (
+                      <li key={child.href + child.label}>
+                        {renderNavLink({
+                          href: child.href,
+                          target: isExternal || child.target === "_blank" ? "_blank" : undefined,
+                          rel: isExternal || child.target === "_blank" ? "noopener noreferrer" : undefined,
+                          onClick: () => setRailFlyout(null),
+                          className: cn(
+                            "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12px]",
+                            isChildCurrent ? "bg-accent-soft font-semibold text-accent" : "text-ink hover:bg-bg",
+                          ),
+                          children: (
+                            <>
+                              <ChildIcon size={15} strokeWidth={1.8} className={isChildCurrent ? "shrink-0 text-accent" : "shrink-0 text-muted"} />
+                              <span className="truncate">{tNav(child.label)}</span>
+                            </>
+                          ),
+                        })}
+                      </li>
+                    );
+                  })}
+              </ul>
             </div>
+          </>
+        ) : null}
 
-            <div className="flex items-center gap-2 ml-auto">
-              {actions}
-
-            {/* Theme & Accent Color Customizer Popover */}
-            <div className="relative">
+        <div className="min-w-0 flex flex-col">
+          <header className="sticky top-0 z-20 flex h-12 sm:h-13 items-center justify-between gap-2 border-b border-line/60 bg-surface/95 px-3 sm:px-5 backdrop-blur-xs">
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setThemeMenuOpen((prev) => !prev)}
-                title="Customize Theme & Brand Color"
-                aria-label="Customize Theme & Brand Color"
-                className="inline-flex size-9 cursor-pointer items-center justify-center rounded-[8px] border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
+                onClick={() => {
+                  setSidebarOpen(true);
+                  setMobileNavOpen((prev) => !prev);
+                }}
+                aria-label="Open navigation menu"
+                aria-expanded={mobileNavOpen}
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-ink transition hover:bg-bg lg:hidden"
               >
-                <Palette size={16} strokeWidth={1.9} />
+                {mobileNavOpen ? <X size={16} strokeWidth={2} /> : <Menu size={16} strokeWidth={2} />}
+              </button>
+              <span className="truncate text-sm font-bold tracking-tight text-ink lg:hidden">
+                {product}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 ms-auto shrink-0">
+              {actions}
+
+              {/* Top Header Language Switcher (shows ONLY Super Admin active languages) */}
+              {managedLanguages.length > 0 ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLangMenuOpen((open) => !open);
+                      setAccountMenuOpen(false);
+                    }}
+                    title={tNav("Language")}
+                    aria-label={tNav("Language")}
+                    aria-haspopup="menu"
+                    aria-expanded={langMenuOpen}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink transition-colors hover:border-accent/40 hover:bg-bg"
+                  >
+                    <span className="text-[14px] leading-none">{activeLangOption?.flag || "🌐"}</span>
+                    <span className="uppercase tracking-wide">{(activeLangOption?.code || lang).slice(0, 5)}</span>
+                    <ChevronDown
+                      size={12}
+                      className={cn("text-muted transition-transform", langMenuOpen ? "rotate-180" : "")}
+                    />
+                  </button>
+
+                  {langMenuOpen ? (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => {
+                          setLangMenuOpen(false);
+                          setLangSearch("");
+                        }}
+                      />
+                      <div className="absolute end-0 top-10 z-40 w-72 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
+                        <div className="border-b border-line bg-bg/60 px-3.5 py-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Languages size={15} className="text-accent" />
+                              <span className="text-[13px] font-semibold text-ink">{tNav("Language")}</span>
+                            </div>
+                            <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-muted tabular-nums">
+                              {managedLanguages.length}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11.5px] text-muted">Choose the dashboard language</p>
+                          <div className="relative mt-2.5">
+                            <Search
+                              size={13}
+                              className="pointer-events-none absolute top-1/2 start-2.5 -translate-y-1/2 text-faint"
+                            />
+                            <input
+                              type="text"
+                              data-ignore-dirty="true"
+                              value={langSearch}
+                              onChange={(e) => setLangSearch(e.target.value)}
+                              placeholder="Search languages..."
+                              className="h-8 w-full rounded-xl border border-line bg-surface ps-8 pe-3 text-[12px] text-ink placeholder:text-faint outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
+                          {filteredHeaderLanguages.length === 0 ? (
+                            <p className="py-6 text-center text-[12px] text-muted">No matching languages</p>
+                          ) : (
+                            filteredHeaderLanguages.map((option) => {
+                              const isSelected = option.code === (activeLangOption?.code || lang);
+                              return (
+                                <button
+                                  key={option.code}
+                                  type="button"
+                                  onClick={() => applyLanguage(option.code)}
+                                  className={cn(
+                                    "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start transition",
+                                    isSelected
+                                      ? "bg-accent-soft/80 text-accent-strong"
+                                      : "text-ink hover:bg-bg",
+                                  )}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2.5">
+                                    <span className="text-[18px] leading-none">{option.flag}</span>
+                                    <span className="min-w-0">
+                                      <span className="block truncate text-[12.5px] font-semibold">
+                                        {option.nativeLabel}
+                                      </span>
+                                      {option.nativeLabel !== option.label ? (
+                                        <span className="block truncate text-[11px] text-muted">
+                                          {option.label}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1.5">
+                                    {option.rtl ? (
+                                      <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-muted">
+                                        RTL
+                                      </span>
+                                    ) : null}
+                                    {isSelected ? (
+                                      <span className="grid size-5 place-items-center rounded-full bg-accent text-accent-ink">
+                                        <Check size={11} strokeWidth={2.75} />
+                                      </span>
+                                    ) : (
+                                      <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-muted">
+                                        {option.code}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {manageLanguagesHref ? (
+                          <div className="border-t border-line bg-bg/50 p-2">
+                            {renderNavLink({
+                              href: manageLanguagesHref,
+                              onClick: () => {
+                                setLangMenuOpen(false);
+                                setLangSearch("");
+                              },
+                              className:
+                                "flex items-center justify-between rounded-xl px-2.5 py-2 text-[12px] font-semibold text-accent transition hover:bg-accent-soft/60",
+                              children: (
+                                <>
+                                  <span>{manageLanguagesLabel}</span>
+                                  <ArrowRight size={13} />
+                                </>
+                              ),
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Settings Drawer Trigger */}
+              <button
+                type="button"
+                onClick={() => setSettingsDrawerOpen(true)}
+                title={tNav("Settings")}
+                aria-label={tNav("Settings")}
+                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
+              >
+                <Palette size={14} strokeWidth={1.9} />
               </button>
 
-              {themeMenuOpen ? (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={() => setThemeMenuOpen(false)}
-                  />
-                  <div className="absolute right-0 top-11 z-40 w-64 rounded-xl border border-line bg-surface p-4 shadow-xl">
-                    <div className="flex items-center justify-between border-b border-line pb-2.5">
-                      <span className="text-xs font-semibold text-ink">Appearance &amp; Theme</span>
-                      <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold capitalize text-accent">
-                        {activeAccent}
-                      </span>
-                    </div>
+              {/* Direct Dark / Light Icon Switcher */}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                aria-label={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                className="group relative inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
+              >
+                {theme === "dark" ? (
+                  <Lightbulb size={15} strokeWidth={1.9} className="text-amber-400" />
+                ) : (
+                  <Moon size={14} strokeWidth={1.9} />
+                )}
+                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                  {theme === "dark" ? "Light Mode" : "Dark Mode"}
+                </span>
+              </button>
 
-                    <div className="mt-3">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-faint">
-                        Color Mode
-                      </div>
-                      <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => applyTheme("light")}
-                          className={cn(
-                            "flex h-8 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition",
-                            theme === "light"
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-line bg-bg text-muted hover:text-ink",
-                          )}
-                        >
-                          <Sun size={13.5} />
-                          Light
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyTheme("dark")}
-                          className={cn(
-                            "flex h-8 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition",
-                            theme === "dark"
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-line bg-bg text-muted hover:text-ink",
-                          )}
-                        >
-                          <Moon size={13.5} />
-                          Dark
-                        </button>
-                      </div>
+              <div className="relative ms-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen((open) => !open);
+                    setLangMenuOpen(false);
+                  }}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 ps-1 pe-2"
+                  aria-haspopup="menu"
+                  aria-expanded={accountMenuOpen}
+                >
+                  <span className="grid size-6 place-items-center rounded-full bg-accent-soft text-[10px] font-semibold text-accent">
+                    {user.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="max-w-[120px] truncate text-[12px] font-semibold text-ink">{user.name}</span>
+                  <ChevronDown size={13} className={cn("text-muted transition-transform", accountMenuOpen ? "rotate-180" : "")} />
+                </button>
+                {accountMenuOpen ? (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setAccountMenuOpen(false)} />
+                    <div className="absolute end-0 top-10 z-40 w-56 space-y-1 overflow-hidden rounded-2xl border border-line bg-surface p-2 shadow-xl">
+                      {profileHref
+                        ? renderNavLink({
+                            href: profileHref,
+                            className: "flex h-11 items-center gap-3 rounded-xl px-3 text-[14px] font-medium text-ink hover:bg-bg",
+                            onClick: () => setAccountMenuOpen(false),
+                            children: (
+                              <>
+                                <UserRound size={20} className="shrink-0 text-accent" /> {tNav("Profile")}
+                              </>
+                            ),
+                          })
+                        : null}
+                      <button
+                        type="button"
+                        onClick={() => void onLogout?.()}
+                        className="flex h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-start text-[14px] font-medium text-ink hover:bg-bg"
+                      >
+                        <LogOut size={20} className="shrink-0 text-muted" /> {tNav("Log out")}
+                      </button>
                     </div>
-
-                    <div className="mt-3.5">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-faint">
-                        Brand Accent Colour
-                      </div>
-                      <div className="mt-2 grid grid-cols-4 gap-2">
-                        {ACCENT_OPTIONS.map((opt) => {
-                          const selected = activeAccent === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              title={opt.label}
-                              onClick={() => applyAccent(opt.id)}
-                              className={cn(
-                                "group relative flex h-8 w-full items-center justify-center rounded-lg border transition",
-                                selected
-                                  ? "border-ink ring-2 ring-accent/30"
-                                  : "border-line hover:border-muted",
-                              )}
-                              style={{ backgroundColor: opt.hex }}
-                            >
-                              {selected ? (
-                                <Check size={14} className="text-white drop-shadow-xs" strokeWidth={2.5} />
-                              ) : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </>
-              ) : null}
+                  </>
+                ) : null}
+              </div>
             </div>
-
-            {/* Direct Dark / Light Icon Switcher (Matches Image 1 Lightbulb/Theme Icon with Tooltip) */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={theme === "dark" ? "Light Mode" : "Dark Mode"}
-              aria-label={theme === "dark" ? "Light Mode" : "Dark Mode"}
-              className="group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-[8px] border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
-            >
-              {theme === "dark" ? (
-                <Lightbulb size={17} strokeWidth={1.9} className="text-amber-400" />
-              ) : (
-                <Moon size={16} strokeWidth={1.9} />
-              )}
-              <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-                {theme === "dark" ? "Light Mode" : "Dark Mode"}
-              </span>
-            </button>
-
-            <div className="ml-1 flex items-center gap-2 rounded-full border border-line bg-surface py-1 pl-1.5 pr-3.5">
-              <span className="grid size-7 place-items-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent">
-                {user.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="text-[13px] font-semibold text-ink">{user.name}</span>
-            </div>
-          </div>
-        </header>
-          <main className="flex-1 px-6 pt-5 pb-10">{children}</main>
+          </header>
+          <main className="flex-1 min-w-0 overflow-x-hidden px-3.5 pt-4 pb-10 sm:px-5 sm:pt-5 lg:px-6">{children}</main>
         </div>
       </div>
+
+      {/* Image 1 Slide-Over Theme & Preferences Settings Drawer */}
+      {settingsDrawerOpen ? (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px] transition-opacity"
+            onClick={() => setSettingsDrawerOpen(false)}
+          />
+          <aside className="relative z-10 flex h-full w-full max-w-[300px] flex-col border-s border-line bg-surface shadow-2xl">
+            <div className="flex items-center gap-2.5 border-b border-line px-5 py-4">
+              <button
+                type="button"
+                onClick={() => setSettingsDrawerOpen(false)}
+                className="inline-flex size-7 items-center justify-center rounded-lg text-muted transition hover:bg-bg hover:text-ink"
+                aria-label="Close Settings"
+              >
+                <X size={16} />
+              </button>
+              <h2 className="text-[15px] font-semibold text-ink">{tNav("Settings")}</h2>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              {/* Sidebar Layout */}
+              <div>
+                <h3 className="text-[12.5px] font-semibold text-ink">
+                  {tNav("Sidebar Layout")}
+                </h3>
+                <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                  {SIDEBAR_LAYOUT_OPTIONS.map((opt) => {
+                    const selected = sidebarLayout === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => applySidebarLayout(opt.id)}
+                        className={cn(
+                          "group flex cursor-pointer flex-col items-center gap-1.5 rounded-xl border p-2 transition",
+                          selected
+                            ? "border-2 border-accent bg-accent-soft/40 shadow-2xs"
+                            : "border-line bg-surface hover:border-muted/60",
+                        )}
+                      >
+                        <SidebarMiniPreview mode={opt.id} accentHex={displayAccentHex} />
+                        <span
+                          className={cn(
+                            "text-[11px] font-medium",
+                            selected ? "text-accent font-semibold" : "text-muted",
+                          )}
+                        >
+                          {tNav(opt.label)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Primary Color */}
+              <div>
+                <h3 className="text-[12.5px] font-semibold text-ink">
+                  {tNav("Primary Color")}
+                </h3>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {ACCENT_OPTIONS.map((opt) => {
+                    const selected = !customColor && activeAccent === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.label}
+                        onClick={() => applyAccent(opt.id)}
+                        className={cn(
+                          "relative flex size-8 cursor-pointer items-center justify-center rounded-lg border transition",
+                          selected
+                            ? "border-ink/40 ring-2 ring-accent/35 scale-105"
+                            : "border-black/10 hover:scale-105",
+                        )}
+                        style={{ backgroundColor: opt.hex }}
+                      >
+                        {selected ? <Check size={14} className="text-white drop-shadow-xs" strokeWidth={2.75} /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted">{tNav("Custom:")}</span>
+                    <label className="inline-flex cursor-pointer items-center gap-2">
+                      <input
+                        type="color"
+                        value={displayAccentHex}
+                        onChange={(e) => applyCustomHex(e.target.value)}
+                        aria-label="Custom Primary Color"
+                        className="h-6 w-8 cursor-pointer rounded border border-line bg-transparent p-0"
+                      />
+                      <span className="font-mono text-[11px] text-ink/80 uppercase">
+                        {displayAccentHex}
+                      </span>
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetAppearanceAccent}
+                    className="cursor-pointer text-[11.5px] font-semibold text-accent hover:underline"
+                  >
+                    {tNav("Reset")}
+                  </button>
+                </div>
+              </div>
+
+              {/* Dark Mode & Enable RTL Toggles */}
+              <div className="space-y-3 border-t border-line pt-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-semibold text-ink">
+                    {tNav("Dark Mode")}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={theme === "dark"}
+                    onClick={toggleTheme}
+                    className={cn(
+                      "relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors",
+                      theme === "dark" ? "bg-accent" : "bg-slate-200 dark:bg-slate-700",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block size-4 rounded-full bg-white shadow-xs transition-transform",
+                        theme === "dark" ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0.5 rtl:-translate-x-0.5",
+                      )}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-semibold text-ink">
+                    {tNav("Enable RTL")}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={rtlEnabled}
+                    onClick={() => applyRtl(!rtlEnabled)}
+                    className={cn(
+                      "relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors",
+                      rtlEnabled ? "bg-accent" : "bg-slate-200 dark:bg-slate-700",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block size-4 rounded-full bg-white shadow-xs transition-transform",
+                        rtlEnabled ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0.5 rtl:-translate-x-0.5",
+                      )}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Language (managed strictly from Super Admin) */}
+              <div className="border-t border-line pt-4">
+                <h3 className="text-[12.5px] font-semibold text-ink">
+                  {tNav("Language")}
+                </h3>
+                <div className="mt-2.5 max-h-60 space-y-1 overflow-y-auto pe-1">
+                  {managedLanguages.map((l) => {
+                    const selected = lang === l.code;
+                    return (
+                      <button
+                        key={l.code}
+                        type="button"
+                        onClick={() => applyLanguage(l.code)}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-start text-[12.5px] transition",
+                          selected
+                            ? "bg-accent-soft font-semibold text-accent"
+                            : "text-ink/85 hover:bg-bg hover:text-ink",
+                        )}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <span className="text-base leading-none">{l.flag}</span>
+                          <span className="truncate">{l.nativeLabel}</span>
+                        </span>
+                        {l.code !== "en" ? (
+                          <span className="text-[10.5px] text-faint">{l.label}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      ) : null}
     </div>
+    </UnsavedChangesProvider>
   );
 }

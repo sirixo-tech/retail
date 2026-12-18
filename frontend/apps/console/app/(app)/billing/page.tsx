@@ -1,6 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
+import { DEFAULT_BRAND_CONFIG, notify } from "@selfx/ui";
 import {
   AlertCircle,
   ArrowRight,
@@ -11,7 +12,9 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Cpu,
   CreditCard,
+  Crown,
   Download,
   FileText,
   Globe,
@@ -24,7 +27,6 @@ import {
   RotateCcw,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Store,
   Users,
   Wallet,
@@ -40,7 +42,64 @@ type Subscription = {
   cycle: string;
   amount_paise: number;
   current_period_end: string | null;
+  trial_starts_at?: string | null;
+  trial_ends_at?: string | null;
+  trial_days_remaining?: number;
+  is_trial?: boolean;
+  is_trial_expired?: boolean;
+  available_gateways?: string[];
 };
+
+type BillingContext = {
+  tenant_kind: "single_store" | "organization";
+  billing_mode: "organization_pays" | "vendor_pays" | "hybrid";
+  organization_id?: string | null;
+  organization_name?: string | null;
+  covered_by_organization?: boolean;
+};
+
+type CheckoutSession = {
+  reference_id?: string;
+  invoice_id?: string;
+  invoice_number?: string;
+  order_id?: string;
+  gateway_order_id?: string | null;
+  client_secret?: string | null;
+  amount_paise: number;
+  subtotal_paise: number;
+  gst_paise?: number;
+  tax_paise?: number;
+  currency: string;
+  gateway: string;
+  gateway_key?: string | null;
+  key_id?: string | null;
+  plan_code: string;
+  plan_name: string;
+  cycle: string;
+};
+
+function loadRazorpayScript(): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
+    if (existing) {
+      existing.addEventListener("load", () => resolve(Boolean((window as unknown as { Razorpay?: unknown }).Razorpay)), { once: true });
+      existing.addEventListener("error", () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(Boolean((window as unknown as { Razorpay?: unknown }).Razorpay));
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  });
+}
 
 type Meter = { key: string; label: string; used: number; limit: number };
 
@@ -56,7 +115,10 @@ type Invoice = {
 type PlatformPlan = {
   code: string;
   name: string;
+  target_kind?: "single_store" | "organization";
+  description?: string | null;
   status: string;
+  trial_days?: number;
   prices: { cycle: string; amount_paise: number }[];
   limits: { key: string; name: string; value: number }[];
   features: { key: string; name: string; enabled: boolean }[];
@@ -121,7 +183,7 @@ function getMeterMeta(key: string) {
   }
   if (k.includes("ai")) {
     return {
-      icon: Sparkles,
+      icon: Cpu,
       color: "text-fuchsia-600",
       bg: "bg-fuchsia-50",
       border: "border-fuchsia-100",
@@ -139,35 +201,117 @@ function getMeterMeta(key: string) {
 
 export default function BillingPage() {
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [billingContext, setBillingContext] = useState<BillingContext | null>(null);
   const [usage, setUsage] = useState<Meter[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [plans, setPlans] = useState<PlatformPlan[]>([]);
   const [selectedCycle, setSelectedCycle] = useState<"monthly" | "annual">("monthly");
+  const [availableGateways, setAvailableGateways] = useState<string[]>([]);
+  const [selectedGateway, setSelectedGateway] = useState<string>("");
   const [switchingCode, setSwitchingCode] = useState<string | null>(null);
+  const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
+  const [checkoutUtr, setCheckoutUtr] = useState("");
   const [utrModalInvoice, setUtrModalInvoice] = useState<Invoice | null>(null);
   const [utrValue, setUtrValue] = useState("");
-  const [toast, setToast] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [isIssuingInvoice, setIsIssuingInvoice] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   async function load() {
+    setLoadError(null);
     const headers = { Accept: "application/json" };
-    const sub = await fetch("/api/v1/billing/subscription", { credentials: "include", headers });
-    if (sub.status === 401 || sub.status === 403) {
-      window.location.href = "/login";
-      return;
-    }
-    if (sub.ok) {
-      const subData = ((await sub.json()) as { data: Subscription }).data;
-      setSubscription(subData);
-      if (subData?.cycle === "annual") setSelectedCycle("annual");
-    }
-
-    const [metersRes, billsRes, plansRes] = await Promise.all([
+    const [billingRes, subRes, metersRes, billsRes, plansRes] = await Promise.all([
+      fetch("/api/v1/billing", { credentials: "include", headers }),
+      fetch("/api/v1/billing/subscription", { credentials: "include", headers }),
       fetch("/api/v1/billing/usage", { credentials: "include", headers }),
       fetch("/api/v1/billing/invoices", { credentials: "include", headers }),
       fetch("/api/v1/platform/plans", { credentials: "include", headers }),
     ]);
+
+    if (subRes.status === 401) {
+      window.location.href = "/login";
+      return;
+    }
+    if (subRes.status === 403) {
+      const errBody = (await subRes.json().catch(() => null)) as {
+        error?: { message?: string };
+        message?: string;
+      } | null;
+      setLoadError(
+        errBody?.error?.message ??
+          errBody?.message ??
+          "You don't have permission to view billing and subscription details. Contact your store owner if you need access.",
+      );
+      return;
+    }
+
+    if (billingRes.ok) {
+      const bData = ((await billingRes.json()) as {
+        data?: {
+          subscription?: {
+            status?: string;
+            billing_cycle?: string;
+            amount_paise?: number;
+            current_period_end?: string | null;
+            trial_starts_at?: string | null;
+            trial_ends_at?: string | null;
+            trial_days_remaining?: number;
+            is_trial?: boolean;
+            is_trial_expired?: boolean;
+            plan?: { code?: string; name?: string };
+          };
+          billing_context?: BillingContext;
+          available_gateways?: string[];
+          gateways?: string[];
+        };
+      }).data;
+      if (bData?.billing_context) {
+        setBillingContext(bData.billing_context);
+      }
+      const bGateways = bData?.available_gateways ?? bData?.gateways;
+      if (Array.isArray(bGateways) && bGateways.length > 0) {
+        const onlineGateways = bGateways.filter((g) => g !== "bank_transfer");
+        setAvailableGateways(onlineGateways);
+        setSelectedGateway((prev) =>
+          prev && onlineGateways.includes(prev) ? prev : (onlineGateways[0] ?? ""),
+        );
+      }
+      if (bData?.subscription) {
+        setSubscription((prev) => ({
+          plan: bData.subscription?.plan?.name ?? prev?.plan ?? "Starter",
+          plan_code: bData.subscription?.plan?.code ?? prev?.plan_code ?? "starter",
+          status: bData.subscription?.status ?? prev?.status ?? "active",
+          cycle: bData.subscription?.billing_cycle ?? prev?.cycle ?? "monthly",
+          amount_paise: bData.subscription?.amount_paise ?? prev?.amount_paise ?? 0,
+          current_period_end: bData.subscription?.current_period_end ?? prev?.current_period_end ?? null,
+          trial_starts_at: bData.subscription?.trial_starts_at ?? null,
+          trial_ends_at: bData.subscription?.trial_ends_at ?? null,
+          trial_days_remaining: bData.subscription?.trial_days_remaining ?? 0,
+          is_trial: bData.subscription?.is_trial ?? false,
+          is_trial_expired: bData.subscription?.is_trial_expired ?? false,
+        }));
+      }
+    }
+
+    if (subRes.ok) {
+      const subData = ((await subRes.json()) as { data: Subscription }).data;
+      setSubscription((prev) => ({
+        ...prev,
+        ...subData,
+        trial_starts_at: prev?.trial_starts_at ?? subData.trial_starts_at,
+        trial_ends_at: prev?.trial_ends_at ?? subData.trial_ends_at,
+        trial_days_remaining: prev?.trial_days_remaining ?? subData.trial_days_remaining,
+        is_trial: prev?.is_trial ?? subData.is_trial,
+        is_trial_expired: prev?.is_trial_expired ?? subData.is_trial_expired,
+      }));
+      if (Array.isArray(subData?.available_gateways)) {
+        const onlineGateways = subData.available_gateways.filter((g) => g !== "bank_transfer");
+        setAvailableGateways(onlineGateways);
+        setSelectedGateway((prev) =>
+          prev && onlineGateways.includes(prev) ? prev : (onlineGateways[0] ?? ""),
+        );
+      }
+      if (subData?.cycle === "annual" || subData?.cycle === "yearly") setSelectedCycle("annual");
+    }
 
     if (metersRes.ok) setUsage(((await metersRes.json()) as { data: Meter[] }).data);
     if (billsRes.ok) setInvoices(((await billsRes.json()) as { data: Invoice[] }).data);
@@ -178,10 +322,84 @@ export default function BillingPage() {
     void load();
   }, []);
 
-  async function handleChangePlan(planCode: string) {
+  async function handleChangePlan(planCode: string, pricePaise: number) {
     setSwitchingCode(planCode);
-    setError(null);
     try {
+      // Paid plans require verified checkout initiation
+      if (pricePaise > 0) {
+        const chosenGw = selectedGateway || availableGateways[0] || undefined;
+        const initRes = await fetch("/api/v1/billing/initiate-checkout", {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": getCsrfToken(),
+          },
+          body: JSON.stringify({
+            plan_code: planCode,
+            cycle: selectedCycle,
+            ...(chosenGw ? { gateway: chosenGw } : {}),
+          }),
+        });
+        const initBody = (await initRes.json()) as {
+          data?: CheckoutSession;
+          error?: { message: string };
+        };
+        if (!initRes.ok || !initBody.data) {
+          notify.error(initBody.error?.message ?? "Could not initiate subscription payment checkout.");
+          return;
+        }
+
+        const session = initBody.data;
+        const gatewayKey = session.key_id ?? session.gateway_key ?? "";
+        const gatewayOrderId = session.gateway_order_id ?? session.order_id ?? "";
+        const referenceId = session.reference_id ?? session.invoice_id ?? "";
+
+        // Dynamically load Razorpay SDK before invoking Razorpay modal
+        if (
+          session.gateway === "razorpay" &&
+          gatewayKey &&
+          !gatewayKey.includes("placeholder") &&
+          gatewayOrderId
+        ) {
+          const loaded = await loadRazorpayScript();
+          const Rzp = loaded
+            ? (window as unknown as { Razorpay?: new (opts: Record<string, unknown>) => { open: () => void } }).Razorpay
+            : undefined;
+          if (Rzp) {
+            const rzp = new Rzp({
+              key: gatewayKey,
+              amount: session.amount_paise,
+              currency: session.currency || "INR",
+              name: DEFAULT_BRAND_CONFIG.app_name,
+              description: `${session.plan_name} (${session.cycle}) Subscription`,
+              order_id: gatewayOrderId,
+              handler: async (response: {
+                razorpay_payment_id: string;
+                razorpay_order_id: string;
+                razorpay_signature: string;
+              }) => {
+                await confirmGatewayCheckout(
+                  referenceId,
+                  response.razorpay_payment_id,
+                  response.razorpay_order_id,
+                  response.razorpay_signature,
+                );
+              },
+            });
+            rzp.open();
+            return;
+          }
+        }
+
+        // Open verified payment checkout modal (supports UTR / Gateway verification)
+        setCheckoutSession(session);
+        setCheckoutUtr("");
+        await load();
+        return;
+      }
+
       const response = await fetch("/api/v1/billing/change-plan", {
         method: "POST",
         credentials: "include",
@@ -200,18 +418,81 @@ export default function BillingPage() {
         error?: { message: string };
       };
       if (!response.ok) {
-        setError(body.error?.message ?? "Could not switch plan.");
+        notify.error(body.error?.message ?? "Could not switch plan.");
         return;
       }
-      setToast(`Switched subscription to ${body.data?.plan} (${body.data?.cycle}).`);
+      notify.success(`Switched subscription to ${body.data?.plan} (${body.data?.cycle}).`);
       await load();
     } finally {
       setSwitchingCode(null);
     }
   }
 
+  async function confirmGatewayCheckout(
+    referenceId: string,
+    paymentId: string,
+    orderId: string,
+    signature: string
+  ) {
+    const res = await fetch("/api/v1/billing/confirm-checkout", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": getCsrfToken(),
+      },
+      body: JSON.stringify({
+        reference_id: referenceId,
+        invoice_id: referenceId,
+        payment_id: paymentId,
+        order_id: orderId,
+        signature,
+      }),
+    });
+    const body = (await res.json()) as {
+      data?: { plan_name?: string; status?: string };
+      error?: { message: string };
+    };
+    if (!res.ok) {
+      notify.error(body.error?.message ?? "Payment signature verification failed.");
+      return;
+    }
+    setCheckoutSession(null);
+    notify.success(`Verified payment & activated ${body.data?.plan_name ?? "subscription"}!`);
+    await load();
+  }
+
+  async function submitCheckoutUtr(e: FormEvent) {
+    e.preventDefault();
+    if (!checkoutSession || !checkoutUtr.trim()) return;
+    const response = await fetch("/api/v1/billing/utr", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": getCsrfToken(),
+      },
+      body: JSON.stringify({
+        invoice_id: checkoutSession.invoice_id,
+        amount_paise: checkoutSession.amount_paise,
+        utr: checkoutUtr.trim(),
+      }),
+    });
+    if (response.ok) {
+      notify.success(
+        `Verified payment reference ${checkoutUtr.trim()} and activated ${checkoutSession.plan_name} (${checkoutSession.cycle})!`
+      );
+      setCheckoutSession(null);
+      setCheckoutUtr("");
+      await load();
+    } else {
+      notify.error("Could not verify UTR reference for subscription activation.");
+    }
+  }
+
   async function issueInvoice() {
-    setError(null);
     setIsIssuingInvoice(true);
     try {
       const response = await fetch("/api/v1/billing/invoices", {
@@ -228,10 +509,10 @@ export default function BillingPage() {
         error?: { message: string };
       };
       if (response.ok) {
-        setToast(`Issued GST Invoice ${body.data?.number}.`);
+        notify.success(`Issued GST Invoice ${body.data?.number}.`);
         await load();
       } else {
-        setError(body.error?.message ?? "Could not issue invoice.");
+        notify.error(body.error?.message ?? "Could not issue invoice.");
       }
     } finally {
       setIsIssuingInvoice(false);
@@ -241,7 +522,6 @@ export default function BillingPage() {
   async function submitUtr(e: FormEvent) {
     e.preventDefault();
     if (!utrModalInvoice) return;
-    setError(null);
     const response = await fetch("/api/v1/billing/utr", {
       method: "POST",
       credentials: "include",
@@ -256,12 +536,12 @@ export default function BillingPage() {
       }),
     });
     if (response.ok) {
-      setToast(`Recorded UTR ${utrValue} for invoice ${utrModalInvoice.number}.`);
+      notify.success(`Recorded UTR ${utrValue} for invoice ${utrModalInvoice.number}.`);
       setUtrModalInvoice(null);
       setUtrValue("");
       await load();
     } else {
-      setError("Could not record UTR reference.");
+      notify.error("Could not record UTR reference.");
     }
   }
 
@@ -284,19 +564,19 @@ export default function BillingPage() {
       {/* =====================================================================
           PAGE HEADER
          ===================================================================== */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">
+            <h1 className="text-xl font-semibold tracking-tight text-ink">
               Billing, Plans &amp; Quotas
             </h1>
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
+            <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
               <ShieldCheck size={12} />
               Enterprise Billing
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Manage your store subscription tier, monitor resource usage limits, and download GST invoices.
+          <p className="mt-1 text-[13px] text-muted">
+            Manage your subscription tier, monitor resource usage limits, and download GST invoices.
           </p>
         </div>
 
@@ -304,35 +584,105 @@ export default function BillingPage() {
           type="button"
           onClick={() => void issueInvoice()}
           disabled={isIssuingInvoice}
-          className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50 cursor-pointer"
         >
           <Receipt size={14} className={isIssuingInvoice ? "animate-spin" : ""} />
           <span>{isIssuingInvoice ? "Generating..." : "Generate Current Period Invoice"}</span>
         </button>
       </div>
 
-      {/* Notifications */}
-      {toast ? (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 shadow-2xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 size={16} className="text-emerald-600" />
-            <span>{toast}</span>
-          </div>
-          <button type="button" onClick={() => setToast(null)} className="cursor-pointer">
-            <X size={15} />
-          </button>
+      {loadError ? (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200">
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{loadError}</span>
         </div>
       ) : null}
 
-      {error ? (
-        <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800 shadow-2xs">
-          <div className="flex items-center gap-2">
-            <AlertCircle size={16} className="text-rose-600" />
-            <span>{error}</span>
+      {/* =====================================================================
+          ORGANIZATION BILLING MODE & TRIAL STATUS BANNERS
+         ===================================================================== */}
+      {billingContext?.covered_by_organization ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shrink-0">
+              <Building2 size={18} />
+            </div>
+            <div>
+              <div className="font-bold text-slate-900">
+                Covered by Organization Plan: {billingContext.organization_name || "Parent Organization"}
+              </div>
+              <div className="text-slate-600 mt-0.5">
+                Billing Mode:{" "}
+                <strong className="uppercase font-mono text-indigo-700">
+                  {billingContext.billing_mode === "organization_pays"
+                    ? "Organization Pays (100% Covered)"
+                    : "Hybrid (Core Covered by Org · Add-on Upgrades Available)"}
+                </strong>
+              </div>
+            </div>
           </div>
-          <button type="button" onClick={() => setError(null)} className="cursor-pointer">
-            <X size={15} />
-          </button>
+        </div>
+      ) : null}
+
+      {billingContext?.tenant_kind === "organization" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
+              <Building2 size={18} />
+            </div>
+            <div>
+              <div className="font-bold text-slate-900">
+                Organization Multi-Store Subscription Workspace
+              </div>
+              <div className="text-slate-600 mt-0.5">
+                Active Billing Mode:{" "}
+                <strong className="uppercase font-mono text-emerald-700">
+                  {billingContext.billing_mode || "organization_pays"}
+                </strong>{" "}
+                · You can configure member store billing rules in{" "}
+                <a href="/settings" className="underline font-semibold text-emerald-800">
+                  Storefront &amp; Branding Settings
+                </a>
+                .
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {subscription?.is_trial || subscription?.is_trial_expired ? (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 text-xs shadow-2xs ${
+            subscription.is_trial_expired
+              ? "border-rose-200 bg-rose-50 text-rose-950"
+              : "border-amber-200 bg-amber-50/80 text-amber-950"
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className={`flex h-9 w-9 items-center justify-center rounded-xl text-white shrink-0 ${
+                subscription.is_trial_expired ? "bg-rose-600" : "bg-amber-600"
+              }`}
+            >
+              <Clock size={18} />
+            </div>
+            <div>
+              <div className="font-bold text-slate-900">
+                {subscription.is_trial_expired
+                  ? "Free Trial Period Has Expired"
+                  : `Trial Version Active — ${subscription.trial_days_remaining ?? 0} Day(s) Remaining`}
+              </div>
+              <div className="text-slate-600 mt-0.5">
+                {subscription.trial_starts_at
+                  ? `Started: ${new Date(subscription.trial_starts_at).toLocaleDateString("en-IN")} · `
+                  : ""}
+                {subscription.trial_ends_at
+                  ? `Expires: ${new Date(subscription.trial_ends_at).toLocaleDateString("en-IN")}`
+                  : ""}
+                {" — Select a plan below and complete payment verification to activate uninterrupted access."}
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -347,11 +697,10 @@ export default function BillingPage() {
 
           <div>
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Current Active Plan
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold capitalize text-emerald-700 border border-emerald-200 shadow-2xs">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-700 border border-emerald-200 shadow-2xs">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 {subscription?.status ?? "Active"}
               </span>
@@ -359,7 +708,7 @@ export default function BillingPage() {
 
             <div className="mt-4 flex items-baseline justify-between">
               <div>
-                <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
                   {subscription?.plan ?? "Starter"}
                 </h2>
                 <span className="inline-block mt-0.5 text-xs font-medium text-slate-500">
@@ -367,7 +716,7 @@ export default function BillingPage() {
                 </span>
               </div>
               <div className="text-right">
-                <div className="num text-3xl font-extrabold text-slate-900">
+                <div className="num text-3xl font-semibold text-slate-900">
                   {formatInr(subscription?.amount_paise ?? 0)}
                 </div>
                 <span className="text-[11px] font-medium text-slate-400 capitalize">
@@ -378,12 +727,12 @@ export default function BillingPage() {
           </div>
 
           <div className="mt-6 space-y-3">
-            <div className="flex items-center justify-between rounded-xl bg-white border border-slate-200/80 p-3 text-xs shadow-2xs">
-              <div className="flex items-center gap-2 text-slate-600">
-                <Calendar size={14} className="text-slate-400" />
+            <div className="flex items-center justify-between rounded-xl border border-line bg-surface p-3 text-xs shadow-2xs">
+              <div className="flex items-center gap-2 text-muted">
+                <Calendar size={14} className="text-muted" />
                 <span>Current period ends:</span>
               </div>
-              <span className="font-mono font-bold text-slate-900">
+              <span className="font-mono font-bold text-ink">
                 {subscription?.current_period_end
                   ? new Date(subscription.current_period_end).toLocaleDateString("en-IN", {
                       day: "2-digit",
@@ -394,9 +743,9 @@ export default function BillingPage() {
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+            <div className="flex items-center justify-between px-1 text-[11px] text-muted">
               <span>Automatic prorated renewals</span>
-              <span className="font-medium text-slate-700">18% GST invoice included</span>
+              <span className="font-medium text-ink">18% GST invoice included</span>
             </div>
           </div>
         </div>
@@ -414,11 +763,11 @@ export default function BillingPage() {
             return (
               <div
                 key={meter.key}
-                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-2xs transition hover:border-slate-300"
+                className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4 shadow-2xs transition hover:border-accent/40"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
                       {meter.label}
                     </span>
                     <div className={`flex h-7 w-7 items-center justify-center rounded-lg ${meta.bg} ${meta.color} border ${meta.border}`}>
@@ -427,10 +776,10 @@ export default function BillingPage() {
                   </div>
 
                   <div className="mt-2.5 flex items-baseline gap-1">
-                    <span className="num text-2xl font-bold text-slate-900">
+                    <span className="num text-2xl font-bold text-ink">
                       {meter.used.toLocaleString("en-IN")}
                     </span>
-                    <span className="text-xs font-semibold text-slate-400">
+                    <span className="text-xs font-semibold text-muted">
                       / {unlimited ? "∞" : meter.limit.toLocaleString("en-IN")}
                     </span>
                   </div>
@@ -471,221 +820,269 @@ export default function BillingPage() {
       {/* =====================================================================
           AVAILABLE PLATFORM PLANS SUITE & SWITCHER
          ===================================================================== */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900">Available Platform Plans</h2>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                {plans.length} Tiers
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Upgrade or switch your subscription tier at any time. Limits and features update immediately.
-            </p>
-          </div>
+      {(() => {
+        const normCycle = (c?: string) => (c === "yearly" ? "annual" : c);
+        const currentKind = billingContext?.tenant_kind ?? "single_store";
+        const matchedKindPlans = plans.filter(
+          (plan) => (plan.target_kind ?? "single_store") === currentKind,
+        );
+        const visiblePlans = matchedKindPlans.length > 0 ? matchedKindPlans : plans;
 
-          {/* Billing Cycle Toggle */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setSelectedCycle("monthly")}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
-                selectedCycle === "monthly"
-                  ? "bg-white text-slate-900 shadow-2xs"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              Monthly Billing
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedCycle("annual")}
-              className={`relative flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
-                selectedCycle === "annual"
-                  ? "bg-white text-slate-900 shadow-2xs"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-            >
-              <span>Annual Billing</span>
-              <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9.5px] font-bold text-emerald-800">
-                Save 16%
-              </span>
-            </button>
-          </div>
-        </div>
+        return (
+          <div className="rounded-2xl border border-line bg-surface p-6 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold text-ink">Available Platform Plans</h2>
+                  <span className="rounded-full bg-bg px-2.5 py-0.5 text-[11px] font-semibold text-muted border border-line">
+                    {visiblePlans.length} Tiers
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[13px] text-muted">
+                  Upgrade or switch your subscription tier at any time. Limits and features update immediately.
+                </p>
+              </div>
 
-        {/* Plan Cards Grid */}
-        <div className="mt-6 grid gap-6 xl:grid-cols-3">
-          {plans.map((plan) => {
-            const isCurrent =
-              subscription?.plan_code === plan.code && subscription?.cycle === selectedCycle;
-            const pricePaise =
-              plan.prices.find((p) => p.cycle === selectedCycle)?.amount_paise ??
-              plan.prices[0]?.amount_paise ??
-              0;
-            const enabledFeatures = (plan.features ?? []).filter((f) => f.enabled);
-            const isEnterprise = plan.code.toLowerCase().includes("enterprise");
-            const isProfessional = plan.code.toLowerCase().includes("pro");
-
-            return (
-              <div
-                key={plan.code}
-                className={`relative flex flex-col justify-between rounded-2xl border p-6 transition-all duration-200 ${
-                  isCurrent
-                    ? "border-slate-900 bg-slate-50/40 ring-2 ring-slate-900 shadow-sm"
-                    : isEnterprise
-                      ? "border-indigo-200 bg-white hover:border-indigo-300 hover:shadow-md"
-                      : "border-slate-200 bg-white hover:border-slate-300 hover:shadow-md"
-                }`}
-              >
-                {/* Current Plan Badge */}
-                {isCurrent ? (
-                  <div className="absolute -top-3 left-6">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-3 py-0.5 text-[10px] font-bold text-white shadow-xs">
-                      <Check size={11} strokeWidth={3} />
-                      Current Active Plan
-                    </span>
-                  </div>
-                ) : isEnterprise ? (
-                  <div className="absolute -top-3 left-6">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-indigo-600 to-purple-600 px-3 py-0.5 text-[10px] font-bold text-white shadow-xs">
-                      <Sparkles size={10} />
-                      Most Popular Tier
-                    </span>
+              <div className="flex flex-wrap items-center gap-3">
+                {availableGateways.length > 1 ? (
+                  <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-bg p-1 shadow-2xs">
+                    <span className="px-2 text-[11px] font-semibold text-muted">Pay via:</span>
+                    {availableGateways.map((gw) => (
+                      <button
+                        key={gw}
+                        type="button"
+                        onClick={() => setSelectedGateway(gw)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition cursor-pointer ${
+                          selectedGateway === gw
+                            ? "bg-accent text-accent-ink shadow-xs"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {gw}
+                      </button>
+                    ))}
                   </div>
                 ) : null}
 
-                <div>
-                  {/* Plan Name & Tagline */}
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-lg font-bold text-slate-900">{plan.name}</h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {isEnterprise
-                          ? "For multi-outlet retail chains & hypermarkets"
-                          : isProfessional
-                            ? "For expanding retail businesses"
-                            : "For single-counter boutique stores"}
-                      </p>
-                    </div>
-                  </div>
+                {/* Billing Cycle Toggle */}
+                <div className="inline-flex rounded-xl border border-line bg-bg p-1 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCycle("monthly")}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    selectedCycle === "monthly"
+                      ? "bg-accent text-accent-ink shadow-xs"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  Monthly Billing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCycle("annual")}
+                  className={`relative flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    selectedCycle === "annual"
+                      ? "bg-accent text-accent-ink shadow-xs"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <span>Annual Billing</span>
+                  <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-800">
+                    Save 16%
+                  </span>
+                </button>
+              </div>
+              </div>
+            </div>
 
-                  {/* Price Header */}
-                  <div className="mt-4 flex items-baseline gap-1.5 border-b border-slate-100 pb-4">
-                    <span className="num text-3xl font-extrabold text-slate-900">
-                      {formatInr(pricePaise)}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-400 capitalize">
-                      / {selectedCycle}
-                    </span>
-                  </div>
+            {/* Plan Cards Grid */}
+            <div className={`mt-6 grid gap-6 ${visiblePlans.length === 2 ? "xl:grid-cols-2" : "xl:grid-cols-3"}`}>
+              {visiblePlans.map((plan) => {
+                const isCurrent =
+                  subscription?.plan_code === plan.code && normCycle(subscription?.cycle) === selectedCycle;
+                const pricePaise =
+                  plan.prices.find((p) => normCycle(p.cycle) === selectedCycle)?.amount_paise ??
+                  plan.prices[0]?.amount_paise ??
+                  0;
+                const enabledFeatures = (plan.features ?? []).filter((f) => f.enabled);
+                const isEnterprise = plan.code.toLowerCase().includes("enterprise");
+                const isProfessional = plan.code.toLowerCase().includes("pro");
+                const coveredByOrgLocked =
+                  Boolean(billingContext?.covered_by_organization) &&
+                  billingContext?.billing_mode === "organization_pays";
 
-                  {/* Plan Quotas Section */}
-                  <div className="mt-5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Plan Quotas &amp; Capacities
-                    </span>
-                    <ul className="mt-2.5 space-y-2 text-xs">
-                      {plan.limits.slice(0, 5).map((lim) => (
-                        <li key={lim.key} className="flex items-center justify-between">
-                          <span className="text-slate-600 font-medium">{lim.name}</span>
-                          <span className="num font-bold text-slate-900">
-                            {lim.value < 0 ? (
-                              <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
-                                <InfinityIcon size={13} />
-                                Unlimited
-                              </span>
-                            ) : (
-                              lim.value.toLocaleString("en-IN")
-                            )}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {/* Included Modules Section */}
-                  <div className="mt-5 border-t border-slate-100 pt-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Included Platform Modules
-                      </span>
-                      <span className="text-[10px] font-semibold text-slate-500">
-                        {enabledFeatures.length} Active
-                      </span>
-                    </div>
-
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {enabledFeatures.slice(0, 8).map((f) => (
-                        <span
-                          key={f.key}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 shadow-2xs"
-                        >
-                          <Check size={10} className="text-emerald-600" />
-                          <span>{f.name}</span>
-                        </span>
-                      ))}
-                      {enabledFeatures.length > 8 ? (
-                        <span className="inline-flex items-center rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                          +{enabledFeatures.length - 8} more features
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Switch Plan Button */}
-                <div className="mt-6 border-t border-slate-100 pt-4">
-                  <button
-                    type="button"
-                    disabled={isCurrent || switchingCode === plan.code}
-                    onClick={() => void handleChangePlan(plan.code)}
-                    className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-bold transition shadow-2xs ${
+                return (
+                  <div
+                    key={plan.code}
+                    className={`relative flex flex-col justify-between rounded-2xl border p-6 transition-all duration-200 ${
                       isCurrent
-                        ? "border border-slate-200 bg-slate-100 text-slate-400 cursor-default"
+                        ? "border-accent bg-accent-soft/20 ring-1 ring-accent/30 shadow-sm"
                         : isEnterprise
-                          ? "bg-gradient-to-r from-indigo-600 to-purple-600 text-white hover:opacity-95 cursor-pointer shadow-indigo-100"
-                          : "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                          ? "border-accent/40 bg-surface hover:border-accent hover:shadow-md"
+                          : "border-line bg-surface hover:border-slate-300 hover:shadow-md"
                     }`}
                   >
+                    {/* Current Plan Badge */}
                     {isCurrent ? (
-                      <>
-                        <Check size={14} strokeWidth={2.5} />
-                        <span>Active Plan</span>
-                      </>
-                    ) : switchingCode === plan.code ? (
-                      <>
-                        <RotateCcw size={14} className="animate-spin" />
-                        <span>Switching Plan...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Switch to {plan.name}</span>
-                        <ArrowRight size={13} />
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+                      <div className="absolute -top-3 left-6">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-accent px-3 py-0.5 text-[11px] font-semibold text-accent-ink shadow-xs">
+                          <Check size={11} strokeWidth={2.5} />
+                          Current Active Plan
+                        </span>
+                      </div>
+                    ) : isEnterprise ? (
+                      <div className="absolute -top-3 left-6">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-3 py-0.5 text-[11px] font-semibold text-accent border border-accent/20 shadow-xs">
+                          <Crown size={10} />
+                          Recommended Tier
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div>
+                      {/* Plan Name & Tagline */}
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-lg font-semibold text-ink">{plan.name}</h3>
+                            <span className="rounded-md bg-bg px-2 py-0.5 text-[10px] font-semibold uppercase text-muted border border-line">
+                              {plan.target_kind === "organization" ? "Organization Plan" : "Store Plan"}
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted mt-1">
+                            {plan.description ||
+                              (isEnterprise
+                                ? "For multi-outlet retail chains & hypermarkets"
+                                : isProfessional
+                                  ? "For expanding retail businesses"
+                                  : "For single-counter boutique stores")}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Price Header */}
+                      <div className="mt-4 flex items-baseline gap-1.5 border-b border-line pb-4">
+                        <span className="num text-3xl font-semibold text-ink">
+                          {formatInr(pricePaise)}
+                        </span>
+                        <span className="text-xs font-semibold text-muted capitalize">
+                          / {selectedCycle}
+                        </span>
+                      </div>
+
+                      {/* Plan Quotas Section */}
+                      <div className="mt-5">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                          Plan Quotas &amp; Capacities
+                        </span>
+                        <ul className="mt-2.5 space-y-2 text-[13px]">
+                          {plan.limits.slice(0, 5).map((lim) => (
+                            <li key={lim.key} className="flex items-center justify-between">
+                              <span className="text-muted font-medium">{lim.name}</span>
+                              <span className="num font-semibold text-ink">
+                                {lim.value < 0 ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
+                                    <InfinityIcon size={13} />
+                                    Unlimited
+                                  </span>
+                                ) : (
+                                  lim.value.toLocaleString("en-IN")
+                                )}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {/* Included Modules Section */}
+                      <div className="mt-5 border-t border-line pt-4">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                            Included Platform Modules
+                          </span>
+                          <span className="text-[11px] font-semibold text-muted">
+                            {enabledFeatures.length} Active
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {enabledFeatures.slice(0, 8).map((f) => (
+                            <span
+                              key={f.key}
+                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink shadow-2xs"
+                            >
+                              <Check size={10} className="text-emerald-600" />
+                              <span>{f.name}</span>
+                            </span>
+                          ))}
+                          {enabledFeatures.length > 8 ? (
+                            <span className="inline-flex items-center rounded-lg bg-bg px-2.5 py-0.5 text-[11px] font-semibold text-muted border border-line">
+                              +{enabledFeatures.length - 8} more features
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Switch Plan Button */}
+                    <div className="mt-6 border-t border-line pt-4">
+                      <button
+                        type="button"
+                        disabled={isCurrent || switchingCode === plan.code || coveredByOrgLocked}
+                        onClick={() => void handleChangePlan(plan.code, pricePaise)}
+                        className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-semibold transition shadow-2xs ${
+                          isCurrent || coveredByOrgLocked
+                            ? "border border-line bg-bg text-muted cursor-default"
+                            : "bg-accent text-accent-ink hover:opacity-95 cursor-pointer shadow-xs"
+                        }`}
+                      >
+                        {coveredByOrgLocked ? (
+                          <span>Managed by Parent Organization</span>
+                        ) : isCurrent ? (
+                          <>
+                            <Check size={14} strokeWidth={2.5} />
+                            <span>Active Plan</span>
+                          </>
+                        ) : switchingCode === plan.code ? (
+                          <>
+                            <RotateCcw size={14} className="animate-spin" />
+                            <span>Initiating Checkout...</span>
+                          </>
+                        ) : pricePaise > 0 ? (
+                          <>
+                            <CreditCard size={13} />
+                            <span>Pay &amp; Upgrade to {plan.name}</span>
+                            <ArrowRight size={13} />
+                          </>
+                        ) : (
+                          <>
+                            <span>Switch to {plan.name}</span>
+                            <ArrowRight size={13} />
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* =====================================================================
           GST SUBSCRIPTION INVOICES TABLE
          ===================================================================== */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4 bg-slate-50/50">
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-bg/50 px-6 py-4">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-slate-900">GST Subscription Invoices</h2>
-              <span className="rounded-full bg-slate-100 px-2 py-0.2 text-[10px] font-bold text-slate-700">
+              <h2 className="text-sm font-bold text-ink">GST Subscription Invoices</h2>
+              <span className="rounded-full bg-bg px-2 py-0.5 text-[10px] font-bold text-muted">
                 {invoices.length} Invoices
               </span>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted">
               Download tax invoices or submit UTR payment reference for open bills.
             </p>
           </div>
@@ -694,9 +1091,9 @@ export default function BillingPage() {
             type="button"
             onClick={() => void issueInvoice()}
             disabled={isIssuingInvoice}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-bg"
           >
-            <Receipt size={13} className="text-slate-500" />
+            <Receipt size={13} className="text-muted" />
             <span>Generate Invoice</span>
           </button>
         </div>
@@ -704,7 +1101,7 @@ export default function BillingPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <tr className="border-b border-line bg-bg/60 text-[10px] font-bold uppercase tracking-wider text-muted">
                 <th className="px-6 py-3.5">Invoice Number</th>
                 <th className="px-6 py-3.5">Invoice Type</th>
                 <th className="px-6 py-3.5">Status</th>
@@ -766,7 +1163,7 @@ export default function BillingPage() {
                             setUtrModalInvoice(invoice);
                             setUtrValue("");
                           }}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 transition cursor-pointer shadow-2xs"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer shadow-2xs"
                         >
                           <CreditCard size={12} />
                           <span>Record UTR</span>
@@ -851,7 +1248,7 @@ export default function BillingPage() {
                   value={utrValue}
                   onChange={(e) => setUtrValue(e.target.value)}
                   placeholder="e.g. 412389012345"
-                  className="num mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-xs font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="num mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] font-semibold text-slate-900 focus:border-accent focus:outline-none"
                 />
               </div>
 
@@ -859,15 +1256,107 @@ export default function BillingPage() {
                 <button
                   type="button"
                   onClick={() => setUtrModalInvoice(null)}
-                  className="h-9 rounded-lg border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="h-10 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="h-9 rounded-lg bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 transition cursor-pointer"
+                  className="h-10 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
                 >
                   Submit UTR &amp; Mark Paid
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* =====================================================================
+          SUBSCRIPTION PAYMENT CHECKOUT & VERIFICATION MODAL
+         ===================================================================== */}
+      {checkoutSession ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent shadow-2xs">
+                  <CreditCard size={19} />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Subscription Payment Checkout
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Order <span className="font-mono font-semibold text-slate-700">{checkoutSession.gateway_order_id ?? checkoutSession.order_id ?? checkoutSession.reference_id}</span> · Ref{" "}
+                    <span className="font-mono font-semibold text-slate-700">{checkoutSession.invoice_number ?? checkoutSession.reference_id}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutSession(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-700">
+                  {checkoutSession.plan_name} ({checkoutSession.cycle} billing)
+                </span>
+                <span className="num font-semibold text-slate-900">
+                  {formatInr(checkoutSession.subtotal_paise)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-500">
+                <span>GST (18% IGST/CGST+SGST)</span>
+                <span className="num font-medium text-slate-700">
+                  {formatInr(checkoutSession.gst_paise ?? checkoutSession.tax_paise ?? 0)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-semibold text-slate-900">
+                <span>Total Payable</span>
+                <span className="num text-accent">
+                  {formatInr(checkoutSession.amount_paise)}
+                </span>
+              </div>
+            </div>
+
+            <form onSubmit={submitCheckoutUtr} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Enter UPI / NEFT / Gateway Transaction UTR Reference (Min 6 chars) *
+                </label>
+                <input
+                  required
+                  minLength={6}
+                  value={checkoutUtr}
+                  onChange={(e) => setCheckoutUtr(e.target.value)}
+                  placeholder="e.g. 412398765432 or pay_RzpLiveRef01"
+                  className="num mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] font-semibold text-slate-900 focus:border-accent focus:outline-none"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Your subscription plan and feature entitlements activate immediately once the payment reference is verified.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setCheckoutSession(null)}
+                  className="h-10 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
+                >
+                  <ShieldCheck size={14} />
+                  <span>Verify Payment &amp; Activate Plan</span>
                 </button>
               </div>
             </form>

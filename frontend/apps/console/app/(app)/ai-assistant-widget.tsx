@@ -1,398 +1,409 @@
 "use client";
 
-import { useState, useRef, useEffect, type FormEvent } from "react";
-import { 
-  X, 
-  Send, 
-  RotateCcw, 
-  Monitor, 
-  FileText, 
-  ArrowLeftRight,
-  TrendingUp,
-  AlertTriangle,
-  Printer,
-  ChevronRight,
-  Copy,
-  Check
+import {
+  ArrowUpRight,
+  Bot,
+  CreditCard,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Smartphone,
+  X,
 } from "lucide-react";
-import Link from "next/link";
-import { GrokAgentAvatar } from "@selfx/ui";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
-interface Message {
+type QuickLink = { label: string; href: string };
+type StatBadge = { label: string; value: string };
+
+type Message = {
   id: string;
   sender: "user" | "assistant";
   text: string;
   time: string;
-}
+  quickLinks?: QuickLink[];
+  statsBadges?: StatBadge[];
+};
 
 const POPULAR_QUESTIONS = [
-  "How much did we sell today?",
-  "Which products are low on stock?",
-  "Show me payment method breakdown",
-  "How do I pair a new POS terminal?",
-  "How do weighing scales work in SelfX?",
-  "How do I do an inter-branch stock transfer?",
+  {
+    q: "How were sales today?",
+    sub: "Today's orders & revenue",
+  },
+  {
+    q: "What is low on stock?",
+    sub: "Reorder alerts & quantities",
+  },
+  {
+    q: "Check store availability",
+    sub: "Hours & storefront status",
+  },
+  {
+    q: "How do I manage POS & printers?",
+    sub: "Terminals & departments",
+  },
 ];
 
-const QUICK_JUMPS = [
-  { label: "Today's Sales", href: "/reports", icon: TrendingUp },
-  { label: "Low Stock", href: "/inventory", icon: AlertTriangle },
-  { label: "Pair POS", href: "/pos-terminals", icon: Monitor },
-  { label: "GST Audit Pack", href: "/reports", icon: FileText },
-  { label: "Branch Transfer", href: "/inventory", icon: ArrowLeftRight },
-  { label: "Printers & Scales", href: "/printer-setup", icon: Printer },
+const JUMP_PAGES = [
+  { label: "Settings", href: "/settings", icon: SlidersHorizontal },
+  { label: "POS Terminals", href: "/pos-terminals", icon: Smartphone },
+  { label: "Payment Gateways", href: "/settings/gateways", icon: CreditCard },
 ];
 
-function token() {
+const PWA_ROUTES = new Set(["/pos", "/store-display", "/store", "/driver-app"]);
+
+function readXsrfToken(): string {
   if (typeof document === "undefined") return "";
   return decodeURIComponent(
-    document.cookie
-      .split("; ")
-      .find((row) => row.startsWith("XSRF-TOKEN="))
-      ?.slice("XSRF-TOKEN=".length) ?? "",
-  );
-}
-
-/**
- * Super professional Enterprise AI Intelligence Logo / Icon
- * Sleek geometric neural matrix with zero sparkles.
- */
-function AiIntelligenceLogo({ className = "h-5 w-5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className}>
-      <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.5" strokeOpacity="0.4" />
-      <path
-        d="M12 4.5V19.5M4.5 12H19.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeOpacity="0.6"
-      />
-      <rect
-        x="8.5"
-        y="8.5"
-        width="7"
-        height="7"
-        rx="2"
-        fill="currentColor"
-        fillOpacity="0.25"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      />
-      <circle cx="12" cy="12" r="1.75" fill="currentColor" />
-    </svg>
+    document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
   );
 }
 
 export function TenantAiAssistantWidget() {
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: "welcome",
-      sender: "assistant",
-      text: "Hello! I am your SelfX Retail Intelligence assistant. I have direct access to your real-time store metrics, low-stock inventory, POS terminals, and operational workflows. How can I assist you today?",
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    },
-  ]);
+  const [storeName, setStoreName] = useState<string>("your store");
+  const [aiReady, setAiReady] = useState(true);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    fetch("/api/v1/ai/status", { credentials: "include", headers: { Accept: "application/json" } })
+      .then((res) => res.json())
+      .then((data: { data?: { ready?: boolean; ai_ready?: boolean; store_name?: string } }) => {
+        const ready = data?.data?.ready ?? data?.data?.ai_ready;
+        if (ready === false) setAiReady(false);
+        if (data?.data?.store_name) setStoreName(data.data.store_name);
+      })
+      .catch(() => {});
+
+    fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { data?: { store?: { name?: string }; tenant?: { name?: string } } } | null) => {
+        const name = data?.data?.store?.name || data?.data?.tenant?.name;
+        if (name) setStoreName(name);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
       chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, isOpen]);
+  }, [messages, isLoading, isOpen]);
 
-  async function sendMessage(textToSend?: string) {
-    const text = (textToSend ?? input).trim();
+  const sendMessage = async (preset?: string) => {
+    const text = (preset ?? input).trim();
     if (!text || isLoading) return;
+    if (!preset) setInput("");
 
     const userMsg: Message = {
-      id: `usr-${Date.now()}`,
+      id: Date.now().toString(),
       sender: "user",
       text,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
-    setMessages((prev) => [...prev, userMsg]);
-    setInput("");
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
     setIsLoading(true);
 
     try {
-      const response = await fetch("/api/v1/ai/assistant", {
+      const res = await fetch("/api/v1/ai/assistant", {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
-          "X-XSRF-TOKEN": token(),
+          "X-XSRF-TOKEN": readXsrfToken(),
         },
         body: JSON.stringify({
           message: text,
-          history: messages.map((m) => ({ role: m.sender, content: m.text })),
+          history: nextMessages.slice(-8).map((m) => ({
+            role: m.sender === "user" ? "user" : "assistant",
+            content: m.text,
+          })),
         }),
       });
-
-      const res = await response.json();
-      const replyText =
-        res?.data?.reply ?? res?.reply ?? "I received your query but couldn't generate an answer. Please try again.";
-
-      const botMsg: Message = {
-        id: `bot-${Date.now()}`,
-        sender: "assistant",
-        text: replyText,
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      const json = (await res.json()) as {
+        data?: { reply?: string; quick_links?: QuickLink[]; stats_badges?: StatBadge[] };
+        error?: { message?: string };
       };
 
-      setMessages((prev) => [...prev, botMsg]);
+      const replyText = res.ok
+        ? json.data?.reply || "I checked your store records and finished preparing your summary."
+        : json.error?.message || "Unable to reach AI Assistant right now.";
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: (Date.now() + 1).toString(),
+          sender: "assistant",
+          text: replyText,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          quickLinks: json.data?.quick_links,
+          statsBadges: json.data?.stats_badges,
+        },
+      ]);
     } catch {
       setMessages((prev) => [
         ...prev,
         {
-          id: `bot-err-${Date.now()}`,
+          id: (Date.now() + 1).toString(),
           sender: "assistant",
-          text: "Temporary connection error. Please verify network connectivity or try again.",
+          text: "Network error while contacting the AI Assistant. Please try again.",
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
       ]);
     } finally {
       setIsLoading(false);
     }
-  }
+  };
 
-  function handleReset() {
-    setMessages([
-      {
-        id: "welcome",
-        sender: "assistant",
-        text: "Hello! I am your SelfX Retail Intelligence assistant. I have direct access to your real-time store metrics, low-stock inventory, POS terminals, and operational workflows. How can I assist you today?",
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      },
-    ]);
-  }
-
-  function handleCopy(id: string, text: string) {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
-    }
-  }
+  if (!aiReady) return null;
 
   return (
     <>
-      {/* Sleek Floating Action Button with Grok-style Animated AI Avatar */}
-      <button
-        onClick={() => setIsOpen((prev) => !prev)}
-        aria-label="Open SelfX AI Assistant"
-        className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#0b0f19] text-white shadow-[0_10px_35px_rgba(0,0,0,0.45)] hover:shadow-[0_12px_40px_rgba(56,189,248,0.35)] hover:scale-105 active:scale-95 transition-all duration-200 group border border-sky-500/40 p-1"
-      >
-        {isOpen ? (
-          <X className="h-6 w-6 transition-transform group-hover:rotate-90 duration-200 text-slate-200" />
-        ) : (
-          <div className="relative flex items-center justify-center">
-            <GrokAgentAvatar size="md" glowColor="#38bdf8" eyeColor="#38bdf8" />
-            <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-sky-400" />
-            </span>
-          </div>
-        )}
-      </button>
+      {/* Theme-reactive Launcher Pill / Close Circle */}
+      {isOpen ? (
+        <button
+          type="button"
+          onClick={() => setIsOpen(false)}
+          aria-label="Close AI Assistant"
+          className="fixed bottom-5 right-5 z-50 flex size-11 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-ink shadow-xl transition hover:opacity-95"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          aria-label="Ask AI"
+          className="fixed bottom-5 right-5 z-50 inline-flex cursor-pointer items-center gap-2 rounded-full bg-accent px-4 py-2.5 text-[14px] font-semibold text-accent-ink shadow-xl transition hover:opacity-95 active:scale-[0.98]"
+        >
+          <Bot className="h-4 w-4" />
+          <span>Ask AI</span>
+        </button>
+      )}
 
-      {/* Chat Flyout Modal */}
+      {/* Clean Surface AI Chat Panel (Image 2 Reference) */}
       {isOpen && (
-        <div className="fixed bottom-24 right-6 z-50 flex flex-col w-[390px] sm:w-[430px] max-w-[calc(100vw-32px)] h-[630px] max-h-[82vh] rounded-3xl border border-line bg-surface shadow-[0_20px_50px_rgba(15,23,42,0.22)] overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200 backdrop-blur-md">
+        <div className="fixed bottom-[76px] right-5 z-50 flex h-[590px] max-h-[calc(100vh-110px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-sky-500/20 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 px-4 py-3 text-white">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 border border-sky-400/30 text-white shadow-inner p-0.5">
-                <GrokAgentAvatar size="sm" glowColor="#38bdf8" eyeColor="#38bdf8" />
+          <div className="flex items-center justify-between border-b border-line bg-surface px-4 py-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-ink shadow-2xs">
+                <Bot className="h-4 w-4" />
               </div>
-              <div>
-                <h3 className="text-sm font-semibold tracking-tight flex items-center gap-2">
-                  SelfX Intelligence Core
-                  <span className="rounded-md bg-sky-500/20 border border-sky-400/30 px-1.5 py-0.5 text-[9.5px] font-mono uppercase tracking-wider text-sky-200">
-                    RAG v2.0
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[13.5px] font-semibold text-ink">AI Assistant</span>
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[14px] font-semibold text-emerald-700">
+                    Online
                   </span>
-                </h3>
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Retail Operations • Connected</span>
                 </div>
+                <p className="truncate text-[13.5px] text-muted">Help for {storeName}</p>
               </div>
             </div>
 
             <div className="flex items-center gap-1">
               <button
-                onClick={handleReset}
+                type="button"
+                onClick={() => setMessages([])}
                 title="Reset conversation"
-                className="rounded-lg p-1.5 text-white/80 hover:bg-white/20 hover:text-white transition"
+                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted transition hover:bg-bg hover:text-ink"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
               <button
+                type="button"
                 onClick={() => setIsOpen(false)}
-                className="rounded-lg p-1.5 text-white/80 hover:bg-white/20 hover:text-white transition"
+                title="Close"
+                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted transition hover:bg-bg hover:text-ink"
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          {/* Chat Body */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs bg-bg/40">
-            {/* Enterprise Intelligence Capabilities Card */}
-            <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900/50 bg-gradient-to-br from-amber-50/90 via-orange-50/60 to-surface dark:from-amber-950/25 dark:to-surface p-4 space-y-3 shadow-2xs">
-              <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-semibold text-xs">
-                <AiIntelligenceLogo className="h-4 w-4 text-orange-600 shrink-0" />
-                <span>Real-Time Operational Retail Intelligence</span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-amber-950/80 dark:text-amber-200/80">
-                Instant analytics for today&apos;s realized gross sales, tender split, low-stock reorder thresholds, POS pairing keys, and GST compliance.
-              </p>
+          {/* Body */}
+          <div className="flex-1 overflow-y-auto bg-surface px-4 py-3.5">
+            {messages.length === 0 ? (
+              <div className="space-y-4">
+                {/* Welcome Card */}
+                <div className="rounded-2xl border border-line bg-bg/70 p-4 space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-ink">
+                      <Bot className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-[13.5px] font-semibold text-ink leading-tight">How can I help?</h3>
+                      <p className="text-[13.5px] text-muted">Your AI assistant for sales &amp; ops</p>
+                    </div>
+                  </div>
+                  <p className="text-[13.5px] leading-relaxed text-muted">
+                    I can answer questions about live sales, stock, orders, and departments — and walk you through store setup like POS, kiosk, hours, payments, and settings.
+                  </p>
+                </div>
 
-              {/* Quick Jump Shortcuts */}
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                {QUICK_JUMPS.map((q) => {
-                  const Icon = q.icon;
+                {/* Jump to a page */}
+                <div className="space-y-2">
+                  <p className="text-[13.5px] font-semibold text-muted">Jump to a page</p>
+                  <div className="space-y-1.5">
+                    {JUMP_PAGES.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <a
+                          key={item.href}
+                          href={item.href}
+                          className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2.5 transition hover:border-accent/50 hover:bg-bg/50"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex size-7 items-center justify-center rounded-lg bg-accent text-accent-ink">
+                              <Icon className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="text-[13.5px] font-semibold text-ink">{item.label}</span>
+                          </div>
+                          <ArrowUpRight className="h-3.5 w-3.5 text-muted" />
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {messages.map((m) => {
+                  const isUser = m.sender === "user";
                   return (
-                    <Link
-                      key={q.label}
-                      href={q.href}
-                      onClick={() => setIsOpen(false)}
-                      className="flex items-center gap-1.5 rounded-xl border border-amber-200/70 dark:border-amber-800/40 bg-surface/90 px-2.5 py-2 text-[10.5px] font-semibold text-ink hover:bg-amber-100/60 dark:hover:bg-amber-950/50 transition shadow-2xs group"
-                    >
-                      <Icon className="h-3.5 w-3.5 text-orange-600 shrink-0 group-hover:scale-110 transition-transform" />
-                      <span className="truncate">{q.label}</span>
-                    </Link>
+                    <div key={m.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
+                      <div className={`flex max-w-[90%] gap-2 ${isUser ? "flex-row-reverse" : "flex-row"}`}>
+                        {!isUser && (
+                          <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-ink shadow-2xs">
+                            <Bot className="h-3.5 w-3.5" />
+                          </div>
+                        )}
+                        <div
+                          className={`rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
+                            isUser
+                              ? "rounded-tr-xs bg-accent text-accent-ink shadow-xs"
+                              : "rounded-tl-xs border border-line bg-bg/65 text-ink"
+                          }`}
+                        >
+                          <div className="whitespace-pre-line">{renderFormattedText(m.text)}</div>
+                          <div
+                            className={`mt-1 text-right text-[14px] ${
+                              isUser ? "opacity-75" : "text-muted"
+                            }`}
+                          >
+                            {m.time}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!isUser && m.statsBadges && m.statsBadges.length > 0 && (
+                        <div className="mt-2 ml-9 flex flex-wrap gap-1.5">
+                          {m.statsBadges.map((b, i) => (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[13.5px] font-medium text-ink"
+                            >
+                              <span className="text-muted">{b.label}:</span>
+                              <span className="font-semibold text-accent">{b.value}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isUser && m.quickLinks && m.quickLinks.length > 0 && (
+                        <div className="mt-2 ml-9 flex flex-wrap gap-1.5">
+                          {m.quickLinks.map((ql) => {
+                            const isPwa = PWA_ROUTES.has(ql.href);
+                            return (
+                              <a
+                                key={ql.href + ql.label}
+                                href={ql.href}
+                                target={isPwa ? "_blank" : undefined}
+                                rel={isPwa ? "noopener noreferrer" : undefined}
+                                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[13.5px] font-semibold text-accent transition hover:border-accent hover:bg-accent-soft"
+                              >
+                                <span>{ql.label}</span>
+                                <ArrowUpRight className="h-3 w-3" />
+                              </a>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
-              </div>
-            </div>
 
-            {/* Suggested Questions Pills */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
-                Frequently Inquired Topics
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {POPULAR_QUESTIONS.map((q) => (
+                {isLoading && (
+                  <div className="flex gap-2 justify-start">
+                    <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-ink">
+                      <Bot className="h-3.5 w-3.5" />
+                    </div>
+                    <div className="flex items-center gap-1.5 rounded-2xl rounded-tl-xs border border-line bg-bg/65 px-3.5 py-3">
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent animate-bounce [animation-delay:-0.3s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent animate-bounce [animation-delay:-0.15s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent animate-bounce" />
+                    </div>
+                  </div>
+                )}
+                <div ref={chatBottomRef} />
+              </div>
+            )}
+          </div>
+
+          {/* Popular Questions Strip (shown cleanly above composer in empty state) */}
+          {messages.length === 0 && (
+            <div className="border-t border-line/70 bg-surface px-4 pt-2.5 pb-1.5">
+              <p className="mb-1.5 text-[13.5px] font-semibold text-muted">Popular questions</p>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {POPULAR_QUESTIONS.map((item) => (
                   <button
-                    key={q}
+                    key={item.q}
                     type="button"
-                    onClick={() => void sendMessage(q)}
-                    className="rounded-xl border border-line bg-surface hover:border-orange-500 hover:text-orange-600 dark:hover:text-orange-400 px-3 py-1.5 text-[11px] font-medium text-ink transition shadow-2xs text-left"
+                    onClick={() => void sendMessage(item.q)}
+                    className="shrink-0 cursor-pointer rounded-xl border border-line bg-bg/50 px-3 py-2 text-left transition hover:border-accent/60 hover:bg-accent-soft"
                   >
-                    {q}
+                    <p className="text-[14px] font-semibold text-ink whitespace-nowrap">{item.q}</p>
+                    <p className="text-[13.5px] text-muted whitespace-nowrap">{item.sub}</p>
                   </button>
                 ))}
               </div>
             </div>
+          )}
 
-            {/* Messages Feed */}
-            <div className="space-y-3 pt-2">
-              {messages.map((m) => {
-                const isBot = m.sender === "assistant";
-                return (
-                  <div
-                    key={m.id}
-                    className={`flex gap-2.5 ${isBot ? "justify-start" : "justify-end"}`}
-                  >
-                    {isBot && (
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-900 border border-sky-500/30 shadow-2xs overflow-hidden">
-                        <GrokAgentAvatar size="sm" className="scale-[0.7]" glowColor="#38bdf8" eyeColor="#38bdf8" />
-                      </div>
-                    )}
-                    <div
-                      className={`group relative max-w-[84%] rounded-2xl p-3.5 shadow-2xs space-y-1 text-xs leading-relaxed ${
-                        isBot
-                          ? "bg-surface border border-line text-ink rounded-tl-xs"
-                          : "bg-gradient-to-r from-orange-600 to-amber-600 text-white rounded-tr-xs shadow-orange-500/10"
-                      }`}
-                    >
-                      <div className="whitespace-pre-line font-normal">
-                        {renderFormattedText(m.text)}
-                      </div>
-                      <div className="flex items-center justify-between pt-1">
-                        {isBot ? (
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(m.id, m.text)}
-                            className="opacity-0 group-hover:opacity-100 text-[10px] text-muted hover:text-ink flex items-center gap-1 transition"
-                          >
-                            {copiedId === m.id ? (
-                              <>
-                                <Check className="h-3 w-3 text-emerald-500" /> Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" /> Copy
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <div />
-                        )}
-                        <span
-                          className={`text-[9.5px] ${
-                            isBot ? "text-muted" : "text-white/80"
-                          }`}
-                        >
-                          {m.time}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {isLoading && (
-                <div className="flex gap-2.5 justify-start">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-900 border border-sky-500/30 overflow-hidden">
-                    <GrokAgentAvatar size="sm" className="scale-[0.7]" glowColor="#38bdf8" eyeColor="#38bdf8" />
-                  </div>
-                  <div className="bg-surface border border-line rounded-2xl rounded-tl-xs p-3.5 shadow-2xs flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-orange-500 animate-bounce [animation-delay:-0.3s]" />
-                    <span className="h-2 w-2 rounded-full bg-orange-500 animate-bounce [animation-delay:-0.15s]" />
-                    <span className="h-2 w-2 rounded-full bg-orange-500 animate-bounce" />
-                  </div>
-                </div>
-              )}
-              <div ref={chatBottomRef} />
-            </div>
-          </div>
-
-          {/* Footer Input */}
+          {/* Bordered Composer */}
           <form
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
               void sendMessage();
             }}
-            className="border-t border-line bg-surface p-3"
+            className="border-t border-line bg-surface px-3.5 pt-2.5 pb-2.5"
           >
-            <div className="flex items-center gap-2 rounded-2xl border border-line bg-bg/50 px-3.5 py-2 focus-within:border-orange-500 focus-within:bg-surface focus-within:ring-2 focus-within:ring-orange-500/10 transition">
+            <div className="flex items-center gap-2 rounded-xl border-2 border-accent/65 bg-surface px-3 py-1.5 focus-within:border-accent transition">
               <input
                 type="text"
-                placeholder="Ask about live sales, stock, POS terminals, or GST..."
+                placeholder="Ask a question..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 disabled={isLoading}
-                className="w-full bg-transparent text-xs text-ink placeholder:text-muted outline-none"
+                className="w-full bg-transparent text-[13.5px] text-ink placeholder:text-muted outline-none"
               />
               <button
                 type="submit"
                 disabled={!input.trim() || isLoading}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-orange-600 text-white transition hover:bg-orange-700 disabled:opacity-40 shadow-xs"
+                aria-label="Send message"
+                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-accent text-accent-ink transition hover:opacity-90 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="mt-2 text-center text-[10px] text-muted">
-              SelfX Retail Enterprise Intelligence Core • Powered by Deterministic Store Models
-            </div>
+            <p className="mt-1.5 text-center text-[14px] text-muted">
+              Enter to send · Shift+Enter for a new line
+            </p>
           </form>
         </div>
       )}
@@ -402,10 +413,10 @@ export function TenantAiAssistantWidget() {
 
 function renderFormattedText(text: string) {
   return text.split("\n").map((line, idx) => {
-    let trimmed = line.trim();
+    const trimmed = line.trim();
     if (trimmed.startsWith("### ")) {
       return (
-        <h4 key={idx} className="font-semibold text-xs text-ink mt-1 mb-0.5">
+        <h4 key={idx} className="mt-1 mb-0.5 text-[13.5px] font-semibold text-ink">
           {trimmed.replace("### ", "")}
         </h4>
       );
@@ -413,8 +424,8 @@ function renderFormattedText(text: string) {
     if (trimmed.startsWith("- ")) {
       const content = trimmed.substring(2);
       return (
-        <div key={idx} className="flex items-start gap-1.5 ml-1 my-0.5">
-          <span className="text-orange-600 font-semibold">•</span>
+        <div key={idx} className="my-0.5 ml-1 flex items-start gap-1.5">
+          <span className="font-semibold text-accent">•</span>
           <span>{replaceBold(content)}</span>
         </div>
       );
@@ -432,7 +443,7 @@ function replaceBold(str: string) {
   return parts.map((part, index) => {
     if (part.startsWith("**") && part.endsWith("**")) {
       return (
-        <strong key={index} className="font-semibold text-foreground">
+        <strong key={index} className="font-semibold text-ink">
           {part.slice(2, -2)}
         </strong>
       );

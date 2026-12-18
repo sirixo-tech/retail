@@ -5,16 +5,20 @@ type Variant = "primary" | "secondary" | "ghost" | "danger";
 type Size = "sm" | "md" | "lg";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-ink hover:brightness-95",
-  secondary: "bg-surface text-ink border border-line hover:bg-bg",
-  ghost: "bg-transparent text-muted hover:bg-bg hover:text-ink",
-  danger: "bg-danger text-white hover:brightness-95",
+  primary:
+    "border border-transparent bg-accent-btn text-accent-ink shadow-xs hover:bg-accent-hover",
+  secondary:
+    "border border-line bg-surface text-ink shadow-2xs hover:bg-surface-muted",
+  ghost:
+    "border border-transparent bg-transparent text-muted hover:bg-surface-muted hover:text-ink",
+  danger:
+    "border border-transparent bg-danger text-white shadow-xs hover:opacity-95",
 };
 
 const sizes: Record<Size, string> = {
-  sm: "h-8 px-3 text-[13px]",
-  md: "h-9 px-3.5 text-sm",
-  lg: "h-11 px-4 text-[15px]",
+  sm: "h-8 rounded-xl px-3 text-[12px]",
+  md: "h-9 rounded-xl px-4 text-[13px]",
+  lg: "h-10 rounded-xl px-5 text-[13.5px]",
 };
 
 export function Button({
@@ -31,7 +35,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        "inline-flex cursor-pointer items-center justify-center gap-2 rounded-[6px] font-medium transition duration-150 ease-out disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex cursor-pointer items-center justify-center gap-1.5 font-semibold transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:pointer-events-none disabled:opacity-50",
         variants[variant],
         sizes[size],
         className,

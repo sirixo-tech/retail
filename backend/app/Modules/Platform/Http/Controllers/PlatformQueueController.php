@@ -4,7 +4,6 @@ namespace App\Modules\Platform\Http\Controllers;
 
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -58,6 +57,7 @@ class PlatformQueueController
     {
         try {
             Artisan::call('queue:retry', ['id' => 'all']);
+
             return ApiResponse::ok([
                 'message' => 'All failed queue jobs queued for retry.',
                 'output' => trim(Artisan::output()),
@@ -71,6 +71,7 @@ class PlatformQueueController
     {
         try {
             Artisan::call('queue:flush');
+
             return ApiResponse::ok([
                 'message' => 'Failed jobs queue flushed.',
             ]);

@@ -2,19 +2,21 @@
 
 namespace App\Modules\Tenancy\Actions;
 
+use App\Modules\Identity\Models\StaffProfile;
+use App\Modules\Identity\Models\User;
 use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanFeature;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Modules\Plans\Models\Subscription;
 use App\Modules\Tenancy\Models\Tenant;
+use App\Support\BrandConfig;
+use App\Support\PlatformConfig;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class CreateTenant
 {
-    public function __construct(private ProvisionTenant $provision)
-    {
-    }
+    public function __construct(private ProvisionTenant $provision) {}
 
     /**
      * @param  array<string, mixed>  $input
@@ -30,13 +32,21 @@ class CreateTenant
 
         $slug = strtolower((string) $input['slug']);
         $this->assertSlug($slug);
+        $this->assertOwnerEmail((string) $input['email']);
 
         $plan = Plan::query()->where('code', $input['plan_code'])->firstOrFail();
+        $wantedCycle = (string) ($input['cycle'] ?? 'monthly');
+        $cycleCandidates = in_array($wantedCycle, ['annual', 'yearly'], true) ? ['annual', 'yearly'] : [$wantedCycle];
         $price = PlanPrice::query()
             ->where('plan_id', $plan->id)
-            ->where('cycle', $input['cycle'] ?? 'monthly')
+            ->whereIn('cycle', $cycleCandidates)
             ->where('active', true)
-            ->firstOrFail();
+            ->first();
+        if (! $price) {
+            throw ValidationException::withMessages([
+                'plan_code' => 'That plan has no active price for the selected billing cycle.',
+            ]);
+        }
 
         if ($input['kind'] === 'organization' && ! $this->allowsMultiStore($plan)) {
             throw ValidationException::withMessages([
@@ -44,31 +54,56 @@ class CreateTenant
             ]);
         }
 
-        $tenant = DB::transaction(function () use ($input, $slug, $plan, $price, $idempotencyKey) {
+        $rawGeneral = PlatformConfig::all()['general'] ?? [];
+        $general = array_replace([
+            'trial_days' => 14,
+            'grace_period_days' => 7,
+            'default_timezone' => 'Asia/Kolkata',
+            'default_currency' => 'INR',
+        ], $rawGeneral);
+        $tenant = DB::transaction(function () use ($input, $slug, $plan, $price, $idempotencyKey, $general, $rawGeneral) {
+            $billingMode = in_array($input['billing_mode'] ?? '', ['organization_pays', 'vendor_pays', 'hybrid'], true)
+                ? (string) $input['billing_mode']
+                : 'organization_pays';
+
             $tenant = Tenant::query()->create([
                 'kind' => $input['kind'],
                 'name' => $input['business_name'],
                 'legal_name' => $input['legal_name'] ?? $input['business_name'],
                 'slug' => $slug,
-                'email' => $input['email'],
+                'email' => strtolower(trim((string) $input['email'])),
                 'phone_e164' => $input['phone'] ?? null,
                 'gstin' => $input['gstin'] ?? null,
                 'status' => 'provisioning',
-                'timezone' => 'Asia/Kolkata',
-                'currency' => 'INR',
+                'timezone' => is_string($general['default_timezone'] ?? null) && $general['default_timezone'] !== '' ? $general['default_timezone'] : 'Asia/Kolkata',
+                'currency' => is_string($general['default_currency'] ?? null) && $general['default_currency'] !== '' ? $general['default_currency'] : 'INR',
                 'provision_status' => 'running',
                 'idempotency_key' => $idempotencyKey,
+                'organization_id' => $input['organization_id'] ?? null,
+                'billing_mode' => $billingMode,
             ]);
 
-            $trialDays = (int) $price->trial_days;
+            if (isset($input['trial_days'])) {
+                $trialDays = max(0, (int) $input['trial_days']);
+            } elseif ((int) $price->trial_days > 0) {
+                $trialDays = (int) $price->trial_days;
+            } elseif (array_key_exists('trial_days', $rawGeneral)) {
+                $trialDays = max(0, (int) $rawGeneral['trial_days']);
+            } else {
+                $trialDays = max(0, (int) ($general['trial_days'] ?? 14));
+            }
+            $graceDays = max(0, (int) ($general['grace_period_days'] ?? 0));
+            $trialEnds = $trialDays > 0 ? now()->addDays($trialDays) : null;
+            $periodEnd = in_array($price->cycle, ['annual', 'yearly'], true) ? now()->addYear() : now()->addMonth();
             Subscription::query()->create([
                 'tenant_id' => $tenant->id,
                 'plan_id' => $plan->id,
                 'plan_price_id' => $price->id,
                 'status' => $trialDays > 0 ? 'trialing' : 'active',
-                'trial_ends_at' => $trialDays > 0 ? now()->addDays($trialDays) : null,
+                'trial_ends_at' => $trialEnds,
+                'grace_ends_at' => ($trialEnds ?? now())->copy()->addDays($graceDays),
                 'current_period_start' => now(),
-                'current_period_end' => now()->addMonth(),
+                'current_period_end' => $periodEnd,
             ]);
 
             return $tenant;
@@ -86,15 +121,68 @@ class CreateTenant
 
     private function assertSlug(string $slug): void
     {
-        if (DB::table('reserved_slugs')->where('slug', $slug)->exists() || Tenant::query()->where('slug', $slug)->exists()) {
+        $normalized = strtolower(trim($slug));
+        if (app(BrandConfig::class)->isReservedSubdomain($normalized)
+            || DB::table('reserved_slugs')->where('slug', $normalized)->exists()) {
             throw ValidationException::withMessages([
-                'slug' => 'That store address is reserved or already used.',
+                'slug' => "“{$slug}” is reserved. Choose a different store address.",
+            ]);
+        }
+
+        $existing = Tenant::withTrashed()->where('slug', $slug)->first();
+        if (! $existing) {
+            return;
+        }
+        if ($existing->trashed() || $existing->provision_status === 'failed') {
+            $existing->slug = $slug.'-retired-'.substr((string) $existing->id, 0, 8);
+            $existing->save();
+            DB::table('stores')->where('tenant_id', $existing->id)->where('public_slug', $slug)->update([
+                'public_slug' => $existing->slug,
+                'updated_at' => now(),
+            ]);
+
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'slug' => "“{$slug}” is already used by another store. Choose a different store address.",
+        ]);
+    }
+
+    private function assertOwnerEmail(string $email): void
+    {
+        $email = strtolower(trim($email));
+        $user = User::query()->whereRaw('lower(email) = ?', [$email])->first();
+        if ($user?->isPlatform()) {
+            throw ValidationException::withMessages([
+                'email' => 'That email belongs to a platform admin. Use the store owner’s email.',
+            ]);
+        }
+        $store = $user ? $this->liveStoreForUser($user->id) : null;
+        if ($store) {
+            throw ValidationException::withMessages([
+                'email' => "This owner email already runs {$store->name}. Use a different email for the new store.",
             ]);
         }
     }
 
+    private function liveStoreForUser(string $userId): ?Tenant
+    {
+        $tenantIds = StaffProfile::query()->withoutTenancy()->where('user_id', $userId)->pluck('tenant_id');
+
+        return Tenant::query()
+            ->whereIn('id', $tenantIds)
+            ->where('provision_status', 'completed')
+            ->where('status', 'active')
+            ->first();
+    }
+
     private function allowsMultiStore(Plan $plan): bool
     {
+        if (($plan->target_kind ?? '') === 'organization') {
+            return true;
+        }
+
         return PlanFeature::query()
             ->where('plan_id', $plan->id)
             ->whereHas('feature', fn ($q) => $q->where('key', 'module.multi_store'))

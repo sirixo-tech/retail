@@ -4,10 +4,17 @@
   "scripts": {
     "dev": "turbo dev",
     "build": "turbo build",
-    "typecheck": "turbo typecheck"
+    "typecheck": "turbo typecheck",
+    "lint:tokens": "node scripts/check-design-tokens.mjs",
+    "check:openapi": "node scripts/check-openapi-coverage.mjs",
+    "test:unit": "node --test frontend/tests/security-and-scale.test.mjs"
   },
   "devDependencies": {
     "turbo": "^2.10.2"
   },
   "packageManager": "pnpm@12.11.2"
 }
+
+
+
+ 

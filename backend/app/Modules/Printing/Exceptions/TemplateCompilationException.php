@@ -2,8 +2,6 @@
 
 namespace App\Modules\Printing\Exceptions;
 
-use Exception;
+use RuntimeException;
 
-class TemplateCompilationException extends Exception
-{
-}
+class TemplateCompilationException extends RuntimeException {}

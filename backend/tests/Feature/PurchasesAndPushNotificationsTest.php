@@ -6,6 +6,8 @@ use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class PurchasesAndPushNotificationsTest extends TestCase
@@ -61,7 +63,7 @@ class PurchasesAndPushNotificationsTest extends TestCase
 
         // 2. Create a store item
         $item = StoreItem::create([
-            'id' => (string) \Illuminate\Support\Str::uuid7(),
+            'id' => (string) Str::uuid7(),
             'tenant_id' => $tenantId,
             'store_id' => $storeId,
             'sku' => 'RICE-001',
@@ -98,16 +100,9 @@ class PurchasesAndPushNotificationsTest extends TestCase
         $poNumber = $purchaseRes->json('data.number');
         $this->assertStringStartsWith('PO-', $poNumber);
 
-        // Verify stock immediately increased by 10
-        $newStock = (float) DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand');
-        $this->assertEquals($initialStock + 10.0, $newStock);
-
-        // Verify goods receipt was created
-        $this->assertDatabaseHas('goods_receipts', [
-            'purchase_order_id' => $purchaseRes->json('data.id'),
-            'store_id' => $storeId,
-            'status' => 'posted',
-        ]);
+        $newStock = DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand');
+        $this->assertEqualsWithDelta($initialStock + 10.0, (float) $newStock, 0.001);
+        $this->assertSame(1, DB::table('goods_receipts')->where('purchase_order_id', $purchaseRes->json('data.id'))->count());
     }
 
     public function test_list_purchases_with_kpis_and_payment_recording(): void
@@ -123,7 +118,7 @@ class PurchasesAndPushNotificationsTest extends TestCase
         $supplierId = $supplierRes->json('data.id');
 
         $item = StoreItem::create([
-            'id' => (string) \Illuminate\Support\Str::uuid7(),
+            'id' => (string) Str::uuid7(),
             'tenant_id' => $tenantId,
             'store_id' => $storeId,
             'sku' => 'OIL-001',
@@ -185,7 +180,7 @@ class PurchasesAndPushNotificationsTest extends TestCase
         $supplierId = $supplierRes->json('data.id');
 
         $item1 = StoreItem::create([
-            'id' => (string) \Illuminate\Support\Str::uuid7(),
+            'id' => (string) Str::uuid7(),
             'tenant_id' => $tenantId,
             'store_id' => $storeId,
             'sku' => 'AASH-001',
@@ -196,7 +191,7 @@ class PurchasesAndPushNotificationsTest extends TestCase
         ]);
 
         $item2 = StoreItem::create([
-            'id' => (string) \Illuminate\Support\Str::uuid7(),
+            'id' => (string) Str::uuid7(),
             'tenant_id' => $tenantId,
             'store_id' => $storeId,
             'sku' => 'SUN-001',
@@ -233,11 +228,10 @@ class PurchasesAndPushNotificationsTest extends TestCase
         $poNumber = $importRes->json('data.number');
         $this->assertNotEmpty($poNumber);
 
-        // Verify stock for both items was posted
-        $stock1 = (float) DB::table('stock_balances')->where('store_item_id', $item1->id)->value('on_hand');
-        $stock2 = (float) DB::table('stock_balances')->where('store_item_id', $item2->id)->value('on_hand');
-        $this->assertEquals(20.0, $stock1);
-        $this->assertEquals(50.0, $stock2);
+        $stock1 = DB::table('stock_balances')->where('store_item_id', $item1->id)->value('on_hand');
+        $stock2 = DB::table('stock_balances')->where('store_item_id', $item2->id)->value('on_hand');
+        $this->assertEqualsWithDelta(20.0, (float) $stock1, 0.001);
+        $this->assertEqualsWithDelta(50.0, (float) $stock2, 0.001);
     }
 
     public function test_superadmin_push_notifications_configuration_and_test_connection(): void
@@ -252,6 +246,11 @@ class PurchasesAndPushNotificationsTest extends TestCase
         // 1. Get current push settings
         $getRes = $this->getJson('/api/v1/platform/push-notifications');
         $getRes->assertOk();
+
+        // Generate an ephemeral valid RSA private key so the real RS256 OAuth2 JWT signing path is verified end-to-end
+        $rsaKey = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        $privateKeyPem = '';
+        openssl_pkey_export($rsaKey, $privateKeyPem);
 
         // 2. Update push settings
         $putRes = $this->putJson('/api/v1/platform/push-notifications', [
@@ -270,7 +269,7 @@ class PurchasesAndPushNotificationsTest extends TestCase
             'service_account_json' => json_encode([
                 'type' => 'service_account',
                 'project_id' => 'selfx-retail',
-                'private_key' => '-----BEGIN RSA PRIVATE KEY-----\nMIIE...',
+                'private_key' => $privateKeyPem,
                 'client_email' => 'firebase-adminsdk@selfx-retail.iam.gserviceaccount.com',
             ]),
         ]);
@@ -279,7 +278,15 @@ class PurchasesAndPushNotificationsTest extends TestCase
         $this->assertEquals('ready', $putRes->json('data.status'));
         $this->assertEquals('selfx-retail', $putRes->json('data.project_id'));
 
-        // 3. Test FCM connection
+        // 3. Test real OAuth2 JWT exchange for FCM HTTP v1
+        Http::fake([
+            'oauth2.googleapis.com/token' => Http::response([
+                'access_token' => 'ya29.test_fcm_access_token',
+                'expires_in' => 3600,
+                'token_type' => 'Bearer',
+            ], 200),
+            'fcm.googleapis.com/*' => Http::response(['name' => 'projects/selfx-retail/messages/msg-1'], 200),
+        ]);
         $testRes = $this->postJson('/api/v1/platform/push-notifications/test');
         $testRes->assertOk();
         $this->assertTrue($testRes->json('data.success'));

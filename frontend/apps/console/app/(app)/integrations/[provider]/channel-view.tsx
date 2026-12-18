@@ -21,7 +21,6 @@ import {
   Settings2,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -30,10 +29,11 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { notify } from "@selfx/ui";
 import type { WooIntegrationData } from "./woocommerce-view";
 
-export type ChannelProviderId = "telegram" | "whatsapp" | "webhooks" | "google_sheets";
+export type ChannelProviderId = "telegram" | "whatsapp" | "email" | "sms" | "webhooks" | "google_sheets";
 
 type ChannelTab = "status" | "settings" | "actions" | "guide" | "logs";
 
@@ -61,12 +61,32 @@ const PROVIDER_META: Record<ChannelProviderId, ProviderMeta> = {
   whatsapp: {
     id: "whatsapp",
     title: "WhatsApp Business Cloud API",
-    subtitle: "Deliver automated order notifications and staff alerts via Meta WhatsApp Cloud API",
+    subtitle: "Deliver PDF invoices, supplier PO alerts, online store updates, and campaigns via Meta WhatsApp Cloud API",
     category: "Automation & Messaging",
     badgeColor: "bg-[#dcfce7] text-[#16a34a]",
     actionTabLabel: "Dispatch & Templates",
     description:
-      "Connect your Meta WhatsApp Business Account (WABA) and Phone Number ID to send instant customer receipts, fulfillment updates, and staff order notifications directly over WhatsApp.",
+      "Connect your Meta WhatsApp Business Account (WABA), Business Sender Number, and Phone Number ID to power all Store ↔ Customer, Online Store ↔ Customer, Store ↔ Supplier, and Marketing WhatsApp messages.",
+  },
+  email: {
+    id: "email",
+    title: "Email (SMTP / Transactional)",
+    subtitle: "Send customer receipts, online store emails, supplier POs, low-stock digests, and marketing emails",
+    category: "Automation & Messaging",
+    badgeColor: "bg-[#dbeafe] text-[#2563eb]",
+    actionTabLabel: "Delivery & Diagnostics",
+    description:
+      "Configure your store's SMTP credentials to send all store-owned emails (customer receipts, online store updates, supplier purchase orders, daily stock digests, and marketing). Sign-in OTP emails always use the platform auth mailer.",
+  },
+  sms: {
+    id: "sms",
+    title: "SMS Gateway (TRAI DLT)",
+    subtitle: "Send customer order alerts, supplier PO updates, and campaigns with your TRAI DLT Sender Header",
+    category: "Automation & Messaging",
+    badgeColor: "bg-[#fef3c7] text-[#d97706]",
+    actionTabLabel: "Gateway & DLT",
+    description:
+      "Connect MSG91, Fast2SMS, Twilio, or a Custom HTTP gateway with your TRAI DLT Principal Entity ID and 6-character Sender Header for all store-owned SMS. Sign-in OTP SMS always uses the platform auth gateway.",
   },
   webhooks: {
     id: "webhooks",
@@ -136,6 +156,12 @@ export function ChannelIntegrationView({
   const meta = PROVIDER_META[provider];
   const [activeTab, setActiveTab] = useState<ChannelTab>("status");
 
+  useEffect(() => {
+    if (!notice) return;
+    if (notice.type === "error") notify.error(notice.text);
+    else notify.success(notice.text);
+  }, [notice]);
+
   // Shared Secret Masking Helper
   const hasSecret = (key: string) => Boolean(data.integration.secret_keys?.includes(key));
 
@@ -150,15 +176,44 @@ export function ChannelIntegrationView({
 
   // WhatsApp State
   const [waPhoneId, setWaPhoneId] = useState(data.integration.fields?.phone_number_id ?? "");
+  const [waSenderNumber, setWaSenderNumber] = useState(data.integration.fields?.sender_number ?? "");
   const [waWabaId, setWaWabaId] = useState(data.integration.fields?.waba_id ?? "");
   const [waAccessToken, setWaAccessToken] = useState(
     hasSecret("access_token") ? "••••••••••••••••" : "",
   );
   const [waNotifyPhone, setWaNotifyPhone] = useState(data.integration.fields?.notify_phone ?? "");
   const [waApiVersion, setWaApiVersion] = useState(
-    data.integration.fields?.api_version ?? "v20.0",
+    data.integration.fields?.api_version ?? "v21.0",
+  );
+  const [waInvoiceTemplate, setWaInvoiceTemplate] = useState(
+    data.integration.fields?.default_invoice_template ?? "",
   );
   const [showWaToken, setShowWaToken] = useState(false);
+
+  // Email (SMTP) State
+  const [emailHost, setEmailHost] = useState(data.integration.fields?.host ?? "");
+  const [emailPort, setEmailPort] = useState(data.integration.fields?.port ?? "587");
+  const [emailEncryption, setEmailEncryption] = useState(data.integration.fields?.encryption ?? "tls");
+  const [emailUsername, setEmailUsername] = useState(data.integration.fields?.username ?? "");
+  const [emailPassword, setEmailPassword] = useState(
+    hasSecret("password") ? "••••••••••••••••" : "",
+  );
+  const [emailFromAddress, setEmailFromAddress] = useState(data.integration.fields?.from_email ?? "");
+  const [emailFromName, setEmailFromName] = useState(data.integration.fields?.from_name ?? "");
+  const [emailReplyTo, setEmailReplyTo] = useState(data.integration.fields?.reply_to ?? "");
+  const [showEmailPassword, setShowEmailPassword] = useState(false);
+
+  // SMS Gateway (TRAI DLT) State
+  const [smsProvider, setSmsProvider] = useState(data.integration.fields?.provider ?? "msg91");
+  const [smsApiKey, setSmsApiKey] = useState(
+    hasSecret("api_key") ? "••••••••••••••••" : "",
+  );
+  const [smsSenderHeader, setSmsSenderHeader] = useState(data.integration.fields?.sender_header ?? "");
+  const [smsDltEntityId, setSmsDltEntityId] = useState(data.integration.fields?.dlt_entity_id ?? "");
+  const [smsAccountSid, setSmsAccountSid] = useState(data.integration.fields?.account_sid ?? "");
+  const [smsFromNumber, setSmsFromNumber] = useState(data.integration.fields?.from_number ?? "");
+  const [smsEndpointUrl, setSmsEndpointUrl] = useState(data.integration.fields?.endpoint_url ?? "");
+  const [showSmsKey, setShowSmsKey] = useState(false);
 
   // Webhooks State
   const [whUrl, setWhUrl] = useState(data.integration.fields?.url ?? "");
@@ -253,11 +308,35 @@ export function ChannelIntegrationView({
       }
     } else if (provider === "whatsapp") {
       fields.phone_number_id = waPhoneId.trim();
+      fields.sender_number = waSenderNumber.trim();
       fields.waba_id = waWabaId.trim();
       fields.notify_phone = waNotifyPhone.trim();
-      fields.api_version = waApiVersion.trim() || "v20.0";
+      fields.api_version = waApiVersion.trim() || "v21.0";
+      fields.default_invoice_template = waInvoiceTemplate.trim();
       if (waAccessToken && !waAccessToken.includes("••••")) {
         secrets.access_token = waAccessToken.trim();
+      }
+    } else if (provider === "email") {
+      fields.driver = "smtp";
+      fields.host = emailHost.trim();
+      fields.port = emailPort.trim() || "587";
+      fields.encryption = emailEncryption;
+      fields.username = emailUsername.trim();
+      fields.from_email = emailFromAddress.trim();
+      fields.from_name = emailFromName.trim();
+      fields.reply_to = emailReplyTo.trim();
+      if (emailPassword && !emailPassword.includes("••••")) {
+        secrets.password = emailPassword;
+      }
+    } else if (provider === "sms") {
+      fields.provider = smsProvider;
+      fields.sender_header = smsSenderHeader.trim().toUpperCase().slice(0, 6);
+      fields.dlt_entity_id = smsDltEntityId.trim();
+      fields.account_sid = smsAccountSid.trim();
+      fields.from_number = smsFromNumber.trim();
+      fields.endpoint_url = smsEndpointUrl.trim();
+      if (smsApiKey && !smsApiKey.includes("••••")) {
+        secrets.api_key = smsApiKey.trim();
       }
     } else if (provider === "webhooks") {
       fields.url = whUrl.trim();
@@ -436,26 +515,6 @@ export function ChannelIntegrationView({
           })}
         </div>
 
-        {/* Notice Banner */}
-        {notice && (
-          <div
-            className={`mt-5 flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs font-medium ${
-              notice.type === "ok"
-                ? "border-emerald-200 bg-emerald-50/80 text-emerald-800"
-                : "border-rose-200 bg-rose-50/80 text-rose-800"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {notice.type === "ok" ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-              ) : (
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-              )}
-              <span>{notice.text}</span>
-            </div>
-          </div>
-        )}
-
         {/* ==================== TAB 1: STATUS ==================== */}
         {activeTab === "status" && (
           <div className="mt-6 space-y-6">
@@ -605,6 +664,12 @@ export function ChannelIntegrationView({
                   {provider === "whatsapp" && (
                     <>
                       <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">WhatsApp Business Sender Number</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {waSenderNumber || data.integration.remote?.display_phone_number || "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between py-2.5">
                         <dt className="text-slate-500">Phone Number ID</dt>
                         <dd className="font-mono font-medium text-slate-900">
                           {waPhoneId || "Not set"}
@@ -615,13 +680,59 @@ export function ChannelIntegrationView({
                         <dd className="font-medium text-slate-900">
                           {data.integration.remote?.verified_name
                             ? `${data.integration.remote.verified_name} (${data.integration.remote.display_phone_number ?? ""})`
-                            : "Run Test Connection to verify"}
+                            : data.integration.remote?.display_phone_number || "Run Test Connection to verify"}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between py-2.5">
                         <dt className="text-slate-500">Staff Alert Recipient</dt>
                         <dd className="font-mono font-medium text-slate-900">
                           {waNotifyPhone || "Not set"}
+                        </dd>
+                      </div>
+                    </>
+                  )}
+
+                  {provider === "email" && (
+                    <>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">SMTP Host & Port</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {emailHost ? `${emailHost}:${emailPort || "587"} (${emailEncryption.toUpperCase()})` : "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">From Email</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {emailFromAddress || "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">Sender Name</dt>
+                        <dd className="font-medium text-slate-900">
+                          {emailFromName || "Store Default"}
+                        </dd>
+                      </div>
+                    </>
+                  )}
+
+                  {provider === "sms" && (
+                    <>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">SMS Gateway Provider</dt>
+                        <dd className="font-mono font-medium uppercase text-slate-900">
+                          {smsProvider || "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">SMS Sender Header (6-Char)</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {smsSenderHeader || "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between py-2.5">
+                        <dt className="text-slate-500">TRAI DLT Principal Entity ID</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {smsDltEntityId || "Not set"}
                         </dd>
                       </div>
                     </>
@@ -921,6 +1032,22 @@ export function ChannelIntegrationView({
                 <div className="mt-5 grid gap-5 md:grid-cols-2">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
+                      WhatsApp Business Sender Number <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={waSenderNumber}
+                      onChange={(e) => setWaSenderNumber(e.target.value)}
+                      placeholder="e.g. +919876543210"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Registered WhatsApp Business number used for customer, supplier, and online store alerts.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
                       Phone Number ID <span className="text-rose-500">*</span>
                     </label>
                     <input
@@ -945,6 +1072,19 @@ export function ChannelIntegrationView({
                       onChange={(e) => setWaWabaId(e.target.value)}
                       placeholder="e.g. 102938475610293"
                       className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Graph API Version
+                    </label>
+                    <input
+                      type="text"
+                      value={waApiVersion}
+                      onChange={(e) => setWaApiVersion(e.target.value)}
+                      placeholder="v21.0"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
                     />
                   </div>
 
@@ -975,8 +1115,7 @@ export function ChannelIntegrationView({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
-                      Staff Alert Phone Number (with Country Code){" "}
-                      <span className="text-rose-500">*</span>
+                      Staff Alert Phone Number (with Country Code)
                     </label>
                     <input
                       type="text"
@@ -986,9 +1125,248 @@ export function ChannelIntegrationView({
                       className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
                     />
                     <p className="mt-1 text-[11px] text-slate-500">
-                      Digits only including country code (no + or spaces).
+                      Optional staff alert destination. Digits only including country code (no + or spaces).
                     </p>
                   </div>
+                </div>
+              )}
+
+              {/* EMAIL (SMTP) FIELDS */}
+              {provider === "email" && (
+                <div className="mt-5 grid gap-5 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SMTP Host <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={emailHost}
+                      onChange={(e) => setEmailHost(e.target.value)}
+                      placeholder="e.g. smtp.gmail.com or smtp.zeptomail.in"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        SMTP Port <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        value={emailPort}
+                        onChange={(e) => setEmailPort(e.target.value)}
+                        placeholder="587"
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Encryption
+                      </label>
+                      <select
+                        value={emailEncryption}
+                        onChange={(e) => setEmailEncryption(e.target.value)}
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                      >
+                        <option value="tls">TLS (STARTTLS — 587)</option>
+                        <option value="ssl">SSL (SMTPS — 465)</option>
+                        <option value="none">None (25)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SMTP Username
+                    </label>
+                    <input
+                      type="text"
+                      value={emailUsername}
+                      onChange={(e) => setEmailUsername(e.target.value)}
+                      placeholder="e.g. notifications@yourstore.com"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SMTP Password / App Password
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        type={showEmailPassword ? "text" : "password"}
+                        value={emailPassword}
+                        onChange={(e) => setEmailPassword(e.target.value)}
+                        placeholder="••••••••••••"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowEmailPassword((v) => !v)}
+                        className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600"
+                      >
+                        {showEmailPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      From Email Address <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      value={emailFromAddress}
+                      onChange={(e) => setEmailFromAddress(e.target.value)}
+                      placeholder="orders@yourstore.com"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      From Display Name
+                    </label>
+                    <input
+                      type="text"
+                      value={emailFromName}
+                      onChange={(e) => setEmailFromName(e.target.value)}
+                      placeholder="Your Store Name"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Reply-To Email (optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={emailReplyTo}
+                      onChange={(e) => setEmailReplyTo(e.target.value)}
+                      placeholder="support@yourstore.com"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* SMS GATEWAY (TRAI DLT) FIELDS */}
+              {provider === "sms" && (
+                <div className="mt-5 grid gap-5 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SMS Provider <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      value={smsProvider}
+                      onChange={(e) => setSmsProvider(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    >
+                      <option value="msg91">MSG91 (India DLT)</option>
+                      <option value="fast2sms">Fast2SMS (India DLT)</option>
+                      <option value="twilio">Twilio</option>
+                      <option value="custom_http">Custom HTTP Gateway</option>
+                      <option value="log">Log Only (Staging / Sandbox)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      API Key / Auth Token <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        type={showSmsKey ? "text" : "password"}
+                        value={smsApiKey}
+                        onChange={(e) => setSmsApiKey(e.target.value)}
+                        placeholder="Enter gateway API key"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSmsKey((v) => !v)}
+                        className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600"
+                      >
+                        {showSmsKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SMS Sender Header (6-Char)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={smsSenderHeader}
+                      onChange={(e) => setSmsSenderHeader(e.target.value.toUpperCase())}
+                      placeholder="e.g. MYSHOP"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs uppercase text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      TRAI DLT approved 6-character alphanumeric sender ID.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      TRAI DLT Principal Entity ID
+                    </label>
+                    <input
+                      type="text"
+                      value={smsDltEntityId}
+                      onChange={(e) => setSmsDltEntityId(e.target.value)}
+                      placeholder="e.g. 1201159876543210001"
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                    />
+                  </div>
+
+                  {smsProvider === "twilio" && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Twilio Account SID <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={smsAccountSid}
+                          onChange={(e) => setSmsAccountSid(e.target.value)}
+                          placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Twilio From Number
+                        </label>
+                        <input
+                          type="text"
+                          value={smsFromNumber}
+                          onChange={(e) => setSmsFromNumber(e.target.value)}
+                          placeholder="+15551234567"
+                          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {smsProvider === "custom_http" && (
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Custom HTTP Gateway URL <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="url"
+                        value={smsEndpointUrl}
+                        onChange={(e) => setSmsEndpointUrl(e.target.value)}
+                        placeholder="https://sms.example.com/api/send"
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-[#7c3aed] focus:outline-hidden"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1652,6 +2030,70 @@ export function ChannelIntegrationView({
                       body: "Paste the Bot Token and Chat ID in the Settings tab and click 'Save & Test Connection'. Your Telegram chat will immediately receive a confirmation message.",
                     },
                   ].map((item) => (
+                    <div
+                      key={item.step}
+                      className="rounded-xl border border-slate-200 bg-slate-50/50 p-4"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#7c3aed] text-xs font-bold text-white">
+                          {item.step}
+                        </span>
+                        <h3 className="text-xs font-semibold text-slate-900">{item.title}</h3>
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600">{item.body}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(provider === "email" || provider === "sms") && (
+                <div className="mt-5 grid gap-4 md:grid-cols-2">
+                  {(provider === "email"
+                    ? [
+                        {
+                          step: "1",
+                          title: "Obtain SMTP Credentials",
+                          body: "Use your transactional mail provider (ZeptoMail, Amazon SES, Postmark, Google Workspace, or Zoho Mail) SMTP host, port, username, and app password.",
+                        },
+                        {
+                          step: "2",
+                          title: "Verify Sender Domain (SPF / DKIM)",
+                          body: "Ensure your From Email domain has valid SPF and DKIM records so receipts, supplier POs, and marketing emails land in the primary inbox.",
+                        },
+                        {
+                          step: "3",
+                          title: "Test SMTP Connectivity",
+                          body: "Save your configuration and click Test Connection to verify network connectivity to your SMTP server.",
+                        },
+                        {
+                          step: "4",
+                          title: "Ownership Boundary",
+                          body: "This integration powers Store ↔ Customer, Online Store ↔ Customer, Store ↔ Supplier, Stock Digests, and Marketing emails. Sign-in OTPs always use Super Admin.",
+                        },
+                      ]
+                    : [
+                        {
+                          step: "1",
+                          title: "Register on TRAI DLT Portal (India)",
+                          body: "Register your business as a Principal Entity on Jio/Airtel/Vodafone DLT and obtain your 19-digit Principal Entity ID and approved 6-char Sender Header.",
+                        },
+                        {
+                          step: "2",
+                          title: "Connect Your SMS Provider",
+                          body: "Select MSG91, Fast2SMS, Twilio, or Custom HTTP and enter your API Key along with your Sender Header and Entity ID.",
+                        },
+                        {
+                          step: "3",
+                          title: "Test & Verify Gateway",
+                          body: "Save settings and click Test Connection to validate your API key and gateway reachability.",
+                        },
+                        {
+                          step: "4",
+                          title: "Ownership Boundary",
+                          body: "Used for customer order updates, supplier PO alerts, and campaigns. All sign-in OTP SMS messages continue to use Super Admin.",
+                        },
+                      ]
+                  ).map((item) => (
                     <div
                       key={item.step}
                       className="rounded-xl border border-slate-200 bg-slate-50/50 p-4"

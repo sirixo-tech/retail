@@ -1,0 +1,89 @@
+# Production Backend Image (Nginx + PHP 8.3-FPM on :8080 + PostgreSQL Client + Redis + Sodium Ed25519)
+FROM php:8.3-fpm-alpine
+
+RUN apk add --no-cache \
+    nginx supervisor curl postgresql-client postgresql-dev icu-dev libzip-dev libpng-dev libsodium-dev \
+    && docker-php-ext-install pdo_pgsql pgsql intl zip gd bcmath sodium opcache \
+    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apk del .build-deps
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+WORKDIR /var/www/backend
+COPY backend/composer.json backend/composer.lock ./
+RUN composer install --no-dev --prefer-dist --no-scripts --no-interaction
+
+COPY backend/ ./
+RUN composer dump-autoload --optimize --no-dev \
+    && mkdir -p storage/app/public storage/app/backups storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache /run/nginx \
+    && php artisan storage:link || true \
+    && chown -R www-data:www-data storage bootstrap/cache public/storage || chown -R www-data:www-data storage bootstrap/cache
+
+RUN cat <<'EOF' > /etc/nginx/http.d/default.conf
+server {
+    listen 8080;
+    server_name _;
+    root /var/www/backend/public;
+    index index.php;
+    client_max_body_size 64M;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    location ~* ^/(storage|branding|media)/.*\.php$ {
+        deny all;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_pass 127.0.0.1:9000;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_read_timeout 120s;
+    }
+}
+EOF
+
+RUN cat <<'EOF' > /etc/supervisord.conf
+[supervisord]
+nodaemon=true
+user=root
+logfile=/dev/stderr
+logfile_maxbytes=0
+
+[program:php-fpm]
+command=/usr/local/sbin/php-fpm -F
+autostart=true
+autorestart=true
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+
+[program:nginx]
+command=/usr/sbin/nginx -g "daemon off;"
+autostart=true
+autorestart=true
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+EOF
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/health/live || exit 1
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisord.conf"]

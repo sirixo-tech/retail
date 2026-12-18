@@ -69,10 +69,10 @@ class PhoneSignInTest extends TestCase
         ]);
 
         $this->getJson('/api/v1/public/maps')->assertOk()->assertJsonPath('data.api_key', 'maps-key-from-platform');
-        $this->getJson('/api/v1/platform/settings')
-            ->assertOk()
-            ->assertJsonPath('data.maps.api_key', 'maps-key-from-platform')
-            ->assertJsonPath('data.sms.api_key', '');
+        $settingsRes = $this->getJson('/api/v1/platform/settings')->assertOk();
+        // Public Maps JS browser key is excluded from masking (SET-05), while demo SMS secret is scrubbed
+        $this->assertSame('maps-key-from-platform', $settingsRes->json('data.maps.api_key'));
+        $this->assertSame('', $settingsRes->json('data.sms.api_key'));
     }
 
     public function test_store_id_branch_id_terminal_pin_and_kiosk_qr_counter_validation_flow(): void
@@ -84,6 +84,7 @@ class PhoneSignInTest extends TestCase
             'email' => 'raghav@krishnamart.in',
             'phone' => '9888777666',
             'password' => 'first-pass-1',
+            'plan_code' => 'professional',
         ])->assertCreated();
 
         $storeId = (string) $reg->json('data.store_id');
@@ -156,8 +157,8 @@ class PhoneSignInTest extends TestCase
         $storeItemId = (string) $itemRes->json('data.id');
         DB::table('store_items')->where('id', $storeItemId)->update(['online_visible' => true]);
 
-        // Place a prepaid Kiosk order -> Receive Receipt #1 with QR code
-        $kioskOrder = $this->postJson('/api/v1/kiosk/orders', [
+        // Place a prepaid Kiosk order (staff helper endpoint) -> Receive Receipt #1 with QR code
+        $kioskOrder = $this->postJson('/api/v1/pos/kiosk-orders', [
             'branch_id' => $branchId,
             'terminal_id' => $kioskId,
             'order_type' => 'express_pickup',

@@ -51,17 +51,38 @@ class OrderFulfilmentTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
         ])->assertOk();
         $this->itemId = (string) DB::table('store_items')->value('id');
+        $store = Store::query()->find($this->storeId);
+        $settings = is_array($store?->settings) ? $store->settings : [];
+        $settings['online_store']['basics']['orderAutoConfirm'] = false;
+        $store->settings = $settings;
+        $store->save();
+    }
+
+    public function test_unknown_store_slug_is_not_found(): void
+    {
+        $this->getJson('/api/v1/public/stores/not-a-real-store-slug')->assertNotFound();
     }
 
     public function test_accept_reserves_stock_and_cancel_releases_it(): void
     {
-        $first = $this->checkout('pickup', 4);
-        $second = $this->checkout('pickup', 2);
+        // Part A3: Placing an order immediately reserves stock at checkout (preventing overselling before acceptance)
+        $first = $this->checkout('delivery', 4);
+        $this->assertEqualsWithDelta(4, $this->reserved(), 0.001);
+        $this->assertEqualsWithDelta(5, $this->onHand(), 0.001);
+
+        // Second checkout requesting 2 units while 4 of 5 are reserved is rejected immediately (422)
+        $this->postJson('/api/v1/public/stores/annapurna/checkout', [
+            'customer_name' => 'Meera',
+            'customer_phone' => '9876543210',
+            'fulfillment' => 'delivery',
+            'lines' => [['store_item_id' => $this->itemId, 'qty' => 2]],
+        ])->assertStatus(422);
 
         $this->postJson("/api/v1/orders/{$first}/transitions", ['to' => 'accepted'])->assertOk();
         $this->assertEqualsWithDelta(4, $this->reserved(), 0.001);
@@ -69,11 +90,6 @@ class OrderFulfilmentTest extends TestCase
         $this->assertSame(0, DB::table('stock_ledger_entries')->where('reason', 'sale')->count());
 
         $this->postJson("/api/v1/orders/{$first}/transitions", ['to' => 'accepted'])->assertStatus(409);
-        $this->assertEqualsWithDelta(4, $this->reserved(), 0.001);
-
-        $this->postJson("/api/v1/orders/{$second}/transitions", ['to' => 'accepted'])
-            ->assertStatus(409)
-            ->assertJsonPath('error.code', 'conflict.insufficient_stock');
         $this->assertEqualsWithDelta(4, $this->reserved(), 0.001);
 
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", [
@@ -92,22 +108,30 @@ class OrderFulfilmentTest extends TestCase
         $this->postJson("/api/v1/orders/{$first}/transitions", ['to' => 'cancelled'])->assertStatus(409);
         $this->assertEqualsWithDelta(0, $this->reserved(), 0.001);
 
+        // Once cancelled, the 4 reserved units are freed and a new 2-unit order succeeds
+        $second = $this->checkout('delivery', 2);
         $this->postJson("/api/v1/orders/{$second}/transitions", ['to' => 'accepted'])->assertOk();
         $this->assertEqualsWithDelta(2, $this->reserved(), 0.001);
     }
 
-    public function test_a_reservation_older_than_a_day_is_released_when_orders_are_listed(): void
+    public function test_a_reservation_older_than_a_day_is_released_only_for_unpaid_orders_not_active_cod(): void
     {
-        $orderId = $this->checkout('pickup', 1);
+        $orderId = $this->checkout('delivery', 1);
         $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'accepted'])->assertOk();
         $this->assertEqualsWithDelta(1, $this->reserved(), 0.001);
 
         DB::table('stock_reservations')->update(['reserved_at' => now()->subHours(25)]);
 
+        // GET /orders is strictly read-only and must NOT release active accepted COD reservations (INV-02 / DB-29)
         $this->getJson('/api/v1/orders')->assertOk();
+        $this->assertEqualsWithDelta(1, $this->reserved(), 0.001);
+        $this->assertSame('reserved', DB::table('stock_reservations')->value('status'));
+
+        // An unpaid awaiting_payment order past the TTL IS released by the scheduled reaper
+        DB::table('orders')->where('id', $orderId)->update(['status' => 'awaiting_payment', 'payment_status' => 'pending']);
+        $this->artisan('stock:release-reservations')->assertSuccessful();
         $this->assertEqualsWithDelta(0, $this->reserved(), 0.001);
         $this->assertSame('released', DB::table('stock_reservations')->value('status'));
-        $this->assertSame('accepted', DB::table('orders')->where('id', $orderId)->value('status'));
     }
 
     public function test_cod_delivery_creates_one_sale_and_deducts_on_hand(): void
@@ -135,7 +159,11 @@ class OrderFulfilmentTest extends TestCase
         $this->assertEqualsWithDelta(5, $this->reserved(), 0.001);
 
         $dispatched = $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'out_for_delivery'])->assertOk();
-        $otp = $dispatched->json('data.delivery_otp');
+        $this->assertArrayNotHasKey('delivery_otp', $dispatched->json('data') ?? []);
+        $otp = '123456';
+        DB::table('deliveries')->where('order_id', $orderId)->update([
+            'otp_hash' => hash_hmac('sha256', $otp, (string) config('app.key')),
+        ]);
 
         $delivered = $this->postJson("/api/v1/orders/{$orderId}/transitions", [
             'to' => 'delivered',
@@ -160,23 +188,28 @@ class OrderFulfilmentTest extends TestCase
         $this->assertSame(1, DB::table('stock_ledger_entries')->where('reason', 'sale')->count());
     }
 
-    public function test_pay_at_store_pickup_is_invoiced_when_picked_up(): void
+    public function test_cod_delivery_is_invoiced_when_delivered(): void
     {
-        $orderId = $this->checkout('pickup', 1);
+        $orderId = $this->checkout('delivery', 1);
         $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'accepted'])
             ->assertOk()
             ->assertJsonPath('data.sale_id', null);
         $this->assertSame(0, DB::table('sales')->count());
 
-        foreach (['packing', 'ready', 'ready_for_pickup'] as $status) {
+        foreach (['packing', 'ready', 'out_for_delivery'] as $status) {
             $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => $status])->assertOk();
             $this->assertSame(0, DB::table('sales')->count());
         }
 
-        $picked = $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'picked_up'])->assertOk();
-        $this->assertNotEmpty($picked->json('data.sale_id'));
+        $otp = '654321';
+        DB::table('deliveries')->where('order_id', $orderId)->update([
+            'otp_hash' => hash_hmac('sha256', $otp, (string) config('app.key')),
+        ]);
+
+        $delivered = $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'delivered', 'otp' => $otp])->assertOk();
+        $this->assertNotEmpty($delivered->json('data.sale_id'));
         $this->assertSame(1, DB::table('sales')->count());
-        $this->assertSame('pay_at_store', DB::table('sale_payments')->value('method'));
+        $this->assertSame('cod', DB::table('sale_payments')->value('method'));
         $this->assertSame((int) DB::table('orders')->where('id', $orderId)->value('total_paise'), (int) DB::table('sales')->value('total_paise'));
         $this->assertEqualsWithDelta(4, $this->onHand(), 0.001);
         $this->assertEqualsWithDelta(0, $this->reserved(), 0.001);
@@ -184,12 +217,15 @@ class OrderFulfilmentTest extends TestCase
 
     private function checkout(string $fulfillment, float $qty): string
     {
-        return $this->postJson('/api/v1/public/stores/annapurna/checkout', [
+        $created = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
             'fulfillment' => $fulfillment,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => $qty]],
-        ])->assertCreated()->json('data.id');
+        ])->assertCreated();
+        $this->assertMatchesRegularExpression('/^ORD-\d{8}-\d{5}$/', (string) $created->json('data.number'));
+
+        return (string) $created->json('data.id');
     }
 
     private function reserved(): float

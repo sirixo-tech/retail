@@ -2,10 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Modules\Ai\Services\AiConfigStore;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class AiAssistantAndCatalogIntegrationTest extends TestCase
@@ -38,8 +39,8 @@ class AiAssistantAndCatalogIntegrationTest extends TestCase
             ->assertJsonPath('data.has_api_key', true)
             ->assertJsonMissingPath('data.config.api_key');
 
-        \Illuminate\Support\Facades\Http::fake([
-            'https://world.openfoodfacts.org/*' => \Illuminate\Support\Facades\Http::response([
+        Http::fake([
+            'https://world.openfoodfacts.org/*' => Http::response([
                 'products' => [[
                     'product_name' => 'Amul Pure Ghee 1L',
                     'code' => '8901001000018',
@@ -64,6 +65,18 @@ class AiAssistantAndCatalogIntegrationTest extends TestCase
 
     public function test_tenant_ai_assistant_responds_with_store_sales_and_guidance(): void
     {
+        Http::fake([
+            'https://api.openai.com/*' => Http::response([
+                'choices' => [['message' => ['content' => 'Today your store recorded INR 0.00 across 0 completed bills.']]],
+            ], 200),
+        ]);
+        AiConfigStore::update([
+            'ai_enabled' => true,
+            'active_provider' => 'openai',
+            'openai_api_key' => 'sk-test-openai-key',
+            'openai_model' => 'gpt-4o-mini',
+        ]);
+
         // Platform creates tenant
         $this->postJson('/api/v1/auth/platform/login', [
             'email' => 'admin@selfx.test',
@@ -101,6 +114,20 @@ class AiAssistantAndCatalogIntegrationTest extends TestCase
 
     public function test_storefront_public_ai_assistant_recommends_items_and_hours(): void
     {
+        Http::fake([
+            'https://api.openai.com/*' => Http::response([
+                'choices' => [['message' => ['content' => 'Operating & Delivery Timings: Mon-Sun 8:00 AM - 10:00 PM. Popular items are available in stock.']]],
+            ], 200),
+        ]);
+        AiConfigStore::update([
+            'ai_enabled' => true,
+            'active_provider' => 'openai',
+            'openai_api_key' => 'sk-test-openai-key',
+            'openai_model' => 'gpt-4o-mini',
+            'guest_chat_enabled' => true,
+            'storefront_ai_enabled' => true,
+        ]);
+
         // Platform creates tenant & store
         $this->postJson('/api/v1/auth/platform/login', [
             'email' => 'admin@selfx.test',

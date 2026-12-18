@@ -112,7 +112,9 @@ class StaffTest extends TestCase
             'password' => 'changed-pass-1',
         ])->assertOk()->assertJsonPath('data.must_change_password', false);
 
-        $this->getJson('/api/v1/staff')->assertOk();
+        // Password-change gate is lifted: cashier can access permitted endpoints (while /staff stays 403 by RBAC)
+        $this->getJson('/api/v1/auth/me')->assertOk();
+        $this->getJson('/api/v1/staff')->assertStatus(403);
     }
 
     public function test_created_staff_role_permissions_are_accessible_on_login(): void
@@ -175,7 +177,7 @@ class StaffTest extends TestCase
         // 6. Verify profile & /api/v1/auth/staff/me returns role and permissions
         $meRes = $this->getJson('/api/v1/auth/staff/me')->assertOk();
         $meRes->assertJsonPath('data.role', 'store_auditor');
-        
+
         $permissions = $meRes->json('data.permissions');
         $this->assertContains('catalog.view', $permissions);
         $this->assertContains('inventory.view', $permissions);

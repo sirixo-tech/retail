@@ -3,7 +3,6 @@
 namespace App\Modules\Hardware\Http\Controllers;
 
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,7 +25,7 @@ class PlatformHardwareController
                     if (array_keys($rawSpecs) !== range(0, count($rawSpecs) - 1)) {
                         foreach ($rawSpecs as $k => $v) {
                             $keyName = ucwords(str_replace('_', ' ', (string) $k));
-                            $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: " . json_encode($v);
+                            $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: ".json_encode($v);
                         }
                     } else {
                         $specsList = array_map('strval', $rawSpecs);
@@ -40,6 +39,7 @@ class PlatformHardwareController
                 $p->stock_quantity = (int) $p->stock_qty;
                 $p->rent_price_monthly_paise = (int) $p->monthly_rent_paise;
                 $p->deposit_paise = (int) $p->security_deposit_paise;
+
                 return $p;
             });
 
@@ -63,7 +63,7 @@ class PlatformHardwareController
             $request->merge(['sku' => $request->input('model_code')]);
         }
         if (! $request->has('sku') && $request->has('model')) {
-            $request->merge(['sku' => 'SX-' . strtoupper(Str::slug($request->input('model')))]);
+            $request->merge(['sku' => 'SX-'.strtoupper(Str::slug($request->input('model')))]);
         }
         if (! $request->has('security_deposit_paise') && $request->has('deposit_paise')) {
             $request->merge(['security_deposit_paise' => $request->input('deposit_paise')]);
@@ -189,6 +189,7 @@ class PlatformHardwareController
     public function destroy(string $id): JsonResponse
     {
         DB::table('selfx_hardware_products')->where('id', $id)->delete();
+
         return ApiResponse::ok(['deleted' => true]);
     }
 
@@ -228,6 +229,7 @@ class PlatformHardwareController
             $row->demo_details = $row->demo_details ? json_decode($row->demo_details, true) : null;
             $row->rma_details = $row->rma_details ? json_decode($row->rma_details, true) : null;
             $row->courier_details = $row->courier_details ? json_decode($row->courier_details, true) : null;
+
             return $row;
         });
 

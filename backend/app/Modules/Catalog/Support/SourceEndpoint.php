@@ -2,6 +2,7 @@
 
 namespace App\Modules\Catalog\Support;
 
+use App\Support\SafeHttpClient;
 use InvalidArgumentException;
 
 class SourceEndpoint
@@ -12,6 +13,10 @@ class SourceEndpoint
         'open_beauty_facts' => ['world.openbeautyfacts.org'],
         'open_products_facts' => ['world.openproductsfacts.org'],
         'open_pet_food_facts' => ['world.openpetfoodfacts.org'],
+        'wikidata' => ['query.wikidata.org', 'www.wikidata.org'],
+        'upcitemdb' => ['api.upcitemdb.com'],
+        'gs1' => ['api.gs1.org', 'grp.gs1.org'],
+        'paid_barcode' => ['api.barcodelookup.com'],
     ];
 
     public static function supports(string $provider): bool
@@ -27,8 +32,14 @@ class SourceEndpoint
         $parts = parse_url($url);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         $host = strtolower((string) ($parts['host'] ?? ''));
-        if ($scheme !== 'https' || ! in_array($host, self::HOSTS[$provider], true)) {
+        if ($provider === 'gs1' && $scheme === 'https' && (str_ends_with($host, '.gs1.org') || $host === 'gs1.org')) {
+            SafeHttpClient::assertSafeUrl($url, true);
+
+            return;
+        }
+        if ($scheme !== 'https' || ! in_array($host, self::HOSTS[$provider] ?? [], true)) {
             throw new InvalidArgumentException('That catalogue address is not allowed.');
         }
+        SafeHttpClient::assertSafeUrl($url, true);
     }
 }

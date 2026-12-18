@@ -1,18 +1,20 @@
 import type { Metadata } from "next";
+import { Plus_Jakarta_Sans } from "next/font/google";
 import type { ReactNode } from "react";
-import { Inter, Noto_Sans_Devanagari, Noto_Sans_Telugu } from "next/font/google";
+import { GlobalToastHost, TopProgress } from "@selfx/ui";
 import "./globals.css";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
-const telugu = Noto_Sans_Telugu({ subsets: ["telugu"], weight: ["400", "500", "600"], variable: "--font-te" });
-const hindi = Noto_Sans_Devanagari({
-  subsets: ["devanagari"],
-  weight: ["400", "500", "600"],
-  variable: "--font-hi",
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-jakarta",
+  display: "swap",
 });
 
+const BRAND_SHORT = process.env.NEXT_PUBLIC_BRAND_SHORT_NAME?.trim() || process.env.NEXT_PUBLIC_BRAND_NAME?.trim() || "Retail";
+
 export const metadata: Metadata = {
-  title: "SelfX Store Console",
+  title: `${BRAND_SHORT} Store Console`,
   description: "Store console and point of sale",
   icons: {
     icon: [
@@ -26,13 +28,27 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${telugu.variable} ${hindi.variable}`}>
+    <html lang="en" className={plusJakartaSans.variable} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
             __html: `
               try {
-                if (localStorage.getItem('selfx-theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+                var d = document.documentElement;
+                var theme = localStorage.getItem('selfx-console-theme');
+                if (theme === 'dark') { d.dataset.theme = 'dark'; d.classList.add('dark'); }
+                var accent = localStorage.getItem('selfx-console-accent') || 'violet';
+                d.dataset.accent = accent;
+                var custom = localStorage.getItem('selfx-console-custom-color');
+                if (custom && /^#[0-9a-fA-F]{6}$/.test(custom)) {
+                  d.style.setProperty('--accent', custom);
+                  d.style.setProperty('--accent-soft', 'color-mix(in srgb, ' + custom + ' 14%, transparent)');
+                }
+                var sb = localStorage.getItem('selfx-console-sidebar-v2') || 'large';
+                d.dataset.sidebar = sb;
+                if (localStorage.getItem('selfx-console-rtl') === 'true') d.dir = 'rtl';
+                var lang = localStorage.getItem('selfx-console-lang');
+                if (lang) d.lang = lang;
                 if ('serviceWorker' in navigator && location.pathname !== '/pos' && !location.pathname.startsWith('/pos/')) {
                   navigator.serviceWorker.getRegistrations().then(function(regs) {
                     for (var i = 0; i < regs.length; i++) {
@@ -57,7 +73,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           }}
         />
       </head>
-      <body suppressHydrationWarning className="min-h-screen bg-bg font-sans text-ink antialiased">{children}</body>
+      <body suppressHydrationWarning className="min-h-screen bg-bg font-sans text-ink antialiased">
+        <TopProgress />
+        <GlobalToastHost />
+        {children}
+      </body>
     </html>
   );
 }

@@ -26,7 +26,8 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { notify } from "@selfx/ui";
 import type { WooIntegrationData } from "./woocommerce-view";
 
 type ShopifySection = "dashboard" | "stores" | "sync" | "mappings" | "logs" | "guide";
@@ -103,6 +104,12 @@ export function ShopifyIntegrationView({
   notice: { type: "ok" | "error"; text: string } | null;
 }) {
   const [section, setSection] = useState<ShopifySection>("dashboard");
+
+  useEffect(() => {
+    if (!notice) return;
+    if (notice.type === "error") notify.error(notice.text);
+    else notify.success(notice.text);
+  }, [notice]);
 
   // Connect a Shopify store Modal State (Matches Image 5)
   const [modalOpen, setModalOpen] = useState(false);
@@ -392,20 +399,6 @@ export function ShopifyIntegrationView({
           );
         })}
       </div>
-
-      {/* Feedback Banner */}
-      {notice && (
-        <div
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs sm:text-sm font-medium ${
-            notice.type === "ok"
-              ? "border-emerald-200 bg-emerald-50/90 text-emerald-800"
-              : "border-rose-200 bg-rose-50/90 text-rose-700"
-          }`}
-        >
-          {notice.type === "ok" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-          <span>{notice.text}</span>
-        </div>
-      )}
 
       {/* =====================================================================
           VIEW 1: DASHBOARD (Matches Image 2)

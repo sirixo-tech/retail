@@ -2,10 +2,13 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\ApiResponse;
+use App\Support\ErrorCode;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpFoundation\Response;
 
 class CheckPlatformMaintenance
@@ -13,7 +16,7 @@ class CheckPlatformMaintenance
     /**
      * Handle an incoming request.
      *
-     * @param  \Closure(\Illuminate\Http\Request): (\Symfony\Component\HttpFoundation\Response)  $next
+     * @param  Closure(Request): (Response)  $next
      */
     public function handle(Request $request, Closure $next): Response
     {
@@ -21,8 +24,14 @@ class CheckPlatformMaintenance
         if (
             $request->is('/') ||
             $request->is('up') ||
+            $request->is('health') ||
+            $request->is('health/*') ||
+            $request->is('api/v1/health') ||
+            $request->is('api/v1/health/*') ||
             $request->is('api/v1/platform/*') ||
             $request->is('platform/*') ||
+            $request->is('api/v1/auth/platform/login') ||
+            $request->is('api/v1/auth/platform/*') ||
             $request->is('api/v1/auth/staff/login') ||
             $request->is('sanctum/csrf-cookie')
         ) {
@@ -32,7 +41,7 @@ class CheckPlatformMaintenance
         // Check maintenance status (cached to minimize DB hits)
         $maintenance = Cache::remember('selfx_platform_maintenance_state', 15, function () {
             try {
-                if (\Illuminate\Support\Facades\Schema::hasTable('platform_settings')) {
+                if (Schema::hasTable('platform_settings')) {
                     $setting = DB::table('platform_settings')->first(['maintenance_mode', 'maintenance_message', 'maintenance_until']);
                     if ($setting && ! empty($setting->maintenance_mode)) {
                         return [
@@ -54,17 +63,17 @@ class CheckPlatformMaintenance
                     'until' => $config['general']['maintenance_until'] ?? null,
                 ];
             }
+
             return ['active' => false];
         });
 
         if (! empty($maintenance['active'])) {
-            return response()->json([
-                'error' => [
-                    'code' => 'platform.maintenance_mode',
-                    'message' => $maintenance['message'],
-                    'maintenance_until' => $maintenance['until'],
-                ],
-            ], 503);
+            return ApiResponse::error(
+                ErrorCode::PLATFORM_MAINTENANCE,
+                (string) $maintenance['message'],
+                503,
+                ['maintenance_until' => $maintenance['until']],
+            );
         }
 
         return $next($request);

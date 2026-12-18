@@ -12,9 +12,7 @@ use RuntimeException;
 
 class EInvoiceController
 {
-    public function __construct(private EInvoiceService $service)
-    {
-    }
+    public function __construct(private EInvoiceService $service) {}
 
     public function show(Request $request, string $store, string $sale): JsonResponse
     {
@@ -38,8 +36,17 @@ class EInvoiceController
 
         try {
             $result = $this->service->generateEInvoice($saleModel);
+
             return ApiResponse::ok($result);
         } catch (\Throwable $e) {
+            if ($e->getMessage() === 'einvoice.not_configured') {
+                return ApiResponse::error(
+                    'einvoice.not_configured',
+                    'E-invoice was not filed. IRP credentials are not set.',
+                    422,
+                );
+            }
+
             return ApiResponse::error('einvoice.generation_failed', $e->getMessage(), 422);
         }
     }
@@ -62,6 +69,7 @@ class EInvoiceController
 
         try {
             $result = $this->service->cancelEInvoice($record->irn, $data['reason']);
+
             return ApiResponse::ok($result);
         } catch (RuntimeException $e) {
             return ApiResponse::error('einvoice.cancellation_failed', $e->getMessage(), 422);

@@ -1,0 +1,1614 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func resetTestState(t *testing.T) string {
+	t.Helper()
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	spoolDir := filepath.Join(tmpDir, "spool")
+
+	t.Setenv("SELFX_CONFIG_PATH", cfgPath)
+	t.Setenv("SELFX_SPOOL", spoolDir)
+	t.Setenv("SELFX_DRY_RUN", "")
+	t.Setenv("CLOUD_API_URL", "")
+	t.Setenv("PRINTER_DEVICE_TOKEN", "")
+	t.Setenv("AGENT_SCOPE", "")
+	t.Setenv("AGENT_ID", "")
+	t.Setenv("SELFX_CUPS_SOCKET", "")
+
+	state = newAgentState()
+	t.Cleanup(func() {
+		state.StopPoller()
+	})
+	return cfgPath
+}
+
+func startMockTCPPrinter(t *testing.T) (host string, port string, received <-chan []byte) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to start mock TCP printer: %v", err)
+	}
+	ch := make(chan []byte, 16)
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				data, _ := io.ReadAll(c)
+				ch <- data
+			}(conn)
+		}
+	}()
+
+	t.Cleanup(func() {
+		_ = ln.Close()
+	})
+
+	h, p, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("failed to split listener addr: %v", err)
+	}
+	return h, p, ch
+}
+
+func getClosedTCPPort(t *testing.T) (string, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to reserve ephemeral port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	h, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("failed to split closed addr: %v", err)
+	}
+	return h, p
+}
+
+func TestFinalizeEscPosPayload(t *testing.T) {
+	base := []byte("SELFX RETAIL\nTOTAL: 100.00\n")
+
+	t.Run("partial cut appended when missing", func(t *testing.T) {
+		got := finalizeEscPosPayload(base, "escpos", "partial", false)
+		want := append(append([]byte(nil), base...), 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x03)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("unexpected partial cut bytes:\n got: %x\nwant: %x", got, want)
+		}
+	})
+
+	t.Run("full cut appended when missing", func(t *testing.T) {
+		got := finalizeEscPosPayload(base, "raw", "full", false)
+		want := append(append([]byte(nil), base...), 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x41, 0x03)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("unexpected full cut bytes:\n got: %x\nwant: %x", got, want)
+		}
+	})
+
+	t.Run("no double cut when payload already ends with GS V", func(t *testing.T) {
+		alreadyCut := append(append([]byte(nil), base...), 0x1D, 0x56, 0x42, 0x03)
+		got := finalizeEscPosPayload(alreadyCut, "escpos", "partial", false)
+		if !bytes.Equal(got, alreadyCut) {
+			t.Fatalf("expected no double cut:\n got: %x\nwant: %x", got, alreadyCut)
+		}
+		if count := bytes.Count(got, []byte{0x1D, 0x56}); count != 1 {
+			t.Fatalf("expected exactly 1 GS V cut command, got %d", count)
+		}
+
+		// Also verify 3-byte GS V m form and full cut request
+		shortCut := append(append([]byte(nil), base...), 0x1D, 0x56, 0x01)
+		got2 := finalizeEscPosPayload(shortCut, "", "full", false)
+		if !bytes.Equal(got2, shortCut) {
+			t.Fatalf("expected no double cut for 3-byte GS V:\n got: %x\nwant: %x", got2, shortCut)
+		}
+	})
+
+	t.Run("single drawer kick appended when missing", func(t *testing.T) {
+		got := finalizeEscPosPayload(base, "escpos", "none", true)
+		want := append(append([]byte(nil), base...), 0x1B, 0x70, 0x00, 0x19, 0xFA)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("unexpected drawer kick bytes:\n got: %x\nwant: %x", got, want)
+		}
+		if count := bytes.Count(got, []byte{0x1B, 0x70}); count != 1 {
+			t.Fatalf("expected 1 ESC p pulse, got %d", count)
+		}
+	})
+
+	t.Run("no double drawer kick when payload already contains ESC p", func(t *testing.T) {
+		existingKick := []byte{0x1B, 0x70, 0x00, 0x19, 0xFA}
+		got := finalizeEscPosPayload(existingKick, "escpos", "none", true)
+		if !bytes.Equal(got, existingKick) {
+			t.Fatalf("expected no double drawer kick:\n got: %x\nwant: %x", got, existingKick)
+		}
+		if count := bytes.Count(got, []byte{0x1B, 0x70}); count != 1 {
+			t.Fatalf("expected exactly 1 ESC p pulse, got %d", count)
+		}
+	})
+
+	t.Run("idempotent when called twice with cut and drawer", func(t *testing.T) {
+		once := finalizeEscPosPayload(base, "escpos", "partial", true)
+		twice := finalizeEscPosPayload(once, "escpos", "partial", true)
+		if !bytes.Equal(once, twice) {
+			t.Fatalf("finalizeEscPosPayload is not idempotent:\n once: %x\ntwice: %x", once, twice)
+		}
+		if count := bytes.Count(twice, []byte{0x1D, 0x56}); count != 1 {
+			t.Fatalf("expected 1 cut marker, got %d", count)
+		}
+		if count := bytes.Count(twice, []byte{0x1B, 0x70}); count != 1 {
+			t.Fatalf("expected 1 drawer kick marker, got %d", count)
+		}
+	})
+
+	t.Run("HTML and ZPL formats left completely untouched", func(t *testing.T) {
+		html := []byte("<html><body><h1>Receipt</h1></body></html>")
+		gotHTML := finalizeEscPosPayload(html, "html", "partial", true)
+		if !bytes.Equal(gotHTML, html) {
+			t.Fatalf("HTML payload must not be modified:\n got: %q\nwant: %q", gotHTML, html)
+		}
+
+		zpl := []byte("^XA^FO50,50^FDTest^FS^XZ")
+		gotZPL := finalizeEscPosPayload(zpl, "zpl", "full", true)
+		if !bytes.Equal(gotZPL, zpl) {
+			t.Fatalf("ZPL payload must not be modified:\n got: %q\nwant: %q", gotZPL, zpl)
+		}
+	})
+}
+
+func TestPNACORSHeaders(t *testing.T) {
+	resetTestState(t)
+	router := newRouter()
+
+	for _, path := range []string{"/status", "/print", "/wake", "/pair", "/authorize", "/discover"} {
+		t.Run("OPTIONS preflight PNA on "+path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req.Header.Set("Origin", "https://retail.sirixo.com")
+			req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			req.Header.Set("Access-Control-Request-Private-Network", "true")
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected HTTP 200 on OPTIONS %s, got %d", path, rec.Code)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
+				t.Fatalf("expected Access-Control-Allow-Private-Network: true on %s, got %q", path, got)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+				t.Fatalf("expected Access-Control-Allow-Origin: *, got %q", got)
+			}
+			if !strings.Contains(rec.Header().Get("Vary"), "Access-Control-Request-Private-Network") {
+				t.Fatalf("expected Vary header to include Access-Control-Request-Private-Network, got %q", rec.Header().Get("Vary"))
+			}
+		})
+	}
+
+	t.Run("GET /status always sets PNA header", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/status", nil)
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200, got %d", rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
+			t.Fatalf("expected Access-Control-Allow-Private-Network: true on GET /status, got %q", got)
+		}
+	})
+}
+
+func TestPrintHTTPCommandPlanAndRawBase64ToMockTCP9100(t *testing.T) {
+	resetTestState(t)
+	host, port, received := startMockTCPPrinter(t)
+	portNum, _ := strconv.Atoi(port)
+
+	router := newRouter()
+
+	t.Run("Web Console command_plan.data payload with cut and drawer", func(t *testing.T) {
+		receipt := []byte("\x1B@SELFX SUPERMARKET\nITEM A   100.00\n")
+		reqBody := map[string]interface{}{
+			"job_id": "job-web-001",
+			"cut":    "partial",
+			"drawer": true,
+			"command_plan": map[string]interface{}{
+				"format": "escpos",
+				"data":   base64.StdEncoding.EncodeToString(receipt),
+				"metadata": map[string]interface{}{
+					"printer_ip":   host,
+					"printer_port": port,
+				},
+			},
+		}
+		rawJSON, _ := json.Marshal(reqBody)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		select {
+		case got := <-received:
+			want := append(append([]byte(nil), receipt...),
+				0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x03,
+				0x1B, 0x70, 0x00, 0x19, 0xFA,
+			)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("TCP bytes mismatch:\n got: %x\nwant: %x", got, want)
+			}
+			if bytes.Count(got, []byte{0x1D, 0x56}) != 1 {
+				t.Fatalf("expected exactly 1 GS V cut in TCP bytes")
+			}
+			if bytes.Count(got, []byte{0x1B, 0x70}) != 1 {
+				t.Fatalf("expected exactly 1 ESC p pulse in TCP bytes")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for mock TCP 9100 printer to receive bytes")
+		}
+	})
+
+	t.Run("Flutter raw_base64 payload with numeric port and no double drawer kick", func(t *testing.T) {
+		rawReceipt := append([]byte("\x1B@FLUTTER POS RECEIPT\n"), 0x1B, 0x70, 0x00, 0x19, 0xFA)
+		reqBody := map[string]interface{}{
+			"job_id":     "job-flutter-001",
+			"printer":    "Front Counter",
+			"ip":         host,
+			"port":       portNum,
+			"raw_base64": base64.StdEncoding.EncodeToString(rawReceipt),
+			"cut":        "full",
+			"drawer":     true,
+		}
+		rawJSON, _ := json.Marshal(reqBody)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		select {
+		case got := <-received:
+			want := append(append([]byte(nil), rawReceipt...),
+				0x1B, 0x64, 0x03, 0x1D, 0x56, 0x41, 0x03,
+			)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("TCP bytes mismatch for raw_base64:\n got: %x\nwant: %x", got, want)
+			}
+			if bytes.Count(got, []byte{0x1D, 0x56}) != 1 {
+				t.Fatalf("expected exactly 1 GS V full cut in TCP bytes")
+			}
+			if bytes.Count(got, []byte{0x1B, 0x70}) != 1 {
+				t.Fatalf("expected exactly 1 ESC p drawer pulse (no double kick), got %d", bytes.Count(got, []byte{0x1B, 0x70}))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for mock TCP 9100 printer to receive Flutter raw_base64 bytes")
+		}
+	})
+}
+
+func TestPrintHTTPTCPConnectionRefusedReturns502(t *testing.T) {
+	resetTestState(t)
+	host, closedPort := getClosedTCPPort(t)
+	router := newRouter()
+
+	reqBody := map[string]interface{}{
+		"job_id": "job-fail-502",
+		"cut":    "partial",
+		"command_plan": map[string]interface{}{
+			"format": "escpos",
+			"data":   base64.StdEncoding.EncodeToString([]byte("OFFLINE TEST\n")),
+			"metadata": map[string]interface{}{
+				"printer_ip":   host,
+				"printer_port": closedPort,
+			},
+		},
+	}
+	rawJSON, _ := json.Marshal(reqBody)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected HTTP 502 on refused TCP target, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse 502 JSON response: %v", err)
+	}
+	if resp["status"] != "failed" {
+		t.Fatalf("expected status=failed, got %v", resp["status"])
+	}
+	errMsg, _ := resp["error"].(string)
+	if strings.TrimSpace(errMsg) == "" {
+		t.Fatalf("expected non-empty error message in 502 response, got %v", resp)
+	}
+
+	// Verify failed job_id was NOT cached as processed (retriable!)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req2.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadGateway {
+		t.Fatalf("expected retry of failed job to still attempt print and return 502, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestPrintHTTPNoTargetErrorVsDryRun(t *testing.T) {
+	resetTestState(t)
+	router := newRouter()
+
+	payload := map[string]interface{}{
+		"job_id":     "job-no-target",
+		"raw_base64": base64.StdEncoding.EncodeToString([]byte("NO TARGET\n")),
+		"cut":        "partial",
+	}
+	rawJSON, _ := json.Marshal(payload)
+
+	// 1. Default (SELFX_DRY_RUN unset) must return HTTP 502 error instead of lying "printed"
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected HTTP 502 when no printer target configured, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "No target printer_ip, device_path, or spooler_name configured") {
+		t.Fatalf("unexpected error body: %s", rec.Body.String())
+	}
+
+	// 2. With SELFX_DRY_RUN=true, writes .bin to spoolDir and returns 200
+	t.Setenv("SELFX_DRY_RUN", "true")
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 in dry-run mode, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	spoolFile := filepath.Join(state.getSpoolDir(), "job_job-no-target.bin")
+	written, err := os.ReadFile(spoolFile)
+	if err != nil {
+		t.Fatalf("expected dry-run spool file %s: %v", spoolFile, err)
+	}
+	want := append([]byte("NO TARGET\n"), 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x03)
+	if !bytes.Equal(written, want) {
+		t.Fatalf("dry-run spool bytes mismatch:\n got: %x\nwant: %x", written, want)
+	}
+}
+
+func TestAuthorizePersistsConfigAndAutoStartsStoreCloudPoller(t *testing.T) {
+	cfgPath := resetTestState(t)
+	tcpHost, tcpPort, received := startMockTCPPrinter(t)
+
+	var (
+		mu             sync.Mutex
+		pollScopeHdr   string
+		pollWaitQuery  string
+		pollBody       map[string]interface{}
+		ackStatus      string
+		ackErrMsg      string
+		pollServedOnce bool
+		ackDone        = make(chan struct{}, 1)
+	)
+
+	receiptBytes := []byte("\x1B@CLOUD STORE HUB TICKET\n")
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/agent/heartbeat":
+			_, _ = w.Write([]byte(`{"data":{"status":"online"}}`))
+		case r.URL.Path == "/api/v1/agent/print-jobs/poll":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			pollScopeHdr = r.Header.Get("X-Agent-Scope")
+			pollWaitQuery = r.URL.Query().Get("wait")
+			pollBody = body
+			shouldServe := !pollServedOnce
+			pollServedOnce = true
+			mu.Unlock()
+
+			if shouldServe {
+				resp := map[string]interface{}{
+					"data": map[string]interface{}{
+						"printer_id": "printer-hub-1",
+						"jobs": []map[string]interface{}{
+							{
+								"id":     "cloud-job-101",
+								"cut":    "partial",
+								"drawer": true,
+								"command_plan": map[string]interface{}{
+									"format": "escpos",
+									"data":   base64.StdEncoding.EncodeToString(receiptBytes),
+									"metadata": map[string]interface{}{
+										"printer_ip":   tcpHost,
+										"printer_port": tcpPort,
+									},
+								},
+							},
+						},
+					},
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"printer_id":"printer-hub-1","jobs":[]}}`))
+		case r.URL.Path == "/api/v1/agent/print-jobs/cloud-job-101/ack":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			ackStatus = body["status"]
+			ackErrMsg = body["error_message"]
+			mu.Unlock()
+			select {
+			case ackDone <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"data":{"id":"cloud-job-101","status":"printed"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	router := newRouter()
+	authBody, _ := json.Marshal(map[string]string{
+		"device_token":  "selfx_dev_store_hub_token",
+		"cloud_api_url": cloudSrv.URL,
+		"agent_scope":   "store",
+		"agent_id":      "hub-warehouse-1",
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/authorize", bytes.NewReader(authBody))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 from /authorize, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var authResp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &authResp); err != nil {
+		t.Fatalf("failed to decode /authorize response: %v", err)
+	}
+	if authResp["poller_started"] != true {
+		t.Fatalf("expected poller_started=true, got %v", authResp["poller_started"])
+	}
+
+	// Verify persisted config on disk at SELFX_CONFIG_PATH
+	savedBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("expected config file at %s: %v", cfgPath, err)
+	}
+	var savedCfg AgentConfig
+	if err := json.Unmarshal(savedBytes, &savedCfg); err != nil {
+		t.Fatalf("failed to parse saved config JSON: %v", err)
+	}
+	if savedCfg.DeviceToken != "selfx_dev_store_hub_token" ||
+		savedCfg.CloudAPIURL != cloudSrv.URL ||
+		savedCfg.AgentScope != "store" ||
+		savedCfg.AgentID != "hub-warehouse-1" {
+		t.Fatalf("persisted config mismatch: %+v", savedCfg)
+	}
+
+	// Wait for auto-started cloud poller to deliver TCP bytes and ACK job
+	select {
+	case gotTCP := <-received:
+		wantTCP := append(append([]byte(nil), receiptBytes...),
+			0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x03,
+			0x1B, 0x70, 0x00, 0x19, 0xFA,
+		)
+		if !bytes.Equal(gotTCP, wantTCP) {
+			t.Fatalf("cloud fanned-out TCP bytes mismatch:\n got: %x\nwant: %x", gotTCP, wantTCP)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for auto-started cloud poller to dispatch TCP job")
+	}
+
+	select {
+	case <-ackDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cloud job ACK")
+	}
+
+	mu.Lock()
+	gotScopeHdr := pollScopeHdr
+	gotWaitQuery := pollWaitQuery
+	gotPollBody := pollBody
+	gotAckStatus := ackStatus
+	gotAckErr := ackErrMsg
+	mu.Unlock()
+
+	if gotScopeHdr != "store" {
+		t.Fatalf("expected X-Agent-Scope: store, got %q", gotScopeHdr)
+	}
+	if gotWaitQuery != "20" {
+		t.Fatalf("expected ?wait=20 query param on poll, got %q", gotWaitQuery)
+	}
+	if gotPollBody["scope"] != "store" || gotPollBody["agent_id"] != "hub-warehouse-1" || gotPollBody["wait_seconds"] != float64(20) {
+		t.Fatalf("unexpected poll payload: %+v", gotPollBody)
+	}
+	if gotAckStatus != "printed" || gotAckErr != "" {
+		t.Fatalf("expected printed ACK with empty error, got status=%q err=%q", gotAckStatus, gotAckErr)
+	}
+
+	// Verify GET /status reflects v2.2.0, authorized, cloud_connected, scope, spool_dir
+	statusRec := httptest.NewRecorder()
+	router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /status, got %d", statusRec.Code)
+	}
+	var statusResp map[string]interface{}
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("failed to decode /status: %v", err)
+	}
+	if statusResp["status"] != "online" ||
+		statusResp["version"] != "2.2.0" ||
+		statusResp["authorized"] != true ||
+		statusResp["cloud_connected"] != true ||
+		statusResp["scope"] != "store" ||
+		statusResp["fingerprint"] == "" ||
+		statusResp["spool_dir"] == "" {
+		t.Fatalf("unexpected /status response: %+v", statusResp)
+	}
+
+	// Verify reload from disk + env var override
+	reloaded := newAgentState()
+	t.Cleanup(func() { reloaded.StopPoller() })
+	if reloaded.deviceToken != "selfx_dev_store_hub_token" || reloaded.cloudAPIURL != cloudSrv.URL || reloaded.agentScope != "store" {
+		t.Fatalf("expected startup load from config.json, got token=%q url=%q scope=%q", reloaded.deviceToken, reloaded.cloudAPIURL, reloaded.agentScope)
+	}
+	t.Setenv("AGENT_SCOPE", "printer")
+	overridden := newAgentState()
+	t.Cleanup(func() { overridden.StopPoller() })
+	if overridden.agentScope != "printer" {
+		t.Fatalf("expected AGENT_SCOPE env var to override config.json, got %q", overridden.agentScope)
+	}
+}
+
+func TestCloudPollerAcksFailedOnTCPFailure(t *testing.T) {
+	resetTestState(t)
+	closedHost, closedPort := getClosedTCPPort(t)
+
+	var (
+		mu        sync.Mutex
+		ackStatus string
+		ackErr    string
+		ackDone   = make(chan struct{}, 1)
+	)
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/print-jobs/poll":
+			resp := map[string]interface{}{
+				"data": map[string]interface{}{
+					"printer_id": "printer-2",
+					"jobs": []map[string]interface{}{
+						{
+							"id":     "cloud-job-fail-1",
+							"cut":    "partial",
+							"drawer": false,
+							"command_plan": map[string]interface{}{
+								"format": "escpos",
+								"data":   base64.StdEncoding.EncodeToString([]byte("OFFLINE\n")),
+								"metadata": map[string]interface{}{
+									"printer_ip":   closedHost,
+									"printer_port": closedPort,
+								},
+							},
+						},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case "/api/v1/agent/print-jobs/cloud-job-fail-1/ack":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			ackStatus = body["status"]
+			ackErr = body["error_message"]
+			mu.Unlock()
+			select {
+			case ackDone <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"data":{"id":"cloud-job-fail-1","status":"queued"}}`))
+		}
+	}))
+	defer cloudSrv.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	pollCloudOnce(context.Background(), client, state, cloudSrv.URL, "selfx_dev_tok", "hub-1", "store")
+
+	select {
+	case <-ackDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async failed ACK")
+	}
+
+	mu.Lock()
+	gotStatus := ackStatus
+	gotErr := ackErr
+	mu.Unlock()
+	if gotStatus != "failed" || strings.TrimSpace(gotErr) == "" {
+		t.Fatalf("expected failed ACK with error_message, got status=%q err=%q", gotStatus, gotErr)
+	}
+}
+
+func TestPersistentDiskIdempotencyAcrossLocalAndCloud(t *testing.T) {
+	cfgPath := resetTestState(t)
+	processedPath := filepath.Join(filepath.Dir(cfgPath), "processed_jobs.json")
+	tcpHost, tcpPort, received := startMockTCPPrinter(t)
+	router := newRouter()
+
+	// 1. Local /print prints job-local-idem-1 and persists processed_jobs.json
+	reqJSON, _ := json.Marshal(map[string]interface{}{
+		"job_id":     "job-local-idem-1",
+		"ip":         tcpHost,
+		"port":       tcpPort,
+		"raw_base64": base64.StdEncoding.EncodeToString([]byte("LOCAL RECEIPT\n")),
+		"cut":        "partial",
+	})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(reqJSON)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first /print, got %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-received:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TCP receipt bytes from first /print")
+	}
+
+	// Confirm processed_jobs.json exists on disk and contains job-local-idem-1
+	diskBytes, err := os.ReadFile(processedPath)
+	if err != nil {
+		t.Fatalf("expected processed_jobs.json at %s: %v", processedPath, err)
+	}
+	var diskMap map[string]time.Time
+	if err := json.Unmarshal(diskBytes, &diskMap); err != nil {
+		t.Fatalf("invalid processed_jobs.json: %v", err)
+	}
+	if _, ok := diskMap["job-local-idem-1"]; !ok {
+		t.Fatalf("expected job-local-idem-1 in processed_jobs.json, got %+v", diskMap)
+	}
+
+	// Also inject an expired (25h old) job entry to verify 24h TTL pruning on reload
+	diskMap["job-expired-old"] = time.Now().UTC().Add(-25 * time.Hour)
+	if err := atomicWriteJSON(processedPath, diskMap); err != nil {
+		t.Fatalf("failed to write expired entry: %v", err)
+	}
+
+	// 2. Simulate agent restart by replacing global state with fresh newAgentState()
+	state.StopPoller()
+	state = newAgentState()
+
+	if state.isJobProcessed("job-expired-old") {
+		t.Fatal("expected 25h-old job entry to be pruned on load")
+	}
+	if !state.isJobProcessed("job-local-idem-1") {
+		t.Fatal("expected job-local-idem-1 to survive restart via processed_jobs.json")
+	}
+
+	// 3. Duplicate local /print after restart must skip printing and return duplicate:true
+	recDup := httptest.NewRecorder()
+	router.ServeHTTP(recDup, httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(reqJSON)))
+	if recDup.Code != http.StatusOK {
+		t.Fatalf("expected 200 on duplicate /print, got %d", recDup.Code)
+	}
+	var dupResp map[string]interface{}
+	_ = json.Unmarshal(recDup.Body.Bytes(), &dupResp)
+	if dupResp["duplicate"] != true {
+		t.Fatalf("expected duplicate=true, got %+v", dupResp)
+	}
+	select {
+	case extra := <-received:
+		t.Fatalf("duplicate local /print must NOT print again, but received %x", extra)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 4. Cloud poll returning the same job-local-idem-1 AND a new cloud-job-idem-2:
+	//    - job-local-idem-1 must be skipped locally and ACKed "printed" immediately
+	//    - cloud-job-idem-2 prints once, then on a second poll is skipped + ACKed "printed"
+	var (
+		ackMu   sync.Mutex
+		ackHits = make(map[string]int)
+		ackCh   = make(chan string, 8)
+	)
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/agent/print-jobs/poll":
+			resp := map[string]interface{}{
+				"data": map[string]interface{}{
+					"printer_id": "printer-1",
+					"jobs": []map[string]interface{}{
+						{
+							"id":  "job-local-idem-1",
+							"cut": "partial",
+							"command_plan": map[string]interface{}{
+								"format": "escpos",
+								"data":   base64.StdEncoding.EncodeToString([]byte("SHOULD NOT REPRINT\n")),
+								"metadata": map[string]interface{}{
+									"printer_ip":   tcpHost,
+									"printer_port": tcpPort,
+								},
+							},
+						},
+						{
+							"id":  "cloud-job-idem-2",
+							"cut": "partial",
+							"command_plan": map[string]interface{}{
+								"format": "escpos",
+								"data":   base64.StdEncoding.EncodeToString([]byte("CLOUD ONCE\n")),
+								"metadata": map[string]interface{}{
+									"printer_ip":   tcpHost,
+									"printer_port": tcpPort,
+								},
+							},
+						},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case strings.HasSuffix(r.URL.Path, "/ack"):
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			jobID := parts[len(parts)-2]
+			if body["status"] == "printed" {
+				ackMu.Lock()
+				ackHits[jobID]++
+				ackMu.Unlock()
+				ackCh <- jobID
+			}
+			_, _ = w.Write([]byte(`{"data":{"status":"printed"}}`))
+		}
+	}))
+	defer cloudSrv.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	pollCloudOnce(context.Background(), client, state, cloudSrv.URL, "selfx_dev_tok", "hub-1", "store")
+	state.workerPool.WaitIdle()
+
+	// Exactly ONE receipt printed (cloud-job-idem-2), NOT job-local-idem-1!
+	select {
+	case got := <-received:
+		if !bytes.Contains(got, []byte("CLOUD ONCE")) {
+			t.Fatalf("unexpected TCP payload: %q", string(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TCP bytes for cloud-job-idem-2")
+	}
+	select {
+	case extra := <-received:
+		t.Fatalf("expected zero duplicate prints for job-local-idem-1, got %q", string(extra))
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Wait for both ACKs (skipped job-local-idem-1 + printed cloud-job-idem-2)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-ackCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for printed ACK %d/2", i+1)
+		}
+	}
+
+	// Second poll serving both jobs again -> ZERO physical prints, 2 idempotent ACKs!
+	pollCloudOnce(context.Background(), client, state, cloudSrv.URL, "selfx_dev_tok", "hub-1", "store")
+	state.workerPool.WaitIdle()
+
+	select {
+	case extra := <-received:
+		t.Fatalf("second poll must NOT print duplicate jobs, got %q", string(extra))
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-ackCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for idempotent skip ACK %d/2", i+1)
+		}
+	}
+
+	ackMu.Lock()
+	if ackHits["job-local-idem-1"] < 2 || ackHits["cloud-job-idem-2"] < 2 {
+		t.Fatalf("expected >=2 printed ACKs for both jobs, got %+v", ackHits)
+	}
+	ackMu.Unlock()
+}
+
+func TestAsyncAckRetryQueueAndDiskPersistence(t *testing.T) {
+	origBackoff := ackBackoffSchedule
+	ackBackoffSchedule = []time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}
+	t.Cleanup(func() { ackBackoffSchedule = origBackoff })
+
+	cfgPath := resetTestState(t)
+	pendingPath := filepath.Join(filepath.Dir(cfgPath), "pending_acks.json")
+
+	var (
+		attempts  int32
+		goneCalls int32
+		delivered = make(chan struct{}, 1)
+		goneDone  = make(chan struct{}, 1)
+	)
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/print-jobs/job-retry-1/ack":
+			n := atomic.AddInt32(&attempts, 1)
+			if n < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"status":"printed"}}`))
+			select {
+			case delivered <- struct{}{}:
+			default:
+			}
+		case "/api/v1/agent/print-jobs/job-gone-410/ack":
+			atomic.AddInt32(&goneCalls, 1)
+			w.WriteHeader(http.StatusGone)
+			select {
+			case goneDone <- struct{}{}:
+			default:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	// 1. Enqueue ACK that fails twice with 503 then succeeds on 3rd attempt
+	state.EnqueueAck(cloudSrv.URL, "selfx_dev_tok", "hub-1", "store", "job-retry-1", "printed", "")
+	// Also enqueue an ACK that gets 410 Gone (must stop retrying and drop from pending_acks.json)
+	state.EnqueueAck(cloudSrv.URL, "selfx_dev_tok", "hub-1", "store", "job-gone-410", "printed", "")
+
+	select {
+	case <-delivered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for retried ACK delivery (attempts=%d)", atomic.LoadInt32(&attempts))
+	}
+	select {
+	case <-goneDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for 410 ACK attempt")
+	}
+
+	// Wait briefly for pending_acks.json to flush to empty
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if state.acks.PendingCount() == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := state.acks.PendingCount(); got != 0 {
+		t.Fatalf("expected 0 pending ACKs after 200 & 410, got %d", got)
+	}
+	if atomic.LoadInt32(&attempts) != 3 {
+		t.Fatalf("expected exactly 3 attempts for job-retry-1, got %d", atomic.LoadInt32(&attempts))
+	}
+	if atomic.LoadInt32(&goneCalls) != 1 {
+		t.Fatalf("expected 410 Gone to stop after 1 attempt, got %d", atomic.LoadInt32(&goneCalls))
+	}
+
+	// 2. Verify pending_acks.json survives restart and flushes automatically on EnsureAckWorker()
+	state.StopPoller()
+	var restartDelivered = make(chan struct{}, 1)
+	cloudSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/print-jobs/job-persisted-99/ack" {
+			w.WriteHeader(http.StatusOK)
+			select {
+			case restartDelivered <- struct{}{}:
+			default:
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer cloudSrv2.Close()
+
+	seeded := []PendingAck{
+		{
+			JobID:       "job-persisted-99",
+			Status:      "printed",
+			CloudAPIURL: cloudSrv2.URL,
+			DeviceToken: "selfx_dev_tok",
+			AgentID:     "hub-1",
+			Scope:       "store",
+			NextRetryAt: time.Now().UTC().Add(-time.Second),
+			CreatedAt:   time.Now().UTC().Add(-time.Minute),
+		},
+	}
+	if err := atomicWriteJSON(pendingPath, seeded); err != nil {
+		t.Fatalf("failed to seed pending_acks.json: %v", err)
+	}
+
+	state = newAgentState()
+	if state.acks.PendingCount() != 1 {
+		t.Fatalf("expected 1 persisted pending ACK on reload, got %d", state.acks.PendingCount())
+	}
+	state.EnsureAckWorker()
+
+	select {
+	case <-restartDelivered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for persisted pending ACK to flush after restart")
+	}
+}
+
+func TestHubModeActiveProbingAndBatchHeartbeat(t *testing.T) {
+	resetTestState(t)
+
+	onlineHost, onlinePort, _ := startMockTCPPrinter(t)
+	offlineHost, offlinePort := getClosedTCPPort(t)
+	usbOnlineFile := filepath.Join(t.TempDir(), "usb-lp0")
+	if err := os.WriteFile(usbOnlineFile, nil, 0o600); err != nil {
+		t.Fatalf("failed to create mock usb file: %v", err)
+	}
+	usbOfflineFile := filepath.Join(t.TempDir(), "usb-missing")
+
+	var (
+		mu             sync.Mutex
+		hbCount        int
+		secondPrinters []HeartbeatPrinterStatus
+	)
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agent/heartbeat" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Status   string                   `json:"status"`
+			Printers []HeartbeatPrinterStatus `json:"printers"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		mu.Lock()
+		hbCount++
+		callNum := hbCount
+		if callNum == 2 {
+			secondPrinters = body.Printers
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]interface{}{
+			"data": map[string]interface{}{
+				"printer_id": "hub-primary",
+				"status":     "online",
+				"managed_printers": []map[string]interface{}{
+					{
+						"id":        "p-tcp-online",
+						"name":      "Kitchen LAN",
+						"transport": "network",
+						"connection_params": map[string]interface{}{
+							"ip":   onlineHost,
+							"port": onlinePort,
+						},
+					},
+					{
+						"id":        "p-tcp-offline",
+						"name":      "Warehouse LAN",
+						"transport": "network",
+						"connection_params": map[string]interface{}{
+							"ip":   offlineHost,
+							"port": offlinePort,
+						},
+					},
+					{
+						"id":        "p-usb-online",
+						"name":      "Counter USB",
+						"transport": "usb",
+						"connection_params": map[string]interface{}{
+							"device_path": usbOnlineFile,
+						},
+					},
+					{
+						"id":        "p-usb-offline",
+						"name":      "Unplugged USB",
+						"transport": "usb",
+						"connection_params": map[string]interface{}{
+							"device_path": usbOfflineFile,
+						},
+					},
+				},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer cloudSrv.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1st heartbeat discovers managed_printers from cloud
+	sendCloudHeartbeat(context.Background(), client, state, cloudSrv.URL, "selfx_dev_hub", "hub-1", "store")
+	if len(state.getManagedPrinters()) != 4 {
+		t.Fatalf("expected 4 managed printers stored, got %d", len(state.getManagedPrinters()))
+	}
+
+	// 2nd heartbeat actively probes every managed printer and sends batch printers array
+	sendCloudHeartbeat(context.Background(), client, state, cloudSrv.URL, "selfx_dev_hub", "hub-1", "store")
+
+	mu.Lock()
+	got := make(map[string]string, len(secondPrinters))
+	for _, p := range secondPrinters {
+		got[p.PrinterID] = p.Status
+	}
+	mu.Unlock()
+
+	want := map[string]string{
+		"p-tcp-online":  "online",
+		"p-tcp-offline": "offline",
+		"p-usb-online":  "online",
+		"p-usb-offline": "offline",
+	}
+	for id, wantStatus := range want {
+		if got[id] != wantStatus {
+			t.Fatalf("printer %s: expected status %q, got %q (all=%+v)", id, wantStatus, got[id], got)
+		}
+	}
+}
+
+func TestWakeEndpointTriggersImmediatePoll(t *testing.T) {
+	origBackoffs := cloudPollErrorBackoffs
+	origHbInterval := cloudHeartbeatInterval
+	cloudPollErrorBackoffs = []time.Duration{10 * time.Second}
+	cloudHeartbeatInterval = 10 * time.Second
+	t.Cleanup(func() {
+		cloudPollErrorBackoffs = origBackoffs
+		cloudHeartbeatInterval = origHbInterval
+	})
+
+	resetTestState(t)
+
+	var (
+		pollCount int32
+		firstHit  = make(chan struct{}, 1)
+		secondHit = make(chan struct{}, 1)
+	)
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"status":"online"}}`))
+		case "/api/v1/agent/print-jobs/poll":
+			n := atomic.AddInt32(&pollCount, 1)
+			if n == 1 {
+				// Trigger 10s error backoff
+				w.WriteHeader(http.StatusServiceUnavailable)
+				select {
+				case firstHit <- struct{}{}:
+				default:
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"printer_id":"p1","jobs":[]}}`))
+			if n == 2 {
+				select {
+				case secondHit <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}))
+	defer cloudSrv.Close()
+
+	state.mu.Lock()
+	state.cloudAPIURL = cloudSrv.URL
+	state.deviceToken = "selfx_dev_wake"
+	state.agentScope = "store"
+	state.mu.Unlock()
+
+	if !state.EnsureCloudPoller() {
+		t.Fatal("expected EnsureCloudPoller to start poller")
+	}
+
+	// Wait for initial 503 poll so poller enters 10-second backoff sleep
+	select {
+	case <-firstHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first poll")
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	// Hit POST /wake -> must immediately break out of 10s sleep and poll within <500ms!
+	router := newRouter()
+	wakeStart := time.Now()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/wake", nil)
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 from POST /wake, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
+		t.Fatalf("expected PNA header on /wake, got %q", got)
+	}
+
+	select {
+	case <-secondHit:
+		if elapsed := time.Since(wakeStart); elapsed > 1*time.Second {
+			t.Fatalf("expected /wake to trigger immediate poll (<1s), took %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for /wake to trigger immediate cloud poll")
+	}
+}
+
+func TestPerPrinterParallelDispatchAndSerialization(t *testing.T) {
+	pool := newPrinterWorkerPool()
+	defer pool.Close()
+
+	// Verify Printer A and Printer B run in parallel using a rendezvous barrier,
+	// while Job A1 and Job A2 on Printer A remain strictly ordered.
+	aStarted := make(chan struct{})
+	bStarted := make(chan struct{})
+	release := make(chan struct{})
+
+	var (
+		orderMu sync.Mutex
+		orderA  []string
+	)
+
+	pool.Submit("tcp:10.0.0.1:9100", func() {
+		orderMu.Lock()
+		orderA = append(orderA, "A1-start")
+		orderMu.Unlock()
+		close(aStarted)
+		<-release
+		orderMu.Lock()
+		orderA = append(orderA, "A1-end")
+		orderMu.Unlock()
+	})
+	pool.Submit("tcp:10.0.0.1:9100", func() {
+		orderMu.Lock()
+		orderA = append(orderA, "A2-start")
+		orderA = append(orderA, "A2-end")
+		orderMu.Unlock()
+	})
+	pool.Submit("tcp:10.0.0.2:9100", func() {
+		close(bStarted)
+	})
+
+	// Printer B must start WHILE Printer A Job 1 is still blocked!
+	select {
+	case <-aStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Printer A job 1 did not start")
+	}
+	select {
+	case <-bStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Printer B was blocked by Printer A (expected parallel dispatch)")
+	}
+
+	close(release)
+	pool.WaitIdle()
+
+	orderMu.Lock()
+	gotOrder := strings.Join(orderA, ",")
+	orderMu.Unlock()
+	if gotOrder != "A1-start,A1-end,A2-start,A2-end" {
+		t.Fatalf("expected strict FIFO serialization on Printer A, got %q", gotOrder)
+	}
+}
+
+func TestCLIConfigurePairAndStatus(t *testing.T) {
+	cfgPath := resetTestState(t)
+	// Use an unused port so notifyLocalDaemonAuthorize doesn't touch any live daemon on 27182
+	t.Setenv("PORT", "1")
+
+	var (
+		mu             sync.Mutex
+		lastHBToken    string
+		lastPairCode   string
+	)
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			mu.Lock()
+			lastHBToken = r.Header.Get("X-Device-Token")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"printer_id":"printer-cli-1","status":"online","managed_printers":[]}}`))
+		case "/api/v1/agent/pair/complete":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			lastPairCode = body["code"]
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"device_token":"selfx_dev_paired_4829","agent_scope":"store"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	// 1. Test `configure --cloud ... --token ... --scope store`
+	var stdout, stderr bytes.Buffer
+	err := runCLI([]string{"configure", "--cloud", cloudSrv.URL, "--token", "selfx_dev_cli_token_1234", "--scope", "store"}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("configure CLI failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "OK: Verified cloud connection") {
+		t.Fatalf("expected verification OK output, got: %s", stdout.String())
+	}
+	saved := loadConfigFromDisk(cfgPath)
+	if saved.DeviceToken != "selfx_dev_cli_token_1234" || saved.CloudAPIURL != cloudSrv.URL || saved.AgentScope != "store" {
+		t.Fatalf("unexpected saved config: %+v", saved)
+	}
+	mu.Lock()
+	gotHBToken := lastHBToken
+	mu.Unlock()
+	if gotHBToken != "selfx_dev_cli_token_1234" {
+		t.Fatalf("expected heartbeat with configured token, got %q", gotHBToken)
+	}
+
+	// 2. Test `pair --cloud ... --code 4829 --scope store`
+	stdout.Reset()
+	stderr.Reset()
+	err = runCLI([]string{"pair", "--cloud", cloudSrv.URL, "--code", "4829", "--scope", "store"}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("pair --code CLI failed: %v (stderr=%s)", err, stderr.String())
+	}
+	mu.Lock()
+	gotCode := lastPairCode
+	mu.Unlock()
+	if gotCode != "4829" {
+		t.Fatalf("expected pair code 4829, got %q", gotCode)
+	}
+	savedAfterPair := loadConfigFromDisk(cfgPath)
+	if savedAfterPair.DeviceToken != "selfx_dev_paired_4829" {
+		t.Fatalf("expected paired token persisted, got %+v", savedAfterPair)
+	}
+
+	// 3. Test `status`
+	stdout.Reset()
+	stderr.Reset()
+	err = runCLI([]string{"status"}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("status CLI failed: %v", err)
+	}
+	statusOut := stdout.String()
+	if !strings.Contains(statusOut, "v2.2.0") || !strings.Contains(statusOut, cloudSrv.URL) || !strings.Contains(statusOut, "selfx_...4829") {
+		t.Fatalf("unexpected status CLI output:\n%s", statusOut)
+	}
+}
+
+func TestUnixCUPSIPPOverUnixSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("CUPS unix socket test skipped on windows")
+	}
+	resetTestState(t)
+
+	// macOS has a ~104-byte Unix socket sun_path limit, so keep socket path short.
+	sockDir, err := os.MkdirTemp("/tmp", "selfx-cups-")
+	if err != nil {
+		t.Fatalf("failed to create temp dir for unix socket: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "cups.sock")
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("failed to listen on mock CUPS unix socket %s: %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu          sync.Mutex
+		gotPath     string
+		gotCT       string
+		gotBody     []byte
+	)
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			gotPath = r.URL.Path
+			gotCT = r.Header.Get("Content-Type")
+			gotBody = raw
+			mu.Unlock()
+
+			// Return valid RFC 8011 IPP/1.1 successful-ok (0x0000) response
+			var resp [9]byte
+			resp[0] = 0x01
+			resp[1] = 0x01
+			binary.BigEndian.PutUint16(resp[2:4], 0x0000)
+			if len(raw) >= 8 {
+				copy(resp[4:8], raw[4:8])
+			}
+			resp[8] = 0x03
+			w.Header().Set("Content-Type", "application/ipp")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(resp[:])
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	t.Setenv("SELFX_CUPS_SOCKET", sockPath)
+
+	rawEscPos := []byte("\x1B@RAW IPP RECEIPT\n\x1D\x56\x42\x03")
+	usedTransport, err := dispatchLocalPlatform(rawEscPos, PrintTarget{
+		SpoolerName: "TVS_RP3200",
+		JobID:       "job-ipp-1",
+	})
+	if err != nil {
+		t.Fatalf("expected CUPS IPP dispatch to succeed, got error: %v", err)
+	}
+	if usedTransport != "os_spooler" {
+		t.Fatalf("expected transport os_spooler, got %q", usedTransport)
+	}
+
+	mu.Lock()
+	path := gotPath
+	ct := gotCT
+	body := gotBody
+	mu.Unlock()
+
+	if path != "/printers/TVS_RP3200" {
+		t.Fatalf("expected IPP path /printers/TVS_RP3200, got %q", path)
+	}
+	if ct != "application/ipp" {
+		t.Fatalf("expected Content-Type application/ipp, got %q", ct)
+	}
+	if len(body) < 8 || body[0] != 0x01 || body[1] != 0x01 || binary.BigEndian.Uint16(body[2:4]) != 0x0002 {
+		t.Fatalf("invalid IPP Print-Job header: %x", body[:min(len(body), 8)])
+	}
+	if !bytes.Contains(body, []byte("application/octet-stream")) ||
+		!bytes.Contains(body, []byte("requesting-user-name")) ||
+		!bytes.Contains(body, []byte("selfx")) {
+		t.Fatalf("expected required IPP attributes in body")
+	}
+	if !bytes.HasSuffix(body, rawEscPos) {
+		t.Fatalf("expected IPP body to end with exact ESC/POS bytes")
+	}
+}
+
+func TestPairPersistsConfig(t *testing.T) {
+	cfgPath := resetTestState(t)
+	router := newRouter()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/pair", nil)
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 from /pair, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("expected /pair to persist config to %s: %v", cfgPath, err)
+	}
+}
+
+func TestUnixDevicePathDirectWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix device_path write test skipped on windows")
+	}
+	resetTestState(t)
+	router := newRouter()
+
+	devFile := filepath.Join(t.TempDir(), "mock-usb-lp0")
+	if err := os.WriteFile(devFile, nil, 0o600); err != nil {
+		t.Fatalf("failed to create mock device file: %v", err)
+	}
+
+	payload := []byte("USB DIRECT ESC/POS\n")
+	body, _ := json.Marshal(map[string]interface{}{
+		"job_id":      "job-usb-1",
+		"device_path": devFile,
+		"raw_base64":  base64.StdEncoding.EncodeToString(payload),
+		"cut":         "partial",
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(body))
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for device_path write, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := os.ReadFile(devFile)
+	if err != nil {
+		t.Fatalf("failed reading mock device file: %v", err)
+	}
+	want := append(append([]byte(nil), payload...), 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x03)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("device_path bytes mismatch:\n got: %x\nwant: %x", got, want)
+	}
+}
+
+func TestUnixCUPSIPPFallbackSafety(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("CUPS unix socket fallback test skipped on windows")
+	}
+
+	origTimeout := cupsIPPTimeout
+	origLP := cupsLPDispatcher
+	t.Cleanup(func() {
+		cupsIPPTimeout = origTimeout
+		cupsLPDispatcher = origLP
+	})
+
+	rawEscPos := []byte("\x1B@NO DUPLICATE TEST\n\x1D\x56\x42\x03")
+
+	t.Run("post-write read timeout must NOT fall back to lp", func(t *testing.T) {
+		resetTestState(t)
+		cupsIPPTimeout = 150 * time.Millisecond
+
+		sockDir, err := os.MkdirTemp("/tmp", "selfx-cups-to-")
+		if err != nil {
+			t.Fatalf("failed to create temp dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "cups.sock")
+
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatalf("failed to listen on unix socket: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+
+		var bodyReceived atomic.Bool
+		release := make(chan struct{})
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				bodyReceived.Store(true)
+				// Simulate slow CUPS response AFTER CUPS already accepted the job body
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+			}),
+		}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() {
+			close(release)
+			_ = srv.Close()
+		})
+
+		var lpCalls atomic.Int32
+		cupsLPDispatcher = func(_ []byte, _ string) error {
+			lpCalls.Add(1)
+			return nil
+		}
+
+		t.Setenv("SELFX_CUPS_SOCKET", sockPath)
+
+		_, err = dispatchLocalPlatform(rawEscPos, PrintTarget{
+			SpoolerName: "TVS_RP3200",
+			JobID:       "job-ipp-timeout-no-dup",
+		})
+		if err == nil {
+			t.Fatal("expected post-write IPP read timeout to return error, got nil")
+		}
+		if !bodyReceived.Load() {
+			t.Fatal("expected mock CUPS server to receive full IPP body before timeout")
+		}
+		if got := lpCalls.Load(); got != 0 {
+			t.Fatalf("expected 0 lp fallback calls after post-write timeout (preventing duplicate print), got %d", got)
+		}
+	})
+
+	t.Run("missing socket falls back to lp", func(t *testing.T) {
+		resetTestState(t)
+		cupsIPPTimeout = 1 * time.Second
+
+		var lpCalls atomic.Int32
+		cupsLPDispatcher = func(payload []byte, spoolerName string) error {
+			lpCalls.Add(1)
+			if spoolerName != "TVS_RP3200" || !bytes.Equal(payload, rawEscPos) {
+				t.Errorf("unexpected lp args: spooler=%q payload=%x", spoolerName, payload)
+			}
+			return nil
+		}
+
+		t.Setenv("SELFX_CUPS_SOCKET", filepath.Join(t.TempDir(), "nonexistent.sock"))
+
+		usedTransport, err := dispatchLocalPlatform(rawEscPos, PrintTarget{
+			SpoolerName: "TVS_RP3200",
+			JobID:       "job-ipp-nosock",
+		})
+		if err != nil {
+			t.Fatalf("expected fallback to lp on missing socket, got error: %v", err)
+		}
+		if usedTransport != "os_spooler" {
+			t.Fatalf("expected transport os_spooler, got %q", usedTransport)
+		}
+		if got := lpCalls.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 lp fallback call, got %d", got)
+		}
+	})
+
+	t.Run("pre-acceptance HTTP 401 falls back to lp", func(t *testing.T) {
+		resetTestState(t)
+		cupsIPPTimeout = 1 * time.Second
+
+		sockDir, err := os.MkdirTemp("/tmp", "selfx-cups-401-")
+		if err != nil {
+			t.Fatalf("failed to create temp dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "cups.sock")
+
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatalf("failed to listen on unix socket: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusUnauthorized)
+			}),
+		}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+
+		var lpCalls atomic.Int32
+		cupsLPDispatcher = func(_ []byte, _ string) error {
+			lpCalls.Add(1)
+			return nil
+		}
+
+		t.Setenv("SELFX_CUPS_SOCKET", sockPath)
+
+		usedTransport, err := dispatchLocalPlatform(rawEscPos, PrintTarget{
+			SpoolerName: "TVS_RP3200",
+			JobID:       "job-ipp-401",
+		})
+		if err != nil {
+			t.Fatalf("expected fallback to lp on HTTP 401, got error: %v", err)
+		}
+		if usedTransport != "os_spooler" {
+			t.Fatalf("expected transport os_spooler, got %q", usedTransport)
+		}
+		if got := lpCalls.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 lp fallback call on HTTP 401, got %d", got)
+		}
+	})
+}

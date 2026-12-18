@@ -26,12 +26,13 @@ class TenantScope implements Scope
         if (! empty($tenantId)) {
             if ($allowsNullTenant) {
                 $builder->where(function (Builder $query) use ($table, $tenantId) {
-                    $query->where($table . '.tenant_id', $tenantId)
-                          ->orWhereNull($table . '.tenant_id');
+                    $query->where($table.'.tenant_id', $tenantId)
+                        ->orWhereNull($table.'.tenant_id');
                 });
             } else {
-                $builder->where($table . '.tenant_id', $tenantId);
+                $builder->where($table.'.tenant_id', $tenantId);
             }
+
             return;
         }
 
@@ -45,13 +46,14 @@ class TenantScope implements Scope
         // If authenticated as staff but tenant_id is somehow missing, deny access
         if ($user && isset($user->kind) && $user->kind === 'staff') {
             $builder->whereRaw('1 = 0');
+
             return;
         }
 
         // In strict mode, if no tenant is set, deny access
         if ($context->isStrict()) {
             if ($allowsNullTenant) {
-                $builder->whereNull($table . '.tenant_id');
+                $builder->whereNull($table.'.tenant_id');
             } else {
                 $builder->whereRaw('1 = 0');
             }

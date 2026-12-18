@@ -1,34 +1,48 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { GoogleOneTapPrompt, GoogleSignInButton } from "@selfx/ui";
 import {
   AlertCircle,
+  ArrowDownLeft,
   ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
   Award,
+  Ban,
+  Bell,
   Bike,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
   Compass,
   Copy,
   CreditCard,
+  Crown,
+  Download,
   Edit3,
   ExternalLink,
   Eye,
+  EyeOff,
   FileText,
+  Flame,
   Globe,
   Heart,
   HelpCircle,
   Home,
+  IndianRupee,
   Info,
+  KeyRound,
   Lock,
   LogOut,
   Mail,
   MapPin,
   MessageSquare,
+  Mic,
   Minus,
   Moon,
   MoreVertical,
@@ -47,7 +61,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   SlidersHorizontal,
-  Sparkles,
+  Shirt,
   Star,
   Store,
   Sun,
@@ -57,373 +71,195 @@ import {
   Utensils,
   Wallet,
   X,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildStorefrontInvoicePdfUrl,
+  downloadStorefrontInvoicePdf,
+  printStorefrontOrderReceipt,
+  type PrintableStorefrontOrder,
+  type PrintableStoreInfo,
+} from "../lib/invoice-actions";
+import { useSmartPoll } from "./lib/use-smart-poll";
 import {
   sendFirebaseOtp,
   humanizeFirebaseError,
   type FirebaseConfirmationResult,
 } from "./lib/firebase-phone";
 import { StorefrontAiWidget } from "./storefront-ai-widget";
-import { LiveOrderMap } from "./components/live-order-map";
 import { StorefrontThemedCatalog } from "./theme-layouts";
 import { TryOnStudioModal } from "./components/tryon-studio-modal";
-import { PaymentPageView } from "./components/payment-page-view";
+import {
+  StorefrontSupportModal,
+  type StorefrontHelpFaq,
+} from "./components/storefront-support-modal";
+import { StorefrontVoiceAgent } from "./components/storefront-voice-agent";
+import { DeliveryLocationModal } from "./components/delivery-location-modal";
+import { StorefrontNavDock } from "./components/storefront-nav-dock";
+import { StorefrontFooter } from "./components/storefront-footer";
+import {
+  formatDriverVehicle,
+  getOrderStatusMeta,
+  isOrderFinished,
+} from "./lib/order-status";
+import { resolveContentWidthClass } from "./lib/storefront-appearance";
+import {
+  countryFlagEmoji,
+  formatStorefrontMoney,
+  normalizeLanguageCode,
+  registerStorefrontCustomTranslations,
+  resolveStorefrontCurrency,
+  toFallbackLanguageMeta,
+  type StorefrontCurrencyMeta,
+  type StorefrontLangCode,
+  type StorefrontLanguageMeta,
+  type StorefrontLocalizationPayload,
+} from "./lib/storefront-i18n";
+import {
+  StorefrontCartView,
+  type StorefrontCartQuote,
+} from "./components/checkout/storefront-cart-view";
+import { StorefrontAddressSheet } from "./components/checkout/storefront-address-sheet";
+import { StorefrontAuthGateModal } from "./components/checkout/storefront-auth-gate-modal";
+import { StorefrontPaymentOptions } from "./components/checkout/storefront-payment-options";
+import { StorefrontPaymentProcessing } from "./components/checkout/storefront-payment-processing";
+import { StorefrontPaymentFailed } from "./components/checkout/storefront-payment-failed";
+import {
+  authHeaders,
+  cancelUnpaidOrderPayment,
+  canOrderRequestReturn,
+  fetchCustomerLoyalty,
+  fetchCustomerMe,
+  fetchCustomerReturns,
+  fetchCustomerWallet,
+  fetchPublicCoupons,
+  formatPaise,
+  formatReturnReasonLabel,
+  getEligibleReturnLinesForOrder,
+  getReturnLineStatus,
+  getReturnStatusMeta,
+  getThemePalette,
+  joinCustomerLoyalty,
+  logoutStorefrontCustomer,
+  makeIdempotencyKey,
+  mergeOrderReturns,
+  normalizeLoyaltyProfile,
+  normalizeReturnPolicy,
+  normalizeReturnReasons,
+  readCustomerSession,
+  readPendingPayment,
+  readStoreCart,
+  RETURN_REFUND_METHOD_LABELS,
+  RETURN_REQUEST_TYPE_LABELS,
+  saveActiveStoreSlug,
+  submitOrderReturnRequest,
+  uploadReturnEvidence,
+  writeCustomerSession,
+  writePendingPayment,
+  writeStoreCart,
+  type DeliveryPromiseInfo,
+  type GuestDeliveryDetails,
+  type PaymentMethodKey,
+  type StorefrontAddress,
+  type StorefrontCoupon,
+  type StorefrontCustomer,
+  type StorefrontLoyaltyProfile,
+  type StorefrontOrderRecord,
+  type StorefrontReturnPolicy,
+  type StorefrontReturnRecord,
+  type StorefrontWalletTransaction,
+} from "./lib/storefront-client";
+import {
+  DefaultStorefrontTheme,
+  type DefaultSubView,
+  type DefaultThemeSubcategory,
+} from "./components/default-storefront-theme";
+import { OrderCelebrationHero } from "./components/order-celebration-hero";
+import {
+  AdvancedFiltersModal,
+  DEFAULT_ADVANCED_FILTERS,
+  countActiveAdvancedFilters,
+  type StorefrontAdvancedFilters,
+} from "./components/advanced-filters-modal";
+import {
+  LiveShopCouponsModal,
+  LiveShopPaymentModesModal,
+  LiveShopProfileEditModal,
+  LiveShopReturnsModal,
+  LiveShopSavedAddressesModal,
+  LiveShopWalletModal,
+} from "./live-shop-account-modals";
+import {
+  computeVerificationCode,
+  fashionColorsForProduct,
+  fashionSizesForProduct,
+  fetchProximityCartQuote,
+  isFashionProduct,
+  isVegetarianItem,
+  openTrackingOrder,
+  parseItemDetails,
+  productImageFor,
+  stripEmojis,
+  toValidBuyerCoords,
+} from "./live-shop-helpers";
+import {
+  LiveShopFashionPickerModal,
+  LiveShopPolicyModal,
+  LiveShopQuickViewModal,
+  LiveShopSignInModal,
+  LiveShopVariantPickerModal,
+} from "./live-shop-modals";
+import {
+  LiveShopDetailedBillModal,
+  LiveShopFloatingOverlays,
+} from "./live-shop-overlays";
+import {
+  CART_STORAGE_KEY,
+  CUSTOMER_STORAGE_KEY,
+  SAVED_ADDRESSES_STORAGE_KEY,
+  STORE_STORAGE_KEY,
+  type OnlineStoreSettingsPayload,
+  type PublicStoreSummary,
+  type SavedCustomerAddress,
+  type StorefrontProduct,
+  type TenantSettingsPayload,
+} from "./live-shop-types";
 
-function stripEmojis(text?: string | null): string {
-  if (!text) return "";
-  return text
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+export type { StorefrontProduct, SavedCustomerAddress };
+export { computeVerificationCode };
 
-export interface StorefrontProduct {
+type PublicRecommendationRule = {
   id: string;
-  sku?: string;
-  name: string;
-  selling_price_paise: number | null;
-  mrp_paise?: number | null;
-  category?: string | null;
-  sub_category?: string | null;
-  brand?: string | null;
-  unit_short?: string | null;
-  image?: string | null;
-  on_hand?: number;
-  details?: Record<string, unknown> | string | null;
-}
-
-interface PublicStoreSummary {
-  id: string;
-  name: string;
-  public_slug: string;
-  address_line?: string | null;
-  city?: string | null;
-  pincode?: string | null;
-  lat?: number | null;
-  lng?: number | null;
-}
-
-interface OnlineStoreSettingsPayload {
-  basics?: {
-    enabled?: boolean;
-    storeName?: string;
-    storeTheme?: string;
-    storeTagline?: string;
-    storeUrlPath?: string;
-    currency?: string;
-    defaultLanguage?: string;
-    displayCurrency?: string;
-    primaryColor?: string;
-    secondaryColor?: string;
-    fontFamily?: string;
-    maintenanceMode?: boolean;
-    maintenanceMessage?: string;
-    guestCheckout?: boolean;
-    phoneSignIn?: boolean;
-    minOrderAmount?: number;
-    maxOrderAmount?: number;
-    hideOutOfStock?: boolean;
-    allowBackorders?: boolean;
-    showStockCount?: boolean;
-    lowStockBadgeThreshold?: number;
-  };
-  loyalty?: {
-    enabled?: boolean;
-    earnRupeesPerPoint?: number;
-    redeemPaisePerPoint?: number;
-    minRedeemPoints?: number;
-    maxRedeemPercent?: number;
-  };
-  contact?: {
-    supportEmail?: string;
-    supportPhone?: string;
-    whatsappNumber?: string;
-    storeAddress?: string;
-    city?: string;
-    state?: string;
-    pincode?: string;
-    postalCode?: string;
-    openingTime?: string;
-    closingTime?: string;
-    enableFloatingWhatsapp?: boolean;
-    whatsappPrefillText?: string;
-    openingHoursText?: string;
-    supportHoursText?: string;
-    googleMapsApiKey?: string;
-    storeLatitude?: number;
-    storeLongitude?: number;
-  };
-  branding?: {
-    logoUrl?: string;
-    darkLogoUrl?: string;
-    faviconUrl?: string;
-    primaryColor?: string;
-    secondaryColor?: string;
-    brandTagline?: string;
-    borderRadiusStyle?: "sharp" | "rounded" | "pill" | string;
-    cardShadowStyle?: "none" | "soft" | "elevated" | "flat" | "subtle" | string;
-    buttonStyle?: "solid" | "gradient" | "outline" | string;
-    badgeColor?: string;
-    headerBackground?: string;
-  };
-  hero?: {
-    enabled?: boolean;
-    showHero?: boolean;
-    layout?: string;
-    headline?: string;
-    subheadline?: string;
-    eyebrowBadge?: string;
-    primaryCtaLabel?: string;
-    secondaryCtaLabel?: string;
-    ctaText?: string;
-    bannerImageUrl?: string;
-    deliveryTimeText?: string;
-    promoHighlightText?: string;
-    showTrustPills?: boolean;
-    trustPill1?: string;
-    trustPill2?: string;
-    trustPill3?: string;
-  };
-  topbarFooter?: {
-    showTopbar?: boolean;
-    topbarText?: string;
-    topbarBgColor?: string;
-    topbarTextColor?: string;
-    topbarLinkLabel?: string;
-    topbarLinkHref?: string;
-    showLanguageSwitcher?: boolean;
-    showStoreLocatorLink?: boolean;
-    showOrderTrackingLink?: boolean;
-    showFooter?: boolean;
-    footerLayout?: "columns" | "centered" | "minimal";
-    footerBgColor?: string;
-    footerTextColor?: string;
-    footerAboutText?: string;
-    showStoreTimingsInFooter?: boolean;
-    showNewsletterInFooter?: boolean;
-    newsletterHeadline?: string;
-    supportSectionTitle?: string;
-    showPhoneInFooter?: boolean;
-    showEmailInFooter?: boolean;
-    showAddressInFooter?: boolean;
-    showInquiryInFooter?: boolean;
-    policiesSectionTitle?: string;
-    refundPolicyText?: string;
-    privacyPolicyText?: string;
-    termsText?: string;
-    showPaymentIconsInFooter?: boolean;
-    paymentBadgesText?: string;
-    footerCopyrightText?: string;
-    showPoweredBy?: boolean;
-    poweredByText?: string;
-    showDownloadAppBadges?: boolean;
-    playStoreUrl?: string;
-    appStoreUrl?: string;
-  };
-  themeConfig?: {
-    activeTheme?: string;
-    showBanners?: boolean;
-    showCollections?: boolean;
-    showMrpStrike?: boolean;
-    showDiscountPercentageBadge?: boolean;
-    showBrandOnCard?: boolean;
-    showSkuOnCard?: boolean;
-    showQuickViewModal?: boolean;
-    showAddToWishlist?: boolean;
-    productGridColumnsDesktop?: number;
-    productGridColumnsMobile?: number;
-    productCardVariant?: string;
-    stickyHeader?: boolean;
-    stickyCartBarMobile?: boolean;
-    enablePinCodeChecker?: boolean;
-    enableDeliverySlotPicker?: boolean;
-    enableStorePickupToggle?: boolean;
-  };
-  enableDeliveryAvailability?: boolean;
-  serviceableLocations?: {
-    id: string;
-    areaName: string;
-    pinCode: string;
-    deliveryFee: number;
-    minOrderAmount: number;
-    etaText: string;
-    enabled: boolean;
-  }[];
-  deliverySlots?: {
-    id: string;
-    label: string;
-    sublabel: string;
-    feeAmount: number;
-    cutoffInfo?: string;
-    enabled: boolean;
-  }[];
-  social?: {
-    instagram?: string;
-    facebook?: string;
-    twitterX?: string;
-    youtube?: string;
-    whatsappChannel?: string;
-    telegram?: string;
-    whatsapp?: string;
-    enableSocialShareOnProducts?: boolean;
-  };
-  blocks?: {
-    id: string;
-    title: string;
-    subtitle: string;
-    type: string;
-    enabled: boolean;
-    itemLimit: number;
-  }[];
-  collections?: {
-    id: string;
-    name: string;
-    slug: string;
-    description: string;
-    enabled: boolean;
-  }[];
-  banners?: {
-    id: string;
-    title: string;
-    subtitle: string;
-    ctaText?: string;
-    ctaLink?: string;
-    placement?: string;
-    badgeText?: string;
-    bgColor?: string;
-    enabled?: boolean;
-  }[];
-  inviteCodes?: {
-    id: string;
-    code: string;
-    discountType: "percentage" | "fixed" | "free_shipping";
-    discountValue: number;
-    minOrderAmount: number;
-    enabled: boolean;
-  }[];
-  checkout?: {
-    enableDelivery?: boolean;
-    enablePickup?: boolean;
-    freeDeliveryAbove?: number;
-    deliveryFee?: number;
-    packagingFee?: number;
-    cancellationPolicyText?: string;
-  };
-  shipping?: {
-    standardDeliveryFee?: number;
-    freeDeliveryAbove?: number;
-    packagingFee?: number;
-    enablePackagingFee?: boolean;
-    minOrderAmount?: number;
-  };
-  shippingMethods?: {
-    id: string;
-    name: string;
-    zone: string;
-    pinCodes: string;
-    etaText: string;
-    feeAmount: number;
-    freeAboveAmount: number;
-    codAvailable: boolean;
-    enabled: boolean;
-  }[];
-  taxSettings?: {
-    defaultCgstPct?: number;
-    defaultSgstPct?: number;
-    defaultIgstPct?: number;
-    inclusiveInMrp?: boolean;
-  };
-  taxRates?: {
-    id: string;
-    name: string;
-    hsnPrefix?: string;
-    cgstPct?: number;
-    sgstPct?: number;
-    igstPct?: number;
-    inclusiveInMrp?: boolean;
-    enabled?: boolean;
-  }[];
-  payments?: {
-    cod?: { enabled?: boolean; displayName?: string; description?: string };
-    payAtStore?: { enabled?: boolean; displayName?: string; description?: string };
-    upiQr?: { enabled?: boolean; displayName?: string; vpa?: string; merchantName?: string; instructions?: string };
-    razorpay?: { enabled?: boolean; mode?: "test" | "live"; keyId?: string; keySecret?: string };
-    phonepe?: { enabled?: boolean; mode?: "test" | "live"; merchantId?: string; saltKey?: string; saltIndex?: string };
-  };
-}
-
-interface TenantSettingsPayload {
-  businessName?: string;
-  tradeName?: string;
-  gstin?: string;
-  fssai?: string;
-  supportEmail?: string;
-  supportPhone?: string;
-  registeredAddress?: string;
-}
-
-const CART_STORAGE_KEY = "selfx_storefront_cart_v2";
-const CUSTOMER_STORAGE_KEY = "selfx_storefront_customer_v2";
-const STORE_STORAGE_KEY = "selfx_active_store_slug_v1";
-const SAVED_ADDRESSES_STORAGE_KEY = "selfx_storefront_saved_addresses_v2";
-
-export type SavedCustomerAddress = {
-  id: string;
-  label: string; // "Home" | "Work" | "Other"
-  name: string;
-  phone: string;
-  address: string;
-  landmark?: string;
-  pincode: string;
-  latitude?: number | null;
-  longitude?: number | null;
-  isDefault?: boolean;
+  trigger_type: "item" | "category" | "cart_value" | "always";
+  trigger_item_id: string | null;
+  trigger_category_id: string | null;
+  trigger_category_name?: string | null;
+  min_cart_paise?: number | null;
+  headline?: string | null;
+  hide_out_of_stock?: boolean | null;
+  rule_kind: "upsell" | "recommended" | "popular";
+  suggested_item_ids: string[];
+  priority?: number;
+  is_active?: boolean;
+  channels?: string[] | Record<string, boolean> | null;
 };
 
-const FINISHED_ORDER_STATUSES = new Set(["delivered", "picked_up", "completed", "cancelled", "rejected"]);
-
-export function computeVerificationCode(orderNumber?: string, id?: string): string {
-  const source = `${orderNumber ?? ""} ${id ?? ""}`;
-  const digits = source.replace(/\D+/g, "");
-  if (!digits) return "2045";
-  const lastFour = digits.slice(-4);
-  return lastFour.length === 4 ? lastFour : lastFour.padStart(4, "0");
-}
-
-function openTrackingOrder(orders: { status?: string }[]) {
-  return orders.find((order) => !FINISHED_ORDER_STATUSES.has(String(order.status || "").toLowerCase())) ?? null;
-}
-
-function productImageFor(item: StorefrontProduct): string | null {
-  if (item.image && typeof item.image === "string" && item.image.trim() !== "") {
-    return item.image;
+function isOnlineRuleActive(rule: PublicRecommendationRule): boolean {
+  if (rule.is_active === false) return false;
+  if (Array.isArray(rule.channels)) {
+    return rule.channels.some((c) => String(c).toLowerCase() === "online");
   }
-  if (item.details && typeof item.details === "object") {
-    const detailsObj = item.details as Record<string, unknown>;
-    if (typeof detailsObj.image === "string" && detailsObj.image.trim() !== "") {
-      return detailsObj.image;
-    }
-    if (Array.isArray(detailsObj.images) && typeof detailsObj.images[0] === "string" && detailsObj.images[0].trim() !== "") {
-      return detailsObj.images[0];
-    }
-  }
-  return null;
-}
-
-// Helper to determine if an item is vegetarian based on name or category
-function isVegetarianItem(item: StorefrontProduct): boolean {
-  const text = `${item.name} ${item.category || ""} ${item.sub_category || ""}`.toLowerCase();
-  if (text.includes("chicken") || text.includes("mutton") || text.includes("fish") || text.includes("egg") || text.includes("prawn") || text.includes("meat")) {
-    return false;
+  if (rule.channels && typeof rule.channels === "object") {
+    return (rule.channels as Record<string, boolean>).online !== false;
   }
   return true;
 }
 
-export function LiveShop() {
-  const [slug, setSlug] = useState("");
+export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
+  const [slug, setSlug] = useState(initialSlug);
   const [availableStores, setAvailableStores] = useState<PublicStoreSummary[]>([]);
   const [storeName, setStoreName] = useState("");
   const [storeAddress, setStoreAddress] = useState<string>("");
@@ -431,18 +267,68 @@ export function LiveShop() {
   const [storeLng, setStoreLng] = useState<number | null>(null);
   const [hours, setHours] = useState<string | null>(null);
   const [openNow, setOpenNow] = useState(true);
+  const [availabilityInfo, setAvailabilityInfo] = useState<{
+    status_reason?: string;
+    closed_message?: string | null;
+    next_open_label?: string | null;
+  } | null>(null);
   const [onlineSettings, setOnlineSettings] = useState<OnlineStoreSettingsPayload | null>(null);
+  const [popularItemsSettings, setPopularItemsSettings] = useState<{
+    show_in_storefront?: boolean;
+    show_in_pos?: boolean;
+    show_in_kiosk?: boolean;
+    title?: string;
+    subtitle?: string;
+  } | null>(null);
+  const [recommendationRules, setRecommendationRules] = useState<PublicRecommendationRule[]>([]);
+  const [categoryIdNameMap, setCategoryIdNameMap] = useState<Record<string, string>>({});
   const [tenantSettings, setTenantSettings] = useState<TenantSettingsPayload | null>(null);
+  const popularCarouselRef = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<StorefrontProduct[]>([]);
   const [storeCategories, setStoreCategories] = useState<string[]>([]);
+  const [categoryCatalog, setCategoryCatalog] = useState<{ name: string; image?: string | null }[]>([]);
+  const [subcategoryCatalog, setSubcategoryCatalog] = useState<DefaultThemeSubcategory[]>([]);
+  const [defaultSubView, setDefaultSubView] = useState<DefaultSubView>({ kind: "home" });
   const [storeUpiVpa, setStoreUpiVpa] = useState<string>("");
   const [qty, setQty] = useState<Record<string, number>>({});
   const [activeCategory, setActiveCategory] = useState("All");
   const [sortBy, setSortBy] = useState<"relevance" | "price_asc" | "price_desc" | "name">("relevance");
   const [query, setQuery] = useState("");
+  const [advancedFilters, setAdvancedFilters] = useState<StorefrontAdvancedFilters>(DEFAULT_ADVANCED_FILTERS);
+  const [filtersModalOpen, setFiltersModalOpen] = useState(false);
+  const [activeBannerIdx, setActiveBannerIdx] = useState(0);
+  const [dismissedCartBar, setDismissedCartBar] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => {
+      setMessage(null);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("selfx_storefront_dark_mode") === "1") {
+        setDarkMode(true);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("selfx_storefront_dark_mode", darkMode ? "1" : "0");
+    } catch {}
+    document.documentElement.dataset.storefrontTheme = darkMode ? "dark" : "light";
+    document.documentElement.classList.toggle("dark", darkMode);
+    return () => {
+      delete document.documentElement.dataset.storefrontTheme;
+      document.documentElement.classList.remove("dark");
+    };
+  }, [darkMode]);
 
   // View mode: "catalog" (Image 1) or "checkout" (Image 3)
   const [viewMode, setViewMode] = useState<"catalog" | "checkout">("catalog");
@@ -451,21 +337,210 @@ export function LiveShop() {
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [quickViewItem, setQuickViewItem] = useState<StorefrontProduct | null>(null);
+  const [quickViewAddons, setQuickViewAddons] = useState<string[]>([]);
+  const [variantModalItem, setVariantModalItem] = useState<{
+    parentName: string;
+    category?: string | null;
+    image?: string | null;
+    variants: StorefrontProduct[];
+  } | null>(null);
+  const [storefrontSelectedVariantId, setStorefrontSelectedVariantId] = useState<string>("");
+  const [storefrontVariantQty, setStorefrontVariantQty] = useState<number>(1);
   const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [voiceDrawerOpen, setVoiceDrawerOpen] = useState(false);
+  const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [aiPublicStatus, setAiPublicStatus] = useState<{
+    storefrontAiReady: boolean;
+    voiceAgentReady: boolean;
+  }>({ storefrontAiReady: false, voiceAgentReady: false });
+
+  useEffect(() => {
+    fetch("/api/v1/public/ai/status", { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          body: {
+            data?: {
+              ready?: boolean;
+              ai_ready?: boolean;
+              guest_chat_enabled?: boolean;
+              storefront_ai_enabled?: boolean;
+              voice_agent_enabled?: boolean;
+            };
+          } | null,
+        ) => {
+          const d = body?.data;
+          if (!d) return;
+          const ready = Boolean(d.ready ?? d.ai_ready);
+          setAiPublicStatus({
+            storefrontAiReady:
+              ready && d.guest_chat_enabled !== false && d.storefront_ai_enabled !== false,
+            voiceAgentReady: ready && d.voice_agent_enabled !== false,
+          });
+        },
+      )
+      .catch(() => {});
+  }, []);
+  const [shopReturnOrder, setShopReturnOrder] = useState<StorefrontOrderRecord | null>(null);
+  const [shopReturnRequestType, setShopReturnRequestType] = useState("return_refund");
+  const [shopReturnReason, setShopReturnReason] = useState("damaged_item");
+  const [shopReturnMethod, setShopReturnMethod] = useState("original_gateway");
+  const [shopReturnNotes, setShopReturnNotes] = useState("");
+  const [shopReturnQtys, setShopReturnQtys] = useState<Record<string, number>>({});
+  const [shopReturnEvidenceUrls, setShopReturnEvidenceUrls] = useState<string[]>([]);
+  const [shopUploadingEvidence, setShopUploadingEvidence] = useState(false);
+  const [shopSubmittingReturn, setShopSubmittingReturn] = useState(false);
+  const [shopReturnFeedback, setShopReturnFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [activePolicyModal, setActivePolicyModal] = useState<"refund" | "privacy" | "terms" | null>(null);
   const [wishlistIds, setWishlistIds] = useState<string[]>([]);
-  const [selectedLanguage, setSelectedLanguage] = useState("English");
+  const [storeLocalization, setStoreLocalization] = useState<StorefrontLocalizationPayload | null>(null);
+  const [storeCurrencyRaw, setStoreCurrencyRaw] = useState<StorefrontCurrencyMeta | string | null>(null);
+  const [selectedLanguage, setSelectedLanguageState] = useState<StorefrontLangCode>("en");
+  const userSelectedLangRef = useRef(false);
+
+  const resolvedCurrency = useMemo<StorefrontCurrencyMeta>(
+    () =>
+      resolveStorefrontCurrency({
+        localization: storeLocalization,
+        currency: storeCurrencyRaw,
+        online_store_settings: onlineSettings,
+        tenant_settings: tenantSettings,
+      }),
+    [storeLocalization, storeCurrencyRaw, onlineSettings, tenantSettings],
+  );
+
+  const availableLanguages = useMemo<StorefrontLanguageMeta[]>(() => {
+    if (Array.isArray(storeLocalization?.enabled_languages) && storeLocalization.enabled_languages.length > 0) {
+      return storeLocalization.enabled_languages;
+    }
+    return toFallbackLanguageMeta((onlineSettings?.basics as any)?.enabledLanguages);
+  }, [storeLocalization?.enabled_languages, onlineSettings?.basics]);
+
+  const showLanguageSwitcherResolved = useMemo(() => {
+    const showPref =
+      typeof storeLocalization?.show_language_switcher === "boolean"
+        ? storeLocalization.show_language_switcher
+        : onlineSettings?.topbarFooter?.showLanguageSwitcher !== false;
+    return showPref && availableLanguages.length > 1;
+  }, [
+    storeLocalization?.show_language_switcher,
+    onlineSettings?.topbarFooter?.showLanguageSwitcher,
+    availableLanguages.length,
+  ]);
+
+  const activeLanguageMeta = useMemo(
+    () =>
+      availableLanguages.find(
+        (l) => normalizeLanguageCode(l.code) === normalizeLanguageCode(selectedLanguage),
+      ) ??
+      availableLanguages[0] ??
+      null,
+    [availableLanguages, selectedLanguage],
+  );
+
+  const setSelectedLanguage = useCallback((lang: string) => {
+    userSelectedLangRef.current = true;
+    const code = normalizeLanguageCode(lang);
+    setSelectedLanguageState(code);
+    try {
+      window.localStorage.setItem("selfx_storefront_lang_v1", code);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("selfx_storefront_lang_v1");
+      if (saved) {
+        userSelectedLangRef.current = true;
+        setSelectedLanguageState(normalizeLanguageCode(saved));
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const storeDefaultRaw =
+      storeLocalization?.default_language ||
+      onlineSettings?.basics?.defaultLanguage ||
+      availableLanguages.find((l) => l.is_default)?.code ||
+      availableLanguages[0]?.code;
+    if (!storeDefaultRaw) return;
+    const storeDefault = normalizeLanguageCode(storeDefaultRaw);
+    const hasStrictEnabled =
+      Array.isArray(storeLocalization?.enabled_languages) &&
+      storeLocalization.enabled_languages.length > 0;
+    const currentIsAllowed = availableLanguages.some(
+      (l) => normalizeLanguageCode(l.code) === normalizeLanguageCode(selectedLanguage),
+    );
+    if (!userSelectedLangRef.current || (hasStrictEnabled && !currentIsAllowed)) {
+      setSelectedLanguageState(storeDefault);
+    }
+  }, [
+    storeLocalization?.default_language,
+    storeLocalization?.enabled_languages,
+    onlineSettings?.basics?.defaultLanguage,
+    availableLanguages,
+    selectedLanguage,
+  ]);
+
+  useEffect(() => {
+    if (storeLocalization?.enabled_languages) {
+      registerStorefrontCustomTranslations(storeLocalization.enabled_languages);
+    }
+  }, [storeLocalization?.enabled_languages]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const code = normalizeLanguageCode(activeLanguageMeta?.code || selectedLanguage || "en");
+    const dir = activeLanguageMeta?.direction === "rtl" ? "rtl" : "ltr";
+    document.documentElement.lang = code;
+    document.documentElement.dir = dir;
+  }, [activeLanguageMeta, selectedLanguage]);
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [newsletterSubscribed, setNewsletterSubscribed] = useState(false);
+  const [newsletterError, setNewsletterError] = useState<string | null>(null);
+  const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
   const [pincodeStatus, setPincodeStatus] = useState<string | null>(null);
   const [pincodeValid, setPincodeValid] = useState<boolean | null>(null);
+  const [pincodeClosedNotice, setPincodeClosedNotice] = useState<string | null>(null);
+  const [pincodeChecking, setPincodeChecking] = useState(false);
+  const [activePincode, setActivePincode] = useState<string>("");
+  const [buyerCoords, setBuyerCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [scheduleOpenTrigger, setScheduleOpenTrigger] = useState<number>(0);
   const [deliveryPopoverOpen, setDeliveryPopoverOpen] = useState(false);
   const [deliverySlot, setDeliverySlot] = useState("");
+  const [deliverySlotDate, setDeliverySlotDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedLiveSlotId, setSelectedLiveSlotId] = useState<string>("");
+  const [liveFulfillmentSlots, setLiveFulfillmentSlots] = useState<
+    Array<{
+      id: string;
+      label: string;
+      start_time: string;
+      end_time: string;
+      max_orders: number;
+      remaining_capacity: number;
+      is_full: boolean;
+      is_cutoff_passed: boolean;
+      available: boolean;
+    }>
+  >([]);
+  const [liveSlotClosedReason, setLiveSlotClosedReason] = useState<string | null>(null);
   const [smsOtpEnabled, setSmsOtpEnabled] = useState(false);
   const [activePaymentGateways, setActivePaymentGateways] = useState<string[]>([]);
   const [gatewayStatuses, setGatewayStatuses] = useState<Record<string, string>>({});
   const [gatewayConfigs, setGatewayConfigs] = useState<Record<string, any>>({});
   const [tryOnItem, setTryOnItem] = useState<StorefrontProduct | null>(null);
+  const [tryonConfig, setTryonConfig] = useState<{
+    enabled: boolean;
+    allow_camera_capture?: boolean;
+    allow_photo_upload?: boolean;
+    allow_avatar_presets?: boolean;
+  }>({ enabled: false });
+  const [onlineStoreModuleEnabled, setOnlineStoreModuleEnabled] = useState<boolean>(true);
+  const [fashionPickerItem, setFashionPickerItem] = useState<StorefrontProduct | null>(null);
+  const [pickerSize, setPickerSize] = useState<string>("M");
+  const [pickerColor, setPickerColor] = useState<string>("");
+  const [pickerQty, setPickerQty] = useState<number>(1);
+  const [fashionCartOptions, setFashionCartOptions] = useState<Record<string, { size?: string; color?: string }>>({});
   const [upiUtr, setUpiUtr] = useState<string>("");
   const [upiUtrError, setUpiUtrError] = useState<string | null>(null);
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string | null>(null);
@@ -484,13 +559,10 @@ export function LiveShop() {
     discountType: "percentage" | "fixed" | "free_shipping";
     discountValue: number;
   } | null>(null);
-  const [contactSubject, setContactSubject] = useState("");
-  const [contactMessage, setContactMessage] = useState("");
-  const [contactSent, setContactSent] = useState(false);
 
-  // Checkout form state
+  // Checkout form state (Online storefront supports doorstep delivery only)
   const [customerProfileOpen, setCustomerProfileOpen] = useState(false);
-  const [profileOrdersSegment, setProfileOrdersSegment] = useState<"all" | "delivery" | "pickup">("all");
+  const [profileOrdersSegment, setProfileOrdersSegment] = useState<"all" | "delivery">("all");
   const [orderRatings, setOrderRatings] = useState<Record<string, { food?: number; delivery?: number }>>({});
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
@@ -498,7 +570,18 @@ export function LiveShop() {
   const [profileCouponsOpen, setProfileCouponsOpen] = useState(false);
   const [profilePaymentsOpen, setProfilePaymentsOpen] = useState(false);
   const [profileRefundsOpen, setProfileRefundsOpen] = useState(false);
-  const [fulfillment, setFulfillment] = useState<"delivery" | "pickup">("delivery");
+  const [profileWalletOpen, setProfileWalletOpen] = useState(false);
+  const [loyaltyProfile, setLoyaltyProfile] = useState<StorefrontLoyaltyProfile | null>(null);
+  const [loyaltyExpanded, setLoyaltyExpanded] = useState(false);
+  const [joiningLoyalty, setJoiningLoyalty] = useState(false);
+  const [walletBalancePaise, setWalletBalancePaise] = useState(0);
+  const [walletTransactions, setWalletTransactions] = useState<StorefrontWalletTransaction[]>([]);
+  const [loadingWallet, setLoadingWallet] = useState(false);
+  const [customerReturns, setCustomerReturns] = useState<StorefrontReturnRecord[]>([]);
+  const [loadingReturns, setLoadingReturns] = useState(false);
+  const [returnPolicyFromMe, setReturnPolicyFromMe] = useState<StorefrontReturnPolicy | null>(null);
+  const [highlightedReturnId, setHighlightedReturnId] = useState<string | null>(null);
+  const fulfillment = "delivery" as const;
   const [payment, setPayment] = useState<string>("cod");
   const [checkoutStep, setCheckoutStep] = useState<"details" | "payment">("details");
   const [savedAddresses, setSavedAddresses] = useState<SavedCustomerAddress[]>([]);
@@ -508,6 +591,11 @@ export function LiveShop() {
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
   const [newAddressLabel, setNewAddressLabel] = useState<string>("Home");
   const [detailedBillOpen, setDetailedBillOpen] = useState(false);
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [locationHydrated, setLocationHydrated] = useState(false);
+  const [orderSuccessSummaryOpen, setOrderSuccessSummaryOpen] = useState(false);
+  const [orderTrackingStatus, setOrderTrackingStatus] = useState<string>("placed");
+  const [refreshingOrderStatus, setRefreshingOrderStatus] = useState(false);
 
   const activeSavedAddress = useMemo(() => {
     if (savedAddresses.length === 0) return null;
@@ -532,36 +620,421 @@ export function LiveShop() {
   const [locationSuccess, setLocationSuccess] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
-  // Confirmed Order with Pickup QR (for Store Pickup) or Delivery Verification OTP (for Delivery Orders)
+  // Confirmed Order & Unified Checkout Flow State
   const [confirmingPayment, setConfirmingPayment] = useState(false);
+  const [desktopPayQr, setDesktopPayQr] = useState<string | null>(null);
+  const [storefrontCustomer, setStorefrontCustomer] = useState<StorefrontCustomer | null>(null);
+  const [dbAddresses, setDbAddresses] = useState<StorefrontAddress[]>([]);
+  const [selectedDbAddressId, setSelectedDbAddressId] = useState<string | null>(null);
+  const [guestDetails, setGuestDetails] = useState<GuestDeliveryDetails | null>(null);
+  const [publicCoupons, setPublicCoupons] = useState<StorefrontCoupon[]>([]);
+  const [appliedCouponCode, setAppliedCouponCode] = useState<string>("");
+  const [cartQuote, setCartQuote] = useState<StorefrontCartQuote | null>(null);
+  const [cartQuoteSig, setCartQuoteSig] = useState<string>("");
+  const [cartQuoteLoading, setCartQuoteLoading] = useState<boolean>(false);
+  const [cartQuoteError, setCartQuoteError] = useState<string | null>(null);
+  const [cartQuoteRetryTick, setCartQuoteRetryTick] = useState<number>(0);
+  const [useLoyaltyPoints, setUseLoyaltyPoints] = useState<boolean>(false);
+  const [gstin, setGstin] = useState<string>("");
+  const [cartViewModeSetting, setCartViewModeSetting] = useState<"drawer" | "full_page">("drawer");
+  const [hasDeliverySlotsFlag, setHasDeliverySlotsFlag] = useState<boolean>(false);
+  const [deliveryPromiseInfo, setDeliveryPromiseInfo] = useState<DeliveryPromiseInfo | null>(null);
+  const [addressSheetOpen, setAddressSheetOpen] = useState<boolean>(false);
+  const [authGateOpen, setAuthGateOpen] = useState<boolean>(false);
+  const [authGateInitialMode, setAuthGateInitialMode] = useState<"login" | "guest">("login");
+  const [paymentScreenOpen, setPaymentScreenOpen] = useState<boolean>(false);
+  const [openingPaymentScreen, setOpeningPaymentScreen] = useState<boolean>(false);
+  const [cartBarBounce, setCartBarBounce] = useState<boolean>(false);
+  const [cartDropRipple, setCartDropRipple] = useState<number>(0);
+
+  useEffect(() => {
+    const onCartLanded = () => {
+      setCartDropRipple((n) => n + 1);
+      setCartBarBounce(false);
+      window.requestAnimationFrame(() => {
+        setCartBarBounce(true);
+        window.setTimeout(() => setCartBarBounce(false), 540);
+      });
+    };
+    window.addEventListener("selfx:cart-landed", onCartLanded);
+    return () => window.removeEventListener("selfx:cart-landed", onCartLanded);
+  }, []);
+  const [paymentErrorMsg, setPaymentErrorMsg] = useState<string | null>(null);
+  const [paymentProcessingState, setPaymentProcessingState] = useState<{
+    orderId: string;
+    orderNumber: string;
+    provider: PaymentMethodKey;
+    trackingToken: string;
+    qrDataUrl?: string | null;
+  } | null>(null);
+  const [paymentFailedState, setPaymentFailedState] = useState<{
+    variant: "failed" | "cancelled";
+    reason: string;
+    orderNumber?: string | null;
+  } | null>(null);
+  const [cancellingPayment, setCancellingPayment] = useState<boolean>(false);
+  const pendingMapCallbackRef = useRef<
+    | ((picked: {
+        address: string;
+        landmark?: string;
+        pincode?: string;
+        city?: string;
+        latitude?: number | null;
+        longitude?: number | null;
+      }) => void)
+    | null
+  >(null);
+  const cartLoadedForSlugRef = useRef<string>("");
+  const lastCatalogLocationKeyRef = useRef<string>("");
+
+  const activeDbAddress = useMemo(() => {
+    if (dbAddresses.length === 0) return null;
+    return dbAddresses.find((a) => a.id === selectedDbAddressId) || dbAddresses.find((a) => a.is_default) || dbAddresses[0] || null;
+  }, [dbAddresses, selectedDbAddressId]);
+
+  // Hydrate buyerCoords & activePincode whenever the signed-in shopper switches or edits their selected DB address
+  useEffect(() => {
+    if (!activeDbAddress) return;
+    const nextCoords = toValidBuyerCoords(activeDbAddress.latitude, activeDbAddress.longitude);
+    setBuyerCoords(nextCoords);
+    setLatitude(nextCoords ? nextCoords.lat : null);
+    setLongitude(nextCoords ? nextCoords.lng : null);
+    const nextPin = (activeDbAddress.pincode || "").trim();
+    setActivePincode(nextPin);
+    if (nextPin) {
+      setPincode(nextPin);
+    }
+  }, [
+    activeDbAddress?.id,
+    activeDbAddress?.pincode,
+    activeDbAddress?.latitude,
+    activeDbAddress?.longitude,
+  ]);
+
+  // Hydrate buyerCoords & activePincode from guest checkout GPS pin / pincode when not signed in
+  useEffect(() => {
+    if (storefrontCustomer || !guestDetails) return;
+    const nextCoords = toValidBuyerCoords(guestDetails.latitude, guestDetails.longitude);
+    setBuyerCoords(nextCoords);
+    setLatitude(nextCoords ? nextCoords.lat : null);
+    setLongitude(nextCoords ? nextCoords.lng : null);
+    const nextPin = (guestDetails.pincode || "").trim();
+    setActivePincode(nextPin);
+    if (nextPin) {
+      setPincode(nextPin);
+    }
+  }, [
+    storefrontCustomer,
+    guestDetails?.pincode,
+    guestDetails?.latitude,
+    guestDetails?.longitude,
+  ]);
+
+  const resolvedDeliveryPincode = useMemo(() => {
+    if (storefrontCustomer && activeDbAddress?.pincode) {
+      return activeDbAddress.pincode.trim();
+    }
+    if (!storefrontCustomer && guestDetails?.pincode) {
+      return guestDetails.pincode.trim();
+    }
+    return activePincode.trim();
+  }, [storefrontCustomer, activeDbAddress?.pincode, guestDetails?.pincode, activePincode]);
+
+  const resolvedDeliveryCoords = useMemo(() => {
+    if (buyerCoords) return buyerCoords;
+    if (storefrontCustomer) {
+      return toValidBuyerCoords(activeDbAddress?.latitude, activeDbAddress?.longitude);
+    }
+    return (
+      toValidBuyerCoords(guestDetails?.latitude, guestDetails?.longitude) ??
+      toValidBuyerCoords(latitude, longitude)
+    );
+  }, [
+    buyerCoords,
+    storefrontCustomer,
+    activeDbAddress?.latitude,
+    activeDbAddress?.longitude,
+    guestDetails?.latitude,
+    guestDetails?.longitude,
+    latitude,
+    longitude,
+  ]);
+
+  // Location-Aware Catalog Stock Refresh:
+  // Re-fetch /items with ?pincode=...&lat=...&lng=... ONLY after the shopper checks a serviceable pincode
+  // or switches/selects an address or GPS pin (zero extra waterfall on initial anonymous load).
+  useEffect(() => {
+    if (!slug) return;
+    const pin = activePincode.trim();
+    const coords = buyerCoords;
+    if (!pin && !coords) return;
+
+    const locationKey = `${slug}::${pin}::${coords ? `${coords.lat.toFixed(5)},${coords.lng.toFixed(5)}` : ""}`;
+    if (lastCatalogLocationKeyRef.current === locationKey) return;
+    lastCatalogLocationKeyRef.current = locationKey;
+
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    if (pin) params.set("pincode", pin);
+    if (coords) {
+      params.set("lat", String(coords.lat));
+      params.set("lng", String(coords.lng));
+    }
+
+    void fetch(
+      `/api/v1/public/stores/${encodeURIComponent(slug)}/items?${params.toString()}`,
+      { cache: "no-store", signal: controller.signal },
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((iData: { data?: StorefrontProduct[] } | null) => {
+        if (!controller.signal.aborted && Array.isArray(iData?.data)) {
+          setItems(iData.data);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && lastCatalogLocationKeyRef.current === locationKey) {
+          lastCatalogLocationKeyRef.current = "";
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [slug, activePincode, buyerCoords]);
+
+  const [downloadingInvoiceKey, setDownloadingInvoiceKey] = useState<string | null>(null);
   const [orderConfirmed, setOrderConfirmed] = useState<{
     id?: string;
     number: string;
+    invoiceNumber?: string | null;
     totalPaise: number;
+    subtotalPaise?: number | null;
+    deliveryFeePaise?: number | null;
+    packagingFeePaise?: number | null;
+    discountPaise?: number | null;
+    taxPaise?: number | null;
+    cgstPaise?: number | null;
+    sgstPaise?: number | null;
+    igstPaise?: number | null;
+    cgstPct?: number | null;
+    sgstPct?: number | null;
+    taxInclusive?: boolean | null;
+    paymentStatus?: string | null;
+    couponCode?: string | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    customerEmail?: string | null;
+    customerGstin?: string | null;
     fulfillment: string;
     payment: string;
     deliverySlot?: string | null;
+    estimatedDeliveryLabel?: string | null;
+    estimatedDeliveryDate?: string | null;
+    estimatedDeliveryNote?: string | null;
+    trackingToken?: string | null;
     pickupQr?: string | null;
     qrDataUrl?: string | null;
     deliveryOtp?: string | null;
     address?: string | null;
     liveLocationUrl?: string | null;
+    tokenNumber?: number | string | null;
+    itemsCount?: number | null;
+    createdAt?: string | null;
+    storeName?: string | null;
+    items?: Array<{ id: string; name: string; count: number; lineTotalPaise: number; unitPricePaise?: number }>;
   } | null>(null);
 
-  // Hydrate saved cart & customer session
-  useEffect(() => {
-    if (!slug || phone.replace(/\D/g, "").length < 10 || onlineSettings?.loyalty?.enabled !== true) {
-      setLoyaltyBalance(0);
-      return;
+  const orderConfirmHistoryPushedRef = useRef(false);
+
+  const exitOrderConfirmation = useCallback(() => {
+    orderConfirmHistoryPushedRef.current = false;
+    setOrderConfirmed(null);
+    setViewMode("catalog");
+    if (typeof window !== "undefined") {
+      try {
+        if ((window.history.state as { selfxOrderConfirmed?: boolean } | null)?.selfxOrderConfirmed) {
+          window.history.replaceState({}, document.title, window.location.href);
+        }
+      } catch {
+        // ignore restricted history environments
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
-    const digits = phone.replace(/\D/g, "").slice(-10);
-    void fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/loyalty?phone=${encodeURIComponent(digits)}`, {
-      headers: { Accept: "application/json" },
-    })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((body) => setLoyaltyBalance(Number(body?.data?.points ?? 0)))
-      .catch(() => setLoyaltyBalance(0));
-  }, [slug, phone, onlineSettings?.loyalty?.enabled]);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (orderConfirmed && !orderConfirmHistoryPushedRef.current) {
+      orderConfirmHistoryPushedRef.current = true;
+      try {
+        window.history.pushState({ selfxOrderConfirmed: true }, "", window.location.href);
+      } catch {
+        // ignore restricted history environments
+      }
+    } else if (!orderConfirmed) {
+      orderConfirmHistoryPushedRef.current = false;
+    }
+  }, [orderConfirmed]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOrderConfirmPopState = () => {
+      if (orderConfirmed) {
+        orderConfirmHistoryPushedRef.current = false;
+        setOrderConfirmed(null);
+        setViewMode("catalog");
+      }
+    };
+    window.addEventListener("popstate", handleOrderConfirmPopState);
+    return () => window.removeEventListener("popstate", handleOrderConfirmPopState);
+  }, [orderConfirmed]);
+
+  const buildTrackOrderHref = useCallback(
+    (orderRef: { number?: string | null; tracking_token?: string | null; trackingToken?: string | null } | null | undefined) => {
+      if (!orderRef?.number) return "/track";
+      const token = (orderRef.tracking_token || orderRef.trackingToken || "").trim();
+      return token
+        ? `/track?number=${encodeURIComponent(orderRef.number)}&token=${encodeURIComponent(token)}`
+        : `/track?number=${encodeURIComponent(orderRef.number)}`;
+    },
+    [],
+  );
+
+  const returnPolicy = useMemo(
+    () => normalizeReturnPolicy(returnPolicyFromMe ?? onlineSettings?.returns),
+    [returnPolicyFromMe, onlineSettings?.returns],
+  );
+  const returnsEnabled = returnPolicy.enabled === true;
+
+  const openReturnsCount = useMemo(
+    () =>
+      customerReturns.filter(
+        (r) =>
+          !["refunded", "closed", "completed", "rejected", "declined", "cancelled"].includes(
+            String(r.status || "").toLowerCase(),
+          ),
+      ).length,
+    [customerReturns],
+  );
+
+  const effectiveLoyaltyProfile = useMemo<StorefrontLoyaltyProfile | null>(() => {
+    if (loyaltyProfile) return loyaltyProfile;
+    if (onlineSettings?.loyalty?.enabled === true && onlineSettings?.loyalty?.onlineEnabled !== false) {
+      return normalizeLoyaltyProfile(
+        { enabled: true, enrolled: loyaltyBalance > 0, points: loyaltyBalance },
+        onlineSettings.loyalty,
+        onlineSettings?.basics?.storeName || storeName || "Online Store",
+      );
+    }
+    return null;
+  }, [loyaltyProfile, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName, loyaltyBalance]);
+
+  const refreshCustomerLoyalty = useCallback(
+    async (targetSlug?: string) => {
+      const activeSlug = targetSlug || slug;
+      if (!activeSlug) return;
+      const prof = await fetchCustomerLoyalty(
+        activeSlug,
+        onlineSettings?.loyalty,
+        onlineSettings?.basics?.storeName || storeName || "Online Store",
+      );
+      if (prof) {
+        setLoyaltyProfile(prof);
+        setLoyaltyBalance(prof.enrolled ? prof.points : 0);
+        if (typeof prof.wallet_balance_paise === "number") {
+          setWalletBalancePaise(prof.wallet_balance_paise);
+        }
+      }
+    },
+    [slug, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName],
+  );
+
+  const refreshCustomerWallet = useCallback(
+    async (targetSlug?: string) => {
+      const activeSlug = targetSlug || slug;
+      if (!activeSlug) return;
+      setLoadingWallet(true);
+      try {
+        const res = await fetchCustomerWallet(activeSlug);
+        if (res) {
+          setWalletBalancePaise(res.wallet_balance_paise);
+          setWalletTransactions(res.transactions);
+        }
+      } finally {
+        setLoadingWallet(false);
+      }
+    },
+    [slug],
+  );
+
+  const refreshCustomerReturns = useCallback(
+    async (targetSlug?: string, custPhone?: string) => {
+      const activeSlug = targetSlug || slug;
+      if (!activeSlug) return;
+      setLoadingReturns(true);
+      try {
+        const list = await fetchCustomerReturns(activeSlug, custPhone ?? storefrontCustomer?.phone ?? phone);
+        setCustomerReturns(list);
+      } finally {
+        setLoadingReturns(false);
+      }
+    },
+    [slug, storefrontCustomer?.phone, phone],
+  );
+
+  const handleJoinLoyalty = useCallback(async () => {
+    if (!slug || joiningLoyalty) return;
+    setJoiningLoyalty(true);
+    try {
+      const res = await joinCustomerLoyalty(
+        slug,
+        onlineSettings?.loyalty,
+        onlineSettings?.basics?.storeName || storeName || "Online Store",
+      );
+      setLoyaltyProfile(res.profile);
+      setLoyaltyBalance(res.profile.points);
+      setStorefrontCustomer((prev) => (prev ? { ...prev, loyalty_points: res.profile.points } : prev));
+      setMessage(res.message);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not join the loyalty program right now.");
+    } finally {
+      setJoiningLoyalty(false);
+    }
+  }, [slug, joiningLoyalty, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName]);
+
+  const openReturnModalForOrder = useCallback(
+    (ord: StorefrontOrderRecord) => {
+      const { lineStatusByItemId } = getEligibleReturnLinesForOrder(ord, customerReturns, returnPolicy);
+      const initial: Record<string, number> = {};
+      for (const l of ord.lines || []) {
+        const sid = String(l.store_item_id || l.id || "");
+        if (!sid) continue;
+        const st = lineStatusByItemId[sid] ?? getReturnLineStatus(l, ord, returnPolicy);
+        initial[sid] = st.eligible ? st.remainingQty : 0;
+      }
+      const isCodOrder = ["cod", "cash", "pay_at_store"].includes(String(ord.payment_method || "").toLowerCase());
+      const allowedMethods = returnPolicy.allowedRefundMethods.filter((m) => !(isCodOrder && m === "original_gateway"));
+      const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
+      setShopReturnQtys(initial);
+      setShopReturnRequestType(returnPolicy.allowedRequestTypes[0] || "return_refund");
+      setShopReturnMethod(allowedMethods[0] || "store_credit_khata");
+      setShopReturnReason(reasonOptions[0]?.code || "damaged_item");
+      setShopReturnNotes("");
+      setShopReturnEvidenceUrls([]);
+      setShopReturnFeedback(null);
+      setShopReturnOrder(ord);
+    },
+    [customerReturns, returnPolicy],
+  );
+
+  // Hydrate authenticated loyalty profile & returns whenever verified sign-in changes
+  useEffect(() => {
+    if (!slug || (!isVerifiedSignIn && !storefrontCustomer)) return;
+    void refreshCustomerLoyalty(slug);
+    void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+  }, [slug, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerReturns, phone]);
+
+  // Hydrate saved cart & customer session
 
   useEffect(() => {
     try {
@@ -581,11 +1054,16 @@ export function LiveShop() {
             if (def.phone) setPhone(def.phone);
             if (def.address) setAddress(def.address);
             if (def.landmark) setLandmark(def.landmark);
-            if (def.pincode) setPincode(def.pincode);
-            if (def.latitude && def.longitude) {
-              setLatitude(def.latitude);
-              setLongitude(def.longitude);
-              setLiveLocationUrl(`https://www.google.com/maps?q=${def.latitude},${def.longitude}`);
+            if (def.pincode) {
+              setPincode(def.pincode);
+              setActivePincode(def.pincode);
+            }
+            const defCoords = toValidBuyerCoords(def.latitude, def.longitude);
+            if (defCoords) {
+              setLatitude(defCoords.lat);
+              setLongitude(defCoords.lng);
+              setBuyerCoords(defCoords);
+              setLiveLocationUrl(`https://www.google.com/maps?q=${defCoords.lat},${defCoords.lng}`);
               setLocationSuccess(true);
             }
           }
@@ -612,7 +1090,10 @@ export function LiveShop() {
         if (parsed.email) setEmail(parsed.email);
         if (parsed.address && !address) setAddress(parsed.address);
         if (parsed.landmark && !landmark) setLandmark(parsed.landmark);
-        if (parsed.pincode && !pincode) setPincode(parsed.pincode);
+        if (parsed.pincode && !pincode) {
+          setPincode(parsed.pincode);
+          if (parsedAddrs.length === 0) setActivePincode(parsed.pincode);
+        }
         if (parsed.verifiedSignIn && parsed.phone) {
           setIsVerifiedSignIn(true);
           setCustomerAuthMode("signed_in");
@@ -634,17 +1115,20 @@ export function LiveShop() {
             window.localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify([initialAddr]));
           }
         }
-        if (parsed.latitude && parsed.longitude && !latitude) {
-          setLatitude(parsed.latitude);
-          setLongitude(parsed.longitude);
-          setLiveLocationUrl(`https://www.google.com/maps?q=${parsed.latitude},${parsed.longitude}`);
+        const parsedCoords = toValidBuyerCoords(parsed.latitude, parsed.longitude);
+        if (parsedCoords && !latitude) {
+          setLatitude(parsedCoords.lat);
+          setLongitude(parsedCoords.lng);
+          setBuyerCoords((prev) => prev ?? parsedCoords);
+          setLiveLocationUrl(`https://www.google.com/maps?q=${parsedCoords.lat},${parsedCoords.lng}`);
           setLocationSuccess(true);
         }
       }
 
-      // Restore active guest tracking order across refreshes until delivered
+      // Restore active guest tracking order across refreshes until delivered (guarded against StrictMode double-fire)
       const savedGuestOrderRaw = window.localStorage.getItem("selfx_guest_active_order");
-      if (savedGuestOrderRaw) {
+      if (savedGuestOrderRaw && !initialGuestTrackCheckedRef.current) {
+        initialGuestTrackCheckedRef.current = true;
         try {
           const parsedGuestOrder = JSON.parse(savedGuestOrderRaw);
           if (parsedGuestOrder?.number) {
@@ -680,63 +1164,145 @@ export function LiveShop() {
 
     } catch {
       // ignore
+    } finally {
+      setLocationHydrated(true);
     }
   }, []);
 
+  // Unified prepaid payment return & live bank verification polling (Images 1 & 2)
   useEffect(() => {
     let stopped = false;
     const confirmPaid = async () => {
       const params = new URLSearchParams(window.location.search);
       const paymentOrderId = params.get("payment_order_id");
-      let pending: any = null;
-      try {
-        pending = JSON.parse(window.localStorage.getItem("selfx_pending_payment_order") || "null");
-      } catch {
-        pending = null;
-      }
-      const pendingFresh = pending?.orderId && Date.now() - (pending.timestamp || 0) < 30 * 60 * 1000;
-      const orderId = paymentOrderId || (pendingFresh ? pending.orderId : null);
+      const pending = readPendingPayment();
+      const orderId = paymentOrderId || pending?.orderId || null;
       if (!orderId) return;
+
+      const provider: PaymentMethodKey = pending?.provider || "razorpay";
+      const orderNum = pending?.orderNumber || params.get("order_number") || "";
+      const trackTok = pending?.trackingToken || "";
+
       setConfirmingPayment(true);
-      const res = await fetch(`/api/v1/public/orders/${encodeURIComponent(orderId)}/verify-payment`, {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-      });
-      const paidBody = await res.json().catch(() => null);
-      if (stopped || !(paidBody?.data?.paid || paidBody?.data?.status === "captured")) return;
+      setPaymentProcessingState((prev) =>
+        prev && prev.orderId === orderId
+          ? prev
+          : {
+              orderId,
+              orderNumber: orderNum,
+              provider,
+              trackingToken: trackTok,
+              qrDataUrl: desktopPayQr,
+            },
+      );
+
       try {
-        window.localStorage.removeItem("selfx_pending_payment_order");
-        window.localStorage.removeItem(CART_STORAGE_KEY);
+        const res = await fetch(`/api/v1/public/orders/${encodeURIComponent(orderId)}/verify-payment`, {
+          method: "POST",
+          credentials: "include",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+        });
+        const paidBody = await res.json().catch(() => null);
+        if (stopped) return;
+
+        const status = String(paidBody?.data?.status || "").toLowerCase();
+        const isPaid = Boolean(paidBody?.data?.paid || status === "captured");
+        const isFailed =
+          status === "failed" ||
+          status === "cancelled" ||
+          status === "expired" ||
+          status === "declined";
+
+        if (isFailed) {
+          writePendingPayment(null);
+          setConfirmingPayment(false);
+          setPaymentProcessingState(null);
+          setDesktopPayQr(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete("payment_order_id");
+          url.searchParams.delete("order_number");
+          window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
+          setPaymentFailedState({
+            variant: status === "cancelled" ? "cancelled" : "failed",
+            reason:
+              paidBody?.data?.failure_reason ||
+              paidBody?.error?.message ||
+              "Your bank or payment provider could not complete this transaction.",
+            orderNumber: paidBody?.data?.number || orderNum || null,
+          });
+          return;
+        }
+
+        if (!isPaid) return;
+
+        writePendingPayment(null);
+        const clearSlug = pending?.storeSlug || slug;
+        if (clearSlug) writeStoreCart(clearSlug, {});
+        setQty({});
+        const url = new URL(window.location.href);
+        url.searchParams.delete("payment_order_id");
+        url.searchParams.delete("order_number");
+        window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
+
+        const retNumber = paidBody?.data?.number || orderNum || "";
+        const retTokenMatch = String(retNumber).match(/(\d+)$/);
+        setOrderTrackingStatus("placed");
+        setOrderSuccessSummaryOpen(false);
+        setOrderConfirmed({
+          id: orderId,
+          number: retNumber,
+          invoiceNumber: paidBody?.data?.invoice_number ?? null,
+          totalPaise: paidBody?.data?.total_paise ?? pending?.totalPaise ?? 0,
+          subtotalPaise: paidBody?.data?.subtotal_paise ?? null,
+          deliveryFeePaise: paidBody?.data?.delivery_fee_paise ?? null,
+          packagingFeePaise: paidBody?.data?.packaging_fee_paise ?? null,
+          discountPaise: paidBody?.data?.discount_paise ?? null,
+          taxPaise: paidBody?.data?.tax_paise ?? null,
+          cgstPaise: paidBody?.data?.cgst_paise ?? null,
+          sgstPaise: paidBody?.data?.sgst_paise ?? null,
+          igstPaise: paidBody?.data?.igst_paise ?? null,
+          paymentStatus: paidBody?.data?.payment_status ?? "captured",
+          customerName: paidBody?.data?.customer_name || name || guestDetails?.name || null,
+          customerPhone: paidBody?.data?.customer_phone || phone || guestDetails?.phone || null,
+          customerEmail: email || guestDetails?.email || null,
+          customerGstin: paidBody?.data?.customer_gstin || paidBody?.data?.gstin || gstin.trim() || null,
+          fulfillment: "delivery",
+          payment: paidBody?.data?.method || provider,
+          deliverySlot: paidBody?.data?.delivery_slot ?? null,
+          estimatedDeliveryLabel: paidBody?.data?.estimated_delivery_label ?? deliveryPromiseInfo?.estimated_delivery_label ?? null,
+          estimatedDeliveryDate: paidBody?.data?.estimated_delivery_date ?? deliveryPromiseInfo?.estimated_delivery_date ?? null,
+          estimatedDeliveryNote: paidBody?.data?.estimated_delivery_note ?? null,
+          trackingToken: trackTok || null,
+          deliveryOtp: computeVerificationCode(retNumber, orderId),
+          address: paidBody?.data?.address || activeDbAddress?.full_address || guestDetails?.address || address || null,
+          tokenNumber:
+            paidBody?.data?.token_number ??
+            (retTokenMatch ? parseInt(retTokenMatch[1].slice(-4), 10) || 1 : 1),
+          itemsCount: null,
+          createdAt: new Date().toISOString(),
+          storeName: storeName || "Online Store",
+        });
+        setConfirmingPayment(false);
+        setPaymentProcessingState(null);
+        setPaymentScreenOpen(false);
+        setCartDrawerOpen(false);
+        setDesktopPayQr(null);
+        setViewMode("catalog");
+        setCheckoutStep("details");
       } catch {
-        // ignore
+        // Keep polling on transient network blip
       }
-      setQty({});
-      const url = new URL(window.location.href);
-      url.searchParams.delete("payment_order_id");
-      url.searchParams.delete("order_number");
-      window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
-      const confirmed = pendingFresh ? pending : {};
-      setOrderConfirmed({
-        id: confirmed.orderId ?? orderId,
-        number: confirmed.orderNumber ?? paidBody?.data?.number ?? "",
-        totalPaise: confirmed.totalPaise ?? paidBody?.data?.total_paise ?? 0,
-        fulfillment: confirmed.fulfillment ?? paidBody?.data?.fulfillment ?? "delivery",
-        payment: confirmed.payment ?? paidBody?.data?.method ?? "phonepe",
-        deliverySlot: confirmed.deliverySlot ?? null,
-        pickupQr: confirmed.pickupQr ?? null,
-        deliveryOtp: confirmed.deliveryOtp ?? null,
-        address: confirmed.address ?? null,
-      });
-      setConfirmingPayment(false);
-      setViewMode("catalog");
-      setCheckoutStep("details");
     };
+
     const onReturn = () => {
       if (document.visibilityState === "hidden") return;
       void confirmPaid();
     };
     void confirmPaid();
-    const timer = window.setInterval(() => void confirmPaid(), 3000);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void confirmPaid();
+    }, 3000);
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("pageshow", onReturn);
     window.addEventListener("focus", onReturn);
@@ -747,61 +1313,86 @@ export function LiveShop() {
       window.removeEventListener("pageshow", onReturn);
       window.removeEventListener("focus", onReturn);
     };
-  }, []);
+  }, [slug, desktopPayQr, activeDbAddress, guestDetails, address, deliveryPromiseInfo, storeName]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(qty));
-    } catch {
-      // ignore
-    }
-  }, [qty]);
+    if (!slug || cartLoadedForSlugRef.current !== slug) return;
+    writeStoreCart(slug, qty);
+  }, [qty, slug]);
 
   // Customer Recent Orders, Live Tracking, & Blinkit Bottom Status Bar
   const [customerOrders, setCustomerOrders] = useState<any[]>([]);
   const [activeTrackingOrder, setActiveTrackingOrder] = useState<any | null>(null);
+  const initialGuestTrackCheckedRef = useRef(false);
+  const [trackingPillMini, setTrackingPillMini] = useState(false);
+  const [trackingPillClosing, setTrackingPillClosing] = useState(false);
+  const trackingPillRef = useRef<HTMLDivElement>(null);
+  const [trackingFlight, setTrackingFlight] = useState<null | {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    toLeft: number;
+    toTop: number;
+    size: number;
+    stage: "start" | "go";
+  }>(null);
   const [ordersDrawerOpen, setOrdersDrawerOpen] = useState(false);
-  const [liveMapModalOrder, setLiveMapModalOrder] = useState<any | null>(null);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
-  // Load customer orders from server ONLY when signed in with Phone + OTP (guest users cannot view previous order history)
-  const refreshCustomerOrders = useCallback(async (custPhone?: string, forceVerified?: boolean) => {
-    const rawPhone = custPhone || phone;
-    const cleanPhone = rawPhone.replace(/\D/g, "");
-    const verified = forceVerified ?? isVerifiedSignIn;
+  // Refresh loyalty, wallet balance & returns when Profile Drawer opens
+  useEffect(() => {
+    if (!slug || (!customerProfileOpen && !ordersDrawerOpen) || (!isVerifiedSignIn && !storefrontCustomer)) return;
+    void refreshCustomerLoyalty(slug);
+    void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+  }, [slug, customerProfileOpen, ordersDrawerOpen, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerReturns, phone]);
 
-    if (!verified) {
-      setCustomerOrders([]);
-      return;
-    }
-
-    if (cleanPhone.length >= 10) {
+  // Load authenticated customer orders from server (works for OTP & Google sessions alike)
+  const refreshCustomerOrders = useCallback(
+    async (_custPhone?: string, forceVerified?: boolean) => {
+      const verified = forceVerified ?? (isVerifiedSignIn || Boolean(storefrontCustomer));
+      if (!verified || !slug) {
+        setCustomerOrders([]);
+        return;
+      }
       setLoadingOrders(true);
       try {
-        const res = await fetch(`/api/v1/public/orders/customer?phone=${encodeURIComponent(cleanPhone)}`);
+        const res = await fetch(
+          `/api/v1/public/stores/${encodeURIComponent(slug)}/customer/orders`,
+          {
+            credentials: "include",
+            headers: authHeaders(),
+          },
+        );
         if (res.ok) {
           const body = await res.json();
-          if (Array.isArray(body.data)) {
-            setCustomerOrders(body.data);
-            setActiveTrackingOrder(openTrackingOrder(body.data));
-          }
+          const list = Array.isArray(body?.data?.orders)
+            ? body.data.orders
+            : Array.isArray(body?.data)
+              ? body.data
+              : [];
+          setCustomerOrders(list);
+          setActiveTrackingOrder(openTrackingOrder(list));
+        } else if (res.status === 401) {
+          setCustomerOrders([]);
         }
       } catch {
         // ignore
       } finally {
         setLoadingOrders(false);
       }
-    }
-  }, [phone, isVerifiedSignIn]);
+    },
+    [slug, isVerifiedSignIn, storefrontCustomer],
+  );
 
   // Load customer orders whenever verified sign-in state changes
   useEffect(() => {
-    if (phone && isVerifiedSignIn) {
-      void refreshCustomerOrders(phone, true);
-    } else if (!isVerifiedSignIn) {
+    if (slug && (isVerifiedSignIn || storefrontCustomer)) {
+      void refreshCustomerOrders(undefined, true);
+    } else if (!isVerifiedSignIn && !storefrontCustomer) {
       setCustomerOrders([]);
     }
-  }, [phone, isVerifiedSignIn, refreshCustomerOrders]);
+  }, [slug, isVerifiedSignIn, storefrontCustomer, refreshCustomerOrders]);
 
   // Resend OTP countdown interval (Industry-standard 30s cooldown)
   useEffect(() => {
@@ -828,10 +1419,14 @@ export function LiveShop() {
       setOtpError("Please enter a valid 10-digit mobile number.");
       return;
     }
+    if (!slug) {
+      setOtpError("Store context is missing. Please reload the store page.");
+      return;
+    }
     setOtpLoading(true);
     setOtpError(null);
     try {
-      const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug || "bangalore")}/otp`, {
+      const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/otp`, {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ phone: cleanPhone }),
@@ -878,6 +1473,10 @@ export function LiveShop() {
       setOtpError("Please enter the 6-digit OTP sent to your mobile.");
       return;
     }
+    if (!slug) {
+      setOtpError("Store context is missing. Please reload the store page.");
+      return;
+    }
     setOtpLoading(true);
     setOtpError(null);
     try {
@@ -891,7 +1490,7 @@ export function LiveShop() {
           setOtpError(humanizeFirebaseError(fbErr));
           return;
         }
-        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug || "bangalore")}/otp/verify`, {
+        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/otp/verify`, {
           method: "POST",
           headers: { Accept: "application/json", "Content-Type": "application/json" },
           body: JSON.stringify({ phone: cleanPhone, id_token: idToken }),
@@ -902,7 +1501,7 @@ export function LiveShop() {
           return;
         }
       } else {
-        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug || "bangalore")}/otp/verify`, {
+        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/otp/verify`, {
           method: "POST",
           headers: { Accept: "application/json", "Content-Type": "application/json" },
           body: JSON.stringify({ phone: cleanPhone, code: cleanOtp, otp: cleanOtp }),
@@ -915,83 +1514,45 @@ export function LiveShop() {
       }
 
       const profile = body?.data || {};
-      const resolvedName = profile.customer_name || name;
-      const resolvedAddress = profile.address || address;
-      const resolvedPincode = profile.pincode || pincode;
-      if (profile.customer_name && !name) setName(profile.customer_name);
-      if (profile.address && !address) setAddress(profile.address);
-      if (profile.pincode && !pincode) setPincode(profile.pincode);
-      if (typeof profile.loyalty_points === "number") setLoyaltyBalance(profile.loyalty_points);
+      const resolvedCustomer: StorefrontCustomer = profile.customer || {
+        id: profile.customer_id || "",
+        name: profile.customer_name || name || "",
+        phone: cleanPhone,
+        email: profile.email || email || "",
+        gstin: profile.gstin || "",
+        loyalty_points: Number(profile.loyalty_points ?? 0),
+        google_linked: false,
+      };
+      const serverAddrs: StorefrontAddress[] = Array.isArray(profile.addresses) ? profile.addresses : [];
+      const token = String(profile.customer_session_token || "");
+
+      if (token) {
+        writeCustomerSession({ token, customer: resolvedCustomer, addresses: serverAddrs, slug });
+      }
+      setStorefrontCustomer(resolvedCustomer);
+      setDbAddresses(serverAddrs);
+      const defAddr = serverAddrs.find((a) => a.is_default) || serverAddrs[0] || null;
+      if (defAddr) {
+        setSelectedDbAddressId(defAddr.id);
+        setAddress(defAddr.full_address);
+        setLandmark(defAddr.landmark || "");
+        setPincode(defAddr.pincode || "");
+      } else {
+        if (profile.address && !address) setAddress(profile.address);
+        if (profile.pincode && !pincode) setPincode(profile.pincode);
+        if (profile.pincode && !activePincode) setActivePincode(profile.pincode);
+      }
+      if (resolvedCustomer.name) setName(resolvedCustomer.name);
+      if (resolvedCustomer.phone) setPhone(resolvedCustomer.phone);
+      if (resolvedCustomer.email) setEmail(resolvedCustomer.email);
+      if (resolvedCustomer.gstin) setGstin(resolvedCustomer.gstin);
+      setLoyaltyBalance(Number(resolvedCustomer.loyalty_points ?? 0));
 
       setIsVerifiedSignIn(true);
       setCustomerAuthMode("signed_in");
       setOtpRequested(false);
       setOtpCode("");
       setOtpResendCountdown(0);
-
-      // Hydrate or initialize saved addresses for signed-in customer
-      try {
-        const rawAddrs = window.localStorage.getItem(SAVED_ADDRESSES_STORAGE_KEY);
-        let existingList: SavedCustomerAddress[] = [];
-        if (rawAddrs) {
-          try {
-            existingList = JSON.parse(rawAddrs);
-          } catch {}
-        }
-        if (existingList.length > 0) {
-          setSavedAddresses(existingList);
-          const def = existingList.find((a) => a.isDefault) || existingList[0];
-          setSelectedAddressId(def.id);
-          setName(def.name);
-          setPhone(def.phone);
-          setAddress(def.address);
-          setLandmark(def.landmark || "");
-          setPincode(def.pincode);
-          if (def.latitude && def.longitude) {
-            setLatitude(def.latitude);
-            setLongitude(def.longitude);
-            setLiveLocationUrl(`https://www.google.com/maps?q=${def.latitude},${def.longitude}`);
-            setLocationSuccess(true);
-          }
-        } else if (resolvedAddress) {
-          const initAddr: SavedCustomerAddress = {
-            id: `addr-${Date.now()}`,
-            label: "Home",
-            name: resolvedName || name || "Customer",
-            phone: cleanPhone,
-            address: resolvedAddress,
-            landmark: landmark || "",
-            pincode: resolvedPincode || pincode || "",
-            latitude,
-            longitude,
-            isDefault: true,
-          };
-          setSavedAddresses([initAddr]);
-          setSelectedAddressId(initAddr.id);
-          window.localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify([initAddr]));
-        }
-      } catch {
-        // ignore
-      }
-
-      try {
-        window.localStorage.setItem(
-          CUSTOMER_STORAGE_KEY,
-          JSON.stringify({
-            name: resolvedName,
-            phone: cleanPhone,
-            email,
-            address: resolvedAddress,
-            landmark,
-            pincode: resolvedPincode,
-            latitude,
-            longitude,
-            verifiedSignIn: true,
-          }),
-        );
-      } catch {
-        // ignore
-      }
       void refreshCustomerOrders(cleanPhone, true);
       setLoginModalOpen(false);
       setMessage("Signed in with mobile OTP! Your saved addresses and order history are unlocked.");
@@ -1002,19 +1563,69 @@ export function LiveShop() {
     }
   };
 
+  const handleGoogleCustomerSuccess = (payload: any) => {
+    const resolvedCustomer: StorefrontCustomer = payload?.customer || {
+      id: payload?.customer_id || "",
+      name: String(payload?.customer_name || payload?.name || name || "Customer").trim(),
+      phone: String(payload?.phone || phone || "").trim(),
+      email: String(payload?.email || email || "").trim(),
+      gstin: String(payload?.gstin || "").trim(),
+      loyalty_points: Number(payload?.loyalty_points ?? 0),
+      google_linked: true,
+    };
+    const serverAddrs: StorefrontAddress[] = Array.isArray(payload?.addresses) ? payload.addresses : [];
+    const token = String(payload?.customer_session_token || "");
+    if (token) {
+      writeCustomerSession({ token, customer: resolvedCustomer, addresses: serverAddrs, slug });
+    }
+    setStorefrontCustomer(resolvedCustomer);
+    setDbAddresses(serverAddrs);
+    const defAddr = serverAddrs.find((a) => a.is_default) || serverAddrs[0] || null;
+    if (defAddr) {
+      setSelectedDbAddressId(defAddr.id);
+      setAddress(defAddr.full_address);
+      setLandmark(defAddr.landmark || "");
+      setPincode(defAddr.pincode || "");
+    }
+    if (resolvedCustomer.name) setName(resolvedCustomer.name);
+    if (resolvedCustomer.email) setEmail(resolvedCustomer.email);
+    if (resolvedCustomer.phone) setPhone(resolvedCustomer.phone);
+    if (resolvedCustomer.gstin) setGstin(resolvedCustomer.gstin);
+    setLoyaltyBalance(Number(resolvedCustomer.loyalty_points ?? 0));
+    setIsVerifiedSignIn(true);
+    setCustomerAuthMode("signed_in");
+    setLoginModalOpen(false);
+    void refreshCustomerOrders(resolvedCustomer.phone, true);
+    setMessage(`Signed in as ${resolvedCustomer.name} with Google!`);
+  };
+
   const handleSignOutCustomer = () => {
+    if (slug) void logoutStorefrontCustomer(slug);
+    setStorefrontCustomer(null);
+    setDbAddresses([]);
+    setSelectedDbAddressId(null);
+    setActivePincode("");
+    setBuyerCoords(null);
+    setLatitude(null);
+    setLongitude(null);
     setIsVerifiedSignIn(false);
     setCustomerAuthMode("guest");
     setCustomerOrders([]);
+    setLoyaltyBalance(0);
+    setLoyaltyProfile(null);
+    setLoyaltyExpanded(false);
+    setWalletBalancePaise(0);
+    setWalletTransactions([]);
+    setCustomerReturns([]);
+    setReturnPolicyFromMe(null);
+    setProfileWalletOpen(false);
+    setProfileRefundsOpen(false);
+    setShopReturnOrder(null);
+    setUseLoyaltyPoints(false);
     setOtpRequested(false);
     setOtpCode("");
     setIsAddressDropdownOpen(false);
     setIsAddingNewAddress(false);
-    try {
-      window.localStorage.removeItem(CUSTOMER_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
   };
 
   const handleRateOrder = (orderNumber: string, stars: number, type: "food" | "delivery" = "food") => {
@@ -1040,9 +1651,13 @@ export function LiveShop() {
           (i.sku && i.sku.toLowerCase() === lineName) ||
           i.name.toLowerCase().trim() === lineName
       );
-      if (item) {
-        newQty[item.id] = (newQty[item.id] || 0) + (Number(line.qty) || 1);
-        addedCount++;
+      if (item && item.is_available !== false && item.in_stock !== false) {
+        const desired = (newQty[item.id] || 0) + (Number(line.qty) || 1);
+        const cap = typeof item.on_hand === "number" ? Math.floor(item.on_hand) : desired;
+        if (cap > 0) {
+          newQty[item.id] = Math.min(desired, cap);
+          addedCount++;
+        }
       }
     });
     if (addedCount > 0) {
@@ -1056,37 +1671,50 @@ export function LiveShop() {
     }
   };
 
-  const handleSaveProfile = () => {
-    try {
-      const raw = window.localStorage.getItem(CUSTOMER_STORAGE_KEY);
-      const existing = raw ? JSON.parse(raw) : {};
-      window.localStorage.setItem(
-        CUSTOMER_STORAGE_KEY,
-        JSON.stringify({
-          ...existing,
-          name,
-          email,
-          phone,
-          verifiedSignIn: isVerifiedSignIn,
-        })
-      );
-    } catch {
-      // ignore
+  const handleSaveProfile = async () => {
+    if (slug && storefrontCustomer) {
+      try {
+        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/customer/profile`, {
+          method: "PUT",
+          credentials: "include",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ name: name.trim(), email: email.trim(), gstin: gstin.trim() }),
+        });
+        if (res.ok) {
+          const body = await res.json();
+          if (body?.data?.customer) {
+            setStorefrontCustomer(body.data.customer);
+            const cur = readCustomerSession();
+            if (cur) {
+              writeCustomerSession({ ...cur, customer: body.data.customer });
+            }
+          }
+        }
+      } catch {
+        // non-fatal
+      }
     }
     setProfileEditOpen(false);
     setMessage("Profile details updated successfully!");
   };
 
-  // Real-time live polling every 6 seconds for active order updates & rider position
-  useEffect(() => {
-    if (!activeTrackingOrder?.number) return;
-    const interval = setInterval(async () => {
+  // Real-time live polling every 30 seconds for active order updates & rider position (backs off cleanly on 429)
+  const trackPollCooldownUntilRef = useRef(0);
+  useSmartPoll(
+    async (signal) => {
+      if (!activeTrackingOrder?.number) return;
+      if (Date.now() < trackPollCooldownUntilRef.current) return;
       try {
         const res = await fetch("/api/v1/public/orders/track", {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ number: activeTrackingOrder.number }),
+          signal,
         });
+        if (res.status === 429) {
+          trackPollCooldownUntilRef.current = Date.now() + 60_000;
+          return;
+        }
         if (res.ok) {
           const body = await res.json();
           if (body.data) {
@@ -1104,17 +1732,15 @@ export function LiveShop() {
             setCustomerOrders((prev) =>
               prev.map((o) => (o.number === body.data.number ? { ...o, ...body.data } : o)),
             );
-            if (liveMapModalOrder?.number === body.data.number) {
-              setLiveMapModalOrder(body.data);
-            }
           }
         }
       } catch {
         // ignore
       }
-    }, 6000);
-    return () => clearInterval(interval);
-  }, [activeTrackingOrder?.number, liveMapModalOrder?.number]);
+    },
+    30_000,
+    { enabled: Boolean(activeTrackingOrder?.number), immediate: false },
+  );
 
   // Load store data
   const loadStoreBySlug = useCallback(async (targetSlug: string, searchQuery = "") => {
@@ -1134,6 +1760,13 @@ export function LiveShop() {
         setItems(Array.isArray(iData.data) ? iData.data : []);
       }
 
+      if (!storeRes.ok) {
+        setItems([]);
+        setStoreName("");
+        setMessage("This store link is not valid. Use the Store URL saved in Online Store settings.");
+        return;
+      }
+
       if (storeRes.ok) {
         const sData = (await storeRes.json()) as {
           data: {
@@ -1148,29 +1781,65 @@ export function LiveShop() {
             close: string | null;
             open_now: boolean;
             categories?: string[];
+            category_catalog?: { id?: string; name: string; image?: string | null }[];
+            subcategory_catalog?: DefaultThemeSubcategory[];
+            recommendation_rules?: PublicRecommendationRule[];
             sms_otp_enabled?: boolean;
             active_payment_gateways?: string[] | { provider: string }[];
             payment_gateways_status?: Record<string, string>;
             gateway_configs?: Record<string, any>;
+            localization?: StorefrontLocalizationPayload | null;
+            currency?: StorefrontCurrencyMeta | string | null;
             online_store_settings?: OnlineStoreSettingsPayload | null;
             tenant_settings?: TenantSettingsPayload | null;
           };
         };
 
         const resolvedSlug = sData.data.slug || cleanSlug;
+        lastCatalogLocationKeyRef.current = `${resolvedSlug}::::`;
         setSlug(resolvedSlug);
+        saveActiveStoreSlug(resolvedSlug);
+        if (cartLoadedForSlugRef.current !== resolvedSlug) {
+          cartLoadedForSlugRef.current = resolvedSlug;
+          setQty(readStoreCart(resolvedSlug));
+        }
         setStoreName(sData.data.name);
         setStoreAddress(sData.data.address_line || sData.data.city || "");
         if (sData.data.lat) setStoreLat(sData.data.lat);
         if (sData.data.lng) setStoreLng(sData.data.lng);
-        if (sData.data.pincode && !pincode) setPincode(sData.data.pincode);
+        if (sData.data.pincode) {
+          setPincode((prev) => prev || sData.data.pincode || "");
+        }
         setOpenNow(sData.data.open_now ?? true);
+        const avail = (sData.data as {
+          availability?: {
+            status_reason?: string;
+            closed_message?: string | null;
+            next_open_label?: string | null;
+          };
+        }).availability;
+        if (avail) setAvailabilityInfo(avail);
         if (sData.data.open && sData.data.close) {
           setHours(`${sData.data.open} - ${sData.data.close}`);
         }
         if (Array.isArray(sData.data.categories)) {
           setStoreCategories(sData.data.categories);
         }
+        const rawCatCatalog = Array.isArray(sData.data.category_catalog) ? sData.data.category_catalog : [];
+        const rawSubCatalog = Array.isArray(sData.data.subcategory_catalog) ? sData.data.subcategory_catalog : [];
+        setCategoryCatalog(rawCatCatalog);
+        setSubcategoryCatalog(rawSubCatalog);
+        const nextCatIdMap: Record<string, string> = {};
+        rawCatCatalog.forEach((c) => {
+          if (c?.id && c?.name) nextCatIdMap[String(c.id)] = c.name;
+        });
+        rawSubCatalog.forEach((s) => {
+          if (s?.id && s?.name) nextCatIdMap[String(s.id)] = s.name;
+        });
+        setCategoryIdNameMap(nextCatIdMap);
+        setRecommendationRules(
+          Array.isArray(sData.data.recommendation_rules) ? sData.data.recommendation_rules : [],
+        );
         setSmsOtpEnabled(Boolean(sData.data.sms_otp_enabled));
         const rawActive = sData.data.active_payment_gateways;
         const normalizedActive: string[] = Array.isArray(rawActive)
@@ -1187,35 +1856,98 @@ export function LiveShop() {
           setStoreUpiVpa((sData.data as any).upi_vpa);
         }
         const loadedSettings = sData.data.online_store_settings ?? null;
-        setOnlineSettings(loadedSettings);
-        setTenantSettings(sData.data.tenant_settings ?? null);
-
-        const configuredSlots = (loadedSettings?.deliverySlots ?? []).filter((s) => s.enabled !== false);
-        if (configuredSlots.length > 0) {
-          setDeliverySlot((prev) =>
-            prev && configuredSlots.some((s) => `${s.label} (${s.sublabel})` === prev || s.label === prev)
-              ? prev
-              : `${configuredSlots[0]!.label}${configuredSlots[0]!.sublabel ? ` (${configuredSlots[0]!.sublabel})` : ""}`,
-          );
+        const loadedLocalization = sData.data.localization ?? null;
+        if (loadedLocalization?.enabled_languages) {
+          registerStorefrontCustomTranslations(loadedLocalization.enabled_languages);
         }
+        setStoreLocalization(loadedLocalization);
+        setStoreCurrencyRaw(sData.data.currency ?? null);
+        setOnlineSettings(loadedSettings);
+        setPopularItemsSettings((sData.data as any).popular_items_settings ?? null);
+        setTenantSettings(sData.data.tenant_settings ?? null);
+        setTryonConfig((sData.data as any).tryon_config ?? { enabled: false });
+        setOnlineStoreModuleEnabled((sData.data as any).online_store_module_enabled !== false);
+
+        const rawCartMode =
+          (sData.data as any).cart_view_mode ||
+          (loadedSettings?.basics as any)?.cartViewMode ||
+          "drawer";
+        setCartViewModeSetting(rawCartMode === "full_page" ? "full_page" : "drawer");
+        setHasDeliverySlotsFlag(Boolean((sData.data as any).has_delivery_slots));
+        setDeliveryPromiseInfo(((sData.data as any).delivery_promise as DeliveryPromiseInfo) ?? null);
+
         if (loadedSettings?.basics?.guestCheckout === false && loadedSettings?.basics?.phoneSignIn !== false) {
           setCustomerAuthMode("signed_in");
         } else if (loadedSettings?.basics?.phoneSignIn === false && loadedSettings?.basics?.guestCheckout !== false) {
           setCustomerAuthMode("guest");
         }
+
+        // Hydrate real store coupons (never fake hardcoded coupons)
+        void fetchPublicCoupons(resolvedSlug).then((cList) => setPublicCoupons(cList));
+
+        // Hydrate authenticated DB customer session + DB saved addresses (supports OTP + Google users)
+        void fetchCustomerMe(resolvedSlug).then((meData) => {
+          if (!meData?.customer) return;
+          setStorefrontCustomer(meData.customer);
+          setDbAddresses(meData.addresses || []);
+          const defAddr =
+            (meData.addresses || []).find((a) => a.is_default) ||
+            (meData.addresses || [])[0] ||
+            null;
+          if (defAddr) {
+            setSelectedDbAddressId(defAddr.id);
+            setAddress(defAddr.full_address);
+            setLandmark(defAddr.landmark || "");
+            setPincode(defAddr.pincode || "");
+          }
+          if (meData.customer.name) setName(meData.customer.name);
+          if (meData.customer.phone) setPhone(meData.customer.phone);
+          if (meData.customer.email) setEmail(meData.customer.email);
+          if (meData.customer.gstin) setGstin(meData.customer.gstin);
+          const normLoyalty = normalizeLoyaltyProfile(
+            meData.loyalty,
+            loadedSettings?.loyalty,
+            loadedSettings?.basics?.storeName || sData.data.name,
+          );
+          if (normLoyalty) {
+            setLoyaltyProfile(normLoyalty);
+            setLoyaltyBalance(normLoyalty.enrolled ? normLoyalty.points : 0);
+          } else {
+            setLoyaltyBalance(Number(meData.loyalty?.points ?? meData.customer.loyalty_points ?? 0));
+          }
+          const wBal = Number(meData.wallet_balance_paise ?? meData.loyalty?.wallet_balance_paise ?? 0);
+          if (Number.isFinite(wBal)) setWalletBalancePaise(Math.max(0, wBal));
+          if (meData.returns_policy) setReturnPolicyFromMe(meData.returns_policy);
+          setIsVerifiedSignIn(true);
+          setCustomerAuthMode("signed_in");
+        });
       }
     } catch {
       setMessage("Store catalog could not be loaded.");
     } finally {
       setLoading(false);
     }
-  }, [pincode]);
+  }, []);
 
   // Initial load
   useEffect(() => {
     void (async () => {
       const params = new URLSearchParams(window.location.search);
-      const urlStore = params.get("store")?.trim() ?? "";
+      const parts = window.location.pathname.split("/").filter(Boolean);
+      const reserved = new Set(["store", "cart", "track", "account", "org", "p", "api"]);
+      const storeIndex = parts.indexOf("store");
+      const pathStore = storeIndex >= 0 && parts[storeIndex + 1]
+        ? decodeURIComponent(parts[storeIndex + 1])
+        : parts.length === 1 && !reserved.has(parts[0])
+          ? decodeURIComponent(parts[0])
+          : "";
+      const urlStore = pathStore || params.get("store")?.trim() || "";
+      if (!pathStore && params.get("store") && (window.location.pathname === "/store" || window.location.pathname === "/")) {
+        const next = new URL(window.location.href);
+        next.pathname = `/store/${encodeURIComponent(params.get("store")!.trim())}`;
+        next.searchParams.delete("store");
+        window.history.replaceState({}, "", `${next.pathname}${next.search}`);
+      }
       let savedStore = "";
       try {
         savedStore = window.localStorage.getItem(STORE_STORAGE_KEY)?.trim() ?? "";
@@ -1223,23 +1955,55 @@ export function LiveShop() {
         // ignore
       }
 
-      const activeSlug = urlStore || savedStore || "bangalore";
-      setSlug(activeSlug);
-      void loadStoreBySlug(activeSlug, "");
-
+      const activeSlug = initialSlug.trim() || urlStore || (!pathStore ? savedStore : "") || "";
+      let listStores: PublicStoreSummary[] = [];
       try {
         const listRes = await fetch("/api/v1/public/stores", { cache: "no-store" }).catch(() => null);
         if (listRes && listRes.ok) {
           const listBody = (await listRes.json()) as { data?: PublicStoreSummary[] };
-          setAvailableStores(listBody.data ?? []);
+          listStores = listBody.data ?? [];
+          setAvailableStores(listStores);
         }
       } catch {
         // ignore
       }
+
+      const fallbackSlug = activeSlug || listStores[0]?.public_slug || "";
+      if (!fallbackSlug) {
+        setLoading(false);
+        setMessage("No active online storefront is configured yet.");
+        return;
+      }
+      if (!activeSlug && fallbackSlug) {
+        window.history.replaceState({}, "", `/store/${encodeURIComponent(fallbackSlug)}`);
+      }
+      setSlug(fallbackSlug);
+      void loadStoreBySlug(fallbackSlug, "");
     })();
-  }, [loadStoreBySlug]);
+  }, [loadStoreBySlug, initialSlug]);
 
   function updateItemQty(itemId: string, nextQty: number) {
+    if (nextQty > 0) {
+      const target = items.find((it) => it.id === itemId);
+      if (target) {
+        if (target.is_available === false || target.in_stock === false) {
+          setMessage(`"${target.name}" is currently out of stock.`);
+          return;
+        }
+        if (target.track_stock !== false && typeof target.on_hand === "number") {
+          if (target.on_hand <= 0) {
+            setMessage(`"${target.name}" is currently out of stock.`);
+            return;
+          }
+          if (nextQty > target.on_hand) {
+            setMessage(`Only ${target.on_hand} unit(s) of "${target.name}" available in stock.`);
+            nextQty = Math.floor(target.on_hand);
+            if (nextQty <= 0) return;
+          }
+        }
+      }
+    }
+    const prevCount = qty[itemId] || 0;
     setQty((current) => {
       const copyQty = { ...current };
       if (nextQty <= 0) {
@@ -1249,33 +2013,130 @@ export function LiveShop() {
       }
       return copyQty;
     });
+    if (nextQty > prevCount) {
+      setDismissedCartBar(false);
+      setCartBarBounce(false);
+      window.requestAnimationFrame(() => {
+        setCartBarBounce(true);
+        window.setTimeout(() => setCartBarBounce(false), 450);
+      });
+    }
   }
 
-  // Categories with counts derived directly from store items (Image 1)
+  function openFashionPicker(item: StorefrontProduct) {
+    const sizes = fashionSizesForProduct(item);
+    const colors = fashionColorsForProduct(item);
+    const existing = fashionCartOptions[item.id];
+    setPickerSize(existing?.size && sizes.includes(existing.size) ? existing.size : (sizes[0] || "M"));
+    setPickerColor(existing?.color && colors.includes(existing.color) ? existing.color : (colors[0] || ""));
+    setPickerQty(1);
+    setFashionPickerItem(item);
+  }
+
+  function addFashionItemToCart(itemId: string, addQty: number, opts?: { size?: string; color?: string }) {
+    if (opts && (opts.size || opts.color)) {
+      setFashionCartOptions((prev) => ({
+        ...prev,
+        [itemId]: { size: opts.size || prev[itemId]?.size, color: opts.color || prev[itemId]?.color },
+      }));
+    }
+    updateItemQty(itemId, (qty[itemId] || 0) + Math.max(1, addQty));
+  }
+
+  // Categories with counts & rich images (categoryCatalog image or first product image in category)
   const categoriesWithCounts = useMemo(() => {
     const countsMap: Record<string, number> = {};
+    const firstItemImageMap: Record<string, string> = {};
     items.forEach((item) => {
-      const cat = item.category || "General";
+      const cat = (item.category || "").trim();
+      if (!cat || cat.toLowerCase() === "general") return;
       countsMap[cat] = (countsMap[cat] || 0) + 1;
+      if (!firstItemImageMap[cat]) {
+        const img = productImageFor(item);
+        if (img) firstItemImageMap[cat] = img;
+      }
     });
+    const imageFor = (name: string) =>
+      categoryCatalog.find((row) => row.name === name)?.image || firstItemImageMap[name] || null;
+    const allThumb = items.map((i) => productImageFor(i)).find(Boolean) || null;
 
     const list = [
-      { name: "All", count: items.length },
+      { name: "All", count: items.length, image: allThumb as string | null },
       ...Object.keys(countsMap).map((cat) => ({
         name: cat,
-        count: countsMap[cat],
+        count: countsMap[cat] ?? 0,
+        image: imageFor(cat),
       })),
     ];
     return list;
+  }, [items, categoryCatalog]);
+
+  const availableBrands = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((i) => {
+      const b = (i.brand ?? "").trim();
+      if (b) set.add(b);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [items]);
 
-  // Filtered & sorted items (respecting hideOutOfStock setting)
+  const availableCollections = useMemo(
+    () =>
+      (onlineSettings?.collections ?? [])
+        .filter((c) => c.enabled !== false && c.name?.trim())
+        .map((c) => ({ id: c.id, name: c.name })),
+    [onlineSettings?.collections],
+  );
+
+  const effectiveSortBy = advancedFilters.sortBy !== "relevance" ? advancedFilters.sortBy : sortBy;
+
+  // Filtered & sorted items (respecting hideOutOfStock setting + Advanced Filters)
   const visibleItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     const hideOos = onlineSettings?.basics?.hideOutOfStock === true;
+    const colQ = (advancedFilters.selectedCollection || "").trim().toLowerCase();
     const filtered = items.filter((item) => {
-      if (hideOos && typeof item.on_hand === "number" && item.on_hand <= 0) {
+      const isItemOos =
+        item.is_available === false ||
+        item.in_stock === false ||
+        (typeof item.on_hand === "number" && item.on_hand <= 0);
+      if ((hideOos || advancedFilters.inStockOnly) && isItemOos) {
         return false;
+      }
+      if (advancedFilters.popularOnly && !item.is_popular) {
+        return false;
+      }
+      if (advancedFilters.variantsOnly && !item.variant_group_id && !item.variant_label) {
+        return false;
+      }
+      const pricePaise = item.selling_price_paise ?? 0;
+      const mrpPaise = item.mrp_paise ?? 0;
+      const discountPct = mrpPaise > pricePaise ? Math.round(((mrpPaise - pricePaise) / mrpPaise) * 100) : 0;
+      if (advancedFilters.onOfferOnly && discountPct <= 0) {
+        return false;
+      }
+      if (advancedFilters.minDiscountPct > 0 && discountPct < advancedFilters.minDiscountPct) {
+        return false;
+      }
+      if (advancedFilters.priceBucket !== "any") {
+        const major = pricePaise / 100;
+        if (advancedFilters.priceBucket === "under_100" && major >= 100) return false;
+        if (advancedFilters.priceBucket === "100_300" && (major < 100 || major > 300)) return false;
+        if (advancedFilters.priceBucket === "300_500" && (major < 300 || major > 500)) return false;
+        if (advancedFilters.priceBucket === "over_500" && major <= 500) return false;
+      }
+      if (
+        advancedFilters.selectedBrands.length > 0 &&
+        !advancedFilters.selectedBrands.includes((item.brand ?? "").trim())
+      ) {
+        return false;
+      }
+      if (colQ) {
+        const matchCol =
+          item.name.toLowerCase().includes(colQ) ||
+          (item.category ?? "").toLowerCase().includes(colQ) ||
+          (item.brand ?? "").toLowerCase().includes(colQ);
+        if (!matchCol) return false;
       }
       const matchCat = activeCategory === "All" || (item.category || "General") === activeCategory;
       const matchQuery =
@@ -1288,15 +2149,60 @@ export function LiveShop() {
     });
 
     const sorted = [...filtered];
-    if (sortBy === "price_asc") {
+    if (effectiveSortBy === "price_asc") {
       sorted.sort((a, b) => (a.selling_price_paise ?? 0) - (b.selling_price_paise ?? 0));
-    } else if (sortBy === "price_desc") {
+    } else if (effectiveSortBy === "price_desc") {
       sorted.sort((a, b) => (b.selling_price_paise ?? 0) - (a.selling_price_paise ?? 0));
-    } else if (sortBy === "name") {
+    } else if (effectiveSortBy === "discount_desc") {
+      const disc = (x: StorefrontProduct) => {
+        const p = x.selling_price_paise ?? 0;
+        const m = x.mrp_paise ?? 0;
+        return m > p ? (m - p) / m : 0;
+      };
+      sorted.sort((a, b) => disc(b) - disc(a));
+    } else if (effectiveSortBy === "name") {
       sorted.sort((a, b) => a.name.localeCompare(b.name));
     }
     return sorted;
-  }, [items, activeCategory, query, sortBy, onlineSettings?.basics?.hideOutOfStock]);
+  }, [
+    items,
+    activeCategory,
+    query,
+    effectiveSortBy,
+    advancedFilters,
+    onlineSettings?.basics?.hideOutOfStock,
+  ]);
+
+  // Group products sharing variant_group_id into a single parent card on the storefront
+  const visibleGroupedItems = useMemo(() => {
+    const seenGroups = new Set<string>();
+    const list: (StorefrontProduct & {
+      variantCount?: number;
+      minPricePaise?: number;
+      maxPricePaise?: number;
+      allVariants?: StorefrontProduct[];
+    })[] = [];
+
+    for (const item of visibleItems) {
+      if (item.variant_group_id) {
+        if (seenGroups.has(item.variant_group_id)) continue;
+        seenGroups.add(item.variant_group_id);
+        const siblings = items.filter((s) => s.variant_group_id === item.variant_group_id);
+        const prices = siblings.map((s) => s.selling_price_paise ?? 0);
+        list.push({
+          ...item,
+          name: item.variant_parent_name || item.name.replace(/\s*\([^)]*\)\s*$/, ""),
+          variantCount: siblings.length,
+          minPricePaise: Math.min(...prices),
+          maxPricePaise: Math.max(...prices),
+          allVariants: siblings,
+        });
+      } else {
+        list.push(item);
+      }
+    }
+    return list;
+  }, [visibleItems, items]);
 
   // Cart calculations driven by tenant's Online Store Settings
   const cartLines = useMemo(() => {
@@ -1306,11 +2212,14 @@ export function LiveShop() {
         const item = items.find((i) => i.id === id);
         const pricePaise = item?.selling_price_paise ?? 0;
         const mrpPaise = item?.mrp_paise && item.mrp_paise > pricePaise ? item.mrp_paise : pricePaise;
+        const chosenOpts = fashionCartOptions[id];
         return {
           id,
           item,
           name: item?.name ?? "Store Item",
-          unit: item?.unit_short ?? "1 plate",
+          unit: item?.unit_short ?? "1 pc",
+          selectedSize: chosenOpts?.size,
+          selectedColor: chosenOpts?.color,
           image: item ? productImageFor(item) : null,
           isVeg: item ? isVegetarianItem(item) : true,
           pricePaise,
@@ -1319,7 +2228,7 @@ export function LiveShop() {
           lineTotalPaise: pricePaise * count,
         };
       });
-  }, [qty, items]);
+  }, [qty, items, fashionCartOptions]);
 
   const totalItemsCount = useMemo(() => cartLines.reduce((sum, l) => sum + l.count, 0), [cartLines]);
   const grossSubtotalPaise = useMemo(() => cartLines.reduce((sum, l) => sum + l.lineTotalPaise, 0), [cartLines]);
@@ -1353,42 +2262,153 @@ export function LiveShop() {
     }
   }
 
-  // Active registered serviceable locations & delivery time slots managed by tenant
-  const activeServiceableLocations = useMemo(
-    () => (onlineSettings?.serviceableLocations ?? []).filter((l) => l.enabled !== false),
-    [onlineSettings?.serviceableLocations],
-  );
+  // Fetch live capacity-enforced delivery slots whenever cart is open & store uses delivery slots
+  useEffect(() => {
+    if (!slug || (!cartDrawerOpen && !hasDeliverySlotsFlag)) return;
+    let active = true;
+    void fetch(
+      `/api/v1/public/stores/${encodeURIComponent(slug)}/delivery-slots?date=${encodeURIComponent(deliverySlotDate)}&fulfillment=delivery`,
+      { cache: "no-store" },
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!active || !json?.data) return;
+        const slots = Array.isArray(json.data.slots) ? json.data.slots : [];
+        setLiveFulfillmentSlots(slots);
+        if (json.data.delivery_promise) {
+          setDeliveryPromiseInfo(json.data.delivery_promise as DeliveryPromiseInfo);
+        }
+        setLiveSlotClosedReason(
+          json.data.closed_for_date
+            ? String(json.data.closed_reason || "Closed for holiday")
+            : null,
+        );
+        const firstAvailable = slots.find((s: { available: boolean }) => s.available);
+        if (firstAvailable) {
+          setSelectedLiveSlotId((prev) =>
+            slots.some((s: { id: string; available: boolean }) => s.id === prev && s.available)
+              ? prev
+              : firstAvailable.id,
+          );
+          setDeliverySlot((prev) => prev || firstAvailable.label);
+        } else {
+          setSelectedLiveSlotId("");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [slug, cartDrawerOpen, hasDeliverySlotsFlag, deliverySlotDate]);
 
-  const matchedServiceableLocation = useMemo(() => {
-    if (activeServiceableLocations.length === 0) return null;
-    const cleanPin = pincode.trim().toLowerCase();
-    const cleanAddr = address.trim().toLowerCase();
-    return (
-      activeServiceableLocations.find((loc) => {
-        const locPin = String(loc.pinCode || "").trim().toLowerCase();
-        const locArea = String(loc.areaName || "").trim().toLowerCase();
-        if (locPin && cleanPin && (cleanPin === locPin || locPin.includes(cleanPin))) return true;
-        if (locArea && cleanAddr && cleanAddr.includes(locArea)) return true;
-        return false;
-      }) ?? null
-    );
-  }, [activeServiceableLocations, pincode, address]);
+  const cartCoordSig = resolvedDeliveryCoords
+    ? `${resolvedDeliveryCoords.lat.toFixed(5)},${resolvedDeliveryCoords.lng.toFixed(5)}`
+    : "";
 
-  const activeDeliverySlots = useMemo(
-    () => (onlineSettings?.deliverySlots ?? []).filter((s) => s.enabled !== false),
-    [onlineSettings?.deliverySlots],
-  );
+  const cartSignature = useMemo(() => {
+    const lineSig = Object.entries(qty)
+      .filter(([, count]) => count > 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, count]) => `${id}:${count}`)
+      .join("|");
+    return `${slug}::${lineSig}::${appliedCouponCode}::${useLoyaltyPoints ? 1 : 0}::${selectedLiveSlotId}::${deliverySlotDate}::${resolvedDeliveryPincode}::${cartCoordSig}`;
+  }, [
+    slug,
+    qty,
+    appliedCouponCode,
+    useLoyaltyPoints,
+    selectedLiveSlotId,
+    deliverySlotDate,
+    resolvedDeliveryPincode,
+    cartCoordSig,
+  ]);
 
-  const selectedSlotObj = useMemo(() => {
-    if (!deliverySlot || activeDeliverySlots.length === 0) return null;
-    return (
-      activeDeliverySlots.find(
-        (s) => `${s.label}${s.sublabel ? ` (${s.sublabel})` : ""}` === deliverySlot || s.label === deliverySlot,
-      ) ?? null
-    );
-  }, [activeDeliverySlots, deliverySlot]);
+  // Live server-authoritative /cart/quote calculation (strict stock, proximity single-node, GST, delivery, coupons, loyalty)
+  useEffect(() => {
+    if (!slug) return;
+    const entries = Object.entries(qty).filter(([, count]) => count > 0);
+    if (entries.length === 0) {
+      setCartQuote(null);
+      setCartQuoteSig("");
+      setCartQuoteError(null);
+      setCartQuoteLoading(false);
+      return;
+    }
+    let active = true;
+    const reqSig = cartSignature;
+    const timer = window.setTimeout(() => {
+      setCartQuoteLoading(true);
+      setCartQuoteError(null);
+      void fetchProximityCartQuote(slug, {
+        lines: entries.map(([id, count]) => ({
+          store_item_id: id,
+          qty: count,
+          size: fashionCartOptions[id]?.size || null,
+          color: fashionCartOptions[id]?.color || null,
+        })),
+        coupon_code: appliedCouponCode || null,
+        loyalty_points:
+          useLoyaltyPoints &&
+          storefrontCustomer &&
+          (!effectiveLoyaltyProfile || (effectiveLoyaltyProfile.enabled && effectiveLoyaltyProfile.enrolled))
+            ? loyaltyBalance
+            : 0,
+        delivery_slot_date: selectedLiveSlotId ? deliverySlotDate : null,
+        delivery_slot_label: selectedLiveSlotId ? deliverySlot : null,
+        pincode: resolvedDeliveryPincode || null,
+        latitude: resolvedDeliveryCoords?.lat ?? null,
+        longitude: resolvedDeliveryCoords?.lng ?? null,
+        is_scheduled: Boolean(selectedLiveSlotId),
+      })
+        .then((q) => {
+          if (!active) return;
+          if (q) {
+            setCartQuote(q);
+            setCartQuoteSig(reqSig);
+            setCartQuoteError(null);
+          } else {
+            setCartQuote(null);
+            setCartQuoteSig("");
+            setCartQuoteError(
+              "Unable to verify live cart prices, stock, and discounts right now. Please retry before checking out.",
+            );
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          setCartQuote(null);
+          setCartQuoteSig("");
+          setCartQuoteError(
+            "Unable to verify live cart prices, stock, and discounts right now. Please retry before checking out.",
+          );
+        })
+        .finally(() => {
+          if (active) setCartQuoteLoading(false);
+        });
+    }, 60);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    slug,
+    qty,
+    cartSignature,
+    cartQuoteRetryTick,
+    fashionCartOptions,
+    appliedCouponCode,
+    useLoyaltyPoints,
+    storefrontCustomer,
+    effectiveLoyaltyProfile,
+    loyaltyBalance,
+    selectedLiveSlotId,
+    deliverySlotDate,
+    deliverySlot,
+    resolvedDeliveryPincode,
+    resolvedDeliveryCoords,
+  ]);
 
-  // Shipping / Delivery charges dynamically driven by tenant shipping settings + registered location / slot fee
+  // Shipping / Delivery charges dynamically driven by tenant shipping settings
   const shippingSettings = onlineSettings?.shipping ?? {
     standardDeliveryFee: Number(onlineSettings?.checkout?.deliveryFee ?? 35),
     freeDeliveryAbove: Number(onlineSettings?.checkout?.freeDeliveryAbove ?? 0),
@@ -1396,12 +2416,7 @@ export function LiveShop() {
     enablePackagingFee: true,
     minOrderAmount: Number(onlineSettings?.basics?.minOrderAmount ?? 0),
   };
-  const locationOrStandardFeeRupees =
-    matchedServiceableLocation && typeof matchedServiceableLocation.deliveryFee === "number"
-      ? matchedServiceableLocation.deliveryFee
-      : Number(shippingSettings.standardDeliveryFee ?? 35);
-  const slotFeeRupees = selectedSlotObj ? Number(selectedSlotObj.feeAmount || 0) : 0;
-  const standardFeePaise = Math.round((locationOrStandardFeeRupees + slotFeeRupees) * 100);
+  const standardFeePaise = Math.round(Number(shippingSettings.standardDeliveryFee ?? 35) * 100);
   const freeThreshold = Number(shippingSettings.freeDeliveryAbove);
   const isFreeDeliveryConfigured =
     typeof shippingSettings.freeDeliveryAbove === "number" &&
@@ -1414,290 +2429,442 @@ export function LiveShop() {
       : Math.round(Number(shippingSettings.packagingFee ?? 0) * 100);
 
   const baseDeliveryChargePaise =
-    fulfillment === "delivery" && grossSubtotalPaise > 0
-      ? (freeThresholdPaise > 0 && grossSubtotalPaise >= freeThresholdPaise ? 0 : standardFeePaise)
+    grossSubtotalPaise > 0
+      ? freeThresholdPaise > 0 && grossSubtotalPaise >= freeThresholdPaise
+        ? 0
+        : standardFeePaise
       : 0;
-  const deliveryChargePaise =
-    appliedCoupon?.discountType === "free_shipping" ? 0 : baseDeliveryChargePaise;
-  const packagingChargePaise = grossSubtotalPaise > 0 ? packagingFeePaise : 0;
 
-  const couponDiscountPaise = useMemo(() => {
-    if (!appliedCoupon || grossSubtotalPaise <= 0) return 0;
-    if (appliedCoupon.discountType === "percentage") {
-      return Math.min(
-        grossSubtotalPaise,
-        Math.round((grossSubtotalPaise * appliedCoupon.discountValue) / 100),
-      );
-    }
-    if (appliedCoupon.discountType === "fixed") {
-      return Math.min(grossSubtotalPaise, Math.round(appliedCoupon.discountValue * 100));
-    }
-    return 0;
-  }, [appliedCoupon, grossSubtotalPaise]);
+  const quoteIsFresh = Boolean(cartQuote) && cartQuoteSig === cartSignature;
 
-  const grandTotalPaise = Math.max(
-    0,
-    grossSubtotalPaise - couponDiscountPaise + taxAdditionPaise + deliveryChargePaise + packagingChargePaise,
-  );
+  // Instant optimistic quote so amounts calculate in 0ms while /cart/quote settles
+  const optimisticCartQuote = useMemo<StorefrontCartQuote | null>(() => {
+    if (cartLines.length === 0) return null;
+    const mrpTotal = cartLines.reduce((sum, l) => sum + l.mrpPaise * l.count, 0);
+    const mrpSavings = Math.max(0, mrpTotal - grossSubtotalPaise);
+    const pkg = grossSubtotalPaise > 0 ? packagingFeePaise : 0;
+    const freeGap =
+      freeThresholdPaise > 0 && grossSubtotalPaise < freeThresholdPaise
+        ? freeThresholdPaise - grossSubtotalPaise
+        : 0;
+    const minOrderPaise = Math.max(
+      0,
+      Math.round(Number(onlineSettings?.basics?.minOrderAmount ?? shippingSettings.minOrderAmount ?? 0) * 100),
+    );
+    const maxOrderPaise = Math.max(0, Math.round(Number(onlineSettings?.basics?.maxOrderAmount ?? 0) * 100));
+    const totalPaise = Math.max(0, grossSubtotalPaise + taxAdditionPaise + baseDeliveryChargePaise + pkg);
+    return {
+      available_lines: cartLines.map((l) => ({
+        store_item_id: l.id,
+        name: l.name,
+        image_url: l.image || undefined,
+        unit: l.unit || undefined,
+        qty: l.count,
+        size: l.selectedSize || null,
+        color: l.selectedColor || null,
+        note: null,
+        unit_price_paise: l.pricePaise,
+        mrp_paise: l.mrpPaise,
+        line_total_paise: l.lineTotalPaise,
+        line_mrp_total_paise: l.mrpPaise * l.count,
+        available_qty: typeof l.item?.on_hand === "number" ? l.item.on_hand : null,
+      })),
+      unavailable_lines: [],
+      item_count: totalItemsCount,
+      subtotal_paise: grossSubtotalPaise,
+      mrp_total_paise: mrpTotal,
+      mrp_savings_paise: mrpSavings,
+      delivery_fee_paise: baseDeliveryChargePaise,
+      standard_delivery_fee_paise: standardFeePaise,
+      free_delivery_above_paise: freeThresholdPaise,
+      free_delivery_gap_paise: freeGap,
+      packaging_fee_paise: pkg,
+      cgst_pct: cgstPct,
+      sgst_pct: sgstPct,
+      cgst_paise: cgstPaise,
+      sgst_paise: sgstPaise,
+      tax_paise: cgstPaise + sgstPaise,
+      tax_inclusive: isTaxInclusive,
+      coupon_discount_paise: 0,
+      applied_coupon: null,
+      coupon_error: null,
+      loyalty_discount_paise: 0,
+      loyalty_applied_points: 0,
+      loyalty_available_points: loyaltyBalance,
+      loyalty_eligible: false,
+      discount_paise: 0,
+      total_savings_paise: mrpSavings,
+      grand_total_paise: totalPaise,
+      min_order_paise: minOrderPaise,
+      max_order_paise: maxOrderPaise,
+      meets_min_order: minOrderPaise <= 0 || grossSubtotalPaise >= minOrderPaise,
+      exceeds_max_order: maxOrderPaise > 0 && grossSubtotalPaise > maxOrderPaise,
+      delivery_promise: deliveryPromiseInfo ?? {
+        mode: "minutes",
+        badge_label: "Doorstep Delivery",
+        summary_label: "Fast Delivery",
+        estimated_delivery_label: "Fast Delivery",
+      },
+    };
+  }, [
+    cartLines,
+    grossSubtotalPaise,
+    totalItemsCount,
+    packagingFeePaise,
+    freeThresholdPaise,
+    baseDeliveryChargePaise,
+    standardFeePaise,
+    cgstPct,
+    sgstPct,
+    cgstPaise,
+    sgstPaise,
+    isTaxInclusive,
+    taxAdditionPaise,
+    loyaltyBalance,
+    deliveryPromiseInfo,
+    onlineSettings?.basics?.minOrderAmount,
+    onlineSettings?.basics?.maxOrderAmount,
+    shippingSettings.minOrderAmount,
+  ]);
 
-  // Dynamic Currency Formatter respecting Online Store Basics currency/displayCurrency
+  // Stale-while-revalidate: keep the previous server cartQuote visible while a fresh
+  // /cart/quote is debouncing or in-flight so applied coupon & loyalty discounts do not
+  // flash to 0 on +/- taps; fall back to optimisticCartQuote only before the first quote arrives.
+  const hasPreviousServerQuoteForStore = Boolean(cartQuote) && cartQuoteSig.startsWith(`${slug}::`);
+  const effectiveCartQuote =
+    cartLines.length === 0
+      ? null
+      : quoteIsFresh || hasPreviousServerQuoteForStore
+        ? cartQuote
+        : optimisticCartQuote;
+
+  const deliveryChargePaise = effectiveCartQuote ? effectiveCartQuote.delivery_fee_paise : baseDeliveryChargePaise;
+  const packagingChargePaise = effectiveCartQuote ? effectiveCartQuote.packaging_fee_paise : grossSubtotalPaise > 0 ? packagingFeePaise : 0;
+  const couponDiscountPaise = effectiveCartQuote ? effectiveCartQuote.coupon_discount_paise : 0;
+  const grandTotalPaise = effectiveCartQuote
+    ? effectiveCartQuote.grand_total_paise
+    : Math.max(0, grossSubtotalPaise + taxAdditionPaise + deliveryChargePaise + packagingChargePaise);
+
+  // Dynamic Currency Formatter respecting Store Localization currency metadata
   const formatStorePrice = useCallback(
-    (paise: number) => {
-      const displayCur = onlineSettings?.basics?.displayCurrency || "";
-      const baseCur = onlineSettings?.basics?.currency || "Indian Rupee (₹)";
-      const chosen = displayCur && displayCur !== "Same as base currency" ? displayCur : baseCur;
-      const amount = (paise || 0) / 100;
-      if (chosen.includes("$") || chosen.includes("USD")) return `$${amount.toFixed(2)}`;
-      if (chosen.includes("€") || chosen.includes("EUR")) return `€${amount.toFixed(2)}`;
-      if (chosen.includes("£") || chosen.includes("GBP")) return `£${amount.toFixed(2)}`;
-      if (chosen.includes("AED")) return `AED ${amount.toFixed(2)}`;
-      return formatInr(paise);
-    },
-    [onlineSettings?.basics?.currency, onlineSettings?.basics?.displayCurrency],
+    (paise: number) => formatStorefrontMoney(paise, resolvedCurrency),
+    [resolvedCurrency],
   );
 
   const handleApplyCoupon = () => {
     const code = coupon.trim().toUpperCase();
     if (!code) return;
-    const configuredCodes = (onlineSettings?.inviteCodes ?? []).filter((c) => c.enabled !== false);
-    const matched = configuredCodes.find((c) => c.code.toUpperCase() === code);
-    if (matched) {
-      const minPaise = (matched.minOrderAmount || 0) * 100;
-      if (grossSubtotalPaise < minPaise) {
-        setMessage(`Coupon ${code} requires a minimum order of ${formatStorePrice(minPaise)}.`);
-        return;
-      }
-      setAppliedCoupon({
-        code: matched.code,
-        discountType: matched.discountType,
-        discountValue: matched.discountValue,
-      });
-      setMessage(`Coupon ${matched.code} applied!`);
-      return;
-    }
-    setMessage(`Invalid or expired coupon code: ${code}`);
+    setAppliedCouponCode(code);
   };
 
   const handleSubscribeNewsletter = async () => {
     const cleanEmail = newsletterEmail.trim();
-    if (!cleanEmail) return;
+    setNewsletterError(null);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setNewsletterSubscribed(false);
+      setNewsletterError("Please enter a valid email address.");
+      return;
+    }
+    if (newsletterSubmitting) return;
+    setNewsletterSubmitting(true);
     try {
-      await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscribe`, {
+      const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscribe`, {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ email: cleanEmail, phone: phone || undefined, source: "Storefront Newsletter" }),
       });
-    } catch {
-      // ignore
-    }
-    setNewsletterSubscribed(true);
-    setNewsletterEmail("");
-  };
-
-  const handleSendContactMessage = async () => {
-    if (!contactMessage.trim()) return;
-    try {
-      await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/contact`, {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: name || "Online Shopper",
-          email: email || undefined,
-          phone: phone || undefined,
-          subject: contactSubject || "Storefront Customer Inquiry",
-          message: contactMessage,
-        }),
-      });
-    } catch {
-      // ignore
-    }
-    setContactSent(true);
-    setContactSubject("");
-    setContactMessage("");
-  };
-
-  const handleCheckPincode = () => {
-    const cleanInput = pincode.trim();
-    if (!cleanInput) {
-      setPincodeValid(false);
-      setPincodeStatus("Enter a PIN code or area name to check delivery.");
-      return;
-    }
-    if (activeServiceableLocations.length > 0) {
-      const lower = cleanInput.toLowerCase();
-      const matchedLoc = activeServiceableLocations.find(
-        (loc) =>
-          String(loc.pinCode || "").toLowerCase() === lower ||
-          String(loc.pinCode || "").toLowerCase().includes(lower) ||
-          String(loc.areaName || "").toLowerCase().includes(lower),
-      );
-      if (matchedLoc) {
-        setPincodeValid(true);
-        setPincodeStatus(
-          `Deliverable · ${matchedLoc.areaName} (${matchedLoc.pinCode}) · ${matchedLoc.etaText || "30–45 mins"}`,
+      const body = (await res.json().catch(() => ({}))) as {
+        data?: { subscribed?: boolean; message?: string };
+        error?: { message?: string };
+        message?: string;
+      };
+      if (!res.ok) {
+        setNewsletterSubscribed(false);
+        setNewsletterError(
+          body?.error?.message || body?.message || "Could not complete newsletter subscription. Please try again.",
         );
-      } else {
-        setPincodeValid(false);
-        const allowedSummary = activeServiceableLocations
-          .slice(0, 3)
-          .map((l) => `${l.areaName} (${l.pinCode})`)
-          .join(", ");
-        setPincodeStatus(
-          `Not serviceable at "${cleanInput}". Registered areas: ${allowedSummary || "Contact store"}`,
-        );
+        return;
       }
-      return;
-    }
-
-    const methods = (onlineSettings?.shippingMethods ?? []).filter((m) => m.enabled !== false);
-    const matched = methods.find(
-      (m) => m.pinCodes === "All" || m.pinCodes.includes(cleanInput) || m.zone.includes(cleanInput),
-    );
-    if (matched) {
-      setPincodeValid(true);
-      setPincodeStatus(`Deliverable to ${cleanInput} (${matched.etaText || "30–45 mins"})`);
-    } else {
-      setPincodeValid(true);
-      setPincodeStatus(`Delivery available at ${cleanInput}`);
+      setNewsletterError(null);
+      setNewsletterSubscribed(true);
+      setNewsletterEmail("");
+    } catch {
+      setNewsletterSubscribed(false);
+      setNewsletterError("Unable to reach the store right now. Please check your connection and try again.");
+    } finally {
+      setNewsletterSubmitting(false);
     }
   };
+
+  const handleCheckPincode = async (override?: {
+    pincode?: string;
+    coords?: { lat: number; lng: number } | null;
+  }) => {
+    const cleanInput = (override?.pincode ?? pincode).trim();
+    const effectiveCoords =
+      override && "coords" in override ? override.coords ?? null : resolvedDeliveryCoords;
+    if (!cleanInput && !effectiveCoords) {
+      setPincodeValid(false);
+      setPincodeClosedNotice(null);
+      setPincodeStatus("Enter a PIN code or use current location to check delivery availability.");
+      return;
+    }
+    if (!slug) {
+      setPincodeValid(false);
+      setPincodeClosedNotice(null);
+      setPincodeStatus("Store information is still loading. Please try again.");
+      return;
+    }
+    setPincodeChecking(true);
+    setPincodeValid(null);
+    setPincodeClosedNotice(null);
+    setPincodeStatus("Checking delivery availability...");
+    try {
+      const qs = new URLSearchParams();
+      if (cleanInput) qs.set("pincode", cleanInput);
+      if (effectiveCoords) {
+        qs.set("lat", String(effectiveCoords.lat));
+        qs.set("lng", String(effectiveCoords.lng));
+      }
+      const res = await fetch(
+        `/api/v1/public/stores/${encodeURIComponent(slug)}/serviceability?${qs.toString()}`,
+        { headers: { Accept: "application/json" } },
+      );
+      type ServiceabilityNode = {
+        id?: string | null;
+        name?: string | null;
+        location_name?: string | null;
+        location_role?: string | null;
+        distance_km?: number | null;
+        is_open_now?: boolean;
+      };
+      type ServiceabilityData = {
+        serviceable?: boolean;
+        pincode?: string | null;
+        message?: string | null;
+        delivery_charge_paise?: number | null;
+        delivery_fee_paise?: number | null;
+        estimated_promise?: string | null;
+        eta_label?: string | null;
+        promise_label?: string | null;
+        estimated_minutes?: number | null;
+        all_closed_now?: boolean;
+        out_of_area_nearest_km?: number | null;
+        nearest_location_name?: string | null;
+        location_name?: string | null;
+        distance_km?: number | null;
+        nearest_distance_km?: number | null;
+        nearest_location?: ServiceabilityNode | null;
+        nearest_node?: ServiceabilityNode | null;
+        fulfillment_preview?: ServiceabilityNode | null;
+      };
+      const body = (await res.json().catch(() => ({}))) as ServiceabilityData & {
+        data?: ServiceabilityData;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setPincodeValid(false);
+        setPincodeClosedNotice(null);
+        setPincodeStatus(
+          body?.error?.message ||
+            body?.message ||
+            (cleanInput
+              ? `Sorry, we don't deliver to ${cleanInput} yet.`
+              : "Sorry, we don't deliver to this location yet."),
+        );
+        return;
+      }
+      const payload: ServiceabilityData = body?.data ?? body;
+      const isServiceable = payload?.serviceable === true;
+      setPincodeValid(isServiceable);
+      if (isServiceable) {
+        const feePaise =
+          typeof payload?.delivery_charge_paise === "number"
+            ? payload.delivery_charge_paise
+            : typeof payload?.delivery_fee_paise === "number"
+              ? payload.delivery_fee_paise
+              : null;
+        const feeLabel =
+          feePaise === 0
+            ? "Free delivery"
+            : feePaise !== null && feePaise > 0
+              ? `Delivery ${formatStorePrice(feePaise)}`
+              : null;
+        const etaLabel =
+          payload?.estimated_promise ||
+          payload?.promise_label ||
+          payload?.eta_label ||
+          (payload?.estimated_minutes ? `Est. ${payload.estimated_minutes} mins` : null) ||
+          deliveryPromiseInfo?.estimated_delivery_label ||
+          deliveryPromiseInfo?.summary_label ||
+          null;
+
+        const resolvedPincode = (cleanInput || payload?.pincode || "").trim();
+        const details = [feeLabel, etaLabel].filter(Boolean).join(" · ");
+        setPincodeStatus(
+          resolvedPincode
+            ? `Delivering to ${resolvedPincode}${details ? ` · ${details}` : ""}`
+            : `Delivery available${details ? ` · ${details}` : ""}`,
+        );
+
+        if (payload?.all_closed_now === true) {
+          setPincodeClosedNotice("Store is currently closed — you can still schedule a delivery slot!");
+        } else {
+          setPincodeClosedNotice(null);
+        }
+
+        // Trigger location-aware catalog stock refresh for the verified serviceable location
+        if (cleanInput) {
+          setActivePincode(cleanInput);
+        }
+        if (effectiveCoords) {
+          setBuyerCoords(effectiveCoords);
+        }
+      } else {
+        setPincodeClosedNotice(null);
+        const nearestOutKm =
+          typeof payload?.out_of_area_nearest_km === "number" &&
+          Number.isFinite(payload.out_of_area_nearest_km)
+            ? payload.out_of_area_nearest_km
+            : null;
+        const baseMsg =
+          payload?.message ||
+          (cleanInput
+            ? `Sorry, we don't deliver to ${cleanInput} yet`
+            : "Sorry, we don't deliver to this location yet");
+        const nearestOutSuffix =
+          nearestOutKm !== null && !baseMsg.toLowerCase().includes("km")
+            ? ` · Nearest outlet is ${nearestOutKm.toFixed(1)} km away`
+            : "";
+        setPincodeStatus(`${baseMsg}${nearestOutSuffix}`);
+      }
+    } catch {
+      setPincodeValid(false);
+      setPincodeClosedNotice(null);
+      setPincodeStatus("Could not verify delivery availability right now. Please try again.");
+    } finally {
+      setPincodeChecking(false);
+    }
+  };
+
+  const wishlistStorageKey = slug ? `selfx_wishlist_v1:${slug}` : "";
+
+  // Hydrate guest wishlist immediately from localStorage on store load
+  useEffect(() => {
+    if (!wishlistStorageKey || typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(wishlistStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const clean = Array.from(new Set(parsed.filter((v): v is string => typeof v === "string" && v.length > 0)));
+          setWishlistIds(clean);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [wishlistStorageKey]);
+
+  // Sync & merge guest wishlist into PostgreSQL whenever customer signs in
+  useEffect(() => {
+    if (!slug || (!isVerifiedSignIn && !storefrontCustomer)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        let localIds: string[] = [];
+        if (wishlistStorageKey && typeof window !== "undefined") {
+          try {
+            const raw = window.localStorage.getItem(wishlistStorageKey);
+            const parsed = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) {
+              localIds = parsed.filter((v): v is string => typeof v === "string" && v.length > 0);
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/favourites/sync`, {
+          method: "POST",
+          credentials: "include",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ store_item_ids: localIds }),
+        });
+        if (!cancelled && res.ok) {
+          const body = (await res.json()) as { data?: string[] };
+          if (Array.isArray(body?.data)) {
+            setWishlistIds(body.data);
+            if (wishlistStorageKey && typeof window !== "undefined") {
+              try {
+                window.localStorage.setItem(wishlistStorageKey, JSON.stringify(body.data));
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+      } catch {
+        // non-fatal network failure — local wishlist remains intact
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, isVerifiedSignIn, storefrontCustomer, wishlistStorageKey]);
 
   const handleToggleWishlist = (itemId: string) => {
-    setWishlistIds((prev) =>
-      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId],
-    );
+    const currentlySaved = wishlistIds.includes(itemId);
+    const nextIds = currentlySaved
+      ? wishlistIds.filter((id) => id !== itemId)
+      : Array.from(new Set([...wishlistIds, itemId]));
+
+    setWishlistIds(nextIds);
+    if (wishlistStorageKey && typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(wishlistStorageKey, JSON.stringify(nextIds));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    if (slug && (isVerifiedSignIn || storefrontCustomer)) {
+      const url = currentlySaved
+        ? `/api/v1/public/stores/${encodeURIComponent(slug)}/favourites/${encodeURIComponent(itemId)}`
+        : `/api/v1/public/stores/${encodeURIComponent(slug)}/favourites`;
+      void fetch(url, {
+        method: currentlySaved ? "DELETE" : "POST",
+        credentials: "include",
+        headers: authHeaders(currentlySaved ? {} : { "Content-Type": "application/json" }),
+        body: currentlySaved ? undefined : JSON.stringify({ store_item_id: itemId }),
+      }).catch(() => {
+        // non-fatal; will reconcile on next sync
+      });
+    }
   };
 
-  // Payment methods dynamically driven by tenant Settings -> Payment Gateways + online store settings
-  const hasIntegratedPaymentGateway = activePaymentGateways.length > 0;
-  const paymentsConfig: NonNullable<OnlineStoreSettingsPayload["payments"]> = useMemo(() => {
-    return (
-      onlineSettings?.payments ?? {
-        cod: { enabled: true, displayName: "Cash on Delivery (COD)", description: "Pay cash directly to the delivery rider" },
-        payAtStore: { enabled: true, displayName: "Pay at Store Counter", description: "Receive pickup QR and pay at store counter" },
-        upiQr: { enabled: false, displayName: "UPI / QR Payment", instructions: "Scan UPI QR code or pay via phone app" },
-        razorpay: { enabled: false },
-        phonepe: { enabled: false },
-      }
-    );
-  }, [onlineSettings]);
+  // Strictly real enabled & configured payment gateways ONLY (cod, razorpay, phonepe, paytm, stripe)
+  const gatewayIsActive = useCallback(
+    (name: string) => gatewayStatuses[name] === "active" || activePaymentGateways.includes(name),
+    [gatewayStatuses, activePaymentGateways],
+  );
 
-  // Payment gateways dynamic status from Tenant Settings -> Payment Gateways:
-  // If an option is disabled in the tenant payment gateway settings, it MUST NOT show in the storefront.
-  const gatewayIsActive = (name: string) =>
-    gatewayStatuses[name] === "active" || activePaymentGateways.includes(name);
+  const enabledRealGateways = useMemo<PaymentMethodKey[]>(() => {
+    const allowed: PaymentMethodKey[] = ["razorpay", "phonepe", "paytm", "stripe", "cod"];
+    return allowed.filter((g) => gatewayIsActive(g));
+  }, [gatewayIsActive]);
 
-  const isCodEnabled = gatewayIsActive("cod");
-  const isPayAtStoreEnabled = gatewayIsActive("pay_at_store");
-  const isUpiQrEnabled = gatewayIsActive("upi_qr") || gatewayIsActive("upi");
-  const isRazorpayEnabled = gatewayIsActive("razorpay");
-  const isPhonePeEnabled = gatewayIsActive("phonepe");
-  const isPaytmEnabled = gatewayIsActive("paytm");
+  const isCodEnabled = enabledRealGateways.includes("cod");
+  const isRazorpayEnabled = enabledRealGateways.includes("razorpay");
+  const isPhonePeEnabled = enabledRealGateways.includes("phonepe");
+  const isPaytmEnabled = enabledRealGateways.includes("paytm");
+  const isStripeEnabled = enabledRealGateways.includes("stripe");
 
-  // Resolve UPI configuration from store & gateways (PhonePe, Paytm, or direct)
-  const upiConfig = useMemo(() => {
-    const phonepeGw = gatewayConfigs["phonepe"] || {};
-    const paytmGw = gatewayConfigs["paytm"] || {};
-    const upiGw = gatewayConfigs["upi_qr"] || {};
-    const vpa = (
-      storeUpiVpa ||
-      phonepeGw.upi_vpa ||
-      paytmGw.upi_vpa ||
-      upiGw.upi_vpa ||
-      paymentsConfig.upiQr?.vpa ||
-      ""
-    ).trim();
-    const payee = (
-      phonepeGw.payee_name ||
-      phonepeGw.merchant_name ||
-      paytmGw.payee_name ||
-      upiGw.payee_name ||
-      storeName ||
-      "Selfx Retail"
-    ).trim();
-    const standeeImg = upiGw.standee_image_url || null;
-    const instructions =
-      phonepeGw.instructions ||
-      upiGw.instructions ||
-      "Scan the UPI QR code using Google Pay, PhonePe, Paytm, or BHIM.";
-    return { vpa, payee, standeeImg, instructions };
-  }, [gatewayConfigs, paymentsConfig.upiQr, storeUpiVpa, storeName]);
-
-  // Generate dynamic client-side UPI payment QR Code Data URL
+  // Auto-align selected payment method with strictly enabled real gateways
   useEffect(() => {
-    if (payment !== "upi_qr" || grandTotalPaise <= 0 || !upiConfig.vpa.includes("@")) {
-      setUpiQrDataUrl(null);
-      return;
+    if (enabledRealGateways.length > 0 && !enabledRealGateways.includes(payment as PaymentMethodKey)) {
+      setPayment(enabledRealGateways[0]!);
     }
-    const amountInRupees = (grandTotalPaise / 100).toFixed(2);
-    const upiUri = `upi://pay?pa=${encodeURIComponent(upiConfig.vpa)}&pn=${encodeURIComponent(
-      upiConfig.payee,
-    )}&am=${amountInRupees}&cu=INR&tn=${encodeURIComponent(`Order at ${storeName || "Retail Store"}`)}`;
-
-    QRCode.toDataURL(upiUri, {
-      width: 280,
-      margin: 1.5,
-      color: { dark: "#0f172a", light: "#ffffff" },
-    })
-      .then((url) => setUpiQrDataUrl(url))
-      .catch(() => setUpiQrDataUrl(null));
-  }, [payment, grandTotalPaise, upiConfig, storeName]);
-
-  // Payment Session Countdown Timer (Image 1 UX)
-  useEffect(() => {
-    if (checkoutStep !== "payment") {
-      setPaymentTimerSeconds(300);
-      return;
-    }
-    const timer = setInterval(() => {
-      setPaymentTimerSeconds((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [checkoutStep]);
-
-  const formattedPaymentTimer = useMemo(() => {
-    const mins = Math.floor(paymentTimerSeconds / 60);
-    const secs = paymentTimerSeconds % 60;
-    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
-  }, [paymentTimerSeconds]);
-
-  const checkoutOrderId = useMemo(() => {
-    const d = new Date();
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    const suffix = phone ? phone.slice(-5) : "50001";
-    return `ORD-${yyyy}${mm}${dd}${suffix}`;
-  }, [phone]);
-
-  // If Pay at Store is disabled in Payment Gateways, force fulfillment to delivery
-  useEffect(() => {
-    if (!isPayAtStoreEnabled && fulfillment === "pickup") {
-      setFulfillment("delivery");
-    }
-  }, [isPayAtStoreEnabled, fulfillment]);
-
-  // Auto-align selected payment method with fulfillment type and enabled methods
-  useEffect(() => {
-    if (fulfillment === "pickup") {
-      if (isPayAtStoreEnabled) {
-        setPayment("pay_at_store");
-      }
-    } else {
-      if (
-        payment === "pay_at_store" ||
-        (payment === "cod" && !isCodEnabled) ||
-        (payment === "upi_qr" && !isUpiQrEnabled) ||
-        (payment === "razorpay" && !isRazorpayEnabled) ||
-        (payment === "phonepe" && !isPhonePeEnabled)
-      ) {
-        if (isCodEnabled) setPayment("cod");
-        else if (isUpiQrEnabled) setPayment("upi_qr");
-        else if (isRazorpayEnabled) setPayment("razorpay");
-        else if (isPhonePeEnabled) setPayment("phonepe");
-      }
-    }
-  }, [fulfillment, isCodEnabled, isPayAtStoreEnabled, isUpiQrEnabled, isRazorpayEnabled, isPhonePeEnabled, payment]);
+  }, [enabledRealGateways, payment]);
 
   // Address management for signed-in customer
   const selectAddress = (addr: SavedCustomerAddress) => {
@@ -1707,14 +2874,18 @@ export function LiveShop() {
     setAddress(addr.address);
     setLandmark(addr.landmark || "");
     setPincode(addr.pincode);
-    if (addr.latitude && addr.longitude) {
-      setLatitude(addr.latitude);
-      setLongitude(addr.longitude);
-      setLiveLocationUrl(`https://www.google.com/maps?q=${addr.latitude},${addr.longitude}`);
+    setActivePincode(addr.pincode || "");
+    const nextCoords = toValidBuyerCoords(addr.latitude, addr.longitude);
+    if (nextCoords) {
+      setLatitude(nextCoords.lat);
+      setLongitude(nextCoords.lng);
+      setBuyerCoords(nextCoords);
+      setLiveLocationUrl(`https://www.google.com/maps?q=${nextCoords.lat},${nextCoords.lng}`);
       setLocationSuccess(true);
     } else {
       setLatitude(null);
       setLongitude(null);
+      setBuyerCoords(null);
       setLiveLocationUrl(null);
       setLocationSuccess(false);
     }
@@ -1791,117 +2962,121 @@ export function LiveShop() {
     setMessage(null);
   };
 
-  // Transition from Customer Details page to Payment Options page
+  const deleteSavedAddress = (addrId: string) => {
+    const updatedList = savedAddresses.filter((a) => a.id !== addrId);
+    setSavedAddresses(updatedList);
+    if (selectedAddressId === addrId) {
+      setSelectedAddressId(updatedList[0]?.id ?? null);
+    }
+    try {
+      window.localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify(updatedList));
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshConfirmedOrderStatus = async () => {
+    if (!orderConfirmed?.number || refreshingOrderStatus) return;
+    setRefreshingOrderStatus(true);
+    try {
+      const res = await fetch("/api/v1/public/orders/track", {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ number: orderConfirmed.number }),
+      });
+      const json = (await res.json().catch(() => null)) as { data?: { status?: string } } | null;
+      if (res.ok && json?.data?.status) {
+        setOrderTrackingStatus(json.data.status);
+      }
+    } finally {
+      setRefreshingOrderStatus(false);
+    }
+  };
+
+  // Transition cleanly from Cart directly into Payment Options (Image 5) with smooth animated loader
   const handleProceedToPayment = () => {
     setMessage(null);
-
-    const lines = Object.entries(qty).filter(([, count]) => count > 0);
-    if (lines.length === 0) {
-      setMessage("Your cart is empty. Please add items first.");
+    setPaymentErrorMsg(null);
+    if (!openNow && !selectedLiveSlotId) {
+      if (hasDeliverySlotsFlag) {
+        setMessage("Store is currently closed — pick a Scheduled Delivery Slot to continue.");
+        setScheduleOpenTrigger((t) => t + 1);
+      } else {
+        setMessage(
+          availabilityInfo?.closed_message ||
+            "This store is closed right now and temporarily paused online orders.",
+        );
+      }
       return;
     }
-
-    const minOrderAmt = Number(
-      onlineSettings?.basics?.minOrderAmount ?? onlineSettings?.shipping?.minOrderAmount ?? 0,
-    );
-    if (minOrderAmt > 0 && grossSubtotalPaise < minOrderAmt * 100) {
-      setMessage(
-        `Minimum order amount is ${formatStorePrice(minOrderAmt * 100)}. Please add ${formatStorePrice(
-          minOrderAmt * 100 - grossSubtotalPaise,
-        )} more to proceed.`,
-      );
+    if (cartQuoteLoading) {
+      setMessage("Verifying live cart prices and stock. Please wait a moment.");
       return;
     }
-
+    if (cartQuoteError || !quoteIsFresh) {
+      const errMsg =
+        cartQuoteError ||
+        "Unable to verify live cart totals right now. Please retry the price check before checking out.";
+      setMessage(errMsg);
+      setPaymentErrorMsg(errMsg);
+      return;
+    }
+    if (cartQuote?.can_checkout === false) {
+      if (cartQuote.failure_code === "delivery.all_locations_closed" && hasDeliverySlotsFlag && !selectedLiveSlotId) {
+        setMessage("All nearby stores are currently closed — please pick a Scheduled Delivery Slot to continue.");
+        setScheduleOpenTrigger((t) => t + 1);
+        return;
+      }
+      const errMsg =
+        cartQuote.unavailable_reason ||
+        cartQuote.stock_warnings?.[0] ||
+        "Your cart cannot be fulfilled for this delivery address right now.";
+      setMessage(errMsg);
+      setPaymentErrorMsg(errMsg);
+      return;
+    }
     const guestAllowed = onlineSettings?.basics?.guestCheckout !== false;
-    const signInAllowed = onlineSettings?.basics?.phoneSignIn !== false;
-
-    if ((!guestAllowed || customerAuthMode === "signed_in") && signInAllowed && !isVerifiedSignIn) {
-      setMessage("Please verify your mobile number with OTP to proceed, or switch to Guest Checkout.");
+    if (!storefrontCustomer && !guestDetails) {
+      setAuthGateInitialMode(onlineSettings?.basics?.phoneSignIn === false && guestAllowed ? "guest" : "login");
+      setAuthGateOpen(true);
       return;
     }
-
-    const cleanPhone = phone.replace(/\D/g, "");
-    if (cleanPhone.length < 10) {
-      setMessage("Please enter a valid 10-digit mobile number so our delivery rider can contact you.");
+    if (storefrontCustomer && !activeDbAddress) {
+      setAddressSheetOpen(true);
       return;
     }
-    if (!name.trim()) {
-      setMessage("Please enter your full name.");
-      return;
-    }
+    if (openingPaymentScreen) return;
+    setOpeningPaymentScreen(true);
+    window.setTimeout(() => {
+      setOpeningPaymentScreen(false);
+      setPaymentScreenOpen(true);
+    }, 450);
+  };
 
-    if (fulfillment === "delivery") {
-      if (onlineSettings?.enableDeliveryAvailability === false || onlineSettings?.checkout?.enableDelivery === false) {
-        setMessage("Home delivery is currently disabled by the store.");
-        return;
-      }
-      if (!address.trim() && !liveLocationUrl) {
-        setMessage("Please enter your delivery address or detect live GPS location.");
-        return;
-      }
-      if (activeServiceableLocations.length > 0 && !matchedServiceableLocation) {
-        const registeredList = activeServiceableLocations
-          .map((l) => `${l.areaName} (${l.pinCode})`)
-          .join(", ");
-        setMessage(
-          `Delivery is available only for registered store locations: ${registeredList}. Please select or enter a registered PIN code.`,
+  // Cancel in-flight unpaid checkout safely & transition to Payment Cancelled screen (Image 6)
+  const handleCancelProcessingPayment = async () => {
+    if (!paymentProcessingState || cancellingPayment) return;
+    setCancellingPayment(true);
+    try {
+      if (paymentProcessingState.orderId && paymentProcessingState.provider !== "cod") {
+        await cancelUnpaidOrderPayment(
+          slug,
+          paymentProcessingState.orderId,
+          paymentProcessingState.trackingToken,
+          "Customer cancelled payment before completion",
         );
-        return;
       }
-      if (
-        matchedServiceableLocation &&
-        matchedServiceableLocation.minOrderAmount > 0 &&
-        grossSubtotalPaise < matchedServiceableLocation.minOrderAmount * 100
-      ) {
-        setMessage(
-          `Minimum order for delivery to ${matchedServiceableLocation.areaName} (${matchedServiceableLocation.pinCode}) is ${formatStorePrice(
-            matchedServiceableLocation.minOrderAmount * 100,
-          )}.`,
-        );
-        return;
-      }
-    }
-
-    // Auto-save first address for signed-in customer if list was empty
-    if (isVerifiedSignIn && savedAddresses.length === 0 && address.trim()) {
-      const firstAddr: SavedCustomerAddress = {
-        id: `addr-${Date.now()}`,
-        label: newAddressLabel || "Home",
-        name: name.trim(),
-        phone: phone.trim(),
-        address: address.trim(),
-        landmark: landmark.trim(),
-        pincode: pincode.trim(),
-        latitude,
-        longitude,
-        isDefault: true,
-      };
-      const updated = [firstAddr];
-      setSavedAddresses(updated);
-      setSelectedAddressId(firstAddr.id);
-      try {
-        window.localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify(updated));
-      } catch {
-        // ignore
-      }
-    }
-
-    // Ensure active payment method is valid
-    if (fulfillment === "delivery") {
-      if (payment === "pay_at_store" || (payment === "cod" && !isCodEnabled)) {
-        if (isCodEnabled) setPayment("cod");
-        else if (isUpiQrEnabled) setPayment("upi_qr");
-        else if (isRazorpayEnabled) setPayment("razorpay");
-        else if (isPhonePeEnabled) setPayment("phonepe");
-      }
-    } else {
-      setPayment("pay_at_store");
-    }
-
-    setCheckoutStep("payment");
-    if (typeof window !== "undefined") {
-      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally {
+      writePendingPayment(null);
+      setCancellingPayment(false);
+      setConfirmingPayment(false);
+      setPaymentProcessingState(null);
+      setDesktopPayQr(null);
+      setPaymentFailedState({
+        variant: "cancelled",
+        reason: "Payment was cancelled before completion. No order was confirmed.",
+        orderNumber: paymentProcessingState.orderNumber || null,
+      });
     }
   };
 
@@ -1921,14 +3096,18 @@ export function LiveShop() {
         const lng = position.coords.longitude;
         setLatitude(lat);
         setLongitude(lng);
+        const detectedCoords = toValidBuyerCoords(lat, lng);
+        setBuyerCoords(detectedCoords);
         const mapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
         setLiveLocationUrl(mapUrl);
         setLocationSuccess(true);
         setDetectingLocation(false);
 
-        // Auto-populate address prompt if empty
         if (!address) {
           setAddress(`Live GPS Pinned (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+        }
+        if (slug && detectedCoords) {
+          void handleCheckPincode({ pincode: pincode.trim(), coords: detectedCoords });
         }
       },
       (error) => {
@@ -1943,290 +3122,368 @@ export function LiveShop() {
     );
   };
 
-  // Place Order Action
-  const handlePlaceOrder = async (overrideMethod?: string) => {
+  // Unified Secure Checkout Action (Idempotency-Key + DB Address / Guest + Strictly Enabled Real Gateways)
+  const handleUnifiedPay = async (method: PaymentMethodKey) => {
+    if (!openNow && !selectedLiveSlotId) {
+      if (hasDeliverySlotsFlag) {
+        setPaymentScreenOpen(false);
+        setCartDrawerOpen(true);
+        setMessage("Store is currently closed — please pick a Scheduled Delivery Slot to place your order.");
+        setScheduleOpenTrigger((t) => t + 1);
+      } else {
+        setPaymentErrorMsg(
+          availabilityInfo?.closed_message ||
+            "This store is closed right now and temporarily paused online orders.",
+        );
+      }
+      return;
+    }
+    if (cartQuoteError || !quoteIsFresh) {
+      setPaymentErrorMsg(
+        cartQuoteError ||
+          "Unable to verify live cart prices and stock right now. Please retry before placing your order.",
+      );
+      return;
+    }
+    if (cartQuote?.can_checkout === false) {
+      const errMsg =
+        cartQuote.unavailable_reason ||
+        cartQuote.stock_warnings?.[0] ||
+        "Your cart cannot be fulfilled for this delivery address right now.";
+      setPaymentErrorMsg(errMsg);
+      setMessage(errMsg);
+      return;
+    }
+    if (!enabledRealGateways.includes(method)) {
+      setPaymentErrorMsg("This payment method is currently unavailable.");
+      return;
+    }
     const lines = Object.entries(qty)
       .filter(([, count]) => count > 0)
-      .map(([id, count]) => ({ store_item_id: id, qty: count }));
-
+      .map(([id, count]) => ({
+        store_item_id: id,
+        qty: count,
+        size: fashionCartOptions[id]?.size || undefined,
+        color: fashionCartOptions[id]?.color || undefined,
+      }));
     if (lines.length === 0) {
-      setMessage("Your cart is empty. Please add items first.");
+      setPaymentErrorMsg("Your cart is empty.");
       return;
     }
 
-    const minOrderAmt = Number(
-      onlineSettings?.basics?.minOrderAmount ?? onlineSettings?.shipping?.minOrderAmount ?? 0,
-    );
-    if (minOrderAmt > 0 && grossSubtotalPaise < minOrderAmt * 100) {
-      setMessage(
-        `Minimum order amount is ${formatStorePrice(minOrderAmt * 100)}. Please add ${formatStorePrice(
-          minOrderAmt * 100 - grossSubtotalPaise,
-        )} more to proceed.`,
-      );
+    const isSignedInOrder = Boolean(storefrontCustomer);
+    const chosenName = isSignedInOrder
+      ? activeDbAddress?.recipient_name || storefrontCustomer?.name || name || "Customer"
+      : guestDetails?.name || name || "";
+    const chosenPhone = (
+      isSignedInOrder
+        ? activeDbAddress?.recipient_phone || storefrontCustomer?.phone || phone || ""
+        : guestDetails?.phone || phone || ""
+    )
+      .replace(/\D/g, "")
+      .slice(-10);
+    const chosenEmail = isSignedInOrder ? storefrontCustomer?.email || email || null : guestDetails?.email || null;
+    const chosenAddress = isSignedInOrder
+      ? activeDbAddress?.full_address || address || ""
+      : guestDetails?.address || address || "";
+    const chosenLandmark = isSignedInOrder ? activeDbAddress?.landmark || "" : guestDetails?.landmark || "";
+    const chosenPincode =
+      (isSignedInOrder ? activeDbAddress?.pincode : guestDetails?.pincode) ||
+      activePincode ||
+      pincode ||
+      "";
+    const chosenCoords = isSignedInOrder
+      ? toValidBuyerCoords(activeDbAddress?.latitude, activeDbAddress?.longitude) ?? resolvedDeliveryCoords
+      : toValidBuyerCoords(guestDetails?.latitude, guestDetails?.longitude) ?? resolvedDeliveryCoords;
+    const chosenLat = chosenCoords?.lat ?? null;
+    const chosenLng = chosenCoords?.lng ?? null;
+
+    if (chosenPhone.length < 10) {
+      setPaymentErrorMsg("Please add a valid 10-digit mobile number for delivery updates.");
+      return;
+    }
+    if (!chosenAddress.trim()) {
+      setPaymentErrorMsg("Please select or enter a delivery address.");
       return;
     }
 
-    const resolvedMethod = overrideMethod || (fulfillment === "pickup" ? "pay_at_store" : payment);
-
-    const maxOrderAmt = Number(onlineSettings?.basics?.maxOrderAmount ?? 0);
-    if (maxOrderAmt > 0 && grossSubtotalPaise > maxOrderAmt * 100) {
-      setMessage(
-        `Maximum single order limit is ${formatStorePrice(maxOrderAmt * 100)}. Please reduce cart items to proceed.`,
-      );
-      return;
-    }
-
-    const guestAllowed = onlineSettings?.basics?.guestCheckout !== false;
-    const signInAllowed = onlineSettings?.basics?.phoneSignIn !== false;
-
-    if ((!guestAllowed || customerAuthMode === "signed_in") && signInAllowed && !isVerifiedSignIn) {
-      setMessage("Please verify your mobile number with OTP to place your order in Sign-In mode, or switch to Guest Checkout.");
-      return;
-    }
-
-    // Validate details for delivery & guest checkout
-    if (fulfillment === "delivery") {
-      if (onlineSettings?.enableDeliveryAvailability === false || onlineSettings?.checkout?.enableDelivery === false) {
-        setMessage("Home delivery is currently disabled by the store. Please select Pay in Store (Pickup).");
-        return;
-      }
-      const cleanPhone = phone.replace(/\D/g, "");
-      if (cleanPhone.length < 10) {
-        setMessage("Please enter a valid 10-digit mobile number so our delivery rider can contact you.");
-        return;
-      }
-      if (!name.trim()) {
-        setMessage("Please enter your full name in Your Details.");
-        return;
-      }
-      if (!address.trim() && !liveLocationUrl) {
-        setMessage("Please detect your live GPS location or enter your delivery address.");
-        return;
-      }
-      if (activeServiceableLocations.length > 0 && !matchedServiceableLocation) {
-        const registeredList = activeServiceableLocations
-          .map((l) => `${l.areaName} (${l.pinCode})`)
-          .join(", ");
-        setMessage(
-          `Delivery is available only for registered store locations: ${registeredList}. Please select or enter a registered PIN code.`,
-        );
-        return;
-      }
-      if (
-        matchedServiceableLocation &&
-        matchedServiceableLocation.minOrderAmount > 0 &&
-        grossSubtotalPaise < matchedServiceableLocation.minOrderAmount * 100
-      ) {
-        setMessage(
-          `Minimum order for delivery to ${matchedServiceableLocation.areaName} (${matchedServiceableLocation.pinCode}) is ${formatStorePrice(
-            matchedServiceableLocation.minOrderAmount * 100,
-          )}.`,
-        );
-        return;
-      }
-    } else {
-      // In-store pickup
-      if (!name.trim()) {
-        setName("Store Guest");
-      }
-    }
+    const isPrepaidMethod = method !== "cod";
+    const startedAt = Date.now();
 
     try {
       setSubmittingOrder(true);
+      setPaymentErrorMsg(null);
       setMessage(null);
-      setUpiUtrError(null);
+      // Show animated Payment Processing screen (Image 5) immediately for ALL payment methods (COD & Prepaid)
+      setPaymentScreenOpen(false);
+      setConfirmingPayment(true);
+      setPaymentProcessingState({
+        orderId: "",
+        orderNumber: "",
+        provider: method,
+        trackingToken: "",
+      });
 
-      if (fulfillment === "delivery" && payment === "upi_qr") {
-        const cleanUtr = upiUtr.trim();
-        if (cleanUtr.length !== 12 || !/^\d{12}$/.test(cleanUtr)) {
-          setUpiUtrError(
-            "Please enter the valid 12-digit numeric UPI reference (UTR) from your payment confirmation screen.",
-          );
-          setSubmittingOrder(false);
-          return;
-        }
-      }
+      const cleanReturnUrl = (() => {
+        if (typeof window === "undefined") return undefined;
+        const url = new URL(window.location.href);
+        url.searchParams.delete("payment_order_id");
+        url.searchParams.delete("order_number");
+        return url.toString();
+      })();
 
-      const resolvedSlot =
-        fulfillment === "delivery" && onlineSettings?.themeConfig?.enableDeliverySlotPicker !== false
-          ? deliverySlot || undefined
-          : undefined;
-
-      const combinedInstructions = [
-        resolvedSlot ? `[Slot: ${resolvedSlot}]` : "",
-        specialInstructions.trim(),
-      ]
-        .filter(Boolean)
-        .join(" ");
-
-      const payload = {
-        customer_name: name.trim() || (phone ? `Customer ${phone.slice(-4)}` : "Store Guest"),
-        customer_phone: phone.trim() || "9999999999",
-        customer_email: email.trim() || null,
-        fulfillment,
-        payment_method: resolvedMethod,
-        upi_utr: resolvedMethod === "upi_qr" ? upiUtr.trim() : undefined,
-        delivery_slot: resolvedSlot,
-        customer_auth_mode: isVerifiedSignIn ? "signed_in" : "guest",
-        pincode: pincode.trim() || undefined,
-        address: address.trim() || undefined,
-        landmark: landmark.trim() || undefined,
-        latitude: latitude ?? undefined,
-        longitude: longitude ?? undefined,
-        live_location_url: liveLocationUrl ?? undefined,
-        special_instructions: combinedInstructions || undefined,
-        coupon_code: appliedCoupon?.code || coupon.trim() || undefined,
-        loyalty_points: loyaltyPoints > 0 ? loyaltyPoints : undefined,
-        return_url: typeof window !== "undefined" ? (() => {
-          const url = new URL(window.location.href);
-          url.searchParams.delete("payment_order_id");
-          url.searchParams.delete("order_number");
-          return url.toString();
-        })() : undefined,
+      const payload: Record<string, unknown> = {
+        customer_name: chosenName.trim() || "Customer",
+        customer_phone: chosenPhone,
+        customer_email: chosenEmail || null,
+        gstin: gstin.trim() || undefined,
+        customer_gstin: gstin.trim() || undefined,
+        fulfillment: "delivery",
+        payment_method: method,
+        customer_auth_mode: isSignedInOrder ? "signed_in" : "guest",
+        address_id: isSignedInOrder && activeDbAddress ? activeDbAddress.id : undefined,
+        address: chosenAddress.trim(),
+        landmark: chosenLandmark.trim() || undefined,
+        pincode: chosenPincode.trim() || undefined,
+        latitude: chosenLat ?? undefined,
+        longitude: chosenLng ?? undefined,
+        delivery_slot: selectedLiveSlotId ? deliverySlot || undefined : undefined,
+        delivery_slot_id: selectedLiveSlotId || undefined,
+        delivery_slot_date: selectedLiveSlotId ? deliverySlotDate : undefined,
+        is_scheduled: Boolean(selectedLiveSlotId),
+        special_instructions: specialInstructions.trim() || undefined,
+        coupon_code: appliedCouponCode || undefined,
+        loyalty_points:
+          isSignedInOrder && useLoyaltyPoints && cartQuote?.loyalty_applied_points
+            ? cartQuote.loyalty_applied_points
+            : undefined,
+        return_url: cleanReturnUrl,
         lines,
       };
 
       const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/checkout`, {
         method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        credentials: "include",
+        headers: authHeaders({
+          "Content-Type": "application/json",
+          "Idempotency-Key": makeIdempotencyKey("chk"),
+        }),
         body: JSON.stringify(payload),
       });
 
-      const body = await res.json();
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setMessage(body.message || body.error?.message || "Order placement failed. Please try again.");
+        const errCode = String(body?.error?.code || body?.code || "").trim();
+        const errText = body?.error?.message || body?.message || "Order placement failed. Please try again.";
+        setConfirmingPayment(false);
+        setPaymentProcessingState(null);
+
+        if (errCode === "delivery.all_locations_closed") {
+          setPaymentScreenOpen(false);
+          setCartDrawerOpen(true);
+          setCartQuoteRetryTick((n) => n + 1);
+          if (hasDeliverySlotsFlag) {
+            setMessage(
+              "All nearby stores are currently closed — please pick a Scheduled Delivery Slot to place your order!",
+            );
+            setScheduleOpenTrigger((t) => t + 1);
+          } else {
+            setMessage(
+              errText ||
+                "All nearby stores are currently closed right now. Please try again during opening hours.",
+            );
+          }
+          return;
+        }
+
+        if (errCode === "delivery.out_of_service_area") {
+          const outOfAreaMsg =
+            body?.error?.message && /address|zone|area/i.test(String(body.error.message))
+              ? String(body.error.message)
+              : "Sorry, your selected address is outside our delivery zone. Please choose an address within our serviceable area.";
+          setPaymentScreenOpen(false);
+          setCartDrawerOpen(true);
+          setCartQuoteRetryTick((n) => n + 1);
+          setPaymentErrorMsg(outOfAreaMsg);
+          setMessage(outOfAreaMsg);
+          return;
+        }
+
+        if (res.status >= 500 || isPrepaidMethod) {
+          setPaymentFailedState({ variant: "failed", reason: errText, orderNumber: null });
+        } else {
+          setPaymentErrorMsg(errText);
+          setPaymentScreenOpen(true);
+        }
         return;
       }
 
       const orderData = body.data;
-      const pickupQrCode = orderData.pickup_qr || `SELFX-ORD-${orderData.number}`;
-
+      const trackingToken = String(orderData.tracking_token || "");
       const paymentUrl = orderData.payment?.redirect_url || orderData.payment?.payment_url;
       const redirectForm = orderData.payment?.redirect_form;
-      const isPrepaidMethod = ["phonepe", "paytm", "razorpay", "stripe"].includes(resolvedMethod);
       const canRedirect = typeof paymentUrl === "string" && /^https?:\/\//i.test(paymentUrl);
+      const rawQrString = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
+      const isTrueUpiQr = rawQrString.startsWith("upi://") || rawQrString.startsWith("phonepe://");
 
-      if (isPrepaidMethod && redirectForm?.action && redirectForm?.fields) {
-        const form = document.createElement("form");
-        form.method = "POST";
-        form.action = String(redirectForm.action);
-        Object.entries(redirectForm.fields as Record<string, string>).forEach(([name, value]) => {
-          const input = document.createElement("input");
-          input.type = "hidden";
-          input.name = name;
-          input.value = String(value);
-          form.appendChild(input);
+      if (isPrepaidMethod) {
+        // Persist pending payment BEFORE redirect or form submit (including Paytm!)
+        writePendingPayment({
+          orderId: orderData.id,
+          orderNumber: orderData.number,
+          storeSlug: slug,
+          provider: method,
+          totalPaise: orderData.total_paise ?? grandTotalPaise,
+          trackingToken,
+          qrString: isTrueUpiQr ? rawQrString : null,
+          appUrl: typeof orderData.payment?.app_url === "string" ? orderData.payment.app_url : null,
+          createdAt: Date.now(),
         });
-        document.body.appendChild(form);
-        form.submit();
+
+        if (redirectForm?.action && redirectForm?.fields) {
+          setPaymentProcessingState({
+            orderId: orderData.id,
+            orderNumber: orderData.number,
+            provider: method,
+            trackingToken,
+          });
+          const form = document.createElement("form");
+          form.method = "POST";
+          form.action = String(redirectForm.action);
+          Object.entries(redirectForm.fields as Record<string, string>).forEach(([k, v]) => {
+            const input = document.createElement("input");
+            input.type = "hidden";
+            input.name = k;
+            input.value = String(v);
+            form.appendChild(input);
+          });
+          document.body.appendChild(form);
+          form.submit();
+          return;
+        }
+
+        if (canRedirect) {
+          setPaymentProcessingState({
+            orderId: orderData.id,
+            orderNumber: orderData.number,
+            provider: method,
+            trackingToken,
+          });
+          window.location.href = paymentUrl;
+          return;
+        }
+
+        if (isTrueUpiQr) {
+          let qrImg: string | null = null;
+          try {
+            qrImg = await QRCode.toDataURL(rawQrString, { width: 320, margin: 1, errorCorrectionLevel: "M" });
+          } catch {
+            qrImg = null;
+          }
+          setDesktopPayQr(qrImg);
+          setPaymentProcessingState({
+            orderId: orderData.id,
+            orderNumber: orderData.number,
+            provider: method,
+            trackingToken,
+            qrDataUrl: qrImg,
+          });
+          return;
+        }
+
+        writePendingPayment(null);
+        await cancelUnpaidOrderPayment(slug, orderData.id, trackingToken, "Gateway did not return payment session");
+        setConfirmingPayment(false);
+        setPaymentProcessingState(null);
+        setPaymentFailedState({
+          variant: "failed",
+          reason:
+            orderData.payment?.error ||
+            `Could not start ${method.toUpperCase()} checkout right now. Please try another method.`,
+          orderNumber: orderData.number,
+        });
         return;
       }
 
-      if (isPrepaidMethod) {
-        const phoneAppUrl = (orderData.payment?.app_url || orderData.payment?.qr_string) as string | undefined;
-        const appUrl = typeof phoneAppUrl === "string" && (phoneAppUrl.startsWith("upi://") || phoneAppUrl.startsWith("phonepe://"))
-          ? (phoneAppUrl.startsWith("phonepe://") ? phoneAppUrl : `phonepe://${phoneAppUrl.slice("upi://".length)}`)
-          : "";
-        if (canRedirect || appUrl) {
-          try {
-            window.localStorage.setItem(
-              "selfx_pending_payment_order",
-              JSON.stringify({
-                orderId: orderData.id,
-                orderNumber: orderData.number,
-                totalPaise: grandTotalPaise,
-                fulfillment,
-                payment: resolvedMethod,
-                deliverySlot: resolvedSlot ?? null,
-                address: address || "Store Counter",
-                pickupQr: pickupQrCode,
-                name,
-                phone,
-                timestamp: Date.now(),
-              }),
-            );
-          } catch {
-            // ignore
-          }
-          setConfirmingPayment(true);
-          window.location.href = canRedirect ? paymentUrl : appUrl;
-          return;
-        } else {
-          setMessage(
-            orderData.payment?.error ||
-              `Unable to start ${resolvedMethod.toUpperCase()}. Check the gateway keys in Settings and try again. The order is not confirmed.`
-          );
-          setSubmittingOrder(false);
-          return;
-        }
+      // Cash on Delivery: keep animated Payment Processing screen visible briefly for smooth UX
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 950) {
+        await new Promise((resolve) => window.setTimeout(resolve, 950 - elapsed));
       }
-
-      // Generate visual QR code Data URL ONLY for In-Store Pickup / Pay at Store
-      let qrImgUrl: string | null = null;
-      if (fulfillment === "pickup") {
-        try {
-          qrImgUrl = await QRCode.toDataURL(pickupQrCode, {
-            width: 320,
-            margin: 2,
-            color: { dark: "#0f172a", light: "#ffffff" },
-          });
-        } catch {
-          // ignore
-        }
-      }
-
-      // Save customer session
-      try {
-        window.localStorage.setItem(
-          CUSTOMER_STORAGE_KEY,
-          JSON.stringify({
-            name,
-            phone,
-            email,
-            address,
-            landmark,
-            pincode,
-            latitude,
-            longitude,
-            verifiedSignIn: isVerifiedSignIn,
-          }),
-        );
-      } catch {
-        // ignore
-      }
-
+      setConfirmingPayment(false);
+      setPaymentProcessingState(null);
       const deliveryOtp = computeVerificationCode(orderData.number, orderData.id);
+      const tokenMatch = String(orderData.number || "").match(/(\d+)$/);
+      const parsedToken =
+        orderData.token_number ?? (tokenMatch ? parseInt(tokenMatch[1].slice(-4), 10) || 1 : 1);
 
+      setOrderTrackingStatus("placed");
+      setOrderSuccessSummaryOpen(false);
       setOrderConfirmed({
         id: orderData.id,
         number: orderData.number,
-        totalPaise: grandTotalPaise,
-        fulfillment,
-        payment: fulfillment === "pickup" ? "pay_at_store" : payment,
-        deliverySlot: resolvedSlot ?? null,
-        pickupQr: fulfillment === "pickup" ? pickupQrCode : null,
-        qrDataUrl: qrImgUrl,
-        deliveryOtp: fulfillment === "pickup" ? null : deliveryOtp,
-        address: address || "Store Counter",
-        liveLocationUrl: liveLocationUrl,
+        invoiceNumber: orderData.invoice_number ?? null,
+        totalPaise: orderData.total_paise ?? grandTotalPaise,
+        subtotalPaise: orderData.subtotal_paise ?? effectiveCartQuote?.subtotal_paise ?? grossSubtotalPaise,
+        deliveryFeePaise: orderData.delivery_fee_paise ?? deliveryChargePaise,
+        packagingFeePaise: orderData.packaging_fee_paise ?? packagingChargePaise,
+        discountPaise: orderData.discount_paise ?? effectiveCartQuote?.discount_paise ?? couponDiscountPaise,
+        taxPaise: orderData.tax_paise ?? effectiveCartQuote?.tax_paise ?? (cgstPaise + sgstPaise),
+        cgstPaise: orderData.cgst_paise ?? effectiveCartQuote?.cgst_paise ?? cgstPaise,
+        sgstPaise: orderData.sgst_paise ?? effectiveCartQuote?.sgst_paise ?? sgstPaise,
+        igstPaise: orderData.igst_paise ?? 0,
+        cgstPct: effectiveCartQuote?.cgst_pct ?? cgstPct,
+        sgstPct: effectiveCartQuote?.sgst_pct ?? sgstPct,
+        taxInclusive: effectiveCartQuote?.tax_inclusive ?? isTaxInclusive,
+        paymentStatus: orderData.payment_status ?? "unpaid",
+        couponCode: appliedCouponCode || null,
+        customerName: chosenName || "Customer",
+        customerPhone: chosenPhone || null,
+        customerEmail: isSignedInOrder ? email || null : guestDetails?.email || null,
+        customerGstin: gstin.trim() || null,
+        fulfillment: "delivery",
+        payment: "cod",
+        deliverySlot: orderData.delivery_slot ?? (selectedLiveSlotId ? deliverySlot : null),
+        estimatedDeliveryLabel: orderData.estimated_delivery_label ?? deliveryPromiseInfo?.estimated_delivery_label ?? null,
+        estimatedDeliveryDate: orderData.estimated_delivery_date ?? deliveryPromiseInfo?.estimated_delivery_date ?? null,
+        estimatedDeliveryNote: orderData.estimated_delivery_note ?? null,
+        trackingToken,
+        pickupQr: null,
+        qrDataUrl: null,
+        deliveryOtp,
+        address: chosenAddress || "Doorstep Delivery",
+        liveLocationUrl: chosenLat && chosenLng ? `https://www.google.com/maps?q=${chosenLat},${chosenLng}` : liveLocationUrl,
+        tokenNumber: parsedToken,
+        itemsCount: totalItemsCount,
+        createdAt: new Date().toISOString(),
+        storeName: displayStoreName,
+        items: cartLines.map((l) => ({
+          id: l.id,
+          name: l.name,
+          count: l.count,
+          lineTotalPaise: l.lineTotalPaise,
+          unitPricePaise: l.count > 0 ? Math.round(l.lineTotalPaise / l.count) : l.lineTotalPaise,
+        })),
       });
 
       const orderRecord = {
         id: orderData.id,
         number: orderData.number,
-        total_paise: grandTotalPaise,
-        fulfillment,
-        delivery_slot: resolvedSlot ?? null,
-        customer_auth_mode: isVerifiedSignIn ? "signed_in" : "guest",
+        total_paise: orderData.total_paise ?? grandTotalPaise,
+        fulfillment: "delivery",
+        delivery_slot: orderData.delivery_slot ?? null,
+        estimated_delivery_label: orderData.estimated_delivery_label ?? null,
+        estimated_delivery_date: orderData.estimated_delivery_date ?? null,
+        tracking_token: trackingToken,
+        customer_auth_mode: isSignedInOrder ? "signed_in" : "guest",
         status: "placed",
-        customer_name: name || "Customer",
-        customer_phone: phone,
+        customer_name: chosenName || "Customer",
+        customer_phone: chosenPhone,
         created_at: new Date().toISOString(),
         items_count: totalItemsCount,
-        address: address || "Store Counter",
-        latitude,
-        longitude,
-        live_location_url: liveLocationUrl,
+        address: chosenAddress,
+        latitude: chosenLat,
+        longitude: chosenLng,
       };
       setActiveTrackingOrder(orderRecord);
       try {
@@ -2234,17 +3491,26 @@ export function LiveShop() {
       } catch {
         // ignore
       }
-      if (isVerifiedSignIn) {
+      if (isSignedInOrder) {
         setCustomerOrders((prev) => [orderRecord, ...prev.filter((o) => o.number !== orderData.number)]);
       }
 
-      // Clear cart
+      // Clear cart cleanly after confirmed COD order
       setQty({});
-      window.localStorage.removeItem(CART_STORAGE_KEY);
+      writeStoreCart(slug, {});
+      setAppliedCouponCode("");
+      setUseLoyaltyPoints(false);
+      setPaymentScreenOpen(false);
       setCartDrawerOpen(false);
       setViewMode("catalog");
     } catch {
-      setMessage("Network error occurred while placing order.");
+      setConfirmingPayment(false);
+      setPaymentProcessingState(null);
+      setPaymentFailedState({
+        variant: "failed",
+        reason: "Network error occurred while placing your order. Your cart is safely saved.",
+        orderNumber: null,
+      });
     } finally {
       setSubmittingOrder(false);
     }
@@ -2258,8 +3524,9 @@ export function LiveShop() {
     "Online Store";
 
   const logoUrl =
-    (darkMode && onlineSettings?.branding?.darkLogoUrl?.trim()) ||
+    (darkMode && (onlineSettings?.branding?.darkLogoUrl?.trim() || (tenantSettings as any)?.darkLogoUrl?.trim())) ||
     onlineSettings?.branding?.logoUrl?.trim() ||
+    (tenantSettings as any)?.logoUrl?.trim() ||
     "";
 
   const rawThemeStr =
@@ -2283,7 +3550,6 @@ export function LiveShop() {
       lower.includes("littlejoy") ||
       lower.includes("kids") ||
       lower.includes("toy") ||
-      lower.includes("boutique") ||
       lower.includes("gifts")
     ) {
       return "littlejoy";
@@ -2300,36 +3566,477 @@ export function LiveShop() {
     return "default";
   }, [rawThemeStr]);
 
-  const brandPrimaryColor =
-    onlineSettings?.basics?.primaryColor?.trim() ||
-    onlineSettings?.branding?.primaryColor?.trim() ||
-    (activeThemeVariant === "technova"
-      ? "#1d4ed8"
+  const themePalette =
+    activeThemeVariant === "technova"
+      ? { primary: "#2563eb", secondary: "#0f172a" }
       : activeThemeVariant === "littlejoy"
-      ? "#6d5acd"
-      : activeThemeVariant === "freshmart"
-      ? "#16a34a"
-      : "#16a34a");
+        ? { primary: "#7c5cfa", secondary: "#ec4899" }
+        : activeThemeVariant === "freshmart"
+          ? { primary: "#16a34a", secondary: "#f97316" }
+          : { primary: "#f26b21", secondary: "#15803d" };
+  const savedPrimary = onlineSettings?.basics?.primaryColor?.trim() || onlineSettings?.branding?.primaryColor?.trim() || "";
+  const savedSecondary = onlineSettings?.basics?.secondaryColor?.trim() || onlineSettings?.branding?.secondaryColor?.trim() || "";
+  const isValidHex = (c: string) => Boolean(c && /^#[0-9a-f]{3,8}$/i.test(c));
+  // Guard against stale preset colors carried over when switching back to the Default (Counter) theme
+  const OTHER_THEME_PRESET_PRIMARIES = new Set(["#15803d", "#16a34a", "#0c831f", "#2563eb", "#6d5acd", "#7c5cfa"]);
+  const normalizedSavedPrimary = isValidHex(savedPrimary) ? savedPrimary.toLowerCase() : "";
+  const effectiveSavedPrimary =
+    activeThemeVariant === "default" && OTHER_THEME_PRESET_PRIMARIES.has(normalizedSavedPrimary)
+      ? ""
+      : isValidHex(savedPrimary)
+        ? savedPrimary
+        : "";
+  const effectiveSavedSecondary =
+    activeThemeVariant === "default" && OTHER_THEME_PRESET_PRIMARIES.has(normalizedSavedPrimary)
+      ? ""
+      : isValidHex(savedSecondary)
+        ? savedSecondary
+        : "";
+  const brandPrimaryColor = effectiveSavedPrimary || themePalette.primary;
+  const brandSecondaryColor = effectiveSavedSecondary || themePalette.secondary;
 
-  const brandSecondaryColor =
-    onlineSettings?.basics?.secondaryColor?.trim() ||
-    onlineSettings?.branding?.secondaryColor?.trim() ||
-    "#0f172a";
+  const actionColor = activeThemeVariant === "default"
+    ? "#15803d"
+    : brandPrimaryColor;
+  const unifiedPalette = useMemo(() => {
+    const base = getThemePalette(activeThemeVariant, darkMode);
+    if (!brandPrimaryColor || !/^#[0-9a-f]{3,8}$/i.test(brandPrimaryColor)) {
+      return base;
+    }
+    const isThemeCanonical =
+      brandPrimaryColor.toLowerCase() === themePalette.primary.toLowerCase();
+    if (isThemeCanonical) {
+      return base;
+    }
+    return {
+      ...base,
+      primary: brandPrimaryColor,
+      primaryHover: `color-mix(in srgb, ${brandPrimaryColor} 88%, #000000)`,
+      primarySoft: `color-mix(in srgb, ${brandPrimaryColor} ${darkMode ? "22%" : "10%"}, ${base.surface})`,
+      accent: brandPrimaryColor,
+    };
+  }, [activeThemeVariant, darkMode, brandPrimaryColor, themePalette.primary]);
 
-  const actionColor = activeThemeVariant === "default" ? "#f97316" : brandPrimaryColor;
-  const stockHeroHeadlines = new Set([
-    "Stock up on daily essentials",
-    "Upgrade Your Tech Lifestyle",
-    "Little Ones' Big Smiles!",
-    "Farm-fresh groceries delivered to your door",
-  ]);
-  const showConfiguredHero = Boolean(
-    onlineSettings?.hero?.bannerImageUrl ||
-      (onlineSettings?.banners ?? []).some((banner) => banner.enabled !== false) ||
-      (onlineSettings?.hero?.enabled === true &&
-        onlineSettings.hero.headline &&
-        !stockHeroHeadlines.has(onlineSettings.hero.headline.trim())),
+  const currencySymbol = useMemo(
+    () => resolvedCurrency.symbol || resolvedCurrency.code || "₹",
+    [resolvedCurrency],
   );
+
+  const storeInvoiceInfo = useMemo<PrintableStoreInfo>(
+    () => ({
+      name: displayStoreName,
+      legalName: tenantSettings?.legalName || tenantSettings?.businessName || null,
+      address: storeAddress || tenantSettings?.registeredAddress || onlineSettings?.contact?.storeAddress || null,
+      city: onlineSettings?.contact?.city || null,
+      pincode: onlineSettings?.contact?.pincode || onlineSettings?.contact?.postalCode || null,
+      phone: onlineSettings?.contact?.supportPhone || tenantSettings?.supportPhone || null,
+      email: onlineSettings?.contact?.supportEmail || tenantSettings?.supportEmail || null,
+      gstin: tenantSettings?.gstin || null,
+      currencySymbol,
+      primaryColor: unifiedPalette.primary,
+    }),
+    [displayStoreName, tenantSettings, storeAddress, onlineSettings, currencySymbol, unifiedPalette.primary],
+  );
+
+  const handleDownloadInvoicePdf = useCallback(
+    async (
+      orderIdOrNumber: string,
+      displayNumber: string,
+      opts?: { token?: string | null; phone?: string | null },
+    ) => {
+      if (!slug || !orderIdOrNumber) {
+        setMessage("Unable to download tax invoice right now.");
+        return;
+      }
+      const key = `${orderIdOrNumber}`;
+      setDownloadingInvoiceKey(key);
+      try {
+        const url = buildStorefrontInvoicePdfUrl(slug, orderIdOrNumber, {
+          token: opts?.token || undefined,
+          phone: opts?.phone || phone || undefined,
+        });
+        const res = await downloadStorefrontInvoicePdf(url, `Tax-Invoice-${displayNumber || orderIdOrNumber}.pdf`);
+        if (!res.ok) {
+          setMessage(res.error || "Could not download tax invoice PDF.");
+        }
+      } finally {
+        setDownloadingInvoiceKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [slug, phone],
+  );
+
+  const handlePrintOrderReceipt = useCallback(
+    (orderPayload: PrintableStorefrontOrder) => {
+      const res = printStorefrontOrderReceipt(orderPayload, storeInvoiceInfo);
+      if (!res.ok) {
+        setMessage(res.error || "Could not open print preview.");
+      }
+    },
+    [storeInvoiceInfo],
+  );
+
+  const cartRecommendationMatch = useMemo(() => {
+    const inCartEntries = Object.entries(qty).filter(([, c]) => c > 0);
+    const inCart = new Set(inCartEntries.map(([id]) => id));
+    const itemMap = new Map(items.map((it) => [it.id, it]));
+    let cartSubtotalPaise = 0;
+    for (const [id, count] of inCartEntries) {
+      const cartItem = itemMap.get(id);
+      cartSubtotalPaise += (cartItem?.selling_price_paise ?? 0) * count;
+    }
+
+    const isEligible = (it: StorefrontProduct, enforceHideOos: boolean) => {
+      if (inCart.has(it.id)) return false;
+      if (it.is_available === false) return false;
+      if (enforceHideOos) {
+        if (it.in_stock === false) return false;
+        if (it.track_stock !== false && it.on_hand !== undefined && Number(it.on_hand) <= 0) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const inCartCategoryIds = new Set<string>();
+    const inCartCategoryNames = new Set<string>();
+    for (const id of inCart) {
+      const cartItem = itemMap.get(id) as
+        | (StorefrontProduct & { category_id?: string | null; sub_category_id?: string | null })
+        | undefined;
+      if (!cartItem) continue;
+      if (cartItem.category_id) inCartCategoryIds.add(String(cartItem.category_id));
+      if (cartItem.sub_category_id) inCartCategoryIds.add(String(cartItem.sub_category_id));
+      if (cartItem.category) inCartCategoryNames.add(cartItem.category.trim().toLowerCase());
+      if (cartItem.sub_category) inCartCategoryNames.add(cartItem.sub_category.trim().toLowerCase());
+    }
+
+    const byPriority = (a: PublicRecommendationRule, b: PublicRecommendationRule) =>
+      (a.priority ?? 100) - (b.priority ?? 100);
+    const activeOnlineRules = recommendationRules.filter(isOnlineRuleActive);
+    const itemRules = activeOnlineRules
+      .filter((r) => r.trigger_type === "item" && r.trigger_item_id && inCart.has(r.trigger_item_id))
+      .sort(byPriority);
+    const categoryRules = activeOnlineRules
+      .filter((r) => {
+        if (r.trigger_type !== "category" || !r.trigger_category_id) return false;
+        if (inCartCategoryIds.has(r.trigger_category_id)) return true;
+        const catName = (
+          r.trigger_category_name ||
+          categoryIdNameMap[r.trigger_category_id] ||
+          ""
+        )
+          .trim()
+          .toLowerCase();
+        return Boolean(catName) && inCartCategoryNames.has(catName);
+      })
+      .sort(byPriority);
+    const cartValueRules = activeOnlineRules
+      .filter((r) => {
+        if (r.trigger_type !== "cart_value") return false;
+        const thresholdPaise = Number(r.min_cart_paise ?? 0);
+        return thresholdPaise > 0 && cartSubtotalPaise >= thresholdPaise;
+      })
+      .sort((a, b) => {
+        const diff = Number(b.min_cart_paise ?? 0) - Number(a.min_cart_paise ?? 0);
+        return diff !== 0 ? diff : byPriority(a, b);
+      });
+    const alwaysRules = activeOnlineRules
+      .filter((r) => r.trigger_type === "always")
+      .sort(byPriority);
+
+    const picked: StorefrontProduct[] = [];
+    const seen = new Set<string>();
+    const pushItem = (it: StorefrontProduct | undefined, enforceHideOos: boolean): boolean => {
+      if (!it || seen.has(it.id) || !isEligible(it, enforceHideOos)) return false;
+      seen.add(it.id);
+      picked.push(it);
+      return true;
+    };
+
+    let matchedHeadline = "";
+    let hasMatchedRule = false;
+    for (const rule of [...itemRules, ...categoryRules, ...cartValueRules, ...alwaysRules]) {
+      const enforceHideOos = rule.hide_out_of_stock !== false;
+      let ruleContributed = false;
+      for (const suggestedId of rule.suggested_item_ids ?? []) {
+        if (pushItem(itemMap.get(String(suggestedId)), enforceHideOos)) {
+          ruleContributed = true;
+        }
+        if (picked.length >= 10) break;
+      }
+      if (ruleContributed) {
+        hasMatchedRule = true;
+        if (!matchedHeadline && rule.headline?.trim()) {
+          matchedHeadline = rule.headline.trim();
+        }
+      }
+      if (picked.length >= 10) break;
+    }
+
+    if (picked.length < 10) {
+      const pop = items.filter((it) => it.is_popular === true);
+      const fallbackPool = pop.length > 0 ? [...pop, ...items] : items;
+      for (const it of fallbackPool) {
+        pushItem(it, true);
+        if (picked.length >= 10) break;
+      }
+    }
+
+    return {
+      items: picked.slice(0, 10).map((it) => ({
+        id: it.id,
+        name: it.name,
+        image_url: productImageFor(it),
+        unit: it.unit_short || null,
+        selling_price_paise: it.selling_price_paise ?? 0,
+        mrp_paise: it.mrp_paise ?? null,
+      })),
+      headline: matchedHeadline || "Frequently bought together",
+      hasMatchedRule,
+    };
+  }, [items, qty, recommendationRules, categoryIdNameMap]);
+  const cartRecommendations = cartRecommendationMatch.items;
+  const cartRecommendationHeadline = cartRecommendationMatch.headline;
+  const hasMatchedCartRule = cartRecommendationMatch.hasMatchedRule;
+
+  const showConfiguredHero =
+    onlineSettings?.hero?.dismissed === true
+      ? false
+      : onlineSettings?.hero?.enabled === false
+        ? false
+        : Boolean(
+            onlineSettings?.hero?.enabled === true ||
+              onlineSettings?.hero?.bannerImageUrl ||
+              (onlineSettings?.banners ?? []).some((banner) => banner.enabled !== false),
+          );
+
+  const popularShowcase = useMemo(() => {
+    const isPop = (item: StorefrontProduct) => {
+      if (item.is_popular === true) return true;
+      if (item.details && typeof item.details === "object") {
+        const d = item.details as Record<string, unknown>;
+        return Boolean(d.is_popular || d.featured);
+      }
+      return false;
+    };
+
+    const itemMap = new Map(items.map((it) => [it.id, it]));
+    const byPriority = (a: PublicRecommendationRule, b: PublicRecommendationRule) =>
+      (a.priority ?? 100) - (b.priority ?? 100);
+    const activeOnlineRules = recommendationRules.filter(isOnlineRuleActive).sort(byPriority);
+    const orderedCandidates: StorefrontProduct[] = [];
+    const seenItemIds = new Set<string>();
+    const rulePopularIds = new Set<string>();
+    let matchedPopularHeadline = "";
+
+    const isStockPermitted = (it: StorefrontProduct, enforceHideOos: boolean) => {
+      if (it.is_available === false) return false;
+      if (enforceHideOos) {
+        if (it.in_stock === false) return false;
+        if (it.track_stock !== false && it.on_hand !== undefined && Number(it.on_hand) <= 0) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const addCandidate = (it: StorefrontProduct | undefined, enforceHideOos: boolean, fromRule = false): boolean => {
+      if (!it || seenItemIds.has(it.id) || !isStockPermitted(it, enforceHideOos)) return false;
+      seenItemIds.add(it.id);
+      if (fromRule) rulePopularIds.add(it.id);
+      orderedCandidates.push(it);
+      return true;
+    };
+
+    // 1. Active online "popular" rules come first
+    for (const rule of activeOnlineRules) {
+      if (rule.rule_kind === "popular") {
+        const enforceHideOos = rule.hide_out_of_stock !== false;
+        let contributed = false;
+        for (const sid of rule.suggested_item_ids ?? []) {
+          if (addCandidate(itemMap.get(String(sid)), enforceHideOos, true)) {
+            contributed = true;
+          }
+        }
+        if (contributed && !matchedPopularHeadline && rule.headline?.trim()) {
+          matchedPopularHeadline = rule.headline.trim();
+        }
+      }
+    }
+
+    // 2. Legacy popular / featured items follow
+    for (const item of items) {
+      if (isPop(item)) {
+        addCandidate(item, onlineSettings?.basics?.hideOutOfStock === true, false);
+      }
+    }
+
+    // 3. If still empty, surface active online "always" rules' picks
+    if (orderedCandidates.length === 0) {
+      for (const rule of activeOnlineRules) {
+        if (rule.trigger_type === "always") {
+          const enforceHideOos = rule.hide_out_of_stock !== false;
+          let contributed = false;
+          for (const sid of rule.suggested_item_ids ?? []) {
+            if (addCandidate(itemMap.get(String(sid)), enforceHideOos, true)) {
+              contributed = true;
+            }
+          }
+          if (contributed && !matchedPopularHeadline && rule.headline?.trim()) {
+            matchedPopularHeadline = rule.headline.trim();
+          }
+        }
+      }
+    }
+
+    const seenGroups = new Set<string>();
+    const list: (StorefrontProduct & {
+      variantCount?: number;
+      minPricePaise?: number;
+      maxPricePaise?: number;
+      allVariants?: StorefrontProduct[];
+    })[] = [];
+    for (const item of orderedCandidates) {
+      if (onlineSettings?.basics?.hideOutOfStock === true && (item.is_available === false || item.in_stock === false)) {
+        continue;
+      }
+      if (item.variant_group_id) {
+        if (seenGroups.has(item.variant_group_id)) continue;
+        seenGroups.add(item.variant_group_id);
+        const siblings = items.filter((s) => s.variant_group_id === item.variant_group_id);
+        const prices = siblings.map((s) => s.selling_price_paise ?? 0);
+        list.push({
+          ...item,
+          name: item.variant_parent_name || item.name.replace(/\s*\([^)]*\)\s*$/, ""),
+          variantCount: siblings.length,
+          minPricePaise: Math.min(...prices),
+          maxPricePaise: Math.max(...prices),
+          allVariants: siblings,
+        });
+      } else {
+        list.push(item);
+      }
+    }
+    return {
+      items: list,
+      headline: matchedPopularHeadline || null,
+      rulePopularIds,
+    };
+  }, [items, recommendationRules, onlineSettings?.basics?.hideOutOfStock]);
+  const popularGroupedItems = popularShowcase.items;
+
+  const showPopularInStorefront =
+    (popularItemsSettings?.show_in_storefront ?? onlineSettings?.popularItems?.showInStorefront ?? true) !== false &&
+    popularGroupedItems.length > 0;
+  const popularSectionTitle =
+    popularShowcase.headline ||
+    popularItemsSettings?.title?.trim() ||
+    onlineSettings?.popularItems?.title?.trim() ||
+    "Popular right now";
+  const popularSectionSubtitle =
+    popularItemsSettings?.subtitle?.trim() || onlineSettings?.popularItems?.subtitle?.trim() || "Most ordered here this month";
+
+  const effectivePopularItemsSettings = useMemo(
+    () => ({
+      ...(popularItemsSettings ?? {}),
+      title: popularSectionTitle,
+      subtitle: popularSectionSubtitle,
+    }),
+    [popularItemsSettings, popularSectionTitle, popularSectionSubtitle],
+  );
+
+  const defaultThemeProducts = useMemo(() => {
+    if (popularShowcase.rulePopularIds.size === 0) return items;
+    return items.map((it) =>
+      popularShowcase.rulePopularIds.has(it.id) ? { ...it, is_popular: true } : it,
+    );
+  }, [items, popularShowcase.rulePopularIds]);
+
+  const effectiveHomeShelves = useMemo(() => {
+    const rawShelves = (onlineSettings?.themeConfig as any)?.homeShelves as
+      | Array<{ id: string; title: string; source: "popular" | "category" | "subcategory" | "all"; filterValue?: string; enabled: boolean }>
+      | undefined;
+    const customHeadline = popularShowcase.headline;
+    if (!customHeadline) return rawShelves;
+    if (Array.isArray(rawShelves) && rawShelves.length > 0) {
+      return rawShelves.map((shelf) =>
+        shelf.source === "popular"
+          ? { ...shelf, title: customHeadline, enabled: shelf.enabled !== false }
+          : { ...shelf, enabled: shelf.enabled !== false },
+      );
+    }
+    return [
+      { id: "default-popular", title: customHeadline, source: "popular" as const, enabled: true },
+      { id: "default-all", title: "Bestsellers", source: "all" as const, enabled: true },
+    ];
+  }, [onlineSettings?.themeConfig, popularShowcase.headline]);
+
+  const storefrontBlocks = Array.isArray(onlineSettings?.blocks) ? onlineSettings.blocks : [];
+  const isBlockEnabled = (blockType: string, fallback = true) => {
+    const match = storefrontBlocks.find((b) => b.type === blockType);
+    return match ? match.enabled !== false : fallback;
+  };
+
+  useEffect(() => {
+    const seo = onlineSettings?.seo;
+    const storeDisplay =
+      onlineSettings?.basics?.storeName?.trim() ||
+      storeName ||
+      tenantSettings?.tradeName ||
+      tenantSettings?.businessName ||
+      "Online Store";
+    const metaTitle = seo?.metaTitle?.trim() || `${storeDisplay} — Order Online`;
+    document.title = metaTitle;
+
+    const upsertMeta = (attr: "name" | "property", key: string, value?: string) => {
+      if (!value || !value.trim()) return;
+      let el = document.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement("meta");
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute("content", value.trim());
+    };
+
+    upsertMeta("name", "description", seo?.metaDescription || onlineSettings?.branding?.brandTagline || "");
+    upsertMeta("name", "keywords", seo?.metaKeywords || "");
+    upsertMeta("name", "robots", seo?.robotsIndex === false ? "noindex,nofollow" : "index,follow");
+    upsertMeta("property", "og:title", metaTitle);
+    upsertMeta("property", "og:description", seo?.metaDescription || onlineSettings?.branding?.brandTagline || "");
+    upsertMeta("property", "og:image", seo?.ogImageUrl || onlineSettings?.branding?.logoUrl || "");
+
+    const favUrl = onlineSettings?.branding?.faviconUrl?.trim();
+    if (favUrl) {
+      let linkEl = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+      if (!linkEl) {
+        linkEl = document.createElement("link");
+        linkEl.rel = "icon";
+        document.head.appendChild(linkEl);
+      }
+      linkEl.href = favUrl;
+    }
+
+    const scriptId = "selfx-storefront-jsonld";
+    const existingScript = document.getElementById(scriptId);
+    if (seo?.structuredDataJsonLd === false) {
+      existingScript?.remove();
+    } else if (storeDisplay) {
+      const ld = {
+        "@context": "https://schema.org",
+        "@type": "Store",
+        name: storeDisplay,
+        description: seo?.metaDescription || onlineSettings?.branding?.brandTagline || undefined,
+        address: storeAddress || undefined,
+      };
+      const scriptEl = existingScript || document.createElement("script");
+      scriptEl.id = scriptId;
+      scriptEl.setAttribute("type", "application/ld+json");
+      scriptEl.textContent = JSON.stringify(ld);
+      if (!existingScript) document.head.appendChild(scriptEl);
+    }
+  }, [onlineSettings, storeName, storeAddress, tenantSettings]);
   const topbarBg =
     onlineSettings?.topbarFooter?.topbarBgColor?.trim() ||
     brandPrimaryColor;
@@ -2338,11 +4045,23 @@ export function LiveShop() {
     onlineSettings?.topbarFooter?.topbarTextColor?.trim() ||
     "#ffffff";
 
-  const fontFamily =
-    onlineSettings?.basics?.fontFamily?.trim() ||
-    "inherit";
+  const rawSavedFont = onlineSettings?.basics?.fontFamily?.trim() || "";
+  const isLegacyOrDefaultFont =
+    !rawSavedFont ||
+    rawSavedFont === "inherit" ||
+    /^['"]?(inter|plus jakarta sans|dm sans|system-ui)['"]?(\s*,\s*(sans-serif|ui-sans-serif|system-ui))*$/i.test(
+      rawSavedFont,
+    );
+  const fontFamily = isLegacyOrDefaultFont
+    ? activeThemeVariant === "default"
+      ? "var(--font-dm-sans), var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif"
+      : activeThemeVariant === "littlejoy"
+        ? "var(--font-nunito), Nunito, ui-sans-serif, sans-serif"
+        : "var(--font-jakarta), 'Plus Jakarta Sans', ui-sans-serif, sans-serif"
+    : rawSavedFont;
 
-  const radiusStyle = onlineSettings?.branding?.borderRadiusStyle || "rounded";
+  const appearance = onlineSettings?.appearance;
+  const radiusStyle = appearance?.cornerStyle || onlineSettings?.branding?.borderRadiusStyle || "rounded";
   const cardRadiusClass =
     radiusStyle === "sharp"
       ? "rounded-lg"
@@ -2351,22 +4070,133 @@ export function LiveShop() {
       : "rounded-2xl";
 
   const buttonRadiusClass =
-    radiusStyle === "sharp"
+    appearance?.addButtonStyle === "pill"
+      ? "rounded-full"
+      : radiusStyle === "sharp"
       ? "rounded-md"
       : radiusStyle === "pill"
       ? "rounded-full"
       : "rounded-xl";
 
-  const cardShadowClass =
-    onlineSettings?.branding?.cardShadowStyle === "flat" || onlineSettings?.branding?.cardShadowStyle === "none"
-      ? "shadow-none border border-slate-200"
+  const surfaceToneClass = darkMode
+    ? "bg-slate-900 border-slate-800"
+    : appearance?.surfaceStyle === "high-contrast"
+    ? "bg-white border-slate-300"
+    : appearance?.surfaceStyle === "tinted"
+    ? "bg-white/95 border-slate-200/80"
+    : "bg-white";
+
+  const cardShadowClass = (() => {
+    const styleChoice = appearance?.menuCardsStyle;
+    if (styleChoice === "flat") {
+      return darkMode
+        ? "shadow-none border border-slate-800 bg-slate-900"
+        : "shadow-none border border-transparent bg-white/90";
+    }
+    if (styleChoice === "elevated") {
+      return darkMode
+        ? "shadow-lg border border-slate-800 bg-slate-900"
+        : "shadow-lg border border-slate-100 bg-white hover:shadow-xl";
+    }
+    if (styleChoice === "glass") {
+      return darkMode
+        ? "shadow-sm border border-slate-800 bg-[#111827]"
+        : "shadow-sm border border-slate-200 bg-white";
+    }
+    if (styleChoice === "bordered") {
+      return darkMode
+        ? "shadow-2xs border border-slate-800 bg-slate-900"
+        : `shadow-2xs border ${appearance?.surfaceStyle === "high-contrast" ? "border-slate-300" : "border-slate-200/90"} ${surfaceToneClass} hover:shadow-md`;
+    }
+    return onlineSettings?.branding?.cardShadowStyle === "flat" || onlineSettings?.branding?.cardShadowStyle === "none"
+      ? "shadow-none border border-slate-200 bg-white"
       : onlineSettings?.branding?.cardShadowStyle === "elevated"
-      ? "shadow-lg border border-slate-100 hover:shadow-xl"
-      : "shadow-2xs border border-slate-200/90 hover:shadow-md";
+      ? "shadow-lg border border-slate-100 hover:shadow-xl bg-white"
+      : "shadow-2xs border border-slate-200/90 hover:shadow-md bg-white";
+  })();
+
+  const contentMaxWidthClass = resolveContentWidthClass(appearance?.contentWidth);
+
+  const cardPaddingClass =
+    appearance?.cardPadding === "compact"
+      ? "p-2.5"
+      : appearance?.cardPadding === "spacious"
+      ? "p-4 sm:p-5"
+      : "p-3 sm:p-3.5";
+
+  const imgFitClass = appearance?.imageFit === "contain" ? "object-contain p-1.5" : "object-cover";
+
+  const imgAspectClass =
+    appearance?.imageAspectRatio === "portrait"
+      ? "aspect-[4/5]"
+      : appearance?.imageAspectRatio === "landscape"
+      ? "aspect-[4/3]"
+      : "aspect-square";
+
+  const headingSizeClass =
+    appearance?.headingScale === "compact"
+      ? "text-2xl sm:text-3xl"
+      : appearance?.headingScale === "large"
+      ? "text-4xl sm:text-5xl"
+      : "text-3xl sm:text-4xl";
+
+  const topBarStyleResolved: "light" | "dark" | "branded" | "glass" =
+    appearance?.topBarStyle ||
+    (onlineSettings?.branding?.headerBackground === "Dark Slate" ? "dark" : "light");
+
+  const headerShadowClass =
+    appearance?.headerShadow === "none"
+      ? "shadow-none"
+      : appearance?.headerShadow === "elevated"
+      ? "shadow-md"
+      : "";
+
+  const hasCustomPageBg = Boolean(
+    !darkMode &&
+      ((appearance?.pageBackground && appearance.pageBackground.trim() !== "") ||
+        (appearance?.brandColorWash && appearance.brandColorWash !== "none")),
+  );
+  const pageBaseColor = appearance?.pageBackground?.trim() || "#f8f9fc";
+  const washLevel = appearance?.brandColorWash || "none";
+  const pageBgStyle: { backgroundColor: string; backgroundImage?: string } | undefined = !darkMode
+    ? washLevel === "none"
+      ? appearance?.pageBackground?.trim()
+        ? { backgroundColor: pageBaseColor }
+        : undefined
+      : {
+          backgroundColor: pageBaseColor,
+          backgroundImage: `radial-gradient(circle at 12% 8%, color-mix(in srgb, ${brandPrimaryColor} ${
+            washLevel === "subtle" ? "6%" : washLevel === "vivid" ? "16%" : "10%"
+          }, transparent), transparent 52%), radial-gradient(circle at 88% 82%, color-mix(in srgb, ${brandSecondaryColor} ${
+            washLevel === "subtle" ? "4%" : washLevel === "vivid" ? "11%" : "6%"
+          }, transparent), transparent 55%)`,
+        }
+    : undefined;
+
+  const floatingWhatsappHref = (() => {
+    const rawCandidate =
+      onlineSettings?.contact?.whatsappNumber ||
+      onlineSettings?.contact?.supportPhone ||
+      tenantSettings?.supportPhone ||
+      onlineSettings?.social?.whatsappChannel ||
+      onlineSettings?.social?.whatsapp ||
+      "";
+    const trimmed = String(rawCandidate).trim();
+    if (!trimmed) return null;
+    const prefill =
+      onlineSettings?.contact?.whatsappPrefillText?.trim() ||
+      `Hi ${displayStoreName}, I would like to place an order from your online store.`;
+    if (/^https?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length < 7) return null;
+    return `https://wa.me/${digits}?text=${encodeURIComponent(prefill)}`;
+  })();
 
   const isStoreOffline =
     !loading &&
-    (onlineSettings?.basics?.enabled === false || onlineSettings?.basics?.maintenanceMode === true);
+    (!onlineStoreModuleEnabled || onlineSettings?.basics?.enabled === false || onlineSettings?.basics?.maintenanceMode === true);
 
   if (isStoreOffline) {
     return (
@@ -2390,7 +4220,7 @@ export function LiveShop() {
             {onlineSettings?.basics?.maintenanceMessage?.trim() ||
               "We are currently updating our catalog and preparing fresh stock. Online ordering will resume shortly!"}
           </p>
-          {(onlineSettings?.contact?.supportPhone || onlineSettings?.contact?.whatsappNumber) && (
+          {(onlineSettings?.contact?.supportPhone || floatingWhatsappHref) && (
             <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-2.5">
               {onlineSettings?.contact?.supportPhone && (
                 <a
@@ -2401,11 +4231,11 @@ export function LiveShop() {
                   <span>Call Store</span>
                 </a>
               )}
-              {onlineSettings?.contact?.enableFloatingWhatsapp === true && onlineSettings?.contact?.whatsappNumber && (
+              {onlineSettings?.contact?.enableFloatingWhatsapp === true && floatingWhatsappHref && (
                 <a
-                  href={`https://wa.me/${onlineSettings.contact.whatsappNumber.replace(/\D/g, "")}`}
+                  href={floatingWhatsappHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#25D366] px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:opacity-95 transition"
                 >
                   <MessageSquare size={14} />
@@ -2421,53 +4251,96 @@ export function LiveShop() {
 
   const useCustomThemeCatalog =
     viewMode === "catalog" && !orderConfirmed && activeThemeVariant !== "default";
+  // Mobile bottom navigation is always fixed cleanly on mobile; desktop rail stays hidden
+  const showNavDock = true;
+  const navDockActiveTab: "home" | "categories" | "orders" | "cart" | "track" | "account" = cartDrawerOpen
+    ? "cart"
+    : ordersDrawerOpen
+      ? "orders"
+      : customerProfileOpen || loginModalOpen
+        ? "account"
+        : defaultSubView.kind === "categories" || defaultSubView.kind === "category_split"
+          ? "categories"
+          : "home";
 
   return (
     <div
-      className={`min-h-screen ${darkMode ? "bg-slate-900 text-slate-100" : "bg-[#f6f5f2] text-slate-900"} transition-colors pb-24 sm:pb-0`}
+      data-sf-theme={activeThemeVariant}
+      data-storefront-theme={darkMode ? "dark" : "light"}
+      className={`min-h-screen w-full ${darkMode ? "bg-[#0E1015] text-[#F3F5F8]" : "bg-[#f8f9fc] text-slate-900"} transition-all duration-300 ease-out pb-24 md:pb-0 ${
+        voiceDrawerOpen && aiPublicStatus.voiceAgentReady ? "pt-[118px] sm:pt-[126px]" : ""
+      }`}
       style={{
+        ...(pageBgStyle ?? {}),
         fontFamily: fontFamily !== "inherit" ? fontFamily : undefined,
         ["--brand-primary" as any]: brandPrimaryColor,
         ["--brand-secondary" as any]: brandSecondaryColor,
       }}
     >
-      {/* Top Announcement Bar (shown on Default theme or Checkout/Confirmation views; themed catalogs render their own bespoke topbars) */}
-      {!useCustomThemeCatalog &&
-      onlineSettings?.topbarFooter?.showTopbar !== false &&
-      onlineSettings?.topbarFooter?.topbarText ? (
-        <div
-          className="px-3 sm:px-4 py-2 text-center text-[11px] sm:text-xs font-semibold transition"
-          style={{ backgroundColor: topbarBg, color: topbarTextColor }}
-        >
-          <span>{stripEmojis(onlineSettings.topbarFooter.topbarText)}</span>
-          {onlineSettings.topbarFooter.topbarLinkLabel && onlineSettings.topbarFooter.topbarLinkHref && (
-            <a
-              href={onlineSettings.topbarFooter.topbarLinkHref}
-              className="ml-2 underline font-bold hover:opacity-90"
-            >
-              {stripEmojis(onlineSettings.topbarFooter.topbarLinkLabel)}
-            </a>
-          )}
-        </div>
-      ) : null}
+      {activeThemeVariant !== "default" && (
+        <style>{`
+          [data-sf-theme] .bg-orange-600,
+          [data-sf-theme] .bg-orange-700,
+          [data-sf-theme] .hover\\:bg-orange-700:hover,
+          [data-sf-theme] .hover\\:bg-orange-600:hover,
+          [data-sf-theme] .bg-\\[\\#f97316\\],
+          [data-sf-theme] .bg-\\[\\#16a34a\\],
+          [data-sf-theme] .hover\\:bg-green-700:hover {
+            background-color: ${brandPrimaryColor} !important;
+          }
+          [data-sf-theme] .text-orange-600,
+          [data-sf-theme] .text-orange-700,
+          [data-sf-theme] .text-orange-800,
+          [data-sf-theme] .text-orange-500,
+          [data-sf-theme] .text-\\[\\#16a34a\\] {
+            color: ${brandPrimaryColor} !important;
+          }
+          [data-sf-theme] .bg-orange-50,
+          [data-sf-theme] .bg-orange-50\\/50,
+          [data-sf-theme] .bg-orange-50\\/60,
+          [data-sf-theme] .bg-orange-50\\/70,
+          [data-sf-theme] .bg-orange-100,
+          [data-sf-theme] .bg-\\[\\#fffcf7\\] {
+            background-color: color-mix(in srgb, ${brandPrimaryColor} 12%, var(--sf-tint-base, #ffffff)) !important;
+          }
+          [data-sf-theme] .border-orange-100,
+          [data-sf-theme] .border-orange-200,
+          [data-sf-theme] .border-orange-200\\/80,
+          [data-sf-theme] .border-orange-300,
+          [data-sf-theme] .border-dashed.border-orange-200,
+          [data-sf-theme] .border-dashed.border-orange-300 {
+            border-color: color-mix(in srgb, ${brandPrimaryColor} 30%, var(--sf-tint-base, #ffffff)) !important;
+          }
+        `}</style>
+      )}
 
-      {/* 1. STORE HEADER (Shown on Default Theme & Checkout / Order Confirmed screens) */}
-      {!useCustomThemeCatalog && (
+      {/* 1. STORE HEADER (Shown on Checkout / Order Confirmed screens for Default Theme; Catalog view uses the unified Immersive Glass Hero Header below) */}
+      {!useCustomThemeCatalog && (viewMode !== "catalog" || Boolean(orderConfirmed)) && (
         <header
           className={`${
             onlineSettings?.themeConfig?.stickyHeader !== false ? "sticky top-0 z-30" : "relative z-20"
-          } border-b ${
-            darkMode
-              ? "border-slate-800 bg-slate-900/95"
-              : onlineSettings?.branding?.headerBackground === "Dark Slate"
-              ? "border-slate-800 bg-slate-900 text-white"
-              : "border-slate-200/80 bg-white/95"
-          } backdrop-blur-md`}
+          } border-b ${headerShadowClass} ${
+            darkMode ? "border-slate-800 bg-[#111827] text-white" : "border-slate-200 bg-white text-slate-900"
+          }`}
         >
           <div className="mx-auto flex h-14 sm:h-16 max-w-7xl items-center justify-between px-3 sm:px-6 gap-2">
-            {/* Left: Brand Logo & Store Name */}
+            {/* Left: Back to Store + Brand Logo & Store Name */}
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-              {viewMode === "checkout" && (
+              {orderConfirmed ? (
+                <button
+                  type="button"
+                  onClick={exitOrderConfirmation}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 sm:px-3.5 text-xs sm:text-[13px] font-bold shadow-2xs transition cursor-pointer shrink-0 active:scale-95 ${
+                    darkMode
+                      ? "border-slate-700 bg-slate-800/90 text-slate-100 hover:bg-slate-800"
+                      : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                  }`}
+                  aria-label="Back to Store"
+                >
+                  <ArrowLeft size={15} className="shrink-0" />
+                  <span>Back to Store</span>
+                </button>
+              ) : viewMode === "checkout" ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -2477,17 +4350,27 @@ export function LiveShop() {
                       setViewMode("catalog");
                     }
                   }}
-                  className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-2xs hover:bg-slate-50 transition shrink-0"
+                  className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border shadow-2xs transition shrink-0 cursor-pointer ${
+                    darkMode
+                      ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
                   aria-label="Back"
                 >
                   <ArrowLeft size={16} />
                 </button>
-              )}
+              ) : null}
 
               <button
                 type="button"
-                onClick={() => setViewMode("catalog")}
-                className="flex items-center gap-2 sm:gap-2.5 text-left group min-w-0"
+                onClick={() => {
+                  if (orderConfirmed) {
+                    exitOrderConfirmation();
+                  } else {
+                    setViewMode("catalog");
+                  }
+                }}
+                className="flex items-center gap-2 sm:gap-2.5 text-left group min-w-0 cursor-pointer"
               >
                 {logoUrl ? (
                   <img
@@ -2505,15 +4388,21 @@ export function LiveShop() {
                 )}
                 <div className="min-w-0">
                   <h1
-                    className={`text-xs sm:text-base font-bold tracking-tight group-hover:opacity-85 transition truncate max-w-[125px] xs:max-w-[160px] sm:max-w-none ${
-                      darkMode || onlineSettings?.branding?.headerBackground === "Dark Slate"
+                    className={`text-xs sm:text-base font-semibold tracking-tight group-hover:opacity-85 transition truncate max-w-[125px] xs:max-w-[160px] sm:max-w-none ${
+                      darkMode || topBarStyleResolved === "dark" || topBarStyleResolved === "branded"
                         ? "text-white"
                         : "text-slate-900"
                     }`}
                   >
                     {displayStoreName}
                   </h1>
-                  <p className="text-[10px] sm:text-[11px] font-medium text-slate-500 truncate max-w-[130px] sm:max-w-xs">
+                  <p
+                    className={`text-[10px] sm:text-[11px] font-medium truncate max-w-[130px] sm:max-w-xs ${
+                      darkMode || topBarStyleResolved === "dark" || topBarStyleResolved === "branded"
+                        ? "text-white/75"
+                        : "text-slate-500"
+                    }`}
+                  >
                     {onlineSettings?.basics?.storeTagline?.trim() ||
                       onlineSettings?.branding?.brandTagline?.trim() ||
                       (storeAddress ? `Ordering from ${storeAddress.split(",")[0]}` : "Online Ordering")}
@@ -2525,8 +4414,8 @@ export function LiveShop() {
             {/* Right Action Icons: Language, Dark mode, Sign in, Orders, and Checkout Button */}
             <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
               {/* Interactive Language Switcher */}
-              {onlineSettings?.topbarFooter?.showLanguageSwitcher !== false && (
-                <div className="hidden md:flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-700">
+              {showLanguageSwitcherResolved && (
+                <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-700">
                   <Globe size={13} className="text-slate-500 shrink-0" />
                   <select
                     value={selectedLanguage}
@@ -2534,11 +4423,11 @@ export function LiveShop() {
                     aria-label="Language"
                     className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer"
                   >
-                    <option value="English">English</option>
-                    <option value="Telugu">తెలుగు (Telugu)</option>
-                    <option value="Hindi">हिन्दी (Hindi)</option>
-                    <option value="Tamil">தமிழ் (Tamil)</option>
-                    <option value="Kannada">ಕನ್ನಡ (Kannada)</option>
+                    {availableLanguages.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {countryFlagEmoji(lang.flag)} {lang.code.toUpperCase()}
+                      </option>
+                    ))}
                   </select>
                 </div>
               )}
@@ -2555,14 +4444,16 @@ export function LiveShop() {
               </button>
 
               {/* Dark mode toggle */}
-              <button
-                type="button"
-                onClick={() => setDarkMode(!darkMode)}
-                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition"
-                aria-label="Toggle theme"
-              >
-                {darkMode ? <Sun size={14} /> : <Moon size={14} />}
-              </button>
+              {appearance?.enableDarkModeToggle !== false && (
+                <button
+                  type="button"
+                  onClick={() => setDarkMode(!darkMode)}
+                  className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition"
+                  aria-label="Toggle theme"
+                >
+                  {darkMode ? <Sun size={14} /> : <Moon size={14} />}
+                </button>
+              )}
 
               {/* Sign in / Customer Profile Button */}
               {onlineSettings?.basics?.phoneSignIn !== false && (
@@ -2618,242 +4509,415 @@ export function LiveShop() {
         </header>
       )}
 
-      {/* Status Notice Toast / Alert */}
-      {message && (
-        <div className="mx-auto mt-3 max-w-7xl px-3.5 sm:px-6">
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 shadow-2xs">
-            <span>{message}</span>
-            <button
-              type="button"
-              onClick={() => setMessage(null)}
-              className="font-semibold text-amber-700 hover:underline shrink-0"
+      {/* Floating Top-of-Page Notification Popup (Errors, Stock Limits & Status Alerts) */}
+      {message && (() => {
+        const lowerMsg = message.toLowerCase();
+        const isSuccess =
+          lowerMsg.includes("signed in") ||
+          lowerMsg.includes("updated successfully") ||
+          lowerMsg.includes("reordered") ||
+          lowerMsg.includes("detected accurately") ||
+          lowerMsg.includes("selected for your cart") ||
+          lowerMsg.includes("applied") ||
+          lowerMsg.includes("saved");
+        const isError =
+          !isSuccess &&
+          (lowerMsg.includes("out of stock") ||
+            lowerMsg.includes("only ") ||
+            lowerMsg.includes("failed") ||
+            lowerMsg.includes("could not") ||
+            lowerMsg.includes("not valid") ||
+            lowerMsg.includes("please enter") ||
+            lowerMsg.includes("error") ||
+            lowerMsg.includes("not supported") ||
+            lowerMsg.includes("unavailable") ||
+            lowerMsg.includes("no active") ||
+            lowerMsg.includes("outside") ||
+            lowerMsg.includes("don't deliver") ||
+            lowerMsg.includes("do not deliver") ||
+            lowerMsg.includes("delivery zone"));
+
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-x-0 top-4 z-[120] flex justify-center px-4"
+          >
+            <div
+              className={`pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border px-3.5 py-3 shadow-2xl transition-all duration-200 ${
+                darkMode
+                  ? "border-[#2A303C] bg-[#171A21] text-[#F3F5F8]"
+                  : "border-slate-200 bg-white text-slate-900"
+              }`}
+              style={{
+                borderLeftWidth: "4px",
+                borderLeftColor: isError ? "#e11d48" : isSuccess ? "#15803d" : unifiedPalette.primary,
+              }}
             >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Order Confirmation Screen — Blinkit & Myntra Style Eyefeasting Animated Success Experience */}
-      {confirmingPayment && !orderConfirmed && (
-        <div className="mx-auto mt-8 max-w-lg px-4">
-          <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-            <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Confirming payment</p>
-            <h2 className="mt-2 text-xl font-semibold text-slate-900">Waiting for the bank to confirm</h2>
-            <p className="mt-2 text-sm text-slate-500">Stay on this page after you pay. The order is placed only when the payment is confirmed.</p>
-          </div>
-        </div>
-      )}
-
-      {orderConfirmed && (
-        <div className="mx-auto mt-4 sm:mt-8 max-w-2xl px-4 sm:px-6 relative animate-in fade-in zoom-in-95 duration-300">
-          {/* Confetti & Fireworks CSS Keyframe Animations */}
-          <style>{`
-            @keyframes confettiFall {
-              0% { transform: translateY(-40px) rotate(0deg) scale(0.7); opacity: 1; }
-              70% { opacity: 1; }
-              100% { transform: translateY(280px) rotate(540deg) scale(0.9); opacity: 0; }
-            }
-            @keyframes successRipple {
-              0% { transform: scale(0.85); opacity: 0.8; }
-              100% { transform: scale(1.6); opacity: 0; }
-            }
-            @keyframes checkmarkStroke {
-              0% { stroke-dashoffset: 48; }
-              100% { stroke-dashoffset: 0; }
-            }
-            .confetti-particle {
-              position: absolute;
-              width: 8px;
-              height: 12px;
-              border-radius: 2px;
-              animation: confettiFall 2.8s cubic-bezier(0.25, 1, 0.5, 1) infinite;
-            }
-            .success-ripple {
-              animation: successRipple 2.2s cubic-bezier(0.1, 0.8, 0.3, 1) infinite;
-            }
-            .checkmark-path {
-              stroke-dasharray: 48;
-              stroke-dashoffset: 48;
-              animation: checkmarkStroke 0.65s cubic-bezier(0.65, 0, 0.45, 1) 0.15s forwards;
-            }
-          `}</style>
-
-          {/* Floating Confetti Layer */}
-          <div className="absolute inset-x-0 -top-6 h-64 overflow-hidden pointer-events-none z-10">
-            <span className="confetti-particle bg-amber-400" style={{ left: "10%", animationDelay: "0s" }} />
-            <span className="confetti-particle bg-emerald-500" style={{ left: "22%", animationDelay: "0.3s", width: "10px", height: "10px", borderRadius: "50%" }} />
-            <span className="confetti-particle bg-indigo-500" style={{ left: "35%", animationDelay: "0.15s" }} />
-            <span className="confetti-particle bg-rose-400" style={{ left: "48%", animationDelay: "0.45s", width: "7px", height: "14px" }} />
-            <span className="confetti-particle bg-emerald-400" style={{ left: "62%", animationDelay: "0.2s" }} />
-            <span className="confetti-particle bg-orange-400" style={{ left: "75%", animationDelay: "0.35s", width: "9px", height: "9px", borderRadius: "50%" }} />
-            <span className="confetti-particle bg-sky-400" style={{ left: "88%", animationDelay: "0.1s" }} />
-          </div>
-
-          <div className="relative rounded-[28px] border-2 border-emerald-100 bg-white p-6 sm:p-9 shadow-[0_20px_50px_rgba(16,185,129,0.12)] text-center overflow-hidden">
-            {/* Top Soft Emerald Ambient Glow */}
-            <div className="absolute -top-24 left-1/2 -translate-x-1/2 h-48 w-72 rounded-full bg-emerald-100/60 blur-3xl pointer-events-none" />
-
-            {/* Central Animated Checkmark with Pulsing Ripple Waves */}
-            <div className="relative mx-auto mb-5 flex h-20 w-20 items-center justify-center">
-              <span className="success-ripple absolute inset-0 rounded-full bg-emerald-200" />
-              <span className="success-ripple absolute inset-0 rounded-full bg-emerald-300" style={{ animationDelay: "0.7s" }} />
-              <div className="relative z-10 flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-tr from-[#16a34a] via-[#10b981] to-[#34d399] text-white shadow-[0_10px_25px_rgba(16,185,129,0.45)]">
-                <svg viewBox="0 0 48 48" className="h-10 w-10 text-white" fill="none">
-                  <path
-                    className="checkmark-path"
-                    d="M12 24 L21 33 L36 15"
-                    stroke="currentColor"
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </div>
-            </div>
-
-            {/* Headline & Badges */}
-            <div className="space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
-       
-                Order Placed Successfully
-              </span>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 pt-1">
-                Thank You for Your Order!
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 font-medium max-w-md mx-auto">
-                Your order is confirmed and sent directly to the store for packing and dispatch.
-              </p>
-            </div>
-
-            {/* Blinkit-Style Estimated Delivery Countdown Card */}
-            <div className="mt-5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50/90 via-[#f0fdf4] to-emerald-50/90 p-4 sm:p-4.5 text-left flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-              <div className="flex items-center gap-3">
-                <div className="relative flex h-11 w-11 items-center justify-center rounded-2xl bg-[#16a34a] text-white shadow-xs shrink-0">
-                  <Clock size={20} className="stroke-[2.5]" />
-                  <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border-2 border-white" />
-                  </span>
-                </div>
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-800">
-                    {orderConfirmed.fulfillment === "pickup" ? "Ready for Store Pickup" : "Doorstep Delivery"}
-                  </div>
-                  <div className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
-                    {orderConfirmed.deliverySlot
-                      ? `Slot: ${orderConfirmed.deliverySlot}`
-                      : orderConfirmed.fulfillment === "pickup"
-                      ? "Ready at counter in 10–15 mins"
-                      : "Estimated Delivery: 15–25 mins"}
-                  </div>
-                </div>
-              </div>
-
-              <div className="text-right">
-                <span className="rounded-lg bg-white border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-800 shadow-2xs">
-                  Preparing Now
-                </span>
-              </div>
-            </div>
-
-            {/* Order Details & Summary Pills */}
-            <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-left">
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Order ID
-                </span>
-                <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 truncate block mt-0.5">
-                  #{orderConfirmed.number}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Total Amount
-                </span>
-                <span className="text-xs sm:text-sm font-extrabold text-[#16a34a] block mt-0.5">
-                  {formatStorePrice(orderConfirmed.totalPaise)}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Order Mode
-                </span>
-                <span className="capitalize text-xs font-bold text-slate-800 truncate block mt-0.5">
-                  {orderConfirmed.fulfillment.replace(/_/g, " ")}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Payment
-                </span>
-                <span className="capitalize text-xs font-bold text-slate-800 truncate block mt-0.5">
-                  {orderConfirmed.payment.replace(/_/g, " ")}
-                </span>
-              </div>
-            </div>
-
-            {/* Verification Card: QR Code ONLY for Store Pickup; Delivery OTP (NO QR) for Doorstep Delivery */}
-            {orderConfirmed.fulfillment === "pickup" ? (
-              <div className="mt-4 rounded-2xl border border-dashed border-orange-300 bg-orange-50/50 p-4 text-center max-w-sm mx-auto">
-                <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-orange-800 mb-2">
-                  <QrCode size={16} />
-                  <span>Show this QR at Store Counter for Receipt</span>
-                </div>
-                {orderConfirmed.qrDataUrl && (
-                  <div className="mx-auto flex justify-center bg-white p-3 rounded-xl shadow-xs border border-slate-200 max-w-[180px]">
-                    <img src={orderConfirmed.qrDataUrl} alt="Store Pickup QR" className="w-full h-auto" />
-                  </div>
-                )}
-                <div className="mt-2 font-mono text-xs font-extrabold text-slate-800">
-                  {orderConfirmed.pickupQr}
-                </div>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Present this QR to counter staff to scan and print your receipt.
-                </p>
-              </div>
-            ) : (
-              <div className="mt-4 rounded-2xl border border-emerald-200 bg-gradient-to-b from-emerald-50/80 to-emerald-50/30 p-4 text-center max-w-sm mx-auto space-y-2">
-                <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-800">
-                  <ShieldCheck size={16} />
-                  <span>Delivery Verification OTP</span>
-                </div>
-                <div className="inline-block bg-white px-6 py-2 rounded-xl border border-emerald-300 shadow-2xs font-mono text-3xl font-black tracking-widest text-emerald-950">
-                  {orderConfirmed.deliveryOtp || computeVerificationCode(orderConfirmed.number, orderConfirmed.id)}
-                </div>
-                <p className="text-[11.5px] text-emerald-700 leading-tight">
-                  Share this <strong>4-digit OTP</strong> with your delivery partner upon arrival to verify delivery.
-                </p>
-              </div>
-            )}
-
-            {/* Primary Action Buttons: Track Order Live (Opens Modified Tracking Page) & Continue */}
-            <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
-              <Link
-                href={`/track?number=${encodeURIComponent(orderConfirmed.number)}`}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-[#16a34a] hover:bg-green-700 text-white px-7 py-3.5 text-xs sm:text-sm font-extrabold shadow-md transition active:scale-95 cursor-pointer"
+              <div
+                className={`flex size-8 shrink-0 items-center justify-center rounded-xl ${
+                  isError
+                    ? darkMode
+                      ? "bg-rose-500/15 text-rose-400"
+                      : "bg-rose-50 text-rose-600"
+                    : isSuccess
+                      ? darkMode
+                        ? "bg-emerald-500/15 text-emerald-400"
+                        : "bg-emerald-50 text-emerald-700"
+                      : darkMode
+                        ? "bg-orange-500/15 text-orange-400"
+                        : "bg-orange-50 text-orange-700"
+                }`}
               >
-                <Navigation size={15} className="rotate-45 fill-white stroke-none" />
-                <span>Track Live Order</span>
-                <ChevronRight size={16} />
-              </Link>
-
+                {isError ? (
+                  <AlertCircle size={17} />
+                ) : isSuccess ? (
+                  <CheckCircle2 size={17} />
+                ) : (
+                  <Info size={17} />
+                )}
+              </div>
+              <p className="min-w-0 flex-1 text-[13px] font-semibold leading-snug">{message}</p>
               <button
                 type="button"
-                onClick={() => setOrderConfirmed(null)}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-6 py-3.5 text-xs font-bold shadow-2xs transition active:scale-95 cursor-pointer"
+                onClick={() => setMessage(null)}
+                aria-label="Dismiss notification"
+                className={`grid size-7 shrink-0 cursor-pointer place-items-center rounded-full transition ${
+                  darkMode
+                    ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                    : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                }`}
               >
-                <span>Continue Shopping</span>
+                <X size={15} />
               </button>
             </div>
           </div>
+        );
+      })()}
+
+      {/* Storefront Availability Closed Banner */}
+      {!openNow && !orderConfirmed && (
+        <div className="mx-auto mt-3 max-w-7xl px-3.5 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3 text-amber-950 shadow-2xs">
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                <Clock size={16} />
+              </div>
+              <div>
+                <p className="text-[13px] font-semibold">Closed right now</p>
+                <p className="text-[13px] text-amber-800">
+                  {availabilityInfo?.closed_message ||
+                    "Ordering is temporarily paused. You can browse the catalog and check back when we reopen."}
+                </p>
+              </div>
+            </div>
+            {availabilityInfo?.next_open_label && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-[12.5px] font-semibold text-amber-800">
+                <Clock size={12} />
+                {availabilityInfo.next_open_label}
+              </span>
+            )}
+          </div>
         </div>
       )}
 
-      {/* 2A. INDUSTRY THEMED CATALOG VIEWS (Image 1: TechNova, Image 2: LittleJoy, Image 3: FreshMart) */}
+      {/* Order Confirmation Screen (Prepaid processing renders full-screen via StorefrontPaymentProcessing) */}
+      {orderConfirmed && (() => {
+        const softTint = darkMode
+          ? `color-mix(in srgb, ${brandPrimaryColor} 18%, #151923)`
+          : `color-mix(in srgb, ${brandPrimaryColor} 11%, #ffffff)`;
+        const payLabel =
+          orderConfirmed.payment === "cod"
+            ? "Cash on delivery"
+            : orderConfirmed.payment.replace(/_/g, " ");
+        const mapHref =
+          orderConfirmed.liveLocationUrl ||
+          (orderConfirmed.address && orderConfirmed.address !== "Store Counter"
+            ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(orderConfirmed.address)}`
+            : null);
+        const trackHref = buildTrackOrderHref({
+          number: orderConfirmed.number,
+          trackingToken: orderConfirmed.trackingToken,
+        });
+        const resolvedOtp =
+          orderConfirmed.deliveryOtp ||
+          computeVerificationCode(orderConfirmed.number, orderConfirmed.id);
+
+        return (
+          <div className="mx-auto mt-4 sm:mt-8 max-w-lg px-3.5 sm:px-5 pb-14 space-y-4">
+            {/* Sleek Celebration Hero Card (Zero top status stepper — status progress lives on /track) */}
+            <OrderCelebrationHero
+              brandPrimaryColor={brandPrimaryColor}
+              darkMode={darkMode}
+              storeName={orderConfirmed.storeName || displayStoreName}
+              storeAddress={storeAddress}
+              orderNumber={orderConfirmed.number}
+              tokenNumber={orderConfirmed.tokenNumber}
+              deliveryOtp={resolvedOtp}
+              estimatedDeliveryLabel={orderConfirmed.estimatedDeliveryLabel}
+              trackHref={trackHref}
+              onContinueShopping={exitOrderConfirmation}
+              onBackToStore={exitOrderConfirmation}
+              onRefreshStatus={() => void refreshConfirmedOrderStatus()}
+              refreshingStatus={refreshingOrderStatus}
+            />
+
+            {/* Invoice PDF & Print Receipt Actions */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={downloadingInvoiceKey === (orderConfirmed.id || orderConfirmed.number)}
+                onClick={() =>
+                  void handleDownloadInvoicePdf(
+                    orderConfirmed.id || orderConfirmed.number,
+                    orderConfirmed.number,
+                    {
+                      token: orderConfirmed.trackingToken,
+                      phone: orderConfirmed.customerPhone || phone,
+                    },
+                  )
+                }
+                style={{
+                  borderColor: `color-mix(in srgb, ${brandPrimaryColor} 35%, ${darkMode ? "#2a303c" : "#e2e8f0"})`,
+                  backgroundColor: softTint,
+                  color: brandPrimaryColor,
+                }}
+                className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 text-[13px] font-bold shadow-2xs transition hover:opacity-90 active:scale-[0.98] disabled:opacity-60"
+              >
+                <Download size={15} className="shrink-0" />
+                <span className="truncate">
+                  {downloadingInvoiceKey === (orderConfirmed.id || orderConfirmed.number)
+                    ? "Downloading…"
+                    : "Tax Invoice (PDF)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handlePrintOrderReceipt({
+                    id: orderConfirmed.id,
+                    number: orderConfirmed.number,
+                    invoice_number: orderConfirmed.invoiceNumber,
+                    token_number: orderConfirmed.tokenNumber,
+                    created_at: orderConfirmed.createdAt,
+                    status: orderTrackingStatus || "placed",
+                    fulfillment: orderConfirmed.fulfillment,
+                    payment_method: orderConfirmed.payment,
+                    payment_status: orderConfirmed.paymentStatus,
+                    customer_name: orderConfirmed.customerName || name || guestDetails?.name || "Customer",
+                    customer_phone: orderConfirmed.customerPhone || phone || guestDetails?.phone || null,
+                    customer_email: orderConfirmed.customerEmail || email || guestDetails?.email || null,
+                    customer_gstin: orderConfirmed.customerGstin || gstin || null,
+                    address: orderConfirmed.address || null,
+                    delivery_slot: orderConfirmed.deliverySlot || null,
+                    subtotal_paise: orderConfirmed.subtotalPaise,
+                    delivery_fee_paise: orderConfirmed.deliveryFeePaise,
+                    packaging_fee_paise: orderConfirmed.packagingFeePaise,
+                    discount_paise: orderConfirmed.discountPaise,
+                    tax_paise: orderConfirmed.taxPaise,
+                    cgst_paise: orderConfirmed.cgstPaise,
+                    sgst_paise: orderConfirmed.sgstPaise,
+                    igst_paise: orderConfirmed.igstPaise,
+                    cgst_pct: orderConfirmed.cgstPct,
+                    sgst_pct: orderConfirmed.sgstPct,
+                    tax_inclusive: orderConfirmed.taxInclusive,
+                    coupon_code: orderConfirmed.couponCode,
+                    total_paise: orderConfirmed.totalPaise,
+                    lines: (orderConfirmed.items || []).map((item) => ({
+                      id: item.id,
+                      name: item.name,
+                      qty: item.count,
+                      unit_price_paise:
+                        item.unitPricePaise ?? (item.count > 0 ? Math.round(item.lineTotalPaise / item.count) : item.lineTotalPaise),
+                      line_total_paise: item.lineTotalPaise,
+                    })),
+                  })
+                }
+                className={`flex h-11 cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 text-[13px] font-bold shadow-2xs transition active:scale-[0.98] ${
+                  darkMode
+                    ? "border-[#2A303C] bg-[#151923] text-slate-100 hover:bg-[#1E2331]"
+                    : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                }`}
+              >
+                <Printer size={15} className="shrink-0" />
+                <span>Print Receipt</span>
+              </button>
+            </div>
+
+            {/* Collapsible Order Summary Card */}
+            <div
+              className={`rounded-3xl border p-5 shadow-xs space-y-4 ${
+                darkMode
+                  ? "border-[#2A303C] bg-[#151923] text-[#F3F5F8]"
+                  : "border-slate-200/85 bg-white text-slate-900"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setOrderSuccessSummaryOpen((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+              >
+                <div>
+                  <h3
+                    className={`text-[15.5px] font-bold ${
+                      darkMode ? "text-white" : "text-slate-900"
+                    }`}
+                  >
+                    Order summary
+                  </h3>
+                  <p
+                    className={`text-[12.5px] font-medium ${
+                      darkMode ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    {orderConfirmed.itemsCount
+                      ? `${orderConfirmed.itemsCount} ${orderConfirmed.itemsCount === 1 ? "item" : "items"} · `
+                      : ""}
+                    {formatStorePrice(orderConfirmed.totalPaise)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded-full border px-2.5 py-1 text-[11.5px] font-bold capitalize ${
+                      darkMode
+                        ? "border-amber-800/60 bg-amber-950/50 text-amber-300"
+                        : "border-amber-200 bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {payLabel}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`transition-transform ${
+                      darkMode ? "text-slate-400" : "text-slate-400"
+                    } ${orderSuccessSummaryOpen ? "rotate-180" : ""}`}
+                  />
+                </div>
+              </button>
+
+              {orderSuccessSummaryOpen && (
+                <div
+                  className={`space-y-3 border-t pt-3.5 ${
+                    darkMode ? "border-[#2A303C]" : "border-slate-100"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      style={{ backgroundColor: softTint, color: brandPrimaryColor }}
+                      className="flex size-9 shrink-0 items-center justify-center rounded-xl"
+                    >
+                      <Truck size={16} />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Order Type
+                      </p>
+                      <p
+                        className={`text-[13.5px] font-semibold ${
+                          darkMode ? "text-slate-100" : "text-slate-900"
+                        }`}
+                      >
+                        Doorstep Delivery
+                        {orderConfirmed.deliverySlot ? ` · ${orderConfirmed.deliverySlot}` : ""}
+                      </p>
+                      {orderConfirmed.estimatedDeliveryLabel && (
+                        <p className="mt-0.5 text-[12.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          {orderConfirmed.estimatedDeliveryLabel}
+                        </p>
+                      )}
+                      {orderConfirmed.estimatedDeliveryNote && (
+                        <p
+                          className={`mt-0.5 text-[12px] ${
+                            darkMode ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
+                          {orderConfirmed.estimatedDeliveryNote}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {orderConfirmed.address && (
+                    <div
+                      className={`flex items-start gap-3 border-t pt-3 ${
+                        darkMode ? "border-[#2A303C]" : "border-slate-100"
+                      }`}
+                    >
+                      <div
+                        style={{ backgroundColor: softTint, color: brandPrimaryColor }}
+                        className="flex size-9 shrink-0 items-center justify-center rounded-xl"
+                      >
+                        <MapPin size={16} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Delivering To
+                        </p>
+                        <p
+                          className={`mt-0.5 text-[13px] font-semibold leading-relaxed ${
+                            darkMode ? "text-slate-100" : "text-slate-900"
+                          }`}
+                        >
+                          {orderConfirmed.address}
+                        </p>
+                        {mapHref && (
+                          <a
+                            href={mapHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: brandPrimaryColor }}
+                            className="mt-1 inline-flex items-center gap-1 text-[12.5px] font-bold hover:underline"
+                          >
+                            <Navigation size={12} />
+                            <span>Open in Maps</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {orderConfirmed.items && orderConfirmed.items.length > 0 && (
+                    <div
+                      className={`space-y-2 border-t pt-3 ${
+                        darkMode ? "border-[#2A303C]" : "border-slate-100"
+                      }`}
+                    >
+                      {orderConfirmed.items.map((item) => (
+                        <div key={item.id} className="flex items-center justify-between gap-2 text-[13px]">
+                          <span className={darkMode ? "text-slate-300" : "text-slate-600"}>
+                            {item.count}×{" "}
+                            <span
+                              className={`font-semibold ${
+                                darkMode ? "text-slate-100" : "text-slate-800"
+                              }`}
+                            >
+                              {item.name}
+                            </span>
+                          </span>
+                          <span
+                            className={`font-bold tabular-nums ${
+                              darkMode ? "text-white" : "text-slate-900"
+                            }`}
+                          >
+                            {formatStorePrice(item.lineTotalPaise)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-center gap-1.5 pt-1 text-[12px] font-medium text-slate-400">
+              <Lock size={12} />
+              <span>Secure · Your order &amp; payment details are protected.</span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 2A. INDUSTRY THEMED CATALOG VIEWS (ElectroPulse, WonderKids, VerdantMart) */}
       {useCustomThemeCatalog && (
         <StorefrontThemedCatalog
           themeVariant={activeThemeVariant as "technova" | "littlejoy" | "freshmart"}
@@ -2868,6 +4932,22 @@ export function LiveShop() {
           items={items}
           visibleItems={visibleItems}
           categoriesWithCounts={categoriesWithCounts}
+          catalogItems={visibleGroupedItems}
+          onAddProduct={(item) => {
+            if (item.is_available === false || item.in_stock === false) return;
+            if (item.variantCount && item.variantCount > 1 && item.allVariants?.length) {
+              setVariantModalItem({
+                parentName: item.variant_parent_name || item.name,
+                category: item.category,
+                image: productImageFor(item),
+                variants: item.allVariants,
+              });
+              setStorefrontSelectedVariantId(item.allVariants[0]?.id || item.id);
+              setStorefrontVariantQty(1);
+              return;
+            }
+            updateItemQty(item.id, (qty[item.id] || 0) + 1);
+          }}
           activeCategory={activeCategory}
           setActiveCategory={setActiveCategory}
           query={query}
@@ -2881,2588 +4961,711 @@ export function LiveShop() {
           formatPrice={formatStorePrice}
           productImageFor={productImageFor}
           onOpenCart={() => setCartDrawerOpen(true)}
-          onOpenLogin={() => setLoginModalOpen(true)}
+          onOpenLogin={() => {
+            if (isVerifiedSignIn || storefrontCustomer) {
+              setCustomerProfileOpen(true);
+              void refreshCustomerOrders(undefined, true);
+            } else {
+              setLoginModalOpen(true);
+            }
+          }}
           onOpenOrders={() => {
-            setOrdersDrawerOpen(true);
-            if (phone) void refreshCustomerOrders(phone);
+            if (isVerifiedSignIn || storefrontCustomer) {
+              setCustomerProfileOpen(true);
+              void refreshCustomerOrders(undefined, true);
+            } else {
+              setOrdersDrawerOpen(true);
+            }
           }}
           onOpenQuickView={(item) => setQuickViewItem(item)}
           onOpenTryOn={(item) => setTryOnItem(item)}
+          onSelectFashionSize={(item) => openFashionPicker(item)}
+          tryonEnabled={Boolean(tryonConfig.enabled)}
           onOpenContactModal={() => setContactModalOpen(true)}
+          onOpenVoiceAgent={aiPublicStatus.voiceAgentReady ? () => setVoiceDrawerOpen(true) : undefined}
+          onOpenAddressModal={() => {
+            if (storefrontCustomer) setAddressSheetOpen(true);
+            else setLocationModalOpen(true);
+          }}
+          selectedAddressLabel={
+            activeDbAddress?.label || guestDetails?.address || address || ""
+          }
+          deliveryPromiseLabel={
+            deliveryPromiseInfo?.badge_label || deliveryPromiseInfo?.summary_label || ""
+          }
+          isSignedIn={Boolean(isVerifiedSignIn || storefrontCustomer)}
+          showThemeFooter={false}
           wishlistIds={wishlistIds}
           onToggleWishlist={handleToggleWishlist}
           customerPhone={phone}
           customerOrdersCount={customerOrders.length}
           selectedLanguage={selectedLanguage}
           setSelectedLanguage={setSelectedLanguage}
+          availableLanguages={availableLanguages}
+          currencyMeta={resolvedCurrency}
+          showLanguageSwitcher={showLanguageSwitcherResolved}
           darkMode={darkMode}
           setDarkMode={setDarkMode}
           newsletterEmail={newsletterEmail}
-          setNewsletterEmail={setNewsletterEmail}
-          onSubscribeNewsletter={handleSubscribeNewsletter}
+          setNewsletterEmail={(v) => {
+            setNewsletterEmail(v);
+            if (newsletterError) setNewsletterError(null);
+          }}
+          onSubscribeNewsletter={() => void handleSubscribeNewsletter()}
           newsletterSubscribed={newsletterSubscribed}
           pincode={pincode}
           setPincode={setPincode}
-          pincodeStatus={pincodeStatus}
-          onCheckPincode={handleCheckPincode}
+          pincodeStatus={
+            pincodeChecking
+              ? "Checking delivery availability..."
+              : pincodeClosedNotice && pincodeStatus
+                ? `${pincodeStatus} · ${pincodeClosedNotice}`
+                : pincodeStatus
+          }
+          onCheckPincode={() => void handleCheckPincode()}
+          popularItems={popularGroupedItems}
+          popularItemsSettings={effectivePopularItemsSettings}
         />
       )}
 
-      {/* 2B. DEFAULT THEME CATALOG VIEW (Present Express Menu & Storefront Theme) */}
+      {/* 2B. DEFAULT THEME CATALOG VIEW (Zepto / Grab2Buy Advanced Quick-Commerce UI) */}
       {viewMode === "catalog" && !orderConfirmed && activeThemeVariant === "default" && (
-        <main className="mx-auto max-w-5xl px-3.5 sm:px-6 py-4 sm:py-6 space-y-5">
-          <section className="overflow-hidden rounded-[20px] border border-orange-100 bg-gradient-to-b from-[#fff7ed] to-white px-4 py-6 sm:px-8 sm:py-8 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${openNow ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                    <span className={`h-1.5 w-1.5 rounded-full ${openNow ? "bg-emerald-500" : "bg-slate-400"}`} />
-                    {openNow ? "Open" : "Closed"}
-                  </span>
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Menu and order</span>
-                </div>
-                <h2 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">{displayStoreName}</h2>
-                <p className="mt-1 max-w-xl text-sm text-slate-500">
-                  {stripEmojis(onlineSettings?.branding?.brandTagline) || "Browse the menu, choose what you need, and check out in a few taps."}
-                </p>
-              </div>
-
-              {/* Orders Button & Delivery Availability Control Side-by-Side in Banner */}
-              <div className="flex flex-wrap items-center gap-2">
-                {onlineSettings?.enableDeliveryAvailability !== false &&
-                  onlineSettings?.themeConfig?.enablePinCodeChecker !== false && (
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryPopoverOpen((prev) => !prev)}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2.5 text-xs font-semibold transition shadow-2xs ${
-                        matchedServiceableLocation || pincodeValid === true
-                          ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                          : pincodeValid === false
-                          ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
-                          : "border-orange-200 bg-white text-slate-800 hover:border-orange-300"
-                      }`}
-                    >
-                      <MapPin size={13} className="text-[#f97316] shrink-0" />
-                      <span>
-                        {matchedServiceableLocation
-                          ? `Deliver to: ${matchedServiceableLocation.areaName} (${matchedServiceableLocation.pinCode})`
-                          : pincode
-                          ? `Delivery PIN: ${pincode}`
-                          : "Check Delivery Availability"}
-                      </span>
-                      <ChevronDown
-                        size={13}
-                        className={`text-slate-400 transition-transform ${deliveryPopoverOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                  )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOrdersDrawerOpen(true);
-                    if (phone && isVerifiedSignIn) void refreshCustomerOrders(phone, true);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#f97316] hover:bg-orange-600 px-4 py-2.5 text-xs font-semibold text-white shadow-2xs transition"
-                >
-                  <span>Orders</span>
-                  {isVerifiedSignIn && customerOrders.length > 0 && (
-                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-[#f97316]">
-                      {customerOrders.length}
-                    </span>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Expandable Delivery Availability Panel right inside the Banner */}
-            {onlineSettings?.enableDeliveryAvailability !== false &&
-              onlineSettings?.themeConfig?.enablePinCodeChecker !== false &&
-              deliveryPopoverOpen && (
-                <div className="rounded-2xl border border-orange-200/80 bg-white/95 p-3.5 shadow-xs space-y-3 animate-in fade-in duration-150">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                      <Truck size={14} className="text-[#f97316]" />
-                      <span>Check if we deliver to your area or PIN code</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryPopoverOpen(false)}
-                      className="text-[11px] font-semibold text-slate-400 hover:text-slate-700"
-                    >
-                      Close
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={pincode}
-                      onChange={(e) => {
-                        setPincode(e.target.value);
-                        setPincodeStatus(null);
-                      }}
-                      placeholder="Enter 6-digit PIN or area name"
-                      className="h-9 flex-1 min-w-[180px] sm:max-w-xs rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-900 outline-none focus:bg-white focus:border-orange-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCheckPincode}
-                      className="h-9 rounded-xl bg-[#f97316] hover:bg-orange-600 px-4 text-xs font-semibold text-white transition"
-                    >
-                      Check Availability
-                    </button>
-                    {pincodeStatus && (
-                      <span
-                        className={`text-xs font-semibold ${
-                          pincodeValid === false ? "text-rose-600" : "text-emerald-700"
-                        }`}
-                      >
-                        {pincodeStatus}
-                      </span>
-                    )}
-                  </div>
-
-                  {activeServiceableLocations.length > 0 && (
-                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Registered Serviceable Locations ({activeServiceableLocations.length})
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {activeServiceableLocations.map((loc) => {
-                          const isSelected =
-                            pincode.trim() === loc.pinCode ||
-                            matchedServiceableLocation?.id === loc.id;
-                          return (
-                            <button
-                              key={loc.id}
-                              type="button"
-                              onClick={() => {
-                                setPincode(loc.pinCode);
-                                if (!address) setAddress(loc.areaName);
-                                setPincodeValid(true);
-                                setPincodeStatus(
-                                  `Deliverable · ${loc.areaName} (${loc.pinCode}) · ${loc.etaText || "30–45 mins"}`,
-                                );
-                              }}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                                isSelected
-                                  ? "border-emerald-500 bg-emerald-50 text-emerald-800"
-                                  : "border-slate-200 bg-slate-50 text-slate-700 hover:border-orange-300 hover:bg-orange-50/40"
-                              }`}
-                            >
-                              <MapPin size={11} className={isSelected ? "text-emerald-600" : "text-[#f97316]"} />
-                              <span>{loc.areaName}</span>
-                              <span className="font-mono text-[10px] text-slate-500">({loc.pinCode})</span>
-                              {loc.etaText && (
-                                <span className="text-[10px] text-emerald-700">· {loc.etaText}</span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-          </section>
-
-          {/* Tenant Hero Section if configured */}
-          {showConfiguredHero &&
-            (onlineSettings?.hero?.headline || onlineSettings?.hero?.bannerImageUrl) && (
-              <div
-                className={`relative overflow-hidden ${cardRadiusClass} text-white p-5 sm:p-8 shadow-sm`}
-                style={{
-                  background: `linear-gradient(135deg, ${brandPrimaryColor} 0%, ${brandSecondaryColor} 100%)`,
-                }}
-              >
-                <div className="relative z-10 max-w-xl space-y-2 sm:space-y-3">
-                  {onlineSettings.hero.eyebrowBadge && (
-                    <span className="inline-block rounded-full bg-white/20 backdrop-blur-xs px-2.5 py-0.5 text-[10px] sm:text-xs font-semibold text-white">
-                      {stripEmojis(onlineSettings.hero.eyebrowBadge)}
-                    </span>
-                  )}
-                  {onlineSettings.hero.deliveryTimeText && !onlineSettings.hero.eyebrowBadge && (
-                    <div className="inline-flex items-center gap-1.5 rounded-full bg-white/20 backdrop-blur-xs px-3 py-1 text-[11px] font-semibold text-white">
-                      <Clock size={12} />
-                      <span>{stripEmojis(onlineSettings.hero.deliveryTimeText)}</span>
-                    </div>
-                  )}
-                  <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-white">
-                    {stripEmojis(onlineSettings.hero.headline)}
-                  </h2>
-                  {onlineSettings.hero.subheadline && (
-                    <p className="text-xs sm:text-sm text-white/90 font-normal leading-relaxed line-clamp-2 sm:line-clamp-none">
-                      {stripEmojis(onlineSettings.hero.subheadline)}
-                    </p>
-                  )}
-                  {onlineSettings.hero.promoHighlightText && (
-                    <div className="pt-1 text-[11px] sm:text-xs font-medium text-amber-200 flex items-center gap-1.5">
-                      <Tag size={12} className="shrink-0" />
-                      <span>{stripEmojis(onlineSettings.hero.promoHighlightText)}</span>
-                    </div>
-                  )}
-                  {onlineSettings.hero.showTrustPills !== false &&
-                    (onlineSettings.hero.trustPill1 ||
-                      onlineSettings.hero.trustPill2 ||
-                      onlineSettings.hero.trustPill3) && (
-                      <div className="pt-2 flex flex-wrap items-center gap-2">
-                        {[
-                          onlineSettings.hero.trustPill1,
-                          onlineSettings.hero.trustPill2,
-                          onlineSettings.hero.trustPill3,
-                        ]
-                          .filter(Boolean)
-                          .map((pill, idx) => (
-                            <span
-                              key={idx}
-                              className="inline-flex items-center gap-1 rounded-full bg-black/20 px-2.5 py-1 text-[10px] font-semibold text-white"
-                            >
-                              <Check size={10} />
-                              {stripEmojis(pill)}
-                            </span>
-                          ))}
-                      </div>
-                    )}
-                </div>
-                {onlineSettings.hero.bannerImageUrl && (
-                  <div className="absolute right-0 top-0 bottom-0 w-2/5 sm:w-1/3 opacity-20 sm:opacity-35 pointer-events-none">
-                    <img
-                      src={onlineSettings.hero.bannerImageUrl}
-                      alt="Store Banner"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-          {/* Promotional Banners from Online Store -> Banners (Off by default unless showBanners is enabled) */}
-          {onlineSettings?.themeConfig?.showBanners === true &&
+        <DefaultStorefrontTheme
+          storeName={displayStoreName}
+          logoUrl={logoUrl}
+          primaryColor={brandPrimaryColor}
+          darkMode={darkMode}
+          onlineSettings={onlineSettings}
+          deliveryAddressLabel={
+            activeDbAddress?.full_address || guestDetails?.address || address || storeAddress || "Select delivery location"
+          }
+          deliveryEtaLabel={
+            deliveryPromiseInfo?.badge_label || deliveryPromiseInfo?.summary_label || "Fast doorstep delivery"
+          }
+          storeOpenNow={openNow}
+          storeHoursText={hours || onlineSettings?.contact?.openingHoursText || "Open today"}
+          minOrderRupees={Number(onlineSettings?.basics?.minOrderAmount || 0)}
+          showStoreNameInHeader={(onlineSettings?.basics as any)?.showStoreNameInHeader === true}
+          topLeftDisplay={(onlineSettings?.basics as any)?.topLeftDisplay || (onlineSettings?.appearance as any)?.topLeftDisplay || "logo_only"}
+          searchPlaceholderTerms={
+            (onlineSettings?.appearance as any)?.searchPlaceholderTerms ||
+            "Milk, Atta, Rice, Snacks, Beverages"
+          }
+          searchPlaceholderTransition={(onlineSettings?.appearance as any)?.searchPlaceholderTransition || "fade"}
+          voiceSearchEnabled={
+            aiPublicStatus.voiceAgentReady && (onlineSettings?.basics as any)?.voiceSearchEnabled !== false
+          }
+          showCategoryImages={
+            (onlineSettings?.basics as any)?.showCategoryImages ??
+            onlineSettings?.themeConfig?.showCategoryImages !== false
+          }
+          showBanners={
+            onlineSettings?.themeConfig?.showBanners !== false &&
             Array.isArray(onlineSettings?.banners) &&
-            onlineSettings.banners.filter((b) => b.enabled !== false).length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {onlineSettings.banners
-                  .filter((b) => b.enabled !== false)
-                  .slice(0, 2)
-                  .map((banner) => (
-                    <div
-                      key={banner.id}
-                      className={`flex items-center justify-between gap-3 p-4 text-white shadow-xs ${cardRadiusClass}`}
-                      style={{ backgroundColor: banner.bgColor || brandPrimaryColor }}
-                    >
-                      <div className="space-y-1 min-w-0">
-                        {banner.badgeText && (
-                          <span className="inline-block rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
-                            {banner.badgeText}
-                          </span>
-                        )}
-                        <h3 className="text-sm font-bold leading-snug truncate">{banner.title}</h3>
-                        {banner.subtitle && (
-                          <p className="text-xs text-white/85 truncate">{banner.subtitle}</p>
-                        )}
-                      </div>
-                      {banner.ctaText && (
-                        <span className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-[11px] font-bold text-slate-900 shadow-2xs">
-                          {banner.ctaText}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-              </div>
-            )}
-
-          {/* Search Bar & Filter Controls */}
-          <div className="flex flex-col sm:flex-row items-center gap-2.5 sm:gap-3">
-            <div className="relative flex-1 w-full">
-              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search products, brands, or categories..."
-                className="w-full h-11 rounded-full border border-slate-200 bg-white pl-10 pr-10 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:outline-none"
-                style={{ outlineColor: brandPrimaryColor }}
-              />
-              {query ? (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  aria-label="Clear search"
-                >
-                  <X size={15} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  aria-label="Filter"
-                >
-                  <SlidersHorizontal size={15} />
-                </button>
-              )}
-            </div>
-
-            {/* Quick Sort Dropdown */}
-            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
-                aria-label="Sort products"
-                className="h-10 w-full sm:w-auto rounded-full border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 shadow-2xs focus:outline-none"
-              >
-                <option value="relevance">Sort: Relevance</option>
-                <option value="price_asc">Price: Low to High</option>
-                <option value="price_desc">Price: High to Low</option>
-                <option value="name">Name: A to Z</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Curated Collections Strip if configured in Online Store -> Collections (Off by default unless showCollections is enabled) */}
-          {onlineSettings?.themeConfig?.showCollections === true &&
-            Array.isArray(onlineSettings?.collections) &&
-            onlineSettings.collections.filter((c) => c.enabled !== false).length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 mr-1">
-                  Collections:
-                </span>
-                {onlineSettings.collections
-                  .filter((c) => c.enabled !== false)
-                  .map((col) => (
-                    <button
-                      key={col.id}
-                      type="button"
-                      onClick={() => setQuery(col.name)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300 shadow-2xs transition"
-                    >
-                      <Tag size={11} style={{ color: brandPrimaryColor }} />
-                      <span>{col.name}</span>
-                    </button>
-                  ))}
-              </div>
-            )}
-
-          {/* Horizontal Category Filter Pills with Item Counts */}
-          <div className="-mx-3.5 px-3.5 sm:mx-0 sm:px-0 flex items-center gap-2 overflow-x-auto pb-1.5 scrollbar-none">
-            {categoriesWithCounts.map((cat) => {
-              const isActive = activeCategory === cat.name;
-              return (
-                <button
-                  key={cat.name}
-                  type="button"
-                  onClick={() => setActiveCategory(cat.name)}
-                  style={isActive ? { backgroundColor: brandPrimaryColor, color: "#ffffff" } : undefined}
-                  className={`inline-flex shrink-0 items-center gap-2 rounded-full px-3.5 sm:px-4 py-2 text-xs font-semibold transition ${
-                    isActive
-                      ? "shadow-xs text-white"
-                      : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <span className="uppercase">{cat.name}</span>
-                  <span
-                    className="rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
-                    style={
-                      isActive
-                        ? { backgroundColor: "rgba(255,255,255,0.25)", color: "#ffffff" }
-                        : { backgroundColor: "#f1f5f9", color: "#475569" }
-                    }
-                  >
-                    {cat.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Catalog Products Section Header */}
-          <div className="pt-1">
-            <div className="flex items-center justify-between gap-2 mb-3.5">
-              <div className="flex items-center gap-2">
-                <div className="h-5 w-1 rounded-full" style={{ backgroundColor: brandPrimaryColor }} />
-                <h2 className="text-sm sm:text-base font-bold uppercase tracking-wide text-slate-900">
-                  {activeCategory === "All" ? "All Store Items" : activeCategory}
-                </h2>
-                <span className="text-xs text-slate-500 font-medium">({visibleItems.length} items)</span>
-              </div>
-            </div>
-
-            {/* Product Cards Grid */}
-            {loading ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-3 sm:gap-4">
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <div
-                    key={n}
-                    className={`h-28 ${cardRadiusClass} border border-slate-200 bg-white p-3 animate-pulse`}
-                  />
-                ))}
-              </div>
-            ) : visibleItems.length === 0 ? (
-              <div className={`border border-dashed border-slate-200 bg-white p-10 text-center ${cardRadiusClass}`}>
-                <Utensils size={32} className="mx-auto text-slate-300 mb-2" />
-                <h3 className="text-sm font-semibold text-slate-800">No items found</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Try selecting another category or clear your search filter.
-                </p>
-              </div>
-            ) : (
-              <div
-                className={`grid ${
-                  onlineSettings?.themeConfig?.productGridColumnsMobile === 2
-                    ? "grid-cols-1 sm:grid-cols-2"
-                    : "grid-cols-1"
-                } ${
-                  onlineSettings?.themeConfig?.productGridColumnsDesktop === 4
-                    ? "md:grid-cols-2 lg:grid-cols-4"
-                    : onlineSettings?.themeConfig?.productGridColumnsDesktop === 3
-                    ? "md:grid-cols-2 lg:grid-cols-3"
-                    : "md:grid-cols-2 lg:grid-cols-2"
-                } gap-3 sm:gap-4`}
-              >
-                {visibleItems.map((item) => {
-                  const currentQty = qty[item.id] || 0;
-                  const itemImg = productImageFor(item);
-                  const isVeg = isVegetarianItem(item);
-                  const pricePaise = item.selling_price_paise ?? 0;
-                  const mrpPaise = item.mrp_paise ?? 0;
-                  const hasDiscount = mrpPaise > pricePaise;
-                  const discountPct = hasDiscount
-                    ? Math.round(((mrpPaise - pricePaise) / mrpPaise) * 100)
-                    : 0;
-                  const isWishlisted = wishlistIds.includes(item.id);
-                  const lowStockThreshold = Number(onlineSettings?.basics?.lowStockBadgeThreshold ?? 5);
-                  const isLowStock =
-                    typeof item.on_hand === "number" &&
-                    item.on_hand > 0 &&
-                    item.on_hand <= lowStockThreshold;
-                  const isMobileTwoCol = onlineSettings?.themeConfig?.productGridColumnsMobile === 2;
-
-                  return (
-                    <div
-                      key={item.id}
-                      className={`group flex ${
-                        isMobileTwoCol ? "flex-col sm:flex-row sm:items-center" : "items-center"
-                      } justify-between ${cardRadiusClass} bg-white p-3 sm:p-3.5 ${cardShadowClass} transition`}
-                    >
-                      {/* Left: Product Thumbnail with Veg/Non-Veg & Quick Actions */}
-                      <div
-                        onClick={() => {
-                          if (onlineSettings?.themeConfig?.showQuickViewModal !== false) {
-                            setQuickViewItem(item);
-                          }
-                        }}
-                        className={`relative ${
-                          isMobileTwoCol
-                            ? "h-32 w-full sm:h-24 sm:w-24 mb-2.5 sm:mb-0"
-                            : "h-22 w-22 sm:h-24 sm:w-24"
-                        } shrink-0 rounded-xl overflow-hidden bg-slate-100 border border-slate-100 cursor-pointer`}
-                      >
-                        {itemImg ? (
-                          <img
-                            src={itemImg}
-                            alt={item.name}
-                            className="h-full w-full object-cover group-hover:scale-105 transition duration-300"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-slate-400 bg-slate-50">
-                            <Utensils size={24} />
-                          </div>
-                        )}
-
-                        {/* Veg / Non-Veg Indicator Badge */}
-                        <div className="absolute left-1.5 top-1.5 rounded bg-white/95 px-1 py-0.5 shadow-2xs backdrop-blur-xs flex items-center gap-1 border border-slate-200/80">
-                          {isVeg ? (
-                            <div className="flex items-center gap-1">
-                              <div className="flex h-3 w-3 items-center justify-center rounded-[2px] border border-emerald-600 p-[1px]">
-                                <div className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                              </div>
-                              <span className="text-[9px] font-semibold text-emerald-800 uppercase">Veg</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1">
-                              <div className="flex h-3 w-3 items-center justify-center rounded-[2px] border border-rose-600 p-[1px]">
-                                <div className="h-1.5 w-1.5 rounded-full bg-rose-600" />
-                              </div>
-                              <span className="text-[9px] font-semibold text-rose-800 uppercase">Non-Veg</span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Wishlist Heart Icon if enabled */}
-                        {onlineSettings?.themeConfig?.showAddToWishlist && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleToggleWishlist(item.id);
-                            }}
-                            aria-label="Toggle wishlist"
-                            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-white/90 text-slate-600 shadow-2xs hover:text-rose-600"
-                          >
-                            <Heart
-                              size={12}
-                              className={isWishlisted ? "fill-rose-500 text-rose-500" : ""}
-                            />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Middle: Title, Brand, SKU, Stock & Price info */}
-                      <div className={`flex-1 ${isMobileTwoCol ? "sm:px-3.5" : "px-3 sm:px-3.5"} min-w-0`}>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {onlineSettings?.themeConfig?.showBrandOnCard !== false && item.brand && (
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate">
-                              {item.brand}
-                            </span>
-                          )}
-                          {onlineSettings?.themeConfig?.showSkuOnCard && item.sku && (
-                            <span className="text-[9px] font-mono text-slate-400">#{item.sku}</span>
-                          )}
-                        </div>
-
-                        <h3
-                          onClick={() => {
-                            if (onlineSettings?.themeConfig?.showQuickViewModal !== false) {
-                              setQuickViewItem(item);
-                            }
-                          }}
-                          className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug line-clamp-2 cursor-pointer hover:opacity-80"
-                        >
-                          {item.name}
-                        </h3>
-
-                        <div className="mt-0.5 flex items-center gap-2 flex-wrap">
-                          <span className="text-[10px] sm:text-[11px] font-medium text-slate-500">
-                            {item.unit_short || "1 Unit"}
-                          </span>
-                          {onlineSettings?.basics?.showStockCount && typeof item.on_hand === "number" && (
-                            <span className="text-[10px] font-semibold text-slate-500">
-                              · {item.on_hand} in stock
-                            </span>
-                          )}
-                          {isLowStock && (
-                            <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-[9px] font-semibold text-amber-800">
-                              Only {item.on_hand} left
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
-                          <span className="text-xs sm:text-sm font-bold" style={{ color: brandPrimaryColor }}>
-                            {formatStorePrice(pricePaise)}
-                          </span>
-                          {onlineSettings?.themeConfig?.showMrpStrike !== false && hasDiscount && (
-                            <span className="text-[11px] text-slate-400 line-through font-normal">
-                              {formatStorePrice(mrpPaise)}
-                            </span>
-                          )}
-                          {onlineSettings?.themeConfig?.showDiscountPercentageBadge !== false && hasDiscount && (
-                            <span className="rounded px-1.5 py-0.2 text-[9px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200">
-                              {discountPct}% OFF
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Virtual Try-On Badge & Trigger Button */}
-                        {Boolean(
-                          (typeof item.details === "object" && (item.details as any)?.tryon_enabled) ||
-                          (typeof item.details === "string" && item.details.includes("tryon_enabled")) ||
-                          (typeof item.details === "object" && (item.details as any)?.tryon_cutout_url)
-                        ) && (
-                          <div className="mt-2">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setTryOnItem(item);
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:to-pink-500 px-2.5 py-1 text-[10px] font-black text-white shadow-xs hover:shadow-sm active:scale-95 transition cursor-pointer"
-                            >
-                              <Sparkles size={11} className="text-amber-300 animate-pulse" />
-                              <span>Try In AI Mirror</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Right: + Add Button / [-] qty [+] Stepper */}
-                      <div className={`shrink-0 ${isMobileTwoCol ? "mt-2.5 sm:mt-0 w-full sm:w-auto flex justify-end" : ""}`}>
-                        {currentQty === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => updateItemQty(item.id, 1)}
-                            style={{
-                              color: actionColor,
-                              borderColor: actionColor,
-                              backgroundColor: "#fff7ed",
-                            }}
-                            className={`inline-flex items-center justify-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-2xs hover:opacity-90 active:scale-95 transition ${
-                              isMobileTwoCol ? "w-full sm:w-auto" : ""
-                            }`}
-                          >
-                            <Plus size={13} />
-                            <span>Add</span>
-                          </button>
-                        ) : (
-                          <div
-                            style={{ backgroundColor: actionColor, color: "#ffffff" }}
-                            className={`inline-flex items-center justify-between gap-1.5 sm:gap-2 px-2 py-1 text-xs font-semibold shadow-xs ${
-                              isMobileTwoCol ? "w-full sm:w-auto" : ""
-                            } ${buttonRadiusClass}`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => updateItemQty(item.id, currentQty - 1)}
-                              className="flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-full hover:bg-black/10 active:scale-90 transition"
-                              aria-label="Decrease quantity"
-                            >
-                              <Minus size={12} />
-                            </button>
-                            <span className="w-4 text-center font-bold">{currentQty}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateItemQty(item.id, currentQty + 1)}
-                              className="flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-full hover:bg-black/10 active:scale-90 transition"
-                              aria-label="Increase quantity"
-                            >
-                              <Plus size={12} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </main>
+            onlineSettings.banners.some((b: any) => b.enabled !== false)
+          }
+          bannerLayout={(onlineSettings?.themeConfig as any)?.bannerLayout}
+          showCollections={onlineSettings?.themeConfig?.showCollections}
+          collections={onlineSettings?.collections}
+          blocks={onlineSettings?.blocks}
+          showMrpStrike={onlineSettings?.themeConfig?.showMrpStrike !== false}
+          showDiscountBadge={onlineSettings?.themeConfig?.showDiscountPercentageBadge !== false}
+          showQuickViewModal={onlineSettings?.themeConfig?.showQuickViewModal !== false}
+          showWishlist={onlineSettings?.themeConfig?.showAddToWishlist !== false}
+          showSearchBar={(onlineSettings?.appearance as any)?.showSearchBar !== false}
+          showSortDropdown={(onlineSettings?.appearance as any)?.showSortDropdown !== false}
+          showStoreStatusBadge={false}
+          enableDarkModeToggle={(onlineSettings?.appearance as any)?.enableDarkModeToggle !== false}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          imageAspectRatio={(onlineSettings?.appearance as any)?.imageAspectRatio || "square"}
+          imageFit={(onlineSettings?.appearance as any)?.imageFit || "cover"}
+          contentWidth={(onlineSettings?.appearance as any)?.contentWidth || "standard"}
+          surfaceStyle={appearance?.surfaceStyle}
+          topBarStyle={topBarStyleResolved}
+          menuCardsStyle={appearance?.menuCardsStyle}
+          headerShadow={appearance?.headerShadow ?? "subtle"}
+          hasCustomPageBackground={hasCustomPageBg}
+          stickyHeader={onlineSettings?.themeConfig?.stickyHeader !== false}
+          pageBgMode={(onlineSettings?.appearance as any)?.pageBgMode || "clean"}
+          cornerStyle={(onlineSettings?.appearance as any)?.cornerStyle || "rounded"}
+          showLanguageSwitcher={showLanguageSwitcherResolved}
+          enabledLanguages={availableLanguages.map((l) => l.code)}
+          availableLanguages={availableLanguages}
+          currencyMeta={resolvedCurrency}
+          currentLanguage={selectedLanguage}
+          onChangeLanguage={setSelectedLanguage}
+          lowStockThreshold={Number((onlineSettings?.basics as any)?.lowStockBadgeThreshold ?? (onlineSettings?.basics as any)?.lowStockThreshold ?? 0)}
+          autoHideOutOfStock={
+            (onlineSettings?.basics as any)?.outOfStockBehavior ||
+            (onlineSettings?.basics?.hideOutOfStock === true ? "hide" : "mark")
+          }
+          maintenanceMode={(onlineSettings?.basics as any)?.maintenanceMode === true}
+          maintenanceMessage={(onlineSettings?.basics as any)?.maintenanceMessage}
+          showFooter={false}
+          isSignedIn={Boolean(isVerifiedSignIn || storefrontCustomer)}
+          customerName={name ? name.split(" ")[0] : undefined}
+          products={defaultThemeProducts}
+          categories={categoriesWithCounts
+            .filter((c) => c.name !== "All")
+            .map((c) => ({ name: c.name, image: c.image, count: c.count }))}
+          subcategories={subcategoryCatalog}
+          banners={
+            Array.isArray(onlineSettings?.banners)
+              ? (onlineSettings.banners as any[])
+              : []
+          }
+          homeShelves={effectiveHomeShelves}
+          cart={qty}
+          wishlistIds={wishlistIds}
+          subView={defaultSubView}
+          onChangeSubView={setDefaultSubView}
+          onAddToCart={(item) => updateItemQty(item.id, (qty[item.id] || 0) + 1)}
+          onUpdateCartQty={(itemId, delta) => updateItemQty(itemId, Math.max(0, (qty[itemId] || 0) + delta))}
+          onToggleWishlist={handleToggleWishlist}
+          onOpenAddressModal={() => {
+            if (storefrontCustomer) setAddressSheetOpen(true);
+            else setLocationModalOpen(true);
+          }}
+          onOpenAuthModal={() => {
+            if (isVerifiedSignIn || storefrontCustomer) {
+              setCustomerProfileOpen(true);
+              void refreshCustomerOrders(undefined, true);
+            } else {
+              setLoginModalOpen(true);
+            }
+          }}
+          onOpenCart={() => setCartDrawerOpen(true)}
+          onOpenVoiceAgent={aiPublicStatus.voiceAgentReady ? () => setVoiceDrawerOpen(true) : undefined}
+          tryonEnabled={Boolean(tryonConfig.enabled)}
+          onOpenTryOn={(item) => setTryOnItem(item as StorefrontProduct)}
+          onSelectFashionSize={(item) => openFashionPicker(item as StorefrontProduct)}
+          formatMoney={(p) => formatStorefrontMoney(p ?? 0, resolvedCurrency)}
+        />
       )}
 
-      {/* 3. SLIDE-OVER "YOUR CART" DRAWER (Matches Image 2 layout) */}
-      {cartDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs transition">
-          <div className="flex h-full w-full max-w-[420px] flex-col justify-between bg-white shadow-2xl">
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div className="flex items-center gap-3">
-                <div
-                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-2xs"
-                  style={{ backgroundColor: brandPrimaryColor }}
-                >
-                  <ShoppingBag size={20} />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900 leading-tight">Your cart</h3>
-                  <p className="text-xs font-medium text-slate-500">
-                    {totalItemsCount} {totalItemsCount === 1 ? "item" : "items"}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCartDrawerOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-                aria-label="Close cart"
-              >
-                <X size={18} />
-              </button>
-            </div>
+      {/* 3. UNIFIED THEME-AGNOSTIC CART, ADDRESS, AUTH & PAYMENT FLOW (Drawer OR Full-Page) */}
+      <StorefrontCartView
+        open={cartDrawerOpen && !paymentScreenOpen && !paymentProcessingState && !paymentFailedState && !orderConfirmed}
+        mode={cartViewModeSetting}
+        palette={unifiedPalette}
+        storeName={displayStoreName}
+        storeSlug={slug}
+        currencySymbol={currencySymbol}
+        cart={qty}
+        quote={effectiveCartQuote}
+        quoteLoading={cartQuoteLoading}
+        quoteError={cartQuoteError}
+        onRetryQuote={() => setCartQuoteRetryTick((n) => n + 1)}
+        deliveryPromise={deliveryPromiseInfo}
+        coupons={publicCoupons}
+        appliedCouponCode={appliedCouponCode}
+        onApplyCoupon={(code) => {
+          setAppliedCouponCode(code.trim().toUpperCase());
+        }}
+        onRemoveCoupon={() => {
+          setAppliedCouponCode("");
+        }}
+        recommendations={cartRecommendations}
+        recommendationHeadline={cartRecommendationHeadline}
+        showRuleRecommendations={hasMatchedCartRule}
+        hasDeliverySlots={hasDeliverySlotsFlag}
+        slotDate={deliverySlotDate}
+        onSlotDateChange={setDeliverySlotDate}
+        liveSlots={liveFulfillmentSlots.map((s) => ({
+          ...s,
+          date: deliverySlotDate,
+        }))}
+        selectedSlotId={selectedLiveSlotId || null}
+        onSelectSlot={(slot) => {
+          setSelectedLiveSlotId(slot?.id || "");
+          setDeliverySlot(slot?.label || "");
+        }}
+        scheduleOpenTrigger={scheduleOpenTrigger}
+        specialInstructions={specialInstructions}
+        onSpecialInstructionsChange={setSpecialInstructions}
+        gstin={gstin}
+        onGstinChange={setGstin}
+        useLoyaltyPoints={useLoyaltyPoints}
+        onToggleLoyaltyPoints={setUseLoyaltyPoints}
+        customer={storefrontCustomer}
+        selectedAddress={activeDbAddress}
+        guestDetails={guestDetails}
+        guestCheckoutEnabled={onlineSettings?.basics?.guestCheckout !== false}
+        cancellationPolicyText={onlineSettings?.checkout?.cancellationPolicyText || (onlineSettings as any)?.policies?.refundPolicyText || null}
+        onUpdateQty={(itemId, nextQty) => updateItemQty(itemId, nextQty)}
+        onRemoveUnavailableAll={(ids) => {
+          setQty((prev) => {
+            const next = { ...prev };
+            for (const id of ids) delete next[id];
+            return next;
+          });
+        }}
+        onOpenAddressSheet={() => {
+          if (storefrontCustomer) {
+            setAddressSheetOpen(true);
+          } else {
+            setAuthGateInitialMode("guest");
+            setAuthGateOpen(true);
+          }
+        }}
+        onOpenAuthGate={(m) => {
+          setAuthGateInitialMode(m || "login");
+          setAuthGateOpen(true);
+        }}
+        onProceedToPay={handleProceedToPayment}
+        proceedingToPay={openingPaymentScreen}
+        onClose={() => setCartDrawerOpen(false)}
+      />
 
-            {/* Cart Items List */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {cartLines.length === 0 ? (
-                <div className={`border border-dashed border-slate-200 p-8 text-center text-slate-500 ${cardRadiusClass}`}>
-                  <ShoppingCart size={32} className="mx-auto text-slate-300 mb-2" />
-                  <p className="text-sm font-semibold text-slate-800">Your cart is empty</p>
-                  <p className="text-xs mt-1">Add your favourite dishes to proceed to checkout.</p>
-                </div>
-              ) : (
-                cartLines.map((line) => (
-                  <div
-                    key={line.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-200/90 bg-white p-3 shadow-2xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="h-12 w-12 shrink-0 rounded-lg overflow-hidden bg-slate-100 border border-slate-200">
-                        {line.image ? (
-                          <img src={line.image} alt={line.name} className="h-full w-full object-cover" />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-slate-400">
-                            <Utensils size={16} />
-                          </div>
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-semibold text-slate-900 truncate">{line.name}</h4>
-                        <p className="text-[11px] text-slate-500">{formatStorePrice(line.pricePaise)} each</p>
-                        {/* Stepper with brand color matching Image 2 */}
-                        <div className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700">
-                          <button
-                            type="button"
-                            onClick={() => updateItemQty(line.id, line.count - 1)}
-                            className="text-slate-500 hover:text-slate-800"
-                          >
-                            <Minus size={11} />
-                          </button>
-                          <span className="font-semibold text-xs">{line.count}</span>
-                          <button
-                            type="button"
-                            onClick={() => updateItemQty(line.id, line.count + 1)}
-                            style={{ backgroundColor: brandPrimaryColor }}
-                            className="flex h-4 w-4 items-center justify-center rounded-full text-white"
-                          >
-                            <Plus size={10} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-right">
-                      <div className="text-xs font-semibold" style={{ color: brandPrimaryColor }}>
-                        {formatStorePrice(line.lineTotalPaise)}
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* Bottom Breakdown & Continue CTA Box (Matches Image 2) */}
-            {cartLines.length > 0 && (
-              <div className="border-t border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                {/* Promo / Invite Code Input */}
-                <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <Tag size={13} className="text-slate-400 shrink-0 ml-1" />
-                    <input
-                      type="text"
-                      value={coupon}
-                      onChange={(e) => setCoupon(e.target.value.toUpperCase())}
-                      placeholder="Have a promo or invite code?"
-                      className="flex-1 bg-transparent text-xs font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 outline-none uppercase"
-                    />
-                    {appliedCoupon ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAppliedCoupon(null);
-                          setCoupon("");
-                        }}
-                        className="rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-100"
-                      >
-                        Remove
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleApplyCoupon}
-                        style={{ color: brandPrimaryColor }}
-                        className="rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-slate-50"
-                      >
-                        Apply
-                      </button>
-                    )}
-                  </div>
-                  {Array.isArray(onlineSettings?.inviteCodes) &&
-                    onlineSettings.inviteCodes.filter((c) => c.enabled !== false).length > 0 &&
-                    !appliedCoupon && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto pt-1 scrollbar-none">
-                        {onlineSettings.inviteCodes
-                          .filter((c) => c.enabled !== false)
-                          .slice(0, 3)
-                          .map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => {
-                                setCoupon(c.code);
-                              }}
-                              className="shrink-0 rounded-md border border-dashed border-emerald-300 bg-emerald-50/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
-                            >
-                              {c.code}
-                            </button>
-                          ))}
-                      </div>
-                    )}
-                </div>
-
-                {/* Cost Breakdown */}
-                <div className="rounded-xl bg-[#fffcf7] border border-orange-100 p-3.5 text-xs space-y-1.5 text-slate-700">
-                  <div className="flex justify-between">
-                    <span>Subtotal</span>
-                    <span className="font-semibold">{formatStorePrice(netSubtotalPaise)}</span>
-                  </div>
-                  {couponDiscountPaise > 0 && (
-                    <div className="flex justify-between text-emerald-700 font-semibold text-[11px]">
-                      <span>Promo Discount ({appliedCoupon?.code})</span>
-                      <span>-{formatStorePrice(couponDiscountPaise)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>CGST ({cgstPct}%)</span>
-                    <span>{formatStorePrice(cgstPaise)}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>SGST ({sgstPct}%)</span>
-                    <span>{formatStorePrice(sgstPaise)}</span>
-                  </div>
-                  {!isTaxInclusive && taxAdditionPaise > 0 && (
-                    <div className="flex justify-between text-amber-700 text-[11px] font-medium">
-                      <span>GST Added ({totalTaxPct}%)</span>
-                      <span>+{formatStorePrice(taxAdditionPaise)}</span>
-                    </div>
-                  )}
-                  {deliveryChargePaise > 0 && (
-                    <div className="flex justify-between text-slate-600 text-[11px]">
-                      <span>Delivery Fee</span>
-                      <span>{formatStorePrice(deliveryChargePaise)}</span>
-                    </div>
-                  )}
-                  {packagingChargePaise > 0 && (
-                    <div className="flex justify-between text-slate-600 text-[11px]">
-                      <span>Packaging Fee</span>
-                      <span>{formatStorePrice(packagingChargePaise)}</span>
-                    </div>
-                  )}
-                  <div className="pt-2 border-t border-orange-200/60 flex justify-between items-baseline">
-                    <span className="font-medium text-slate-800">Total {isTaxInclusive ? "(incl. tax)" : ""}</span>
-                    <span className="text-base font-semibold" style={{ color: brandPrimaryColor }}>
-                      {formatStorePrice(grandTotalPaise)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Big Continue to Checkout Button (Matches Image 2) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCartDrawerOpen(false);
-                    setViewMode("checkout");
-                  }}
-                  style={{ backgroundColor: actionColor }}
-                  className="w-full flex items-center justify-center gap-2 rounded-full text-white py-3.5 text-xs font-semibold uppercase tracking-wider shadow-sm hover:opacity-95 transition"
-                >
-                  <span>Continue to Checkout</span>
-                  <ChevronRight size={15} />
-                </button>
-
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => setCartDrawerOpen(false)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800"
-                  >
-                    Keep browsing
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 4. TWO-STEP CHECKOUT SCREEN (Details & Address -> Payment Options) */}
-      {viewMode === "checkout" && !orderConfirmed && !confirmingPayment && (
-        <main className="mx-auto max-w-7xl px-3.5 sm:px-6 py-4 sm:py-8 pb-32 sm:pb-28">
-          {checkoutStep === "details" ? (
-            /* STEP 1: CUSTOMER DETAILS & SAVED ADDRESSES */
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Left Column: Customer Details, Registered Address Dropdown, & Delivery Location */}
-              <div className="space-y-4 sm:space-y-6 lg:col-span-8">
-                {/* Registered Details Header with Dropdown (2nd Order Onwards for Signed-in Customers) */}
-                {isVerifiedSignIn && savedAddresses.length > 0 && !isAddingNewAddress && (
-                  <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-2xs space-y-3.5 transition-all">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white shrink-0"
-                          style={{ backgroundColor: brandPrimaryColor }}
-                        >
-                          <Home size={15} />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setIsAddressDropdownOpen(!isAddressDropdownOpen)}
-                          className="flex items-center gap-1.5 text-left group cursor-pointer min-w-0"
-                        >
-                          <span className="text-xs sm:text-sm font-bold text-slate-900 group-hover:text-blue-600 transition truncate">
-                            {activeSavedAddress?.label || "Home"} · {activeSavedAddress?.name || name}
-                          </span>
-                          <ChevronDown
-                            size={16}
-                            className={`text-slate-500 shrink-0 transition-transform duration-200 ${
-                              isAddressDropdownOpen ? "rotate-180" : ""
-                            }`}
-                          />
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsAddingNewAddress(true);
-                          setEditingAddressId(null);
-                          setNewAddressLabel("Home");
-                          setAddress("");
-                          setLandmark("");
-                          setPincode("");
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-700 hover:underline shrink-0 cursor-pointer"
-                      >
-                        <Plus size={14} />
-                        <span>Add New Address</span>
-                      </button>
-                    </div>
-
-                    {/* Active Address Card Preview */}
-                    <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 p-3 sm:p-3.5 flex items-start justify-between gap-3">
-                      <div className="space-y-1 text-xs text-slate-600 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-900 text-xs sm:text-sm">
-                            {activeSavedAddress?.name || name}
-                          </span>
-                          <span className="rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.2">
-                            {activeSavedAddress?.label || "Home"}
-                          </span>
-                        </div>
-                        <p className="text-slate-700 font-medium leading-relaxed">
-                          {activeSavedAddress?.address || address}
-                          {activeSavedAddress?.landmark ? `, Near ${activeSavedAddress.landmark}` : ""}
-                        </p>
-                        <p className="text-slate-500 text-[11px] font-mono">
-                          PIN: {activeSavedAddress?.pincode || pincode} · Mobile: +91 {activeSavedAddress?.phone || phone}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (activeSavedAddress) {
-                            setEditingAddressId(activeSavedAddress.id);
-                            setNewAddressLabel(activeSavedAddress.label || "Home");
-                            setName(activeSavedAddress.name);
-                            setPhone(activeSavedAddress.phone);
-                            setAddress(activeSavedAddress.address);
-                            setLandmark(activeSavedAddress.landmark || "");
-                            setPincode(activeSavedAddress.pincode);
-                            setIsAddingNewAddress(true);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 shadow-2xs transition shrink-0 cursor-pointer"
-                      >
-                        <Edit3 size={13} />
-                        <span>Edit</span>
-                      </button>
-                    </div>
-
-                    {/* Dropdown Menu of All Registered Addresses */}
-                    {isAddressDropdownOpen && (
-                      <div className="pt-2 border-t border-slate-100 space-y-2 animate-in fade-in slide-in-from-top-1 duration-150">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                          Select Saved Address ({savedAddresses.length})
-                        </div>
-                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                          {savedAddresses.map((addr) => {
-                            const isSelected = addr.id === (selectedAddressId || activeSavedAddress?.id);
-                            return (
-                              <div
-                                key={addr.id}
-                                onClick={() => selectAddress(addr)}
-                                className={`flex items-start justify-between gap-3 rounded-xl border p-3 cursor-pointer transition ${
-                                  isSelected
-                                    ? "border-emerald-600 bg-emerald-50/50 shadow-2xs ring-1 ring-emerald-500/20"
-                                    : "border-slate-200 bg-white hover:border-slate-300"
-                                }`}
-                              >
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <div
-                                    className={`h-4 w-4 rounded-full border-2 mt-0.5 flex items-center justify-center shrink-0 ${
-                                      isSelected ? "border-emerald-600 bg-emerald-600" : "border-slate-300 bg-white"
-                                    }`}
-                                  >
-                                    {isSelected && <div className="h-1.5 w-1.5 rounded-full bg-white" />}
-                                  </div>
-                                  <div className="min-w-0 text-xs">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-bold text-slate-900">{addr.label}</span>
-                                      <span className="text-slate-400">·</span>
-                                      <span className="font-medium text-slate-700">{addr.name}</span>
-                                    </div>
-                                    <p className="text-slate-600 text-[11px] truncate mt-0.5">{addr.address}</p>
-                                    <p className="text-slate-400 text-[10px] mt-0.5">
-                                      PIN: {addr.pincode} · +91 {addr.phone}
-                                    </p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setEditingAddressId(addr.id);
-                                    setNewAddressLabel(addr.label || "Home");
-                                    setName(addr.name);
-                                    setPhone(addr.phone);
-                                    setAddress(addr.address);
-                                    setLandmark(addr.landmark || "");
-                                    setPincode(addr.pincode);
-                                    setIsAddingNewAddress(true);
-                                  }}
-                                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 p-1 shrink-0 hover:underline"
-                                >
-                                  Edit
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Add New Address or Edit Address Card (1st Order for signed in or explicitly editing/adding) */}
-                {(isAddingNewAddress || (isVerifiedSignIn && savedAddresses.length === 0)) && (
-                  <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-2xs space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <MapPin size={17} style={{ color: brandPrimaryColor }} />
-                        <h3 className="text-sm font-bold text-slate-900">
-                          {editingAddressId
-                            ? "Edit Delivery Address"
-                            : savedAddresses.length === 0
-                            ? "Enter Delivery Address (Saved for 1-Click reorder)"
-                            : "Add New Delivery Address"}
-                        </h3>
-                      </div>
-                      {savedAddresses.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsAddingNewAddress(false);
-                            setEditingAddressId(null);
-                            if (activeSavedAddress) selectAddress(activeSavedAddress);
-                          }}
-                          className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Address Label Pills (Home / Work / Other) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">Save address as</label>
-                      <div className="flex gap-2">
-                        {["Home", "Work", "Other"].map((lbl) => (
-                          <button
-                            key={lbl}
-                            type="button"
-                            onClick={() => setNewAddressLabel(lbl)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                              newAddressLabel === lbl
-                                ? "border-emerald-600 bg-emerald-50 text-emerald-900 shadow-2xs"
-                                : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Name & Phone Inputs */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Full name *</label>
-                        <input
-                          type="text"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          placeholder="Recipient's full name"
-                          className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Phone *</label>
-                        <div className="flex h-10 items-center rounded-xl border border-slate-200 bg-white px-3 focus-within:border-slate-400">
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 pr-2 border-r border-slate-200">
-                            <Phone size={11} className="text-slate-400" />
-                            <span>+91</span>
-                          </span>
-                          <input
-                            type="tel"
-                            maxLength={10}
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                            placeholder="10-digit mobile"
-                            className="w-full bg-transparent pl-2 text-xs font-medium text-slate-900 outline-none"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Address Line with embedded 1-Click GPS button */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Delivery Address (Flat / House No, Building, Street) *
-                      </label>
-                      <div className="relative flex items-center">
-                        <input
-                          type="text"
-                          value={address}
-                          onChange={(e) => setAddress(e.target.value)}
-                          placeholder="e.g. 104, Green Heights, 1st Cross"
-                          className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-3 pr-28 sm:pr-32 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleDetectLiveLocation}
-                          disabled={detectingLocation}
-                          title={locationSuccess ? "GPS Location Locked" : "Auto-detect location via GPS"}
-                          style={{
-                            borderColor: `${brandPrimaryColor}40`,
-                            color: brandPrimaryColor,
-                            backgroundColor: `${brandPrimaryColor}10`,
-                          }}
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold hover:opacity-90 active:scale-95 transition cursor-pointer select-none"
-                        >
-                          <Navigation size={12} className={detectingLocation ? "animate-spin" : ""} />
-                          <span className="truncate max-w-[90px] sm:max-w-none">
-                            {detectingLocation
-                              ? "Locating..."
-                              : locationSuccess
-                              ? "GPS Locked"
-                              : "1-Click GPS"}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Landmark & PIN code */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Landmark</label>
-                        <input
-                          type="text"
-                          value={landmark}
-                          onChange={(e) => setLandmark(e.target.value)}
-                          placeholder="e.g. Near Metro Station"
-                          className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">PIN Code *</label>
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={pincode}
-                          onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                          placeholder="6-digit PIN"
-                          className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-400"
-                        />
-                      </div>
-                    </div>
-
-                    {/* GPS Coordinates Badge if detected */}
-                    {latitude && longitude && (
-                      <div className="pt-1">
-                        <div className="rounded-xl bg-slate-50 border border-slate-200 p-2 sm:p-2.5 flex items-center justify-between text-xs text-slate-700">
-                          <span className="font-mono text-[10px] sm:text-[11px] flex items-center gap-1.5 truncate">
-                            <MapPin size={12} style={{ color: brandPrimaryColor }} />
-                            GPS: {latitude.toFixed(5)}, {longitude.toFixed(5)}
-                          </span>
-                          <a
-                            href={liveLocationUrl || `https://www.google.com/maps?q=${latitude},${longitude}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold hover:underline shrink-0 ml-2"
-                            style={{ color: brandPrimaryColor }}
-                          >
-                            <span>Open Map</span>
-                            <ExternalLink size={10} />
-                          </a>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Save Address Button */}
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={handleSaveAddress}
-                        style={{ backgroundColor: brandPrimaryColor }}
-                        className="w-full h-11 rounded-xl text-xs sm:text-sm font-bold text-white shadow-2xs hover:opacity-95 transition cursor-pointer"
-                      >
-                        {editingAddressId ? "Save Updated Address" : "Save Delivery Address"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Details Form for Guest or Unverified Customers */}
-                {!isVerifiedSignIn && (
-                  <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-2xs space-y-4">
-                    {/* Sign In vs Guest Toggle or Store Enforcement Badge */}
-                    {onlineSettings?.basics?.phoneSignIn !== false && onlineSettings?.basics?.guestCheckout !== false ? (
-                      <div className="grid grid-cols-2 gap-1.5 sm:gap-2 rounded-xl bg-slate-100 p-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomerAuthMode("signed_in");
-                            setOtpError(null);
-                          }}
-                          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 sm:py-2 px-2 sm:px-3 text-xs font-bold transition ${
-                            customerAuthMode === "signed_in"
-                              ? "bg-white text-slate-900 shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          <Lock size={12} className="text-emerald-600 shrink-0" />
-                          <span className="sm:hidden">Sign In (OTP)</span>
-                          <span className="hidden sm:inline">Sign In (Phone + OTP)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomerAuthMode("guest");
-                            setOtpError(null);
-                          }}
-                          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 sm:py-2 px-2 sm:px-3 text-xs font-bold transition ${
-                            customerAuthMode === "guest"
-                              ? "bg-white text-slate-900 shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          <User size={12} className="text-slate-500 shrink-0" />
-                          <span className="sm:hidden">Guest</span>
-                          <span className="hidden sm:inline">Guest Checkout</span>
-                        </button>
-                      </div>
-                    ) : onlineSettings?.basics?.phoneSignIn !== false ? (
-                      <div className="flex items-center gap-2 rounded-xl bg-indigo-50/70 border border-indigo-100 px-3 py-2 text-xs font-semibold text-indigo-900">
-                        <Lock size={14} className="text-indigo-600 shrink-0" />
-                        <span>Sign In with Phone + OTP Required (Guest checkout disabled by store)</span>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
-                        <User size={14} className="text-slate-500 shrink-0" />
-                        <span>Instant Guest Checkout (Sign-in disabled by store)</span>
-                      </div>
-                    )}
-
-                    {/* OTP Sign-In Card */}
-                    {customerAuthMode === "signed_in" && onlineSettings?.basics?.phoneSignIn !== false ? (
-                      <div className="rounded-2xl border border-indigo-100 bg-indigo-50/30 p-3.5 sm:p-4 space-y-3 shadow-2xs transition-all">
-                        {!otpRequested ? (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <div>
-                                <div className="text-xs font-bold text-slate-900">
-                                  Verify Mobile Number with OTP
-                                </div>
-                                <p className="hidden sm:block text-[11px] text-slate-600 mt-0.5">
-                                  Sign in to unlock saved addresses and order history.
-                                </p>
-                              </div>
-                              <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] sm:text-[10px] font-bold ${
-                                  smsOtpEnabled
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                {smsOtpEnabled ? "SMS Active" : "SMS Gateway Pending"}
-                              </span>
-                            </div>
-
-                            <div className="flex h-12 w-full items-center rounded-xl border border-slate-200 bg-white px-3.5 shadow-2xs focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/10 transition">
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 pr-2.5 border-r border-slate-200 shrink-0">
-                                <Phone size={13} className="text-slate-400" />
-                                <span>+91</span>
-                              </span>
-                              <input
-                                type="tel"
-                                maxLength={10}
-                                value={phone}
-                                onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                                placeholder="10-digit mobile number"
-                                className="w-full bg-transparent pl-3 text-sm font-semibold text-slate-900 outline-none placeholder:text-slate-400 placeholder:font-normal"
-                              />
-                            </div>
-
-                            {/* Google reCAPTCHA Container for Firebase Phone Auth */}
-                            <div id="storefront-recaptcha" className="my-1.5" />
-
-                            <button
-                              type="button"
-                              onClick={handleRequestOtp}
-                              disabled={otpLoading || phone.replace(/\D/g, "").length < 10}
-                              style={{ backgroundColor: brandPrimaryColor }}
-                              className="w-full h-11 sm:h-12 rounded-xl text-xs sm:text-sm font-bold text-white shadow-2xs hover:opacity-95 disabled:opacity-50 transition flex items-center justify-center gap-2 cursor-pointer"
-                            >
-                              {otpLoading ? (
-                                <>
-                                  <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                  <span>Sending OTP...</span>
-                                </>
-                              ) : (
-                                <>
-                                  <span>Send 6-Digit OTP</span>
-                                  <ChevronRight size={15} />
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between rounded-xl bg-white border border-slate-200/90 px-3 py-2 shadow-2xs">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <div className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-                                <span className="text-xs text-slate-600 truncate">
-                                  OTP sent to <strong className="text-slate-900 font-semibold">+91 {phone}</strong>
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={handleEditPhone}
-                                className="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline shrink-0 ml-2 cursor-pointer"
-                              >
-                                Edit
-                              </button>
-                            </div>
-
-                            <div>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                pattern="[0-9]*"
-                                maxLength={6}
-                                value={otpCode}
-                                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                                placeholder="• • • • • •"
-                                autoFocus
-                                className="w-full h-12 rounded-xl border border-slate-300 bg-white text-center font-mono text-xl sm:text-2xl font-bold tracking-[0.45em] sm:tracking-[0.6em] text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 shadow-2xs placeholder:text-slate-300 placeholder:tracking-normal transition"
-                              />
-                            </div>
-
-                            <div className="text-center text-xs text-slate-500 pt-0.5">
-                              {otpResendCountdown > 0 ? (
-                                <span>
-                                  Resend code in{" "}
-                                  <strong className="font-mono font-semibold text-slate-700">
-                                    00:{otpResendCountdown < 10 ? `0${otpResendCountdown}` : otpResendCountdown}
-                                  </strong>
-                                </span>
-                              ) : (
-                                <span>
-                                  Didn&apos;t receive code?{" "}
-                                  <button
-                                    type="button"
-                                    onClick={handleRequestOtp}
-                                    disabled={otpLoading}
-                                    className="font-bold hover:underline cursor-pointer"
-                                    style={{ color: brandPrimaryColor }}
-                                  >
-                                    Resend OTP
-                                  </button>
-                                </span>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={handleVerifyOtp}
-                              disabled={otpLoading || otpCode.length < 6}
-                              className="w-full h-11 sm:h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs sm:text-sm font-bold text-white shadow-2xs disabled:opacity-50 transition flex items-center justify-center gap-2 cursor-pointer"
-                            >
-                              {otpLoading ? (
-                                <>
-                                  <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                  <span>Verifying...</span>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle2 size={16} />
-                                  <span>Verify &amp; Continue</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        )}
-
-                        {otpError && (
-                          <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] font-semibold text-rose-700 flex items-start gap-1.5">
-                            <span className="h-1.5 w-1.5 rounded-full bg-rose-500 mt-1 shrink-0" />
-                            <span>{otpError}</span>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      /* Guest Form Fields */
-                      <div className="space-y-3 pt-1">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Full name *</label>
-                          <input
-                            type="text"
-                            value={name}
-                            onChange={(e) => setName(e.target.value)}
-                            placeholder="Enter your full name"
-                            className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none"
-                            style={{ outlineColor: brandPrimaryColor }}
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">
-                              Phone * <span className="hidden sm:inline font-normal text-slate-400">(Rider contact)</span>
-                            </label>
-                            <div className="flex h-10 items-center rounded-xl border border-slate-200 bg-white px-3 focus-within:border-slate-400">
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 pr-2 border-r border-slate-200">
-                                <Phone size={11} className="text-slate-400" />
-                                <span>+91</span>
-                              </span>
-                              <input
-                                type="tel"
-                                maxLength={10}
-                                value={phone}
-                                onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                                placeholder="10-digit mobile"
-                                className="w-full bg-transparent pl-2 text-xs font-medium text-slate-900 outline-none"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">Email (Optional)</label>
-                            <input
-                              type="email"
-                              value={email}
-                              onChange={(e) => setEmail(e.target.value)}
-                              placeholder="you@example.com"
-                              className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none"
-                              style={{ outlineColor: brandPrimaryColor }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Fulfillment Mode Toggle (Doorstep Delivery vs Store Pickup) */}
-                        {isPayAtStoreEnabled && (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2 sm:p-2.5 space-y-1.5">
-                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
-                              Fulfillment Option
-                            </span>
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFulfillment("delivery");
-                                  if (payment === "pay_at_store") {
-                                    if (isUpiQrEnabled) setPayment("upi_qr");
-                                    else if (isCodEnabled) setPayment("cod");
-                                  }
-                                }}
-                                className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
-                                  fulfillment === "delivery"
-                                    ? "border-emerald-600 bg-white text-emerald-900 shadow-2xs ring-1 ring-emerald-500/20"
-                                    : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300"
-                                }`}
-                              >
-                                <Truck size={14} className={fulfillment === "delivery" ? "text-emerald-600" : "text-slate-400"} />
-                                <span>Doorstep Delivery</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFulfillment("pickup");
-                                  setPayment("pay_at_store");
-                                }}
-                                className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
-                                  fulfillment === "pickup"
-                                    ? "border-emerald-600 bg-white text-emerald-900 shadow-2xs ring-1 ring-emerald-500/20"
-                                    : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300"
-                                }`}
-                              >
-                                <Store size={14} className={fulfillment === "pickup" ? "text-emerald-600" : "text-slate-400"} />
-                                <span>Store Pickup (Pay at Store)</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {fulfillment === "pickup" ? (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
-                            <div className="flex items-center gap-2 text-slate-900 font-bold text-xs">
-                              <Store size={15} className="text-emerald-600" />
-                              <span>Pickup at Counter · {displayStoreName}</span>
-                            </div>
-                            <p className="text-[11.5px] text-slate-600 leading-relaxed">
-                              {storeAddress || "Counter Collection at Store"}. Your items will be packed and held ready for pickup. You can pay via Cash, Card, or UPI standee at the counter.
-                            </p>
-                            <div className="flex items-center gap-2 text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200/80 w-fit">
-                              <CheckCircle2 size={13} className="text-emerald-600" />
-                              <span>Free Store Pickup · No Delivery Fee</span>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            {/* Registered Serviceable Locations Selector */}
-                            {activeServiceableLocations.length > 0 && (
-                              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3 space-y-1.5 sm:space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                                    <MapPin size={13} style={{ color: brandPrimaryColor }} />
-                                    <span>Select Delivery Location / PIN</span>
-                                  </span>
-                                  {matchedServiceableLocation ? (
-                                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold text-emerald-800">
-                                      Deliverable · {matchedServiceableLocation.etaText || "30–45m"}
-                                    </span>
-                                  ) : (
-                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold text-amber-800">
-                                      Registered areas
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {activeServiceableLocations.map((loc) => {
-                                    const isSelected =
-                                      pincode.trim() === loc.pinCode || matchedServiceableLocation?.id === loc.id;
-                                    return (
-                                      <button
-                                        key={loc.id}
-                                        type="button"
-                                        onClick={() => {
-                                          setPincode(loc.pinCode);
-                                          if (!address.trim()) {
-                                            setAddress(loc.areaName);
-                                          }
-                                        }}
-                                        className={`inline-flex items-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold transition ${
-                                          isSelected
-                                            ? "border-emerald-600 bg-emerald-50 text-emerald-900 shadow-2xs"
-                                            : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
-                                        }`}
-                                      >
-                                        <span>{loc.areaName}</span>
-                                        <span className="font-mono text-[9px] sm:text-[10px] text-slate-500">({loc.pinCode})</span>
-                                        <span className="text-[9px] sm:text-[10px] text-emerald-700">
-                                          {loc.deliveryFee === 0 ? "Free" : `₹${loc.deliveryFee}`}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Street Address with embedded 1-Click GPS button */}
-                            <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Delivery Address (Flat / House No, Street) *
-                              </label>
-                              <div className="relative flex items-center">
-                                <input
-                                  type="text"
-                                  value={address}
-                                  onChange={(e) => setAddress(e.target.value)}
-                                  placeholder="e.g. 104, Green Heights, 1st Cross"
-                                  className="w-full h-10 rounded-xl border border-slate-200 bg-white pl-3 pr-28 sm:pr-32 text-xs font-medium text-slate-900 focus:outline-none"
-                                  style={{ outlineColor: brandPrimaryColor }}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={handleDetectLiveLocation}
-                                  disabled={detectingLocation}
-                                  title={locationSuccess ? "GPS Location Locked" : "Auto-detect location via GPS"}
-                                  style={{
-                                    borderColor: `${brandPrimaryColor}40`,
-                                    color: brandPrimaryColor,
-                                    backgroundColor: `${brandPrimaryColor}10`,
-                                  }}
-                                  className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold hover:opacity-90 active:scale-95 transition cursor-pointer select-none"
-                                >
-                                  <Navigation size={12} className={detectingLocation ? "animate-spin" : ""} />
-                                  <span className="truncate max-w-[90px] sm:max-w-none">
-                                    {detectingLocation
-                                      ? "Locating..."
-                                      : locationSuccess
-                                      ? "GPS Locked"
-                                      : "1-Click GPS"}
-                                  </span>
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Landmark & PIN code */}
-                            <div className="grid grid-cols-2 gap-3">
-                              <div>
-                                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Landmark</label>
-                                <input
-                                  type="text"
-                                  value={landmark}
-                                  onChange={(e) => setLandmark(e.target.value)}
-                                  placeholder="e.g. Near Metro"
-                                  className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none"
-                                  style={{ outlineColor: brandPrimaryColor }}
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-xs font-semibold text-slate-700 mb-1">PIN Code *</label>
-                                <input
-                                  type="text"
-                                  maxLength={6}
-                                  value={pincode}
-                                  onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                                  placeholder="6-digit PIN"
-                                  className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none"
-                                  style={{ outlineColor: brandPrimaryColor }}
-                                />
-                              </div>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Tenant Delivery Slots (if configured) */}
-                {fulfillment === "delivery" &&
-                  onlineSettings?.themeConfig?.enableDeliverySlotPicker !== false &&
-                  activeDeliverySlots.length > 0 && (
-                    <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-2xs space-y-3">
-                      <div className="flex items-center justify-between">
-                        <label className="block text-xs font-bold text-slate-800">
-                          Preferred Delivery Slot
-                        </label>
-                        <span className="text-[10px] font-semibold text-slate-400">
-                          Store slots
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {activeDeliverySlots.map((slotObj) => {
-                          const slotKey = `${slotObj.label}${slotObj.sublabel ? ` (${slotObj.sublabel})` : ""}`;
-                          const active = deliverySlot === slotKey || deliverySlot === slotObj.label;
-                          return (
-                            <button
-                              key={slotObj.id}
-                              type="button"
-                              onClick={() => setDeliverySlot(slotKey)}
-                              style={
-                                active
-                                  ? {
-                                      borderColor: brandPrimaryColor,
-                                      backgroundColor: `${brandPrimaryColor}10`,
-                                      color: brandPrimaryColor,
-                                    }
-                                  : undefined
-                              }
-                              className={`flex flex-col items-start justify-between rounded-xl border p-2.5 text-left transition ${
-                                active
-                                  ? "shadow-2xs ring-1 ring-current/20"
-                                  : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
-                              }`}
-                            >
-                              <div className="flex w-full items-center justify-between gap-1">
-                                <span className="text-xs font-bold leading-snug truncate">{slotObj.label}</span>
-                                {slotObj.feeAmount > 0 ? (
-                                  <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800 shrink-0">
-                                    +{formatStorePrice(slotObj.feeAmount * 100)}
-                                  </span>
-                                ) : (
-                                  <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-800 shrink-0">
-                                    Free
-                                  </span>
-                                )}
-                              </div>
-                              {slotObj.sublabel && (
-                                <span className="mt-0.5 text-[11px] font-medium opacity-80 truncate w-full">
-                                  {slotObj.sublabel}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                {/* Special Instructions */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-2xs space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700">Special instructions (Optional)</label>
-                  <textarea
-                    rows={2}
-                    value={specialInstructions}
-                    onChange={(e) => setSpecialInstructions(e.target.value)}
-                    placeholder="e.g. Ring the door bell, leave package with security guard"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-400 resize-none"
-                  />
-                </div>
-              </div>
-
-              {/* Right Column: Order Summary (Desktop) */}
-              <div className="lg:col-span-4 sticky top-20 space-y-4">
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-white"
-                        style={{ backgroundColor: brandPrimaryColor }}
-                      >
-                        <ShoppingBag size={16} />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-semibold text-slate-900">Order Summary</h3>
-                        <p className="text-[11px] text-slate-500">
-                          {totalItemsCount} {totalItemsCount === 1 ? "item" : "items"}
-                        </p>
-                      </div>
-                    </div>
-                    <span
-                      className="flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold"
-                      style={{ backgroundColor: `${brandPrimaryColor}15`, color: brandPrimaryColor }}
-                    >
-                      {totalItemsCount}
-                    </span>
-                  </div>
-
-                  {/* Cart Items List */}
-                  <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto pr-1">
-                    {cartLines.map((line) => (
-                      <div key={line.id} className="py-2.5 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="font-semibold px-1.5 py-0.5 rounded text-[10px]"
-                            style={{ backgroundColor: `${brandPrimaryColor}15`, color: brandPrimaryColor }}
-                          >
-                            x{line.count}
-                          </span>
-                          <span className="font-medium text-slate-800 truncate max-w-[140px]">{line.name}</span>
-                        </div>
-                        <span className="font-semibold text-slate-900">{formatStorePrice(line.lineTotalPaise)}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Promo Code Input */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 flex items-center gap-2">
-                    <Tag size={13} className="text-slate-400 shrink-0 ml-1" />
-                    <input
-                      type="text"
-                      value={coupon}
-                      onChange={(e) => setCoupon(e.target.value.toUpperCase())}
-                      placeholder="Promo or coupon code"
-                      className="flex-1 bg-transparent text-xs font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 outline-none uppercase"
-                    />
-                    {appliedCoupon ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAppliedCoupon(null);
-                          setCoupon("");
-                        }}
-                        className="rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-100 cursor-pointer"
-                      >
-                        Remove
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleApplyCoupon}
-                        style={{ color: brandPrimaryColor }}
-                        className="rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-white cursor-pointer"
-                      >
-                        Apply
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Taxes & Fees Breakdown */}
-                  <div className="border-t border-slate-100 pt-3 space-y-1.5 text-xs text-slate-600">
-                    <div className="flex justify-between">
-                      <span>Subtotal</span>
-                      <span className="font-medium text-slate-900">{formatStorePrice(netSubtotalPaise)}</span>
-                    </div>
-                    {couponDiscountPaise > 0 && (
-                      <div className="flex justify-between text-[11px] text-emerald-700 font-semibold">
-                        <span>Promo Discount ({appliedCoupon?.code})</span>
-                        <span>-{formatStorePrice(couponDiscountPaise)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-[11px] text-slate-500">
-                      <span>CGST ({cgstPct}%)</span>
-                      <span>{formatStorePrice(cgstPaise)}</span>
-                    </div>
-                    <div className="flex justify-between text-[11px] text-slate-500">
-                      <span>SGST ({sgstPct}%)</span>
-                      <span>{formatStorePrice(sgstPaise)}</span>
-                    </div>
-                    {!isTaxInclusive && taxAdditionPaise > 0 && (
-                      <div className="flex justify-between text-[11px] text-amber-700 font-medium">
-                        <span>GST Added ({totalTaxPct}%)</span>
-                        <span>+{formatStorePrice(taxAdditionPaise)}</span>
-                      </div>
-                    )}
-                    {deliveryChargePaise > 0 ? (
-                      <div className="flex justify-between text-[11px] text-slate-500">
-                        <span>Delivery Fee</span>
-                        <span className="font-semibold text-slate-800">{formatStorePrice(deliveryChargePaise)}</span>
-                      </div>
-                    ) : (
-                      <div className="flex justify-between text-[11px] text-emerald-700 font-semibold">
-                        <span>Delivery Fee</span>
-                        <span>FREE</span>
-                      </div>
-                    )}
-                    {packagingChargePaise > 0 && (
-                      <div className="flex justify-between text-[11px] text-slate-500">
-                        <span>Packaging Fee</span>
-                        <span>{formatStorePrice(packagingChargePaise)}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Total Amount Box */}
-                  <div className="rounded-xl bg-[#fffcf7] border border-orange-100 p-3.5 flex items-baseline justify-between">
-                    <span className="text-xs font-bold text-slate-800">Total to Pay</span>
-                    <span className="text-xl font-black text-slate-900">{formatStorePrice(grandTotalPaise)}</span>
-                  </div>
-
-                  {/* Proceed to Pay Action */}
-                  <button
-                    type="button"
-                    onClick={handleProceedToPayment}
-                    style={{ backgroundColor: brandPrimaryColor }}
-                    className="w-full flex items-center justify-center gap-2 rounded-full text-white py-3.5 text-xs font-bold uppercase tracking-wider shadow-sm hover:opacity-95 transition cursor-pointer"
-                  >
-                    <span>Proceed to Pay</span>
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <PaymentPageView
-              grandTotalPaise={grandTotalPaise}
-              checkoutOrderId={checkoutOrderId}
-              formattedPaymentTimer={formattedPaymentTimer}
-              paymentTimerSeconds={paymentTimerSeconds}
-              displayStoreName={displayStoreName}
-              customerName={name}
-              customerPhone={phone}
-              customerAddress={address}
-              landmark={landmark}
-              pincode={pincode}
-              etaText={matchedServiceableLocation?.etaText || deliverySlot || "25–35 mins"}
-              fulfillment={fulfillment}
-              setFulfillment={setFulfillment}
-              payment={payment}
-              setPayment={setPayment}
-              onBack={() => {
-                setCheckoutStep("details");
-                if (typeof window !== "undefined") {
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }
+      {/* Smooth Animated Transition Overlay when moving from Cart -> Payment Screen */}
+      {openingPaymentScreen && (
+        <div
+          className="fixed inset-0 z-[120] flex flex-col items-center justify-center px-6 sf-sheet-in"
+          style={{ backgroundColor: unifiedPalette.surface, color: unifiedPalette.text }}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="relative mb-5 flex size-20 items-center justify-center">
+            <span
+              className="absolute inset-0 animate-spin rounded-full border-[3px] border-transparent"
+              style={{
+                borderTopColor: unifiedPalette.primary,
+                borderRightColor: unifiedPalette.accent,
+                animationDuration: "0.85s",
               }}
-              onPlaceOrder={handlePlaceOrder}
-              submittingOrder={submittingOrder}
-              formatStorePrice={formatStorePrice}
-              isUpiQrEnabled={isUpiQrEnabled}
-              isCodEnabled={isCodEnabled}
-              isPayAtStoreEnabled={isPayAtStoreEnabled}
-              isRazorpayEnabled={isRazorpayEnabled}
-              isPhonePeEnabled={isPhonePeEnabled}
-              isPaytmEnabled={isPaytmEnabled}
-              totalItemsCount={totalItemsCount}
-              upiConfig={upiConfig}
-              upiQrDataUrl={upiQrDataUrl}
-              upiUtr={upiUtr}
-              setUpiUtr={setUpiUtr}
-              upiUtrError={upiUtrError}
-              setUpiUtrError={setUpiUtrError}
-              copiedUpi={copiedUpi}
-              setCopiedUpi={setCopiedUpi}
-              brandPrimaryColor={brandPrimaryColor}
             />
-          )}
-        </main>
-      )}
-
-      {/* FIXED BOTTOM BAR ON DETAILS PAGE (Matches Image 1 UX with Total & View Detailed Bill) */}
-      {viewMode === "checkout" && checkoutStep === "details" && !orderConfirmed && !confirmingPayment && totalItemsCount > 0 && (
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] px-4 py-3 sm:px-6 sm:py-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150">
-          <div className="mx-auto max-w-7xl flex items-center justify-between gap-3">
-            {/* Left: Total Amount & Clickable View Detailed Bill */}
-            <div className="flex flex-col items-start leading-tight">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-lg sm:text-2xl font-black tracking-tight text-slate-900">
-                  {formatStorePrice(grandTotalPaise)}
-                </span>
-                {couponDiscountPaise > 0 && (
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
-                    Saved {formatStorePrice(couponDiscountPaise)}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailedBillOpen(true)}
-                className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-blue-600 hover:text-blue-700 hover:underline transition cursor-pointer"
-              >
-                <span>VIEW BILL</span>
-                <ChevronUp size={13} />
-              </button>
-            </div>
-
-            {/* Right: Proceed to Pay Action */}
-            <button
-              type="button"
-              onClick={handleProceedToPayment}
-              style={{ backgroundColor: brandPrimaryColor }}
-              className="flex items-center justify-center gap-1.5 sm:gap-2 h-11 sm:h-12 px-6 sm:px-8 rounded-full text-xs sm:text-sm font-bold text-white shadow-md hover:opacity-95 active:scale-95 transition cursor-pointer shrink-0"
+            <div
+              className="flex size-14 items-center justify-center rounded-full"
+              style={{ backgroundColor: unifiedPalette.primarySoft, color: unifiedPalette.primary }}
             >
-              <span>Proceed to Pay</span>
-              <ChevronRight size={16} />
-            </button>
+              <Lock className="size-6" />
+            </div>
           </div>
+          <p className="text-[16px] font-bold" style={{ color: unifiedPalette.text }}>
+            Opening Secure Payment…
+          </p>
+          <p className="mt-1 text-[12.5px]" style={{ color: unifiedPalette.muted }}>
+            Verifying your cart &amp; store payment options
+          </p>
         </div>
       )}
 
-      {/* DETAILED BILL MODAL / BOTTOM SHEET */}
-      {detailedBillOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-white p-5 sm:p-6 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto animate-in slide-in-from-bottom-6 duration-200">
-            {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Receipt size={18} style={{ color: brandPrimaryColor }} />
-                <h3 className="text-base font-bold text-slate-900">Detailed Bill Breakdown</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailedBillOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
+      {/* Saved Addresses Sheet (DB-backed CRUD — available in Cart, Header, & Profile) */}
+      <StorefrontAddressSheet
+        open={addressSheetOpen}
+        storeSlug={slug}
+        palette={unifiedPalette}
+        addresses={dbAddresses}
+        selectedAddressId={activeDbAddress?.id || null}
+        customerDefaultName={storefrontCustomer?.name || name}
+        customerDefaultPhone={storefrontCustomer?.phone || phone}
+        onClose={() => setAddressSheetOpen(false)}
+        onSelect={(addr) => {
+          setSelectedDbAddressId(addr.id);
+          setAddress(addr.full_address);
+          setLandmark(addr.landmark || "");
+          setPincode(addr.pincode || "");
+          setActivePincode(addr.pincode || "");
+          const nextCoords = toValidBuyerCoords(addr.latitude, addr.longitude);
+          setLatitude(nextCoords ? nextCoords.lat : null);
+          setLongitude(nextCoords ? nextCoords.lng : null);
+          setBuyerCoords(nextCoords);
+          setAddressSheetOpen(false);
+        }}
+        onAddressesChange={(nextAddrs) => {
+          setDbAddresses(nextAddrs);
+          const sess = readCustomerSession();
+          if (sess) {
+            writeCustomerSession({ ...sess, addresses: nextAddrs });
+          }
+          if (nextAddrs.length > 0 && !nextAddrs.some((a) => a.id === selectedDbAddressId)) {
+            const def = nextAddrs.find((a) => a.is_default) || nextAddrs[0];
+            if (def) {
+              setSelectedDbAddressId(def.id);
+              setAddress(def.full_address);
+              setLandmark(def.landmark || "");
+              setPincode(def.pincode || "");
+              setActivePincode(def.pincode || "");
+              const defCoords = toValidBuyerCoords(def.latitude, def.longitude);
+              setLatitude(defCoords ? defCoords.lat : null);
+              setLongitude(defCoords ? defCoords.lng : null);
+              setBuyerCoords(defCoords);
+            }
+          }
+        }}
+        onPickOnMap={(cb) => {
+          pendingMapCallbackRef.current = cb;
+          setLocationModalOpen(true);
+        }}
+      />
 
-            {/* Itemized Cart List */}
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Items Ordered</div>
-              <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto pr-1">
-                {cartLines.map((line) => (
-                  <div key={line.id} className="py-2 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-bold text-slate-700">x{line.count}</span>
-                      <span className="font-medium text-slate-900 truncate max-w-[200px]">{line.name}</span>
+      {/* Compact Login / Guest Gate opened directly from Cart (Eliminates Image 6 Form) */}
+      <StorefrontAuthGateModal
+        open={authGateOpen}
+        storeSlug={slug}
+        storeName={displayStoreName}
+        palette={unifiedPalette}
+        phoneSignInEnabled={onlineSettings?.basics?.phoneSignIn !== false}
+        guestCheckoutEnabled={onlineSettings?.basics?.guestCheckout !== false}
+        initialMode={authGateInitialMode}
+        initialGuest={guestDetails || { name, phone, email, address, landmark, pincode, latitude, longitude }}
+        onClose={() => setAuthGateOpen(false)}
+        onAuthenticated={({ customer: authCust, addresses: authAddrs }) => {
+          setStorefrontCustomer(authCust);
+          setDbAddresses(authAddrs);
+          setIsVerifiedSignIn(true);
+          setCustomerAuthMode("signed_in");
+          if (authCust.name) setName(authCust.name);
+          if (authCust.phone) setPhone(authCust.phone);
+          if (authCust.email) setEmail(authCust.email);
+          if (authCust.gstin) setGstin(authCust.gstin);
+          setLoyaltyBalance(Number(authCust.loyalty_points ?? 0));
+          const def = authAddrs.find((a) => a.is_default) || authAddrs[0] || null;
+          if (def) {
+            setSelectedDbAddressId(def.id);
+            setAddress(def.full_address);
+            setLandmark(def.landmark || "");
+            setPincode(def.pincode || "");
+          } else {
+            setAddressSheetOpen(true);
+          }
+          setAuthGateOpen(false);
+          void refreshCustomerOrders(authCust.phone, true);
+        }}
+        onGuestReady={(guest) => {
+          setGuestDetails(guest);
+          setName(guest.name);
+          setPhone(guest.phone);
+          setEmail(guest.email);
+          setAddress(guest.address);
+          setLandmark(guest.landmark);
+          setPincode(guest.pincode);
+          setActivePincode(guest.pincode || "");
+          const nextCoords = toValidBuyerCoords(guest.latitude, guest.longitude);
+          setLatitude(nextCoords ? nextCoords.lat : null);
+          setLongitude(nextCoords ? nextCoords.lng : null);
+          setBuyerCoords(nextCoords);
+          setAuthGateOpen(false);
+        }}
+        onPickGuestMap={(cb) => {
+          pendingMapCallbackRef.current = cb;
+          setLocationModalOpen(true);
+        }}
+      />
+
+      {/* Payment Options Full Screen (Reference Image 5 — Strictly Enabled Gateways Only) */}
+      {paymentScreenOpen && !paymentProcessingState && !paymentFailedState && !orderConfirmed && (
+        <StorefrontPaymentOptions
+          palette={unifiedPalette}
+          storeName={displayStoreName}
+          itemCount={effectiveCartQuote?.item_count ?? totalItemsCount}
+          totalPaise={effectiveCartQuote?.grand_total_paise ?? grandTotalPaise}
+          currencySymbol={currencySymbol}
+          deliveryEtaLabel={
+            deliveryPromiseInfo?.estimated_delivery_label ||
+            deliveryPromiseInfo?.summary_label ||
+            deliveryPromiseInfo?.badge_label ||
+            "Doorstep delivery"
+          }
+          addressLabel={
+            storefrontCustomer
+              ? activeDbAddress?.label || "Delivery Address"
+              : guestDetails?.name || "Guest Delivery"
+          }
+          addressFull={
+            storefrontCustomer
+              ? activeDbAddress?.full_address || address
+              : [guestDetails?.address, guestDetails?.landmark, guestDetails?.city, guestDetails?.pincode]
+                  .filter(Boolean)
+                  .join(", ")
+          }
+          enabledGateways={enabledRealGateways}
+          submitting={submittingOrder}
+          errorMessage={paymentErrorMsg}
+          onBack={() => {
+            setPaymentScreenOpen(false);
+            setPaymentErrorMsg(null);
+            setCartDrawerOpen(true);
+          }}
+          onCancelPayment={() => {
+            setPaymentScreenOpen(false);
+            setPaymentErrorMsg(null);
+            setPaymentFailedState({
+              variant: "cancelled",
+              reason: "You cancelled payment before completing your order.",
+              orderNumber: null,
+            });
+          }}
+          onPay={(method) => void handleUnifiedPay(method)}
+        />
+      )}
+
+      {/* Payment Processing Full-Screen Animated Overlay (Reference Image 5) */}
+      {paymentProcessingState && !orderConfirmed && (
+        <StorefrontPaymentProcessing
+          palette={unifiedPalette}
+          storeName={displayStoreName}
+          storeLogoUrl={logoUrl || null}
+          providerLabel={paymentProcessingState.provider.toUpperCase()}
+          qrDataUrl={paymentProcessingState.qrDataUrl || desktopPayQr}
+          onCancelPayment={() => void handleCancelProcessingPayment()}
+          cancelling={cancellingPayment}
+        />
+      )}
+
+      {/* Payment Cancelled / Failed Full-Screen Recovery Overlay (Reference Image 6 — Cart Preserved) */}
+      {paymentFailedState && !orderConfirmed && (
+        <StorefrontPaymentFailed
+          palette={unifiedPalette}
+          variant={paymentFailedState.variant}
+          reason={paymentFailedState.reason}
+          orderNumber={paymentFailedState.orderNumber}
+          onGoToCart={() => {
+            setPaymentFailedState(null);
+            setPaymentScreenOpen(false);
+            setCartDrawerOpen(true);
+          }}
+        />
+      )}
+
+      {/* DETAILED BILL MODAL + FLOATING CART, MOBILE DOCK, WHATSAPP & PINCODE STATUS */}
+      <LiveShopDetailedBillModal
+        open={detailedBillOpen}
+        onClose={() => setDetailedBillOpen(false)}
+        brandPrimaryColor={brandPrimaryColor}
+        cartLines={cartLines}
+        netSubtotalPaise={netSubtotalPaise}
+        couponDiscountPaise={couponDiscountPaise}
+        appliedCouponCode={appliedCoupon?.code}
+        cgstPct={cgstPct}
+        cgstPaise={cgstPaise}
+        sgstPct={sgstPct}
+        sgstPaise={sgstPaise}
+        deliveryChargePaise={deliveryChargePaise}
+        packagingChargePaise={packagingChargePaise}
+        loyaltyPoints={loyaltyPoints}
+        grandTotalPaise={grandTotalPaise}
+        formatStorePrice={formatStorePrice}
+      />
+
+      <LiveShopFloatingOverlays
+        totalItemsCount={totalItemsCount}
+        viewMode={viewMode}
+        checkoutStep={checkoutStep}
+        cartDrawerOpen={cartDrawerOpen}
+        dismissedCartBar={dismissedCartBar}
+        orderConfirmed={orderConfirmed}
+        showNavDock={showNavDock}
+        defaultSubViewKind={defaultSubView.kind}
+        onlineSettings={onlineSettings}
+        cartDropRipple={cartDropRipple}
+        cartBarBounce={cartBarBounce}
+        cartLines={cartLines}
+        brandPrimaryColor={brandPrimaryColor}
+        actionColor={actionColor}
+        displayStoreName={displayStoreName}
+        grandTotalPaise={grandTotalPaise}
+        activeTrackingOrder={activeTrackingOrder}
+        trackingPillMini={trackingPillMini}
+        setTrackingPillMini={setTrackingPillMini}
+        floatingWhatsappHref={floatingWhatsappHref}
+        aiStorefrontReady={aiPublicStatus.storefrontAiReady}
+        activeThemeVariant={activeThemeVariant}
+        pincodeChecking={pincodeChecking}
+        pincodeStatus={pincodeStatus}
+        pincodeValid={pincodeValid}
+        pincodeClosedNotice={pincodeClosedNotice}
+        detectingLocation={detectingLocation}
+        hasDeliverySlotsFlag={hasDeliverySlotsFlag}
+        formatStorePrice={formatStorePrice}
+        onOpenCartDrawer={() => setCartDrawerOpen(true)}
+        onDismissCartBar={() => setDismissedCartBar(true)}
+        onDetectLiveLocation={handleDetectLiveLocation}
+        onDismissPincodeStatus={() => {
+          setPincodeStatus(null);
+          setPincodeValid(null);
+          setPincodeClosedNotice(null);
+        }}
+        onOpenScheduleSlot={() => {
+          setCartDrawerOpen(true);
+          setScheduleOpenTrigger((t) => t + 1);
+        }}
+      />
+
+      {/* Live Cart-Triggered Cross-Sell Shelf (Item / Category / Basket Value ₹ / Always Rules) */}
+      {viewMode === "catalog" &&
+        !orderConfirmed &&
+        !cartDrawerOpen &&
+        totalItemsCount > 0 &&
+        hasMatchedCartRule &&
+        cartRecommendations.length > 0 && (
+          <section
+            aria-label={cartRecommendationHeadline}
+            className="mx-auto w-full px-4 py-5"
+            style={{ maxWidth: "1280px" }}
+          >
+            <div
+              className="rounded-2xl border p-4 shadow-xs"
+              style={{
+                backgroundColor: unifiedPalette.surface,
+                borderColor: unifiedPalette.border,
+              }}
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="grid size-7 shrink-0 place-items-center rounded-lg"
+                    style={{
+                      backgroundColor: unifiedPalette.primarySoft,
+                      color: unifiedPalette.primary,
+                    }}
+                  >
+                    <ShoppingBag size={14} />
+                  </span>
+                  <h2
+                    className="truncate text-[15px] font-bold tracking-tight"
+                    style={{ color: unifiedPalette.text }}
+                  >
+                    {cartRecommendationHeadline}
+                  </h2>
+                </div>
+                <span
+                  className="shrink-0 text-[11px] font-semibold"
+                  style={{ color: unifiedPalette.muted }}
+                >
+                  Pairs with your basket
+                </span>
+              </div>
+              <div className="flex gap-3 overflow-x-auto pb-1">
+                {cartRecommendations.slice(0, 8).map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex w-[156px] shrink-0 flex-col justify-between rounded-xl border p-2.5"
+                    style={{
+                      borderColor: unifiedPalette.border,
+                      backgroundColor: unifiedPalette.canvas,
+                    }}
+                  >
+                    <div>
+                      {rec.image_url ? (
+                        <img
+                          src={rec.image_url}
+                          alt={rec.name}
+                          className="h-24 w-full rounded-lg object-cover"
+                        />
+                      ) : (
+                        <div
+                          className="grid h-24 w-full place-items-center rounded-lg"
+                          style={{
+                            backgroundColor: unifiedPalette.surface,
+                            color: unifiedPalette.muted,
+                          }}
+                        >
+                          <ShoppingBag size={20} className="opacity-45" />
+                        </div>
+                      )}
+                      <div
+                        className="mt-2 line-clamp-2 text-[12.5px] font-semibold leading-snug"
+                        style={{ color: unifiedPalette.text }}
+                      >
+                        {rec.name}
+                      </div>
+                      {rec.unit ? (
+                        <div className="mt-0.5 text-[11px]" style={{ color: unifiedPalette.muted }}>
+                          {rec.unit}
+                        </div>
+                      ) : null}
                     </div>
-                    <span className="font-semibold text-slate-900">{formatStorePrice(line.lineTotalPaise)}</span>
+                    <div className="mt-2.5 flex items-center justify-between gap-1.5">
+                      <span
+                        className="text-[13px] font-bold tabular-nums"
+                        style={{ color: unifiedPalette.text }}
+                      >
+                        {formatStorefrontMoney(rec.selling_price_paise, resolvedCurrency)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateItemQty(rec.id, (qty[rec.id] || 0) + 1)}
+                        className="inline-flex cursor-pointer items-center gap-0.5 rounded-lg px-2.5 py-1 text-[11.5px] font-bold transition hover:opacity-90"
+                        style={{
+                          backgroundColor: unifiedPalette.primary,
+                          color: unifiedPalette.primaryInk,
+                        }}
+                      >
+                        <Plus size={12} />
+                        Add
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
-
-            {/* Charges Breakdown */}
-            <div className="border-t border-slate-100 pt-3 space-y-2 text-xs text-slate-600">
-              <div className="flex justify-between">
-                <span>Items Subtotal</span>
-                <span className="font-semibold text-slate-900">{formatStorePrice(netSubtotalPaise)}</span>
-              </div>
-              {couponDiscountPaise > 0 && (
-                <div className="flex justify-between text-emerald-700 font-semibold">
-                  <span>Coupon Discount ({appliedCoupon?.code})</span>
-                  <span>-{formatStorePrice(couponDiscountPaise)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>CGST ({cgstPct}%)</span>
-                <span>{formatStorePrice(cgstPaise)}</span>
-              </div>
-              <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>SGST ({sgstPct}%)</span>
-                <span>{formatStorePrice(sgstPaise)}</span>
-              </div>
-              {deliveryChargePaise > 0 ? (
-                <div className="flex justify-between">
-                  <span>Delivery Fee</span>
-                  <span className="font-semibold text-slate-900">{formatStorePrice(deliveryChargePaise)}</span>
-                </div>
-              ) : (
-                <div className="flex justify-between text-emerald-700 font-semibold">
-                  <span>Delivery Fee</span>
-                  <span>FREE</span>
-                </div>
-              )}
-              {packagingChargePaise > 0 && (
-                <div className="flex justify-between">
-                  <span>Packaging Charges</span>
-                  <span>{formatStorePrice(packagingChargePaise)}</span>
-                </div>
-              )}
-              {loyaltyPoints > 0 && (
-                <div className="flex justify-between text-orange-700 font-semibold">
-                  <span>Loyalty Discount ({loyaltyPoints} pts)</span>
-                  <span>-{formatStorePrice(loyaltyPoints * 100)}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Grand Total Row */}
-            <div className="border-t border-slate-200 pt-3 flex items-baseline justify-between">
-              <span className="text-sm font-bold text-slate-900">Final Amount to Pay</span>
-              <span className="text-xl font-black text-slate-900">{formatStorePrice(grandTotalPaise)}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setDetailedBillOpen(false)}
-              className="w-full h-11 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer"
-            >
-              Close Breakdown
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Bottom-Center Floating Cart Pill (Decreased size per Image 1 request) */}
-      {totalItemsCount > 0 &&
-        viewMode === "catalog" &&
-        !cartDrawerOpen &&
-        onlineSettings?.themeConfig?.stickyCartBarMobile !== false && (
-          <div className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 animate-in fade-in slide-in-from-bottom-2 duration-200">
-            <button
-              type="button"
-              onClick={() => setCartDrawerOpen(true)}
-              className="group flex items-center justify-between gap-3 sm:gap-4 rounded-full bg-[#e05a00] hover:bg-[#cc5200] px-2.5 py-1.5 text-white shadow-[0_10px_26px_rgba(224,90,0,0.4)] transition-all transform active:scale-95 min-w-[195px] sm:min-w-[225px] max-w-[260px] cursor-pointer"
-            >
-              {/* Left Circular Bag Badge with White Item Count Pill */}
-              <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/15">
-                <ShoppingBag size={15} className="text-white" />
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[9.5px] font-black text-[#e05a00] shadow-2xs">
-                  {totalItemsCount}
-                </span>
-              </div>
-
-              {/* Center VIEW CART + Bold Price */}
-              <div className="flex flex-col items-start text-left leading-none">
-                <span className="text-[9px] font-extrabold uppercase tracking-wider text-white/90">
-                  VIEW CART
-                </span>
-                <span className="mt-0.5 text-xs sm:text-sm font-black tracking-tight text-white">
-                  {formatStorePrice(grandTotalPaise)}
-                </span>
-              </div>
-
-              {/* Right Circular Arrow Button */}
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/15 group-hover:bg-black/25 transition">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-4 w-4 text-white"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M5 12h14" />
-                  <path d="m13 6 6 6-6 6" />
-                </svg>
-              </div>
-            </button>
-          </div>
+          </section>
         )}
 
-      {/* Floating WhatsApp chat button if enabled in Online Store settings */}
-      {onlineSettings?.contact?.enableFloatingWhatsapp === true && onlineSettings?.contact?.whatsappNumber && (
-        <a
-          href={`https://wa.me/${(onlineSettings.contact.whatsappNumber || "").replace(/\D/g, "")}?text=${encodeURIComponent(
-            onlineSettings.contact.whatsappPrefillText ||
-              "Hi, I would like to place an order from your online store.",
-          )}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Chat on WhatsApp"
-          className={`fixed ${
-            totalItemsCount > 0 && viewMode === "catalog" && activeTrackingOrder
-              ? "bottom-[190px] sm:bottom-24"
-              : (totalItemsCount > 0 || activeTrackingOrder) && viewMode === "catalog"
-              ? "bottom-[136px] sm:bottom-24"
-              : "bottom-24 sm:bottom-24"
-          } right-4 sm:right-6 z-40 flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#25D366] text-white shadow-[0_8px_25px_rgba(37,211,102,0.45)] hover:shadow-[0_12px_32px_rgba(37,211,102,0.65)] hover:scale-105 active:scale-95 transition-all duration-200 group border border-white/40`}
-        >
-          <svg className="h-6 w-6 sm:h-7 sm:w-7 fill-current" viewBox="0 0 24 24">
-            <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z" />
-          </svg>
-          <span className="pointer-events-none absolute right-full mr-2.5 hidden sm:group-hover:flex items-center whitespace-nowrap rounded-lg bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-white shadow-md backdrop-blur-xs">
-            Chat on WhatsApp
-          </span>
-        </a>
-      )}
-
-      {/* Storefront Footer - Displayed on home page only (catalog view) and OFF by default per tenant settings */}
-      {viewMode === "catalog" && !orderConfirmed && Boolean(onlineSettings?.topbarFooter?.showFooter) && (() => {
-        const footerBgColor = onlineSettings?.topbarFooter?.footerBgColor?.trim() || "#ffffff";
-        const footerTextColor = onlineSettings?.topbarFooter?.footerTextColor?.trim() || "#475569";
-        const footerLayout = onlineSettings?.topbarFooter?.footerLayout || "columns";
-        const paymentBadges = (
-          onlineSettings?.topbarFooter?.paymentBadgesText ||
-          "UPI, Visa / MasterCard, Razorpay, Cash on Delivery"
-        )
-          .split(",")
-          .map((b) => b.trim())
-          .filter(Boolean);
-
-        return (
-          <footer
-            className="mt-16 border-t border-slate-200 transition-colors"
-            style={{ backgroundColor: footerBgColor, color: footerTextColor }}
-          >
-            <div className="mx-auto max-w-7xl px-4 sm:px-6 py-10">
-              {footerLayout === "centered" ? (
-                /* Layout 2: Centered */
-                <div className="text-center space-y-6">
-                  <div className="flex flex-col items-center gap-2">
-                    {logoUrl ? (
-                      <img src={logoUrl} alt={displayStoreName} className="h-9 w-auto max-w-[140px] object-contain" />
-                    ) : (
-                      <div
-                        className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-2xs"
-                        style={{ backgroundColor: brandPrimaryColor }}
-                      >
-                        <Utensils size={20} />
-                      </div>
-                    )}
-                    <span className="font-bold text-base tracking-tight">{displayStoreName}</span>
-                  </div>
-
-                  <p className="text-xs max-w-lg mx-auto opacity-80 leading-relaxed">
-                    {onlineSettings?.topbarFooter?.footerAboutText ||
-                      onlineSettings?.branding?.brandTagline ||
-                      "Freshly prepared meals and daily essentials delivered directly to your doorstep or ready for instant in-store pickup."}
-                  </p>
-
-                  {onlineSettings?.topbarFooter?.showStoreTimingsInFooter !== false &&
-                    (onlineSettings?.contact?.openingHoursText || hours) && (
-                      <div className="inline-flex items-center gap-1.5 rounded-full border border-current/15 px-3 py-1 text-xs opacity-85">
-                        <span className="font-semibold">Store Timings:</span>
-                        <span>{onlineSettings?.contact?.openingHoursText || hours}</span>
-                      </div>
-                    )}
-
-                  {/* Customer Support & Policies Links */}
-                  <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs">
-                    {onlineSettings?.topbarFooter?.showPhoneInFooter !== false && onlineSettings?.contact?.supportPhone && (
-                      <a
-                        href={`tel:${onlineSettings.contact.supportPhone}`}
-                        className="hover:underline font-medium inline-flex items-center gap-1"
-                      >
-                        <Phone size={13} className="opacity-70" />
-                        <span>{onlineSettings.contact.supportPhone}</span>
-                      </a>
-                    )}
-                    {onlineSettings?.topbarFooter?.showEmailInFooter !== false && onlineSettings?.contact?.supportEmail && (
-                      <a
-                        href={`mailto:${onlineSettings.contact.supportEmail}`}
-                        className="hover:underline font-medium inline-flex items-center gap-1"
-                      >
-                        <Mail size={13} className="opacity-70" />
-                        <span>{onlineSettings.contact.supportEmail}</span>
-                      </a>
-                    )}
-                    {onlineSettings?.topbarFooter?.showInquiryInFooter !== false && (
-                      <button
-                        type="button"
-                        onClick={() => setContactModalOpen(true)}
-                        className="hover:underline font-medium inline-flex items-center gap-1"
-                      >
-                        <MessageSquare size={13} className="opacity-70" />
-                        <span>Support Inquiry</span>
-                      </button>
-                    )}
-                    {onlineSettings?.topbarFooter?.showOrderTrackingLink !== false && (
-                      <Link
-                        href="/track"
-                        className="hover:underline font-semibold"
-                        style={{ color: brandPrimaryColor }}
-                      >
-                        Track Your Order →
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setActivePolicyModal("refund")}
-                      className="hover:underline opacity-80 hover:opacity-100 transition"
-                    >
-                      Refund Policy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActivePolicyModal("privacy")}
-                      className="hover:underline opacity-80 hover:opacity-100 transition"
-                    >
-                      Privacy Policy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActivePolicyModal("terms")}
-                      className="hover:underline opacity-80 hover:opacity-100 transition"
-                    >
-                      Terms of Service
-                    </button>
-                  </div>
-
-                  {/* Social Links */}
-                  {onlineSettings?.social && (
-                    <div className="flex flex-wrap items-center justify-center gap-4 text-xs opacity-75">
-                      {onlineSettings.social.instagram && (
-                        <a href={onlineSettings.social.instagram} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Instagram</a>
-                      )}
-                      {onlineSettings.social.facebook && (
-                        <a href={onlineSettings.social.facebook} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Facebook</a>
-                      )}
-                      {onlineSettings.social.twitterX && (
-                        <a href={onlineSettings.social.twitterX} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Twitter / X</a>
-                      )}
-                      {onlineSettings.social.youtube && (
-                        <a href={onlineSettings.social.youtube} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">YouTube</a>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Newsletter Signup */}
-                  {onlineSettings?.topbarFooter?.showNewsletterInFooter !== false && (
-                    <div className="pt-2 max-w-sm mx-auto">
-                      <div className="text-xs font-semibold mb-1.5">
-                        {onlineSettings?.topbarFooter?.newsletterHeadline || "Subscribe for Exclusive Store Offers"}
-                      </div>
-                      {newsletterSubscribed ? (
-                        <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-600">
-                          <CheckCircle2 size={14} className="shrink-0" />
-                          <span>Subscribed! You&apos;ll receive our latest deals.</span>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="email"
-                            value={newsletterEmail}
-                            onChange={(e) => setNewsletterEmail(e.target.value)}
-                            placeholder="Enter your email"
-                            className="h-9 flex-1 rounded-xl border border-current/20 bg-white/90 px-3 text-xs text-slate-900 outline-none focus:bg-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={handleSubscribeNewsletter}
-                            style={{ backgroundColor: brandPrimaryColor }}
-                            className="h-9 rounded-xl px-3.5 text-xs font-semibold text-white hover:opacity-95 transition shrink-0"
-                          >
-                            Subscribe
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Payment Badges */}
-                  {onlineSettings?.topbarFooter?.showPaymentIconsInFooter !== false && paymentBadges.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2">
-                      {paymentBadges.map((badge) => (
-                        <span
-                          key={badge}
-                          className="rounded-lg border border-current/15 bg-current/5 px-2.5 py-1 text-[11px] font-medium"
-                        >
-                          {badge}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+      {/* Unified Storefront Home Footer Across ALL 4 Themes (Completely hidden when showFooter === false) */}
+      {viewMode === "catalog" &&
+        !orderConfirmed &&
+        onlineSettings?.topbarFooter?.showFooter !== false && (
+          <>
+            {newsletterError ? (
+              <div className="mx-auto max-w-[1280px] px-4 pb-2">
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span>{newsletterError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss newsletter error"
+                    onClick={() => setNewsletterError(null)}
+                    className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
-              ) : footerLayout === "minimal" ? (
-                /* Layout 3: Minimal */
-                <div className="space-y-6">
-                  <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-                    <div className="flex items-center gap-3">
-                      {logoUrl ? (
-                        <img src={logoUrl} alt={displayStoreName} className="h-8 w-auto max-w-[120px] object-contain" />
-                      ) : (
-                        <div
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white shadow-2xs"
-                          style={{ backgroundColor: brandPrimaryColor }}
-                        >
-                          <Utensils size={16} />
-                        </div>
-                      )}
-                      <div>
-                        <div className="font-bold text-sm tracking-tight">{displayStoreName}</div>
-                        <p className="text-[11px] opacity-75">
-                          {onlineSettings?.branding?.brandTagline || "Direct Online Store"}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 text-xs">
-                      {onlineSettings?.topbarFooter?.showPhoneInFooter !== false && onlineSettings?.contact?.supportPhone && (
-                        <a href={`tel:${onlineSettings.contact.supportPhone}`} className="hover:underline font-medium">
-                          {onlineSettings.contact.supportPhone}
-                        </a>
-                      )}
-                      {onlineSettings?.topbarFooter?.showOrderTrackingLink !== false && (
-                        <Link href="/track" className="hover:underline font-semibold" style={{ color: brandPrimaryColor }}>
-                          Track Order
-                        </Link>
-                      )}
-                      {onlineSettings?.topbarFooter?.showInquiryInFooter !== false && (
-                        <button
-                          type="button"
-                          onClick={() => setContactModalOpen(true)}
-                          className="hover:underline font-medium"
-                        >
-                          Support Inquiry
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setActivePolicyModal("refund")}
-                        className="hover:underline opacity-80"
-                      >
-                        Refund Policy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActivePolicyModal("privacy")}
-                        className="hover:underline opacity-80"
-                      >
-                        Privacy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActivePolicyModal("terms")}
-                        className="hover:underline opacity-80"
-                      >
-                        Terms
-                      </button>
-                    </div>
-                  </div>
-
-                  {onlineSettings?.topbarFooter?.showPaymentIconsInFooter !== false && paymentBadges.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-center md:justify-start gap-1.5 pt-2 border-t border-current/10">
-                      {paymentBadges.map((badge) => (
-                        <span
-                          key={badge}
-                          className="rounded-md border border-current/15 bg-current/5 px-2 py-0.5 text-[10px] font-medium"
-                        >
-                          {badge}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                /* Layout 1: Columns (Default) */
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
-                  <div className="md:col-span-2 space-y-3">
-                    <div className="flex items-center gap-2.5">
-                      {logoUrl ? (
-                        <img src={logoUrl} alt={displayStoreName} className="h-8 w-auto max-w-[130px] object-contain" />
-                      ) : (
-                        <div
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-white shadow-2xs"
-                          style={{ backgroundColor: brandPrimaryColor }}
-                        >
-                          <Utensils size={16} />
-                        </div>
-                      )}
-                      <span className="font-bold text-sm tracking-tight">{displayStoreName}</span>
-                    </div>
-                    <p className="text-xs opacity-80 leading-relaxed max-w-md">
-                      {onlineSettings?.topbarFooter?.footerAboutText ||
-                        onlineSettings?.branding?.brandTagline ||
-                        "Freshly prepared meals and daily essentials delivered directly to your doorstep or ready for instant in-store pickup."}
-                    </p>
-                    {onlineSettings?.topbarFooter?.showStoreTimingsInFooter !== false &&
-                      (onlineSettings?.contact?.openingHoursText || hours) && (
-                        <p className="text-xs opacity-80">
-                          <span className="font-semibold">Opening Hours:</span>{" "}
-                          {onlineSettings?.contact?.openingHoursText || hours}
-                        </p>
-                      )}
-
-                    {/* Newsletter Signup in Footer */}
-                    {onlineSettings?.topbarFooter?.showNewsletterInFooter !== false && (
-                      <div className="pt-2 max-w-sm">
-                        <div className="text-xs font-semibold mb-1.5">
-                          {onlineSettings?.topbarFooter?.newsletterHeadline || "Subscribe for Exclusive Store Offers"}
-                        </div>
-                        {newsletterSubscribed ? (
-                          <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-600">
-                            <CheckCircle2 size={14} className="shrink-0" />
-                            <span>Subscribed! You&apos;ll receive our latest deals and announcements.</span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="email"
-                              value={newsletterEmail}
-                              onChange={(e) => setNewsletterEmail(e.target.value)}
-                              placeholder="Enter your email address"
-                              className="h-9 flex-1 rounded-xl border border-current/20 bg-white/90 px-3 text-xs text-slate-900 outline-none focus:bg-white"
-                            />
-                            <button
-                              type="button"
-                              onClick={handleSubscribeNewsletter}
-                              style={{ backgroundColor: brandPrimaryColor }}
-                              className="h-9 rounded-xl px-3.5 text-xs font-semibold text-white hover:opacity-95 transition shrink-0"
-                            >
-                              Subscribe
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider mb-3">
-                      {onlineSettings?.topbarFooter?.supportSectionTitle || "Customer Support"}
-                    </h4>
-                    <ul className="space-y-2 text-xs opacity-80">
-                      {onlineSettings?.topbarFooter?.showPhoneInFooter !== false && onlineSettings?.contact?.supportPhone && (
-                        <li>
-                          Phone:{" "}
-                          <a href={`tel:${onlineSettings.contact.supportPhone}`} className="hover:underline font-medium">
-                            {onlineSettings.contact.supportPhone}
-                          </a>
-                        </li>
-                      )}
-                      {onlineSettings?.topbarFooter?.showEmailInFooter !== false && onlineSettings?.contact?.supportEmail && (
-                        <li>
-                          Email:{" "}
-                          <a href={`mailto:${onlineSettings.contact.supportEmail}`} className="hover:underline font-medium">
-                            {onlineSettings.contact.supportEmail}
-                          </a>
-                        </li>
-                      )}
-                      {onlineSettings?.topbarFooter?.showAddressInFooter !== false && (onlineSettings?.contact?.storeAddress || storeAddress) && (
-                        <li>
-                          Address:{" "}
-                          <span>{onlineSettings?.contact?.storeAddress || storeAddress}</span>
-                        </li>
-                      )}
-                      {onlineSettings?.topbarFooter?.showInquiryInFooter !== false && (
-                        <li>
-                          <button
-                            type="button"
-                            onClick={() => setContactModalOpen(true)}
-                            className="hover:underline font-semibold"
-                          >
-                            Send a Support Inquiry
-                          </button>
-                        </li>
-                      )}
-                      {onlineSettings?.topbarFooter?.showOrderTrackingLink !== false && (
-                        <li>
-                          <Link href="/track" className="hover:underline font-semibold" style={{ color: brandPrimaryColor }}>
-                            Track Your Order →
-                          </Link>
-                        </li>
-                      )}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider mb-3">
-                      {onlineSettings?.topbarFooter?.policiesSectionTitle || "Policies & Legal"}
-                    </h4>
-                    <ul className="space-y-2 text-xs opacity-80 mb-3">
-                      <li>
-                        <button
-                          type="button"
-                          onClick={() => setActivePolicyModal("refund")}
-                          className="hover:underline text-left"
-                        >
-                          Refund &amp; Cancellation Policy
-                        </button>
-                      </li>
-                      <li>
-                        <button
-                          type="button"
-                          onClick={() => setActivePolicyModal("privacy")}
-                          className="hover:underline text-left"
-                        >
-                          Privacy Policy
-                        </button>
-                      </li>
-                      <li>
-                        <button
-                          type="button"
-                          onClick={() => setActivePolicyModal("terms")}
-                          className="hover:underline text-left"
-                        >
-                          Terms &amp; Conditions
-                        </button>
-                      </li>
-                    </ul>
-
-                    {onlineSettings?.social && (
-                      <div className="flex flex-wrap items-center gap-3 opacity-75 text-xs">
-                        {onlineSettings.social.instagram && (
-                          <a href={onlineSettings.social.instagram} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Instagram</a>
-                        )}
-                        {onlineSettings.social.facebook && (
-                          <a href={onlineSettings.social.facebook} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Facebook</a>
-                        )}
-                        {onlineSettings.social.twitterX && (
-                          <a href={onlineSettings.social.twitterX} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">Twitter / X</a>
-                        )}
-                        {onlineSettings.social.youtube && (
-                          <a href={onlineSettings.social.youtube} target="_blank" rel="noreferrer" className="hover:opacity-100 transition">YouTube</a>
-                        )}
-                      </div>
-                    )}
-
-                    {onlineSettings?.topbarFooter?.showPaymentIconsInFooter !== false && paymentBadges.length > 0 && (
-                      <div className="mt-4 flex flex-wrap items-center gap-1.5">
-                        {paymentBadges.map((badge) => (
-                          <span
-                            key={badge}
-                            className="rounded border border-current/15 bg-current/5 px-2 py-0.5 text-[10px] font-semibold"
-                          >
-                            {badge}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Bottom Copyright & Engine line */}
-              <div className="mt-8 pt-6 border-t border-current/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs opacity-75">
-                <p>
-                  {onlineSettings?.topbarFooter?.footerCopyrightText ||
-                    `© ${new Date().getFullYear()} ${displayStoreName}. All rights reserved.`}
-                </p>
-                {onlineSettings?.topbarFooter?.showPoweredBy !== false && (
-                  <p className="text-[11px]">
-                    {onlineSettings?.topbarFooter?.poweredByText || "Powered by Selfx Retail Enterprise Engine"}
-                  </p>
-                )}
               </div>
-            </div>
-          </footer>
-        );
-      })()}
+            ) : null}
+            <StorefrontFooter
+              onlineSettings={onlineSettings}
+              themeVariant={activeThemeVariant}
+              displayStoreName={displayStoreName}
+              logoUrl={logoUrl}
+              brandPrimaryColor={brandPrimaryColor}
+              storeAddress={storeAddress}
+              hours={hours}
+              darkMode={darkMode}
+              containerWidthClass={contentMaxWidthClass}
+              selectedLanguage={selectedLanguage}
+              newsletterEmail={newsletterEmail}
+              setNewsletterEmail={(v) => {
+                setNewsletterEmail(v);
+                if (newsletterError) setNewsletterError(null);
+              }}
+              onSubscribeNewsletter={() => void handleSubscribeNewsletter()}
+              newsletterSubscribed={newsletterSubscribed}
+              onOpenSupport={() => setContactModalOpen(true)}
+              onOpenPolicy={(kind) => setActivePolicyModal(kind)}
+            />
+          </>
+        )}
 
-      {/* Floating AI Assistant Widget */}
+      {/* Floating AI Assistant Widget (Docked in Bottom Nav Bar on Default Theme) */}
       <StorefrontAiWidget
         storeName={displayStoreName}
         slug={slug}
+        theme={activeThemeVariant}
+        accent={brandPrimaryColor}
+        open={aiChatOpen}
+        onOpenChange={setAiChatOpen}
+        hideLauncher={activeThemeVariant === "default" && showNavDock}
+        trackerDocked={trackingPillMini || trackingPillClosing}
         hasBottomBar={
-          Boolean(activeTrackingOrder) ||
+          showNavDock ||
+          Boolean(activeTrackingOrder && !trackingPillMini) ||
           (totalItemsCount > 0 &&
             (viewMode === "catalog" || (viewMode === "checkout" && checkoutStep === "details")))
         }
@@ -5470,529 +5673,325 @@ export function LiveShop() {
         onAddToCart={(itemId) => updateItemQty(itemId, (qty[itemId] || 0) + 1)}
       />
 
-      {/* Product Quick View Modal */}
-      {quickViewItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl space-y-4">
-            <button
-              type="button"
-              onClick={() => setQuickViewItem(null)}
-              className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={18} />
-            </button>
+      {/* Top Frosted Dark Voice Shopping Concierge */}
+      <StorefrontVoiceAgent
+        slug={slug}
+        storeName={displayStoreName}
+        accent={brandPrimaryColor}
+        open={voiceDrawerOpen}
+        onOpenChange={setVoiceDrawerOpen}
+        hideLauncher={activeThemeVariant === "default"}
+        hasBottomBar={
+          showNavDock ||
+          Boolean(activeTrackingOrder && !trackingPillMini) ||
+          (totalItemsCount > 0 &&
+            (viewMode === "catalog" || (viewMode === "checkout" && checkoutStep === "details")))
+        }
+        hidden={viewMode === "checkout" && checkoutStep === "payment"}
+        onSearch={(q) => {
+          setViewMode("catalog");
+          setQuery(q);
+        }}
+        onFilterCategory={(cat) => {
+          setViewMode("catalog");
+          setActiveCategory(cat);
+        }}
+        onAddToCart={(itemId, addQty) => updateItemQty(itemId, (qty[itemId] || 0) + (addQty || 1))}
+        onOpenCart={() => setCartDrawerOpen(true)}
+        onOpenSupport={() => setContactModalOpen(true)}
+        onTrackOrder={(ordNum) => {
+          if (typeof window !== "undefined") {
+            window.location.href = ordNum ? `/track?order=${encodeURIComponent(ordNum)}` : "/track";
+          }
+        }}
+      />
 
-            <div className="flex items-start gap-4">
-              <div className="h-24 w-24 sm:h-28 sm:w-28 shrink-0 rounded-2xl overflow-hidden bg-slate-100 border border-slate-200">
-                {productImageFor(quickViewItem) ? (
-                  <img
-                    src={productImageFor(quickViewItem)!}
-                    alt={quickViewItem.name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-slate-400">
-                    <Utensils size={28} />
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 flex-1 pr-6">
-                {quickViewItem.category && (
-                  <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    {quickViewItem.category}
-                  </span>
-                )}
-                <h3 className="text-base font-bold text-slate-900 leading-snug">{quickViewItem.name}</h3>
-                {quickViewItem.brand && (
-                  <p className="text-xs font-medium text-slate-500 mt-0.5">Brand: {quickViewItem.brand}</p>
-                )}
-                {quickViewItem.sku && (
-                  <p className="text-[11px] font-mono text-slate-400 mt-0.5">SKU: {quickViewItem.sku}</p>
-                )}
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-lg font-extrabold" style={{ color: brandPrimaryColor }}>
-                    {formatStorePrice(quickViewItem.selling_price_paise ?? 0)}
-                  </span>
-                  {quickViewItem.mrp_paise &&
-                    quickViewItem.mrp_paise > (quickViewItem.selling_price_paise ?? 0) && (
-                      <span className="text-xs text-slate-400 line-through">
-                        {formatStorePrice(quickViewItem.mrp_paise)}
-                      </span>
-                    )}
-                </div>
-              </div>
-            </div>
+      {/* Product Quick View, Multi-Variant Picker & Fashion Size Modals */}
+      <LiveShopQuickViewModal
+        item={quickViewItem}
+        quickViewAddons={quickViewAddons}
+        setQuickViewAddons={setQuickViewAddons}
+        qty={qty}
+        returnPolicy={returnPolicy}
+        tryonEnabled={tryonConfig.enabled}
+        brandPrimaryColor={brandPrimaryColor}
+        displayStoreName={displayStoreName}
+        enableSocialShare={onlineSettings?.social?.enableSocialShareOnProducts !== false}
+        formatStorePrice={formatStorePrice}
+        onClose={() => setQuickViewItem(null)}
+        onOpenTryOn={(target) => setTryOnItem(target)}
+        onOpenFashionPicker={openFashionPicker}
+        onUpdateItemQty={updateItemQty}
+      />
 
-            {/* QuickView Virtual Try-On CTA */}
-            {Boolean(
-              (typeof quickViewItem.details === "object" && (quickViewItem.details as any)?.tryon_enabled) ||
-              (typeof quickViewItem.details === "string" && quickViewItem.details.includes("tryon_enabled")) ||
-              (typeof quickViewItem.details === "object" && (quickViewItem.details as any)?.tryon_cutout_url)
-            ) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTryOnItem(quickViewItem);
-                  setQuickViewItem(null);
-                }}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:to-pink-500 text-white font-black text-xs shadow-md active:scale-95 transition flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Sparkles size={14} className="text-amber-300 animate-pulse" />
-                <span>✨ Try On in AI Mirror</span>
-              </button>
-            )}
+      <LiveShopVariantPickerModal
+        group={variantModalItem}
+        selectedVariantId={storefrontSelectedVariantId}
+        setSelectedVariantId={setStorefrontSelectedVariantId}
+        variantQty={storefrontVariantQty}
+        setVariantQty={setStorefrontVariantQty}
+        qty={qty}
+        brandPrimaryColor={brandPrimaryColor}
+        formatStorePrice={formatStorePrice}
+        onUpdateItemQty={updateItemQty}
+        onClose={() => setVariantModalItem(null)}
+      />
 
-            <div className="flex items-center justify-between border-t border-slate-100 pt-4 gap-3">
-              {onlineSettings?.social?.enableSocialShareOnProducts !== false && (
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(
-                    `Check out ${quickViewItem.name} (${formatStorePrice(
-                      quickViewItem.selling_price_paise ?? 0,
-                    )}) at ${displayStoreName}!`,
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Share2 size={13} />
-                  <span>Share</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  updateItemQty(quickViewItem.id, (qty[quickViewItem.id] || 0) + 1);
-                  setQuickViewItem(null);
-                }}
-                style={{ backgroundColor: brandPrimaryColor }}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-4 text-xs font-bold text-white shadow-sm hover:opacity-95"
-              >
-                <Plus size={14} />
-                <span>Add to Cart</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <LiveShopFashionPickerModal
+        item={fashionPickerItem}
+        pickerSize={pickerSize}
+        setPickerSize={setPickerSize}
+        pickerColor={pickerColor}
+        setPickerColor={setPickerColor}
+        pickerQty={pickerQty}
+        setPickerQty={setPickerQty}
+        brandPrimaryColor={brandPrimaryColor}
+        tryonEnabled={tryonConfig.enabled}
+        formatStorePrice={formatStorePrice}
+        onClose={() => setFashionPickerItem(null)}
+        onOpenTryOn={(target) => setTryOnItem(target)}
+        onAddToCart={(itemId, addQty, opts) => {
+          addFashionItemToCart(itemId, addQty, opts);
+          setCartDrawerOpen(true);
+        }}
+      />
 
       {/* AI Fitting Room Studio Modal */}
       <TryOnStudioModal
-        isOpen={Boolean(tryOnItem)}
+        isOpen={Boolean(tryOnItem) && tryonConfig.enabled}
         onClose={() => setTryOnItem(null)}
         product={tryOnItem}
         storeSlug={slug}
         brandPrimaryColor={brandPrimaryColor}
         formatPrice={formatStorePrice}
-        onAddToCart={(itemId, addQty) => {
-          updateItemQty(itemId, (qty[itemId] || 0) + addQty);
+        allowCameraCapture={tryonConfig.allow_camera_capture !== false}
+        allowPhotoUpload={tryonConfig.allow_photo_upload !== false}
+        allowAvatarPresets={tryonConfig.allow_avatar_presets !== false}
+        onAddToCart={(itemId, addQty, opts) => {
+          addFashionItemToCart(itemId, addQty, opts);
           setCartDrawerOpen(true);
         }}
       />
 
-      {/* Customer Support / Contact Modal */}
-      {contactModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <button
-              type="button"
-              onClick={() => {
-                setContactModalOpen(false);
-                setContactSent(false);
-              }}
-              className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={18} />
-            </button>
+      {/* Unified Storefront Support Center (FAQs, Quick Help AI, Raise Tickets & Track Issues) */}
+      <StorefrontSupportModal
+        isOpen={contactModalOpen}
+        onClose={() => setContactModalOpen(false)}
+        slug={slug}
+        storeName={displayStoreName}
+        primaryColor={brandPrimaryColor}
+        palette={unifiedPalette}
+        customerName={name}
+        customerPhone={phone}
+        customerEmail={email}
+        recentOrderNumbers={customerOrders.map((o: any) => String(o.number || "")).filter(Boolean)}
+        helpFaqs={onlineSettings?.helpFaqs}
+        generalInquiries={onlineSettings?.contact?.generalInquiries}
+      />
 
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Contact {displayStoreName}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Send an inquiry or order support message directly to the store team.
-              </p>
-            </div>
+      {/* Policy & Sign In Modals */}
+      <LiveShopPolicyModal
+        activePolicyModal={activePolicyModal}
+        onlineSettings={onlineSettings}
+        displayStoreName={displayStoreName}
+        brandPrimaryColor={brandPrimaryColor}
+        onClose={() => setActivePolicyModal(null)}
+      />
 
-            {contactSent ? (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-2">
-                <CheckCircle2 size={28} className="mx-auto text-emerald-600" />
-                <div className="text-sm font-bold text-emerald-900">Message Sent Successfully!</div>
-                <p className="text-xs text-emerald-700">
-                  Our store team has received your inquiry and will get back to you shortly.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Your Name"
-                    className="h-10 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-900 outline-none"
-                  />
-                  <input
-                    type="tel"
-                    maxLength={10}
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="Mobile Number"
-                    className="h-10 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-900 outline-none"
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={contactSubject}
-                  onChange={(e) => setContactSubject(e.target.value)}
-                  placeholder="Subject (e.g. Bulk order inquiry / Delivery timing)"
-                  className="w-full h-10 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-900 outline-none"
-                />
-                <textarea
-                  rows={3}
-                  value={contactMessage}
-                  onChange={(e) => setContactMessage(e.target.value)}
-                  placeholder="Write your message..."
-                  className="w-full rounded-xl border border-slate-200 p-3 text-xs font-medium text-slate-900 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleSendContactMessage}
-                  style={{ backgroundColor: brandPrimaryColor }}
-                  className="w-full rounded-xl py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 transition"
-                >
-                  Send Message
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+      <LiveShopSignInModal
+        slug={slug}
+        open={loginModalOpen}
+        isVerifiedSignIn={isVerifiedSignIn}
+        logoUrl={logoUrl}
+        displayStoreName={displayStoreName}
+        brandPrimaryColor={brandPrimaryColor}
+        name={name}
+        setName={setName}
+        phone={phone}
+        setPhone={setPhone}
+        email={email}
+        smsOtpEnabled={smsOtpEnabled}
+        otpRequested={otpRequested}
+        otpLoading={otpLoading}
+        otpCode={otpCode}
+        setOtpCode={setOtpCode}
+        otpResendCountdown={otpResendCountdown}
+        otpError={otpError}
+        viewMode={viewMode}
+        guestCheckoutEnabled={onlineSettings?.basics?.guestCheckout !== false}
+        onClose={() => {
+          setLoginModalOpen(false);
+          setOtpError(null);
+        }}
+        onOpenProfile={() => {
+          setLoginModalOpen(false);
+          setCustomerProfileOpen(true);
+          if (phone) void refreshCustomerOrders(phone, true);
+        }}
+        onSignOut={handleSignOutCustomer}
+        onRequestOtp={handleRequestOtp}
+        onEditPhone={handleEditPhone}
+        onVerifyOtp={handleVerifyOtp}
+        onGoogleSuccess={handleGoogleCustomerSuccess}
+        onContinueAsGuest={() => {
+          setCustomerAuthMode("guest");
+          setLoginModalOpen(false);
+        }}
+      />
+
+      {/* Desktop Floating Active Order Status Bar — hidden while Order Confirmation screen is visible */}
+      {activeTrackingOrder && viewMode === "catalog" && !orderConfirmed && trackingPillMini && !trackingFlight && (
+        <button
+          type="button"
+          onClick={() => setTrackingPillMini(false)}
+          aria-label="Show order tracking"
+          style={{ backgroundColor: brandPrimaryColor }}
+          className="hidden md:flex fixed z-40 h-11 w-11 items-center justify-center rounded-full text-white shadow-[0_10px_24px_rgba(15,23,42,0.22)] right-[30px] bottom-3.5 cursor-pointer"
+        >
+          <Clock size={18} />
+        </button>
       )}
-
-      {/* Policy Modal (Refund, Privacy, Terms) */}
-      {activePolicyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <button
-              type="button"
-              onClick={() => setActivePolicyModal(null)}
-              className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={18} />
-            </button>
-            <div>
-              <div className="flex items-center gap-2">
-                <ShieldCheck size={18} style={{ color: brandPrimaryColor }} />
-                <h3 className="text-base font-bold text-slate-900">
-                  {activePolicyModal === "refund" &&
-                    (onlineSettings?.topbarFooter?.refundPolicyText
-                      ? "Refund & Cancellation Policy"
-                      : "Refund Policy")}
-                  {activePolicyModal === "privacy" && "Privacy Policy"}
-                  {activePolicyModal === "terms" && "Terms & Conditions"}
-                </h3>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">{displayStoreName}</p>
-            </div>
-            <div className="max-h-[60vh] overflow-y-auto rounded-xl border border-slate-100 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700 whitespace-pre-line">
-              {activePolicyModal === "refund" &&
-                (onlineSettings?.topbarFooter?.refundPolicyText ||
-                  "Orders once placed can be tracked in real-time. For refunds or order alterations, please contact customer support immediately. Returns and cancellations are subject to store policies and inspection.")}
-              {activePolicyModal === "privacy" &&
-                (onlineSettings?.topbarFooter?.privacyPolicyText ||
-                  "We respect your privacy and protect your personal information. Customer details such as contact numbers and addresses are strictly used for order processing, customer support, and delivery fulfillment.")}
-              {activePolicyModal === "terms" &&
-                (onlineSettings?.topbarFooter?.termsText ||
-                  "By placing an order on our store, you agree to our standard terms and conditions. Prices and availability are subject to change. Delivery timelines depend on location, traffic, and order volume.")}
-            </div>
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setActivePolicyModal(null)}
-                style={{ backgroundColor: brandPrimaryColor }}
-                className="rounded-xl px-4 py-2 text-xs font-semibold text-white hover:opacity-95 transition"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Sign in Modal (Phone + OTP via Super Admin SMS Integration) */}
-      {loginModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="relative w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginModalOpen(false);
-                setOtpError(null);
-              }}
-              className="absolute right-4 top-4 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={16} />
-            </button>
-
-            <div className="text-center">
-              <div
-                className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl text-white mb-2 shadow-2xs"
-                style={{ backgroundColor: brandPrimaryColor }}
-              >
-                <Lock size={20} />
-              </div>
-              <h3 className="text-base font-bold text-slate-900">{displayStoreName}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Sign in with your mobile number &amp; OTP to view past orders and loyalty points
-              </p>
-            </div>
-
-            {isVerifiedSignIn ? (
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 text-center space-y-3">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-600 text-white font-black text-xl mx-auto shadow-sm">
-                  {name ? name.charAt(0).toUpperCase() : "U"}
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-slate-900">
-                    {name || "Customer Account"}
-                  </div>
-                  <div className="text-xs font-semibold text-emerald-800 font-mono mt-0.5">
-                    +91 {phone}
-                  </div>
-                  {email && <div className="text-[11px] text-slate-500 mt-0.5">{email}</div>}
-                </div>
-                <div className="flex flex-col gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginModalOpen(false);
-                      setCustomerProfileOpen(true);
-                      if (phone) void refreshCustomerOrders(phone, true);
-                    }}
-                    style={{ backgroundColor: brandPrimaryColor }}
-                    className="w-full rounded-xl py-2.5 text-xs font-bold text-white shadow-xs cursor-pointer hover:opacity-95 transition"
-                  >
-                    Open Profile &amp; Dashboard &rarr;
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSignOutCustomer}
-                    className="w-full rounded-xl border border-rose-200 bg-white py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer transition"
-                  >
-                    Sign Out
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-slate-700">Verification Method</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      smsOtpEnabled
-                        ? "bg-emerald-100 text-emerald-800"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {smsOtpEnabled ? "SMS OTP Active" : "SMS Gateway Required"}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Mobile Number</label>
-                  <div className="flex h-10 items-center rounded-xl border border-slate-200 bg-white px-3 focus-within:border-slate-400">
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 pr-2 border-r border-slate-200">
-                      <Phone size={11} className="text-slate-400" />
-                      <span>+91</span>
-                    </span>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                      placeholder="Enter 10-digit number"
-                      className="w-full bg-transparent pl-2 text-base sm:text-xs font-medium text-slate-900 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Your Name (Optional)</label>
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Enter your full name"
-                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-base sm:text-xs font-medium text-slate-900 focus:outline-none"
-                    style={{ outlineColor: brandPrimaryColor }}
-                  />
-                </div>
-
-                {!otpRequested ? (
-                  <button
-                    type="button"
-                    onClick={handleRequestOtp}
-                    disabled={otpLoading || phone.replace(/\D/g, "").length < 10}
-                    style={{ backgroundColor: brandPrimaryColor }}
-                    className={`w-full text-white py-2.5 text-xs font-bold transition hover:opacity-95 disabled:opacity-50 ${buttonRadiusClass}`}
-                  >
-                    {otpLoading ? "Sending OTP..." : "Send 6-Digit OTP"}
-                  </button>
-                ) : (
-                  <div className="space-y-3 pt-2 border-t border-slate-100">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-600 truncate">
-                        OTP sent to <strong className="text-slate-900">+91 {phone}</strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleEditPhone}
-                        className="font-bold text-emerald-700 hover:underline shrink-0 ml-2"
-                      >
-                        Edit
-                      </button>
-                    </div>
-
-                    <div>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        maxLength={6}
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                        placeholder="• • • • • •"
-                        autoFocus
-                        className="w-full h-11 rounded-xl border border-slate-300 bg-white text-center font-mono text-xl font-bold tracking-[0.45em] text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 shadow-2xs"
-                      />
-                    </div>
-
-                    <div className="text-center text-xs text-slate-500">
-                      {otpResendCountdown > 0 ? (
-                        <span>
-                          Resend in{" "}
-                          <strong className="font-mono text-slate-700">
-                            00:{otpResendCountdown < 10 ? `0${otpResendCountdown}` : otpResendCountdown}
-                          </strong>
-                        </span>
-                      ) : (
-                        <span>
-                          Didn&apos;t receive code?{" "}
-                          <button
-                            type="button"
-                            onClick={handleRequestOtp}
-                            disabled={otpLoading}
-                            className="font-bold hover:underline"
-                            style={{ color: brandPrimaryColor }}
-                          >
-                            Resend OTP
-                          </button>
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleVerifyOtp}
-                      disabled={otpLoading || otpCode.length < 6}
-                      style={{ backgroundColor: brandPrimaryColor }}
-                      className={`w-full text-white py-2.5 text-xs font-bold transition hover:opacity-95 disabled:opacity-50 flex items-center justify-center gap-2 ${buttonRadiusClass}`}
-                    >
-                      {otpLoading ? (
-                        <>
-                          <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                          <span>Verifying...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={15} />
-                          <span>Verify &amp; Sign In</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-
-                {otpError && (
-                  <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] font-semibold text-rose-700">
-                    {otpError}
-                  </div>
-                )}
-
-                {onlineSettings?.basics?.guestCheckout !== false && (
-                  <div className="pt-2 border-t border-slate-100 text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomerAuthMode("guest");
-                        setLoginModalOpen(false);
-                      }}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline"
-                    >
-                      Or continue as Guest without OTP (no order history)
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Blinkit & Instamart Style Floating Active Order Status Bar (Matches Image 2) */}
-      {activeTrackingOrder && viewMode === "catalog" && (
+      {trackingFlight && !orderConfirmed && (
         <div
-          className={`fixed z-40 transition-all duration-300 left-1/2 -translate-x-1/2 ${
-            totalItemsCount > 0 ? "bottom-[76px]" : "bottom-4 sm:bottom-6"
-          } w-[calc(100%-24px)] sm:w-auto min-w-[300px] sm:min-w-[440px] max-w-lg`}
+          className="hidden md:block fixed z-40 overflow-hidden rounded-full border border-slate-200/90 bg-white shadow-[0_14px_36px_-6px_rgba(0,0,0,0.18)]"
+          style={{
+            left: trackingFlight.stage === "go" ? trackingFlight.toLeft : trackingFlight.left,
+            top: trackingFlight.stage === "go" ? trackingFlight.toTop : trackingFlight.top,
+            width: trackingFlight.stage === "go" ? trackingFlight.size : trackingFlight.width,
+            height: trackingFlight.stage === "go" ? trackingFlight.size : trackingFlight.height,
+            transition: "left 560ms cubic-bezier(0.22, 1, 0.36, 1), top 560ms cubic-bezier(0.22, 1, 0.36, 1), width 560ms cubic-bezier(0.22, 1, 0.36, 1), height 560ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <div
+            className="flex h-full items-center gap-3 px-3"
+            style={{ opacity: trackingFlight.stage === "go" ? 0 : 1, transition: "opacity 160ms ease" }}
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white" style={{ backgroundColor: brandPrimaryColor }}>
+              <Clock size={18} />
+            </span>
+          </div>
+          <div
+            className="absolute inset-0 flex items-center justify-center text-white"
+            style={{ backgroundColor: brandPrimaryColor, opacity: trackingFlight.stage === "go" ? 1 : 0, transition: "opacity 220ms ease 180ms" }}
+          >
+            <Clock size={18} />
+          </div>
+        </div>
+      )}
+      {activeTrackingOrder && viewMode === "catalog" && !orderConfirmed && !trackingPillMini && !trackingFlight && (
+        <div
+          ref={trackingPillRef}
+          className={`hidden md:block fixed z-40 left-1/2 -translate-x-1/2 w-auto min-w-[440px] max-w-lg ${
+            totalItemsCount > 0 && !dismissedCartBar && !cartDrawerOpen && !orderConfirmed
+              ? "bottom-[88px]"
+              : "bottom-6"
+          }`}
         >
           <div
             onClick={() => {
-              window.location.href = `/track?number=${encodeURIComponent(activeTrackingOrder.number)}`;
+              window.location.href = buildTrackOrderHref(activeTrackingOrder);
             }}
-            className="group flex items-center justify-between gap-3 rounded-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-white/15 p-2 pl-2.5 sm:p-2.5 sm:pl-3.5 shadow-[0_14px_36px_-6px_rgba(0,0,0,0.18)] cursor-pointer hover:scale-[1.01] active:scale-[0.98] transition-all duration-200"
+            className="group flex items-center justify-between gap-3 rounded-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-white/15 p-2 pl-2.5 sm:p-2.5 sm:pl-3.5 shadow-[0_14px_36px_-6px_rgba(0,0,0,0.18)] cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#16a34a] text-white shadow-xs transition group-hover:scale-105">
-                {activeTrackingOrder.status === "out_for_delivery" ? (
-                  <Bike size={18} className="animate-bounce" />
-                ) : activeTrackingOrder.status === "delivered" ? (
-                  <CheckCircle2 size={18} />
-                ) : (
-                  <Clock size={18} />
-                )}
-                {/* Live pulsing radar dot */}
-                <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border-2 border-white dark:border-slate-900" />
-                </span>
-              </div>
-              <div className="min-w-0 pr-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs sm:text-[13px] font-bold truncate text-slate-900 dark:text-white leading-tight">
-                    {activeTrackingOrder.status === "out_for_delivery"
-                      ? "Arriving Soon · Out for Delivery"
-                      : activeTrackingOrder.status === "packed"
-                      ? "Order Packed & Ready"
-                      : activeTrackingOrder.status === "confirmed" || activeTrackingOrder.status === "accepted"
-                      ? "Order Confirmed & Preparing"
-                      : activeTrackingOrder.status === "delivered"
-                      ? "Order Delivered"
-                      : "Order Placed & Processing"}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-semibold">
-                  Order #{activeTrackingOrder.number} · {formatStorePrice(activeTrackingOrder.total_paise || 0)}
-                </p>
-              </div>
+              {(() => {
+                const trackMeta = getOrderStatusMeta(activeTrackingOrder.status);
+                const driverVehicle = formatDriverVehicle(
+                  activeTrackingOrder.delivery_vehicle_type,
+                  activeTrackingOrder.delivery_vehicle_number,
+                );
+                return (
+                  <>
+                    <div
+                      className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-xs transition group-hover:scale-105"
+                      style={{ backgroundColor: brandPrimaryColor }}
+                    >
+                      {trackMeta.isRiderActive ? (
+                        <Bike size={18} className="animate-bounce" />
+                      ) : trackMeta.key === "delivered" ? (
+                        <CheckCircle2 size={18} />
+                      ) : (
+                        <Clock size={18} />
+                      )}
+                      {/* Live pulsing radar dot */}
+                      <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border-2 border-white dark:border-slate-900" />
+                      </span>
+                    </div>
+                    <div className="min-w-0 pr-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs sm:text-[13px] font-bold truncate text-slate-900 dark:text-white leading-tight">
+                          {trackMeta.heroTitle}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-semibold">
+                        Order #{activeTrackingOrder.number} · {formatStorePrice(activeTrackingOrder.total_paise || 0)}
+                        {activeTrackingOrder.delivery_staff_name
+                          ? ` · ${activeTrackingOrder.delivery_staff_name}${driverVehicle ? ` (${driverVehicle})` : ""}`
+                          : ""}
+                      </p>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <Link
-                href={`/track?number=${encodeURIComponent(activeTrackingOrder.number)}`}
+                href={buildTrackOrderHref(activeTrackingOrder)}
                 onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#16a34a] hover:bg-green-700 px-3.5 sm:px-4 py-2 text-xs font-bold text-white shadow-xs transition active:scale-95 cursor-pointer"
+                style={{ backgroundColor: brandPrimaryColor }}
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 sm:px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
               >
                 <Navigation size={13} className="shrink-0 rotate-45 fill-white stroke-none" />
                 <span>Track</span>
               </Link>
+              <button
+                type="button"
+                aria-label="Minimize tracking"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  const node = trackingPillRef.current;
+                  const rect = node?.getBoundingClientRect();
+                  const size = 44;
+                  const wide = window.innerWidth >= 640;
+                  const right = wide ? 30 : 22;
+                  const bottom = totalItemsCount > 0 && !wide ? 76 : 14;
+                  const toLeft = window.innerWidth - right - size;
+                  const toTop = window.innerHeight - bottom - size;
+                  setTrackingPillClosing(true);
+                  if (!rect) {
+                    setTrackingPillMini(true);
+                    setTrackingPillClosing(false);
+                    return;
+                  }
+                  setTrackingFlight({
+                    left: rect.left,
+                    top: rect.top,
+                    width: rect.width,
+                    height: rect.height,
+                    toLeft,
+                    toTop,
+                    size,
+                    stage: "start",
+                  });
+                  window.requestAnimationFrame(() => {
+                    window.requestAnimationFrame(() => {
+                      setTrackingFlight((current) => (current ? { ...current, stage: "go" } : current));
+                    });
+                  });
+                  window.setTimeout(() => {
+                    setTrackingPillMini(true);
+                    setTrackingFlight(null);
+                    setTrackingPillClosing(false);
+                  }, 580);
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+              >
+                <X size={14} />
+              </button>
             </div>
           </div>
 
@@ -6000,25 +5999,33 @@ export function LiveShop() {
       )}
 
       {/* ====================================================================
-       * Customer Profile & Account Dashboard Drawer (Images 2 & 3 Experience)
+       * Customer Profile & Account Dashboard Drawer (Theme & Dark-Mode Reactive)
        * ==================================================================== */}
       {(ordersDrawerOpen || customerProfileOpen) && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-          <div className="relative flex h-full w-full max-w-lg flex-col bg-[#f8fafc] shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/55">
+          <div
+            className="relative flex h-full w-full max-w-lg flex-col shadow-2xl overflow-hidden"
+            style={{ backgroundColor: unifiedPalette.canvas, color: unifiedPalette.text }}
+          >
             {!isVerifiedSignIn ? (
               <>
                 {/* Drawer Header for Guest / Unauthenticated */}
-                <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 shrink-0">
+                <div
+                  className="flex items-center justify-between border-b px-5 py-4 shrink-0"
+                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                >
                   <div className="flex items-center gap-2.5">
                     <div
-                      className="flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-xs"
-                      style={{ backgroundColor: brandPrimaryColor }}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl shadow-xs"
+                      style={{ backgroundColor: unifiedPalette.primary, color: unifiedPalette.primaryInk }}
                     >
                       <User size={18} />
                     </div>
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">Customer Sign In</h3>
-                      <p className="text-[11px] text-slate-500">
+                      <h3 className="text-sm font-bold" style={{ color: unifiedPalette.text }}>
+                        Customer Sign In
+                      </h3>
+                      <p className="text-[11px]" style={{ color: unifiedPalette.muted }}>
                         {displayStoreName} · Sign in with Mobile OTP
                       </p>
                     </div>
@@ -6029,22 +6036,30 @@ export function LiveShop() {
                       setOrdersDrawerOpen(false);
                       setCustomerProfileOpen(false);
                     }}
-                    className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer transition"
+                    className="rounded-xl p-1.5 cursor-pointer transition hover:opacity-80"
+                    style={{ color: unifiedPalette.muted }}
+                    aria-label="Close profile drawer"
                   >
                     <X size={18} />
                   </button>
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-6 text-center space-y-3 my-4">
-                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700 shadow-xs">
+                  <div
+                    className="rounded-2xl border p-6 text-center space-y-3 my-4"
+                    style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                  >
+                    <div
+                      className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl shadow-xs"
+                      style={{ backgroundColor: unifiedPalette.primarySoft, color: unifiedPalette.primary }}
+                    >
                       <Lock size={24} />
                     </div>
-                    <div className="text-base font-bold text-slate-900">
+                    <div className="text-base font-bold" style={{ color: unifiedPalette.text }}>
                       Sign In to Access Your Account
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
-                      Sign in with your mobile number &amp; OTP to view your saved delivery addresses, club rewards, past order tracking, and 1-click reorder.
+                    <p className="text-xs leading-relaxed max-w-xs mx-auto" style={{ color: unifiedPalette.muted }}>
+                      Sign in with your mobile number &amp; OTP to view your saved delivery addresses, loyalty rewards, past order tracking, and 1-click reorder.
                     </p>
                     {onlineSettings?.basics?.phoneSignIn !== false && (
                       <button
@@ -6055,8 +6070,8 @@ export function LiveShop() {
                           setCustomerAuthMode("signed_in");
                           setLoginModalOpen(true);
                         }}
-                        style={{ backgroundColor: brandPrimaryColor }}
-                        className={`inline-flex items-center justify-center gap-2 text-white px-5 py-3 text-xs font-bold uppercase tracking-wider shadow-sm transition hover:opacity-95 cursor-pointer ${buttonRadiusClass}`}
+                        style={{ backgroundColor: unifiedPalette.primary, color: unifiedPalette.primaryInk }}
+                        className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-bold uppercase tracking-wider shadow-sm transition hover:opacity-95 cursor-pointer ${buttonRadiusClass}`}
                       >
                         <Phone size={14} />
                         <span>Sign In with Mobile OTP</span>
@@ -6067,12 +6082,23 @@ export function LiveShop() {
               </>
             ) : (
               <div className="flex-1 overflow-y-auto">
-                {/* HERO PROFILE LIGHT ORANGE GRADIENT BANNER (Image 3 Inspiration) */}
-                <div className="relative overflow-hidden bg-gradient-to-br from-[#ff723b] via-[#f97316] to-[#f59e0b] text-white shadow-sm pb-11">
-                  {/* Atmospheric decorative circles (Matching Image 3) */}
-                  <div className="absolute -top-12 -right-12 h-52 w-52 rounded-full bg-white/15 blur-xl pointer-events-none" />
-                  <div className="absolute top-1/2 -right-8 h-44 w-44 rounded-full border border-white/20 pointer-events-none" />
-                  <div className="absolute -bottom-10 right-16 h-32 w-32 rounded-full bg-white/10 blur-md pointer-events-none" />
+                {/* HERO PROFILE THEME-DRIVEN GRADIENT BANNER */}
+                <div
+                  className="relative overflow-hidden shadow-sm pb-11"
+                  style={{
+                    background: `linear-gradient(135deg, ${unifiedPalette.primary} 0%, ${unifiedPalette.accent} 100%)`,
+                    color: unifiedPalette.primaryInk,
+                  }}
+                >
+                  {/* Crisp subtle geometric accent rings (zero blur / glassmorphism) */}
+                  <div
+                    className="absolute -top-12 -right-12 h-48 w-48 rounded-full border-2 pointer-events-none"
+                    style={{ borderColor: unifiedPalette.primaryInk, opacity: 0.12 }}
+                  />
+                  <div
+                    className="absolute top-1/2 -right-8 h-40 w-40 rounded-full border pointer-events-none"
+                    style={{ borderColor: unifiedPalette.primaryInk, opacity: 0.16 }}
+                  />
 
                   {/* Top Navigation Bar */}
                   <div className="relative flex items-center justify-between px-4 sm:px-5 pt-4 pb-2 z-20">
@@ -6082,7 +6108,8 @@ export function LiveShop() {
                         setOrdersDrawerOpen(false);
                         setCustomerProfileOpen(false);
                       }}
-                      className="rounded-full p-2 text-white hover:bg-white/20 transition cursor-pointer"
+                      className="rounded-full p-2 transition hover:bg-black/15 cursor-pointer"
+                      style={{ color: unifiedPalette.primaryInk }}
                       aria-label="Back to store"
                     >
                       <ArrowLeft size={20} />
@@ -6092,7 +6119,12 @@ export function LiveShop() {
                       <button
                         type="button"
                         onClick={() => setContactModalOpen(true)}
-                        className="rounded-full bg-black/20 hover:bg-black/30 backdrop-blur-md border border-white/25 px-3.5 py-1 text-xs font-semibold text-white transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        className="rounded-full border px-3.5 py-1 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-xs hover:opacity-90"
+                        style={{
+                          backgroundColor: unifiedPalette.isDark ? "#0E1015" : "#111827",
+                          borderColor: unifiedPalette.isDark ? "#2A303C" : "#1F2937",
+                          color: "#FFFFFF",
+                        }}
                       >
                         <span>Help</span>
                       </button>
@@ -6101,23 +6133,32 @@ export function LiveShop() {
                         <button
                           type="button"
                           onClick={() => setProfileMenuOpen((prev) => !prev)}
-                          className="rounded-full p-1.5 text-white hover:bg-white/20 transition cursor-pointer"
+                          className="rounded-full p-1.5 transition hover:bg-black/15 cursor-pointer"
+                          style={{ color: unifiedPalette.primaryInk }}
                           aria-label="Profile options"
                         >
                           <MoreVertical size={20} />
                         </button>
 
                         {profileMenuOpen && (
-                          <div className="absolute right-0 top-full mt-1.5 w-44 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-50 text-slate-800 animate-in fade-in zoom-in-95 duration-100">
+                          <div
+                            className="absolute right-0 top-full mt-1.5 w-44 rounded-2xl border p-1.5 shadow-xl z-50 animate-in fade-in zoom-in-95 duration-100"
+                            style={{
+                              backgroundColor: unifiedPalette.surface,
+                              borderColor: unifiedPalette.border,
+                              color: unifiedPalette.text,
+                            }}
+                          >
                             <button
                               type="button"
                               onClick={() => {
                                 setProfileMenuOpen(false);
                                 setProfileEditOpen(true);
                               }}
-                              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-slate-50 transition cursor-pointer text-slate-700"
+                              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer hover:opacity-80"
+                              style={{ color: unifiedPalette.text }}
                             >
-                              <Edit3 size={14} className="text-slate-500" />
+                              <Edit3 size={14} style={{ color: unifiedPalette.muted }} />
                               <span>Edit Profile</span>
                             </button>
                             <button
@@ -6128,7 +6169,7 @@ export function LiveShop() {
                                 setOrdersDrawerOpen(false);
                                 setCustomerProfileOpen(false);
                               }}
-                              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-rose-50 transition cursor-pointer text-rose-600"
+                              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer text-rose-500 hover:opacity-80"
                             >
                               <LogOut size={14} className="text-rose-500" />
                               <span>Sign Out</span>
@@ -6139,21 +6180,33 @@ export function LiveShop() {
                     </div>
                   </div>
 
-                  {/* Hero Customer Information (Image 3 Style) */}
+                  {/* Hero Customer Information */}
                   <div className="relative px-5 sm:px-6 pt-2 pb-2 space-y-1">
-                    <h2 className="text-2xl font-bold text-white tracking-tight leading-snug">
+                    <h2
+                      className="text-2xl font-bold tracking-tight leading-snug"
+                      style={{ color: unifiedPalette.primaryInk }}
+                    >
                       {name || "Customer"}
                     </h2>
-                    <p className="text-xs text-white/95 font-semibold flex items-center gap-1.5">
+                    <p
+                      className="text-xs font-semibold flex items-center gap-1.5"
+                      style={{ color: unifiedPalette.primaryInk, opacity: 0.92 }}
+                    >
                       <span>+91 - {phone}</span>
                     </p>
                     {email ? (
-                      <p className="text-xs text-white/90 font-medium truncate">{email}</p>
+                      <p
+                        className="text-xs font-medium truncate"
+                        style={{ color: unifiedPalette.primaryInk, opacity: 0.88 }}
+                      >
+                        {email}
+                      </p>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setProfileEditOpen(true)}
-                        className="text-xs text-amber-100 hover:text-white underline font-semibold cursor-pointer"
+                        className="text-xs underline font-semibold cursor-pointer hover:opacity-100"
+                        style={{ color: unifiedPalette.primaryInk, opacity: 0.9 }}
                       >
                         + Add email address
                       </button>
@@ -6163,54 +6216,400 @@ export function LiveShop() {
 
                 {/* Drawer Content Body with Overlapping Card */}
                 <div className="px-4 sm:px-5 pb-8 space-y-3.5">
-                  {/* OVERLAPPING MEMBERSHIP & REWARDS CARD (Image 3 "ONE Active" Banner) */}
-                  <div className="-mt-7 rounded-2xl border border-slate-100 bg-white p-4 sm:p-5 shadow-lg relative z-20 transition hover:shadow-xl">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-orange-600 tracking-tight">SelfX Club</span>
-                        <span className="rounded-full bg-emerald-500 text-white px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider">
-                          ACTIVE
-                        </span>
+                  {/* LOYALTY PROGRAM CARD (Hidden completely when store disabled Loyalty) */}
+                  {effectiveLoyaltyProfile?.enabled ? (
+                    !effectiveLoyaltyProfile.enrolled ? (
+                      /* Join Loyalty Program Card */
+                      <div
+                        className="-mt-7 rounded-2xl border p-4 sm:p-5 shadow-lg relative z-20 space-y-3"
+                        style={{
+                          backgroundColor: unifiedPalette.surface,
+                          borderColor: unifiedPalette.primary,
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Crown size={15} style={{ color: unifiedPalette.primary }} />
+                              <span
+                                className="text-sm font-extrabold tracking-tight"
+                                style={{ color: unifiedPalette.primary }}
+                              >
+                                {effectiveLoyaltyProfile.program.programName}
+                              </span>
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider"
+                                style={{
+                                  backgroundColor: unifiedPalette.primarySoft,
+                                  color: unifiedPalette.primary,
+                                }}
+                              >
+                                Free to Join
+                              </span>
+                            </div>
+                            <p className="text-xs mt-1" style={{ color: unifiedPalette.muted }}>
+                              Unlock instant savings and member-only rewards on every purchase at {displayStoreName}.
+                            </p>
+                          </div>
+                        </div>
+
+                        {effectiveLoyaltyProfile.program.welcomeBonusPoints > 0 && (
+                          <div
+                            className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
+                            style={{
+                              backgroundColor: unifiedPalette.successSoft,
+                              borderColor: unifiedPalette.success,
+                              color: unifiedPalette.success,
+                            }}
+                          >
+                            <Award size={14} />
+                            <span>
+                              Get +{effectiveLoyaltyProfile.program.welcomeBonusPoints} pts welcome bonus on signup!
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div
+                            className="rounded-xl border px-2.5 py-2"
+                            style={{
+                              backgroundColor: unifiedPalette.canvas,
+                              borderColor: unifiedPalette.border,
+                            }}
+                          >
+                            <div className="font-bold" style={{ color: unifiedPalette.text }}>
+                              Earn 1 pt / {currencySymbol}
+                              {effectiveLoyaltyProfile.program.earnRupeesPerPoint}
+                            </div>
+                            <div style={{ color: unifiedPalette.muted }}>On every qualifying order</div>
+                          </div>
+                          <div
+                            className="rounded-xl border px-2.5 py-2"
+                            style={{
+                              backgroundColor: unifiedPalette.canvas,
+                              borderColor: unifiedPalette.border,
+                            }}
+                          >
+                            <div className="font-bold" style={{ color: unifiedPalette.text }}>
+                              1 pt = {formatPaise(effectiveLoyaltyProfile.program.redeemPaisePerPoint, resolvedCurrency)}
+                            </div>
+                            <div style={{ color: unifiedPalette.muted }}>Instant checkout discount</div>
+                          </div>
+                          {effectiveLoyaltyProfile.program.firstOrderBonusPoints > 0 && (
+                            <div
+                              className="rounded-xl border px-2.5 py-2"
+                              style={{
+                                backgroundColor: unifiedPalette.canvas,
+                                borderColor: unifiedPalette.border,
+                              }}
+                            >
+                              <div className="font-bold" style={{ color: unifiedPalette.text }}>
+                                +{effectiveLoyaltyProfile.program.firstOrderBonusPoints} pts Bonus
+                              </div>
+                              <div style={{ color: unifiedPalette.muted }}>On your first member order</div>
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={joiningLoyalty}
+                          onClick={() => void handleJoinLoyalty()}
+                          className="w-full h-10 rounded-xl text-xs font-extrabold tracking-wide shadow-sm transition hover:opacity-95 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+                          style={{
+                            backgroundColor: unifiedPalette.primary,
+                            color: unifiedPalette.primaryInk,
+                          }}
+                        >
+                          <Award size={14} />
+                          <span>
+                            {joiningLoyalty
+                              ? "Enrolling..."
+                              : `Join ${effectiveLoyaltyProfile.program.programName}`}
+                          </span>
+                        </button>
                       </div>
-                      <ChevronDown size={16} className="text-slate-400" />
-                    </div>
+                    ) : (
+                      /* Enrolled Active Loyalty + Expandable Rules & History Card */
+                      <div
+                        className="-mt-7 rounded-2xl border shadow-lg relative z-20 overflow-hidden"
+                        style={{
+                          backgroundColor: unifiedPalette.surface,
+                          borderColor: unifiedPalette.border,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setLoyaltyExpanded((v) => !v)}
+                          className="w-full p-4 sm:p-5 text-left cursor-pointer transition"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span
+                                className="text-sm font-extrabold tracking-tight truncate"
+                                style={{ color: unifiedPalette.primary }}
+                              >
+                                {effectiveLoyaltyProfile.program.programName}
+                              </span>
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider"
+                                style={{
+                                  backgroundColor: unifiedPalette.successSoft,
+                                  color: unifiedPalette.success,
+                                }}
+                              >
+                                MEMBER
+                              </span>
+                            </div>
+                            <ChevronDown
+                              size={16}
+                              className={`shrink-0 transition-transform ${loyaltyExpanded ? "rotate-180" : ""}`}
+                              style={{ color: unifiedPalette.muted }}
+                            />
+                          </div>
 
-                    <div className="text-base font-bold text-slate-900 mt-2">
-                      {(loyaltyPoints || 0) > 0
-                        ? `₹${(loyaltyPoints || 0).toFixed(2)} savings & credit balance`
-                        : "0 pts • ₹0.00 Credit Balance"}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Earn 1 point per ₹1 spent. Redeem directly for instant cart discounts.
-                    </p>
-                  </div>
+                          <div className="mt-2.5 flex items-baseline justify-between gap-2 flex-wrap">
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-xl font-extrabold" style={{ color: unifiedPalette.text }}>
+                                {effectiveLoyaltyProfile.points.toLocaleString("en-IN")} pts
+                              </span>
+                              <span
+                                className="rounded-lg px-2 py-0.5 text-xs font-bold"
+                                style={{
+                                  backgroundColor: unifiedPalette.successSoft,
+                                  color: unifiedPalette.success,
+                                }}
+                              >
+                                Worth {formatPaise(effectiveLoyaltyProfile.cash_value_paise, resolvedCurrency)}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-semibold" style={{ color: unifiedPalette.primary }}>
+                              {loyaltyExpanded ? "Hide details" : "Rules & history"}
+                            </span>
+                          </div>
 
-                  {/* VERIFIED CUSTOMER STATUS BADGE (Image 3 Inspiration) */}
-                  <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 flex items-center justify-between shadow-2xs">
+                          <p className="text-xs mt-1" style={{ color: unifiedPalette.muted }}>
+                            Earn 1 pt per {currencySymbol}
+                            {effectiveLoyaltyProfile.program.earnRupeesPerPoint} spent · Redeem at checkout.
+                          </p>
+                        </button>
+
+                        {/* Expanded Rules & Points Activity */}
+                        {loyaltyExpanded && (
+                          <div
+                            className="border-t px-4 sm:px-5 py-4 space-y-4 text-xs"
+                            style={{
+                              borderColor: unifiedPalette.border,
+                              backgroundColor: unifiedPalette.canvas,
+                            }}
+                          >
+                            {/* Program Rules Summary */}
+                            <div className="space-y-2">
+                              <div
+                                className="text-[11px] font-bold uppercase tracking-wider"
+                                style={{ color: unifiedPalette.muted }}
+                              >
+                                Program Rules
+                              </div>
+                              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Earn Rate</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    1 pt per {currencySymbol}
+                                    {effectiveLoyaltyProfile.program.earnRupeesPerPoint}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Point Value</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    1 pt = {formatPaise(effectiveLoyaltyProfile.program.redeemPaisePerPoint, resolvedCurrency)}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Min. Order to Earn</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    {effectiveLoyaltyProfile.program.minOrderToEarnRupees > 0
+                                      ? `${currencySymbol}${effectiveLoyaltyProfile.program.minOrderToEarnRupees}`
+                                      : "No minimum"}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Min. Redeem</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    {effectiveLoyaltyProfile.program.minRedeemPoints > 0
+                                      ? `${effectiveLoyaltyProfile.program.minRedeemPoints} pts`
+                                      : "No minimum"}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Max Redeem Cap</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    Up to {effectiveLoyaltyProfile.program.maxRedeemPercent}%
+                                    {effectiveLoyaltyProfile.program.maxRedeemRupeesPerOrder > 0
+                                      ? ` (max ${currencySymbol}${effectiveLoyaltyProfile.program.maxRedeemRupeesPerOrder})`
+                                      : ""}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-xl border p-2.5"
+                                  style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                >
+                                  <div style={{ color: unifiedPalette.muted }}>Points Expiry</div>
+                                  <div className="font-bold mt-0.5" style={{ color: unifiedPalette.text }}>
+                                    {effectiveLoyaltyProfile.program.expiryMonths > 0
+                                      ? `${effectiveLoyaltyProfile.program.expiryMonths} months`
+                                      : "Never expires"}
+                                  </div>
+                                </div>
+                                {effectiveLoyaltyProfile.program.firstOrderBonusPoints > 0 && (
+                                  <div
+                                    className="col-span-2 rounded-xl border p-2.5 flex items-center justify-between"
+                                    style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                                  >
+                                    <span style={{ color: unifiedPalette.muted }}>First-Order Bonus</span>
+                                    <span className="font-bold" style={{ color: unifiedPalette.success }}>
+                                      +{effectiveLoyaltyProfile.program.firstOrderBonusPoints} pts
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Recent Points Activity */}
+                            <div className="space-y-2">
+                              <div
+                                className="text-[11px] font-bold uppercase tracking-wider"
+                                style={{ color: unifiedPalette.muted }}
+                              >
+                                Recent Points Activity
+                              </div>
+                              {effectiveLoyaltyProfile.history.length === 0 ? (
+                                <div
+                                  className="rounded-xl border border-dashed p-3 text-center text-[11px]"
+                                  style={{ borderColor: unifiedPalette.border, color: unifiedPalette.muted }}
+                                >
+                                  No points activity yet. Earn points automatically on your next order!
+                                </div>
+                              ) : (
+                                <div
+                                  className="rounded-xl border divide-y overflow-hidden"
+                                  style={{
+                                    backgroundColor: unifiedPalette.surface,
+                                    borderColor: unifiedPalette.border,
+                                  }}
+                                >
+                                  {effectiveLoyaltyProfile.history.slice(0, 10).map((entry) => {
+                                    const dir = String(entry.direction || "").toLowerCase();
+                                    const isDebit = dir === "redeem" || dir === "expire" || dir === "debit" || entry.points < 0;
+                                    const absPts = Math.abs(Number(entry.points || 0));
+                                    return (
+                                      <div
+                                        key={entry.id}
+                                        className="flex items-center justify-between gap-2 px-3 py-2 text-[11px]"
+                                        style={{ borderColor: unifiedPalette.border }}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="font-semibold truncate" style={{ color: unifiedPalette.text }}>
+                                            {entry.note || (isDebit ? "Points redeemed" : "Points earned")}
+                                          </div>
+                                          <div className="text-[10px]" style={{ color: unifiedPalette.muted }}>
+                                            {new Date(entry.created_at).toLocaleString("en-IN", {
+                                              day: "numeric",
+                                              month: "short",
+                                              hour: "2-digit",
+                                              minute: "2-digit",
+                                            })}
+                                            {entry.channel ? ` · ${entry.channel.toUpperCase()}` : ""}
+                                          </div>
+                                        </div>
+                                        <span
+                                          className={`font-mono font-extrabold shrink-0 ${
+                                            isDebit ? "text-rose-500" : ""
+                                          }`}
+                                          style={!isDebit ? { color: unifiedPalette.success } : undefined}
+                                        >
+                                          {isDebit ? `−${absPts}` : `+${absPts}`} pts
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : null}
+
+                  {/* VERIFIED CUSTOMER STATUS BADGE */}
+                  <div
+                    className={`${
+                      effectiveLoyaltyProfile?.enabled ? "" : "-mt-7 relative z-20 shadow-lg"
+                    } rounded-2xl border p-3.5 flex items-center justify-between shadow-2xs`}
+                    style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                  >
                     <div className="flex items-center gap-3">
-                      <div className="h-9 w-9 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-700">
+                      <div
+                        className="h-9 w-9 rounded-xl border flex items-center justify-center"
+                        style={{
+                          backgroundColor: unifiedPalette.surfaceAlt,
+                          borderColor: unifiedPalette.border,
+                          color: unifiedPalette.primary,
+                        }}
+                      >
                         <ShieldCheck size={18} />
                       </div>
                       <div>
-                        <div className="text-xs font-bold text-slate-900">Verified Customer Profile</div>
-                        <div className="text-[11px] text-slate-400">Secure OTP Authenticated Account</div>
+                        <div className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          Verified Customer Profile
+                        </div>
+                        <div className="text-[11px]" style={{ color: unifiedPalette.muted }}>
+                          Secure OTP Authenticated Account
+                        </div>
                       </div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200">
+                    <span
+                      className="px-2.5 py-1 rounded-full text-[10px] font-bold border"
+                      style={{
+                        backgroundColor: unifiedPalette.successSoft,
+                        borderColor: unifiedPalette.success,
+                        color: unifiedPalette.success,
+                      }}
+                    >
                       Active
                     </span>
                   </div>
 
-                  {/* 4 QUICK ACTION TILES (Image 3 Horizontal 4-Column Grid) */}
-                  <div className="grid grid-cols-4 gap-2">
+                  {/* QUICK ACTION TILES (3 cols when returns OFF, 4 cols when returns ON) */}
+                  <div className={`grid gap-2 ${returnsEnabled ? "grid-cols-4" : "grid-cols-3"}`}>
                     {/* Saved Addresses */}
                     <button
                       type="button"
-                      onClick={() => setProfileAddressesOpen(true)}
-                      className="flex flex-col items-center text-center justify-center rounded-2xl border border-slate-200/80 bg-white p-2.5 sm:p-3 shadow-2xs hover:border-slate-300 hover:shadow-xs transition group cursor-pointer min-h-[84px]"
+                      onClick={() => {
+                        if (storefrontCustomer) setAddressSheetOpen(true);
+                        else setProfileAddressesOpen(true);
+                      }}
+                      className="flex flex-col items-center text-center justify-center rounded-2xl border p-2.5 sm:p-3 shadow-2xs transition group cursor-pointer min-h-[84px] hover:opacity-90"
+                      style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
                     >
-                      <MapPin size={20} className="text-slate-800 group-hover:scale-105 transition" />
-                      <span className="mt-1.5 text-[11px] font-bold text-slate-800 leading-tight">
+                      <MapPin size={20} style={{ color: unifiedPalette.primary }} className="group-hover:scale-105 transition" />
+                      <span className="mt-1.5 text-[11px] font-bold leading-tight" style={{ color: unifiedPalette.text }}>
                         Saved<br />Address
                       </span>
                     </button>
@@ -6219,111 +6618,162 @@ export function LiveShop() {
                     <button
                       type="button"
                       onClick={() => setProfilePaymentsOpen(true)}
-                      className="flex flex-col items-center text-center justify-center rounded-2xl border border-slate-200/80 bg-white p-2.5 sm:p-3 shadow-2xs hover:border-slate-300 hover:shadow-xs transition group cursor-pointer min-h-[84px]"
+                      className="flex flex-col items-center text-center justify-center rounded-2xl border p-2.5 sm:p-3 shadow-2xs transition group cursor-pointer min-h-[84px] hover:opacity-90"
+                      style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
                     >
-                      <CreditCard size={20} className="text-slate-800 group-hover:scale-105 transition" />
-                      <span className="mt-1.5 text-[11px] font-bold text-slate-800 leading-tight">
+                      <CreditCard size={20} style={{ color: unifiedPalette.primary }} className="group-hover:scale-105 transition" />
+                      <span className="mt-1.5 text-[11px] font-bold leading-tight" style={{ color: unifiedPalette.text }}>
                         Payment<br />Modes
                       </span>
                     </button>
 
-                    {/* Returns & Refunds */}
-                    <button
-                      type="button"
-                      onClick={() => setProfileRefundsOpen(true)}
-                      className="flex flex-col items-center text-center justify-center rounded-2xl border border-slate-200/80 bg-white p-2.5 sm:p-3 shadow-2xs hover:border-slate-300 hover:shadow-xs transition group cursor-pointer min-h-[84px]"
-                    >
-                      <RotateCcw size={20} className="text-slate-800 group-hover:scale-105 transition" />
-                      <span className="mt-1.5 text-[11px] font-bold text-slate-800 leading-tight">
-                        My<br />Refunds
-                      </span>
-                    </button>
+                    {/* Returns & Refunds (ONLY shown when returnsEnabled === true) */}
+                    {returnsEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightedReturnId(null);
+                          setProfileRefundsOpen(true);
+                          void refreshCustomerReturns(slug);
+                        }}
+                        className="relative flex flex-col items-center text-center justify-center rounded-2xl border p-2.5 sm:p-3 shadow-2xs transition group cursor-pointer min-h-[84px] hover:opacity-90"
+                        style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                      >
+                        {(openReturnsCount > 0 || customerReturns.length > 0) && (
+                          <span
+                            className="absolute right-1.5 top-1.5 min-w-5 h-5 rounded-full px-1 flex items-center justify-center text-[10px] font-extrabold"
+                            style={{
+                              backgroundColor:
+                                openReturnsCount > 0 ? unifiedPalette.primary : unifiedPalette.surfaceAlt,
+                              color:
+                                openReturnsCount > 0 ? unifiedPalette.primaryInk : unifiedPalette.text,
+                            }}
+                          >
+                            {openReturnsCount > 0 ? openReturnsCount : customerReturns.length}
+                          </span>
+                        )}
+                        <RotateCcw size={20} style={{ color: unifiedPalette.primary }} className="group-hover:scale-105 transition" />
+                        <span className="mt-1.5 text-[11px] font-bold leading-tight" style={{ color: unifiedPalette.text }}>
+                          My<br />Refunds
+                        </span>
+                      </button>
+                    )}
 
                     {/* Store Wallet */}
                     <button
                       type="button"
                       onClick={() => {
-                        setMessage(`Store Credit Balance: ₹${(loyaltyBalance || 0).toFixed(2)}`);
+                        setProfileWalletOpen(true);
+                        void refreshCustomerWallet(slug);
                       }}
-                      className="flex flex-col items-center text-center justify-center rounded-2xl border border-slate-200/80 bg-white p-2.5 sm:p-3 shadow-2xs hover:border-slate-300 hover:shadow-xs transition group cursor-pointer min-h-[84px]"
+                      className="relative flex flex-col items-center text-center justify-center rounded-2xl border p-2.5 sm:p-3 shadow-2xs transition group cursor-pointer min-h-[84px] hover:opacity-90"
+                      style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
                     >
-                      <Wallet size={20} className="text-slate-800 group-hover:scale-105 transition" />
-                      <span className="mt-1.5 text-[11px] font-bold text-slate-800 leading-tight">
+                      <Wallet size={20} style={{ color: unifiedPalette.primary }} className="group-hover:scale-105 transition" />
+                      <span className="mt-1.5 text-[11px] font-bold leading-tight" style={{ color: unifiedPalette.text }}>
                         Store<br />Wallet
                       </span>
+                      {walletBalancePaise > 0 && (
+                        <span
+                          className="mt-0.5 rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold"
+                          style={{
+                            backgroundColor: unifiedPalette.successSoft,
+                            color: unifiedPalette.success,
+                          }}
+                        >
+                          {formatPaise(walletBalancePaise, resolvedCurrency)}
+                        </span>
+                      )}
                     </button>
                   </div>
 
-                  {/* QUICK ACTION ROWS (Image 3 List Style) */}
-                  <div className="rounded-2xl border border-slate-200/80 bg-white divide-y divide-slate-100 shadow-2xs overflow-hidden">
+                  {/* QUICK ACTION ROWS */}
+                  <div
+                    className="rounded-2xl border shadow-2xs overflow-hidden divide-y"
+                    style={{
+                      backgroundColor: unifiedPalette.surface,
+                      borderColor: unifiedPalette.border,
+                    }}
+                  >
                     {/* Coupons & Offers */}
                     <button
                       type="button"
                       onClick={() => setProfileCouponsOpen(true)}
-                      className="w-full flex items-center justify-between p-3.5 text-left hover:bg-slate-50 transition cursor-pointer"
+                      className="w-full flex items-center justify-between p-3.5 text-left transition cursor-pointer hover:opacity-85"
+                      style={{ borderColor: unifiedPalette.border }}
                     >
                       <div className="flex items-center gap-3">
-                        <Tag size={18} className="text-slate-800" />
-                        <span className="text-xs font-bold text-slate-900">Available Coupons &amp; Offers</span>
+                        <Tag size={18} style={{ color: unifiedPalette.primary }} />
+                        <span className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          Available Coupons &amp; Offers
+                        </span>
                       </div>
-                      <ChevronRight size={16} className="text-slate-300" />
+                      <ChevronRight size={16} style={{ color: unifiedPalette.muted }} />
                     </button>
 
                     {/* Dedicated Account Page Link */}
                     <Link
                       href={`/account?store=${encodeURIComponent(slug)}`}
-                      className="w-full flex items-center justify-between p-3.5 text-left hover:bg-slate-50 transition cursor-pointer"
+                      className="w-full flex items-center justify-between p-3.5 text-left transition cursor-pointer hover:opacity-85"
+                      style={{ borderColor: unifiedPalette.border }}
                     >
                       <div className="flex items-center gap-3">
-                        <ExternalLink size={18} className="text-slate-800" />
-                        <span className="text-xs font-bold text-slate-900">Full Account Dashboard Page</span>
+                        <ExternalLink size={18} style={{ color: unifiedPalette.primary }} />
+                        <span className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          Full Account Dashboard Page
+                        </span>
                       </div>
-                      <ChevronRight size={16} className="text-slate-300" />
+                      <ChevronRight size={16} style={{ color: unifiedPalette.muted }} />
                     </Link>
 
                     {/* Store Help & Support */}
                     <button
                       type="button"
                       onClick={() => setContactModalOpen(true)}
-                      className="w-full flex items-center justify-between p-3.5 text-left hover:bg-slate-50 transition cursor-pointer"
+                      className="w-full flex items-center justify-between p-3.5 text-left transition cursor-pointer hover:opacity-85"
+                      style={{ borderColor: unifiedPalette.border }}
                     >
                       <div className="flex items-center gap-3">
-                        <HelpCircle size={18} className="text-slate-800" />
-                        <span className="text-xs font-bold text-slate-900">Store Support &amp; FAQ</span>
+                        <HelpCircle size={18} style={{ color: unifiedPalette.primary }} />
+                        <span className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          Store Support &amp; FAQ
+                        </span>
                       </div>
-                      <ChevronRight size={16} className="text-slate-300" />
+                      <ChevronRight size={16} style={{ color: unifiedPalette.muted }} />
                     </button>
                   </div>
 
-                  {/* PAST ORDERS SECTION (Image 4 Inspiration) */}
+                  {/* PAST ORDERS SECTION */}
                   <div className="space-y-3 pt-2">
                     <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                      <h4
+                        className="text-xs font-bold uppercase tracking-wider"
+                        style={{ color: unifiedPalette.text }}
+                      >
                         PAST ORDERS
                       </h4>
                       <button
                         type="button"
-                        onClick={() => void refreshCustomerOrders(phone, true)}
-                        className="text-[11px] font-bold text-orange-600 hover:underline flex items-center gap-1 cursor-pointer"
+                        onClick={() => {
+                          void refreshCustomerOrders(phone, true);
+                          void refreshCustomerReturns(slug);
+                        }}
+                        className="text-[11px] font-bold hover:underline flex items-center gap-1 cursor-pointer"
+                        style={{ color: unifiedPalette.primary }}
                       >
                         <RefreshCw size={11} className={loadingOrders ? "animate-spin" : ""} />
                         <span>Refresh</span>
                       </button>
                     </div>
 
-                    {/* Segment Filter Tabs (Swiggy Pill Style: Image 4) */}
+                    {/* Segment Filter Tabs */}
                     <div className="flex items-center gap-2 pt-0.5 overflow-x-auto no-scrollbar">
                       {[
-                        { id: "all" as const, label: "All", count: customerOrders.length },
+                        { id: "all" as const, label: "All Orders", count: customerOrders.length },
                         {
                           id: "delivery" as const,
                           label: "Delivery",
                           count: customerOrders.filter((o: any) => o.fulfillment === "delivery").length,
-                        },
-                        {
-                          id: "pickup" as const,
-                          label: "Store",
-                          count: customerOrders.filter((o: any) => o.fulfillment !== "delivery").length,
                         },
                       ].map((tab) => {
                         const active = profileOrdersSegment === tab.id;
@@ -6332,14 +6782,21 @@ export function LiveShop() {
                             key={tab.id}
                             type="button"
                             onClick={() => setProfileOrdersSegment(tab.id)}
-                            className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                            className="rounded-full px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
+                            style={
                               active
-                                ? "bg-slate-950 text-white shadow-xs"
-                                : "bg-slate-100 text-slate-600 hover:text-slate-900"
-                            }`}
+                                ? {
+                                    backgroundColor: unifiedPalette.primary,
+                                    color: unifiedPalette.primaryInk,
+                                  }
+                                : {
+                                    backgroundColor: unifiedPalette.surfaceAlt,
+                                    color: unifiedPalette.muted,
+                                  }
+                            }
                           >
                             <span>{tab.label}</span>
-                            <span className="ml-1 text-[10px] opacity-75 font-mono">({tab.count})</span>
+                            <span className="ml-1 text-[10px] opacity-80 font-mono">({tab.count})</span>
                           </button>
                         );
                       })}
@@ -6347,14 +6804,19 @@ export function LiveShop() {
 
                     {/* Orders List */}
                     {loadingOrders ? (
-                      <div className="py-8 text-center text-xs font-semibold text-slate-400">
+                      <div className="py-8 text-center text-xs font-semibold" style={{ color: unifiedPalette.muted }}>
                         Loading your verified order history...
                       </div>
                     ) : customerOrders.length === 0 ? (
-                      <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-2">
-                        <ShoppingBag size={32} className="mx-auto text-slate-300" />
-                        <div className="text-xs font-bold text-slate-900">No orders placed yet</div>
-                        <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                      <div
+                        className="rounded-2xl border p-8 text-center space-y-2"
+                        style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
+                      >
+                        <ShoppingBag size={32} className="mx-auto opacity-40" style={{ color: unifiedPalette.muted }} />
+                        <div className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          No orders placed yet
+                        </div>
+                        <p className="text-[11px] max-w-xs mx-auto" style={{ color: unifiedPalette.muted }}>
                           You haven&apos;t placed any orders with +91 {phone} yet. Browse our store catalog and order today!
                         </p>
                       </div>
@@ -6362,15 +6824,15 @@ export function LiveShop() {
                       customerOrders
                         .filter((ord: any) => {
                           if (profileOrdersSegment === "delivery") return ord.fulfillment === "delivery";
-                          if (profileOrdersSegment === "pickup") return ord.fulfillment !== "delivery";
                           return true;
                         })
                         .map((ord: any) => {
                           const isDeliv = ord.fulfillment === "delivery";
-                          const isDelivered = ord.status === "delivered";
                           const ratingData = orderRatings[ord.number] as { food?: number; delivery?: number } | undefined;
                           const storeRating = Number(ratingData?.food ?? 0);
                           const deliveryRating = Number(ratingData?.delivery ?? 0);
+                          const ordReturns = mergeOrderReturns(ord, customerReturns);
+                          const canReturnOrder = canOrderRequestReturn(ord, returnPolicy, customerReturns);
 
                           const dateStr = ord.created_at
                             ? new Date(ord.created_at).toLocaleDateString("en-IN", {
@@ -6383,7 +6845,11 @@ export function LiveShop() {
 
                           const firstLine = ord.lines?.[0];
                           const matchingCatalogItem = firstLine
-                            ? items.find((i) => i.id === firstLine.store_item_id || i.name?.toLowerCase() === firstLine.name?.toLowerCase())
+                            ? items.find(
+                                (i) =>
+                                  i.id === firstLine.store_item_id ||
+                                  i.name?.toLowerCase() === firstLine.name?.toLowerCase(),
+                              )
                             : null;
                           const orderImageUrl =
                             firstLine?.image_url ||
@@ -6394,11 +6860,21 @@ export function LiveShop() {
                           return (
                             <div
                               key={ord.number}
-                              className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm space-y-3 transition hover:shadow-md hover:border-slate-300"
+                              className="rounded-2xl border p-4 shadow-sm space-y-3 transition"
+                              style={{
+                                backgroundColor: unifiedPalette.surface,
+                                borderColor: unifiedPalette.border,
+                              }}
                             >
-                              {/* Order Card Header: Item Thumbnail on left of Store Name + Inline Status Pill */}
+                              {/* Order Card Header */}
                               <div className="flex items-center gap-3">
-                                <div className="relative h-11 w-11 rounded-xl overflow-hidden bg-orange-50 border border-slate-200/80 flex items-center justify-center shrink-0 shadow-2xs">
+                                <div
+                                  className="relative h-11 w-11 rounded-xl overflow-hidden border flex items-center justify-center shrink-0 shadow-2xs"
+                                  style={{
+                                    backgroundColor: unifiedPalette.primarySoft,
+                                    borderColor: unifiedPalette.border,
+                                  }}
+                                >
                                   {orderImageUrl ? (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
@@ -6407,69 +6883,150 @@ export function LiveShop() {
                                       className="h-full w-full object-cover"
                                       onError={(e) => {
                                         (e.currentTarget as HTMLElement).style.display = "none";
-                                        const fallback = e.currentTarget.parentElement?.querySelector(".fallback-img") as HTMLElement | null;
+                                        const fallback = e.currentTarget.parentElement?.querySelector(
+                                          ".fallback-img",
+                                        ) as HTMLElement | null;
                                         if (fallback) fallback.style.display = "flex";
                                       }}
                                     />
                                   ) : null}
                                   <div
-                                    className={`fallback-img h-full w-full items-center justify-center text-orange-600 bg-orange-50 ${
+                                    className={`fallback-img h-full w-full items-center justify-center ${
                                       orderImageUrl ? "hidden" : "flex"
                                     }`}
+                                    style={{
+                                      backgroundColor: unifiedPalette.primarySoft,
+                                      color: unifiedPalette.primary,
+                                    }}
                                   >
-                                    <ShoppingBag size={18} className="text-orange-500" />
+                                    <ShoppingBag size={18} />
                                   </div>
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <h5 className="font-bold text-sm text-slate-900 truncate">
-                                      {displayStoreName}
-                                    </h5>
-                                    {isDelivered ? (
-                                      <span className="font-bold text-[10px] text-emerald-700 inline-flex items-center gap-0.5 bg-emerald-50 px-1.5 py-0.5 rounded-full border border-emerald-200/60 shrink-0">
-                                        <span>Delivered</span>
-                                        <CheckCircle2 size={10} className="text-emerald-600 fill-emerald-100" />
-                                      </span>
-                                    ) : ord.status === "out_for_delivery" ? (
-                                      <span className="font-bold text-[10px] text-blue-700 inline-flex items-center bg-blue-50 px-1.5 py-0.5 rounded-full border border-blue-200/60 shrink-0">
-                                        Out for Delivery
-                                      </span>
-                                    ) : ord.status === "cancelled" ? (
-                                      <span className="font-bold text-[10px] text-rose-700 inline-flex items-center bg-rose-50 px-1.5 py-0.5 rounded-full border border-rose-200/60 shrink-0">
-                                        Cancelled
-                                      </span>
-                                    ) : (
-                                      <span className="font-bold text-[10px] text-amber-700 inline-flex items-center bg-amber-50 px-1.5 py-0.5 rounded-full border border-amber-200/60 shrink-0">
-                                        Order Placed
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                                    {isDeliv ? "Doorstep Delivery" : "Store Counter Pickup"} · {dateStr}
-                                  </p>
+                                  {(() => {
+                                    const ordMeta = getOrderStatusMeta(ord.status);
+                                    const ordVehicle = formatDriverVehicle(
+                                      ord.delivery_vehicle_type,
+                                      ord.delivery_vehicle_number,
+                                    );
+                                    return (
+                                      <>
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <h5
+                                            className="font-bold text-sm truncate"
+                                            style={{ color: unifiedPalette.text }}
+                                          >
+                                            {displayStoreName}
+                                          </h5>
+                                          <span
+                                            className={`font-bold text-[10px] inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border shrink-0 ${ordMeta.badgeClass}`}
+                                          >
+                                            <span>{ordMeta.shortLabel}</span>
+                                            {ordMeta.key === "delivered" ? (
+                                              <CheckCircle2 size={10} className="text-emerald-600" />
+                                            ) : null}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] truncate mt-0.5" style={{ color: unifiedPalette.muted }}>
+                                          {isDeliv ? "Doorstep Delivery" : "Store Counter Pickup"} · {dateStr}
+                                        </p>
+                                        {ord.delivery_staff_name ? (
+                                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold">
+                                            <span
+                                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5"
+                                              style={{
+                                                backgroundColor: unifiedPalette.surfaceAlt,
+                                                color: unifiedPalette.text,
+                                              }}
+                                            >
+                                              <Bike size={11} style={{ color: unifiedPalette.primary }} />
+                                              <span>{ord.delivery_staff_name}</span>
+                                            </span>
+                                            {ordVehicle ? (
+                                              <span
+                                                className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                                                style={{
+                                                  backgroundColor: unifiedPalette.primarySoft,
+                                                  borderColor: unifiedPalette.primary,
+                                                  color: unifiedPalette.primary,
+                                                }}
+                                              >
+                                                {ordVehicle}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                        ) : null}
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
-                              {/* Items Line (Image 4: 1X pill + item name) */}
+                              {/* Items Line */}
                               {ord.lines && Array.isArray(ord.lines) && ord.lines.length > 0 && (
-                                <div className="flex items-center text-xs text-slate-800">
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 mr-2 shrink-0">
-                                    {ord.lines[0]?.qty || 1}X
+                                <div className="flex items-center text-xs">
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[10px] font-bold mr-2 shrink-0"
+                                    style={{
+                                      backgroundColor: unifiedPalette.surfaceAlt,
+                                      color: unifiedPalette.text,
+                                    }}
+                                  >
+                                    {ord.lines[0]?.qty || 1}×
                                   </span>
-                                  <span className="font-semibold text-slate-800 truncate">
+                                  <span className="font-semibold truncate" style={{ color: unifiedPalette.text }}>
                                     {ord.lines.map((l: any) => l.name).join(", ")}
                                   </span>
                                 </div>
                               )}
 
-                              {/* Divider */}
-                              <div className="border-t border-slate-100" />
+                              {/* Live RMA Status Pills (clickable to view full details in Refunds modal) */}
+                              {returnsEnabled && ordReturns.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {ordReturns.map((r) => {
+                                    const meta = getReturnStatusMeta(r.status, unifiedPalette.isDark);
+                                    const code = r.rma_number || r.return_number || "Return";
+                                    const isRefunded = ["refunded", "closed", "completed"].includes(
+                                      String(r.status || "").toLowerCase(),
+                                    );
+                                    return (
+                                      <button
+                                        key={r.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setHighlightedReturnId(r.id);
+                                          setProfileRefundsOpen(true);
+                                          void refreshCustomerReturns(slug);
+                                        }}
+                                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10.5px] font-bold cursor-pointer transition hover:opacity-90"
+                                        style={{
+                                          backgroundColor: meta.bg,
+                                          borderColor: meta.border,
+                                          color: meta.text,
+                                        }}
+                                      >
+                                        <RotateCcw size={11} />
+                                        <span>
+                                          {code} · {meta.label}
+                                          {isRefunded && r.refund_amount_paise > 0
+                                            ? ` ${formatPaise(r.refund_amount_paise, resolvedCurrency)}`
+                                            : ""}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
 
-                              {/* Dual Star Rating (Image 4: Food Rating & Delivery Rating) */}
+                              {/* Divider */}
+                              <div className="border-t" style={{ borderColor: unifiedPalette.border }} />
+
+                              {/* Dual Star Rating: Store Rating & Delivery Rating */}
                               <div className="grid grid-cols-2 gap-2 text-xs">
-                                {/* Store / Food Rating */}
                                 <div className="space-y-1">
-                                  <div className="text-[11px] font-bold text-slate-600">Store Rating</div>
+                                  <div className="text-[11px] font-bold" style={{ color: unifiedPalette.muted }}>
+                                    Store Rating
+                                  </div>
                                   <div className="flex items-center gap-0.5">
                                     {[1, 2, 3, 4, 5].map((star) => (
                                       <button
@@ -6484,7 +7041,9 @@ export function LiveShop() {
                                           className={
                                             star <= storeRating
                                               ? "fill-amber-400 text-amber-400"
-                                              : "text-slate-200"
+                                              : unifiedPalette.isDark
+                                                ? "text-slate-600"
+                                                : "text-slate-300"
                                           }
                                         />
                                       </button>
@@ -6492,9 +7051,10 @@ export function LiveShop() {
                                   </div>
                                 </div>
 
-                                {/* Delivery Rating */}
                                 <div className="space-y-1">
-                                  <div className="text-[11px] font-bold text-slate-600">Delivery Rating</div>
+                                  <div className="text-[11px] font-bold" style={{ color: unifiedPalette.muted }}>
+                                    Delivery Rating
+                                  </div>
                                   <div className="flex items-center gap-0.5">
                                     {[1, 2, 3, 4, 5].map((star) => (
                                       <button
@@ -6509,7 +7069,9 @@ export function LiveShop() {
                                           className={
                                             star <= deliveryRating
                                               ? "fill-amber-400 text-amber-400"
-                                              : "text-slate-200"
+                                              : unifiedPalette.isDark
+                                                ? "text-slate-600"
+                                                : "text-slate-300"
                                           }
                                         />
                                       </button>
@@ -6518,41 +7080,132 @@ export function LiveShop() {
                                 </div>
                               </div>
 
-                              {/* Reorder CTA (Image 4 Exact Soft Peach Button) */}
-                              <div className="pt-0.5">
+                              {/* Reorder CTA & Strictly Conditional Return / Refund CTA */}
+                              <div className="pt-0.5 flex gap-2">
                                 <button
                                   type="button"
                                   onClick={() => handleReorder(ord)}
-                                  className="w-full py-2.5 rounded-xl bg-[#fff1eb] hover:bg-[#ffe4d6] text-[#ea580c] font-bold text-xs tracking-wide transition border border-[#fed7aa]/60 flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+                                  className="flex-1 py-2.5 rounded-xl font-bold text-xs tracking-wide transition border flex items-center justify-center gap-2 cursor-pointer shadow-2xs hover:opacity-90"
+                                  style={{
+                                    backgroundColor: unifiedPalette.primarySoft,
+                                    borderColor: unifiedPalette.primary,
+                                    color: unifiedPalette.primary,
+                                  }}
                                 >
                                   <RefreshCw size={13} />
                                   <span>Reorder</span>
                                 </button>
+                                {canReturnOrder && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openReturnModalForOrder(ord)}
+                                    className="px-3.5 py-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition hover:opacity-90"
+                                    style={{
+                                      backgroundColor: unifiedPalette.surfaceAlt,
+                                      borderColor: unifiedPalette.border,
+                                      color: unifiedPalette.text,
+                                    }}
+                                  >
+                                    <RotateCcw size={13} />
+                                    <span>Return / Refund</span>
+                                  </button>
+                                )}
                               </div>
 
-                              {/* Card Footer: Metadata & Tax Invoice */}
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
-                                <span className="text-[11px] text-slate-500 font-medium">
-                                  Order #{ord.number} · <strong className="text-slate-900 font-mono">{formatStorePrice(ord.total_paise || 0)}</strong>
-                                </span>
+                              {/* Card Footer: Metadata, Track, Tax Invoice PDF & Print */}
+                              <div
+                                className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs"
+                                style={{ borderColor: unifiedPalette.border }}
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[11px] font-medium" style={{ color: unifiedPalette.muted }}>
+                                    Order #{ord.number} ·{" "}
+                                    <strong className="font-mono" style={{ color: unifiedPalette.text }}>
+                                      {formatStorePrice(ord.total_paise || 0)}
+                                    </strong>
+                                  </span>
 
-                                <div className="flex items-center gap-2.5">
+                                  {ord.delivery_otp && (
+                                    <span
+                                      className="rounded-md border px-1.5 py-0.5 text-[10px] font-mono font-bold"
+                                      style={{
+                                        backgroundColor: unifiedPalette.successSoft,
+                                        borderColor: unifiedPalette.success,
+                                        color: unifiedPalette.success,
+                                      }}
+                                    >
+                                      OTP: {ord.delivery_otp}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <Link
-                                    href={`/track?order=${encodeURIComponent(ord.number)}`}
+                                    href={
+                                      ord.tracking_token
+                                        ? `/track?order=${encodeURIComponent(ord.number)}&token=${encodeURIComponent(ord.tracking_token)}`
+                                        : `/track?order=${encodeURIComponent(ord.number)}`
+                                    }
                                     onClick={() => {
                                       setOrdersDrawerOpen(false);
                                       setCustomerProfileOpen(false);
                                     }}
-                                    className="text-[11px] font-bold text-slate-500 hover:text-slate-900 underline"
+                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition hover:opacity-85"
+                                    style={{
+                                      borderColor: unifiedPalette.border,
+                                      backgroundColor: unifiedPalette.surfaceAlt,
+                                      color: unifiedPalette.text,
+                                    }}
                                   >
-                                    Tax Invoice
+                                    <Clock size={11} />
+                                    <span>Track</span>
                                   </Link>
 
-                                  {ord.delivery_otp && (
-                                    <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-mono font-bold text-emerald-800">
-                                      OTP: {ord.delivery_otp}
+                                  <button
+                                    type="button"
+                                    disabled={downloadingInvoiceKey === (ord.id || ord.number)}
+                                    onClick={() =>
+                                      void handleDownloadInvoicePdf(ord.id || ord.number, ord.number, {
+                                        token: ord.tracking_token,
+                                        phone: ord.customer_phone || phone,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer transition hover:opacity-85 disabled:opacity-60"
+                                    style={{
+                                      borderColor: unifiedPalette.primary,
+                                      backgroundColor: unifiedPalette.primarySoft,
+                                      color: unifiedPalette.primary,
+                                    }}
+                                  >
+                                    <Download size={11} />
+                                    <span>
+                                      {downloadingInvoiceKey === (ord.id || ord.number)
+                                        ? "Downloading…"
+                                        : "Tax Invoice (PDF)"}
                                     </span>
-                                  )}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handlePrintOrderReceipt({
+                                        ...ord,
+                                        customer_name: ord.customer_name || name || "Customer",
+                                        customer_phone: ord.customer_phone || phone || null,
+                                        customer_email: ord.customer_email || email || null,
+                                        customer_gstin: ord.customer_gstin || ord.buyer_gstin || ord.gstin || gstin || null,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer transition hover:opacity-85"
+                                    style={{
+                                      borderColor: unifiedPalette.border,
+                                      backgroundColor: unifiedPalette.surfaceAlt,
+                                      color: unifiedPalette.text,
+                                    }}
+                                  >
+                                    <Printer size={11} />
+                                    <span>Print</span>
+                                  </button>
                                 </div>
                               </div>
                             </div>
@@ -6567,397 +7220,851 @@ export function LiveShop() {
         </div>
       )}
 
-      {/* Profile Edit Modal */}
-      {profileEditOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-bold text-slate-900">Edit Customer Profile</h3>
-              <button
-                type="button"
-                onClick={() => setProfileEditOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Priya Sharma"
-                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:border-slate-400 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="e.g. priya@example.com"
-                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:border-slate-400 focus:outline-none"
-                />
-                <p className="mt-1 text-[11px] text-slate-400">Order invoices and live status updates will be sent to this email.</p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Mobile Number (Verified)</label>
-                <input
-                  type="text"
-                  disabled
-                  value={`+91 ${phone}`}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-500 font-mono"
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setProfileEditOpen(false)}
-                className="h-8 rounded-xl border border-slate-200 px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveProfile}
-                style={{ backgroundColor: brandPrimaryColor }}
-                className="h-8 rounded-xl px-4 text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer"
-              >
-                Save Details
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Order Return / Refund Request Modal */}
+      {shopReturnOrder && (() => {
+        const isCodOrder = ["cod", "cash", "pay_at_store"].includes(
+          String(shopReturnOrder.payment_method || "").toLowerCase(),
+        );
+        const allowedRefundMethods = returnPolicy.allowedRefundMethods.filter(
+          (m) => !(isCodOrder && m === "original_gateway"),
+        );
+        const effectiveRefundMethods =
+          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_credit_khata", "upi"];
+        const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
+        const { lineStatusByItemId } = getEligibleReturnLinesForOrder(
+          shopReturnOrder,
+          customerReturns,
+          returnPolicy,
+        );
 
-      {/* Saved Addresses Modal */}
-      {profileAddressesOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
-              <div className="flex items-center gap-2">
-                <MapPin size={18} className="text-blue-600" />
-                <h3 className="text-sm font-bold text-slate-900">Saved Delivery Addresses</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProfileAddressesOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
+        const estimatedRefundPaise = Math.min(
+          Number(shopReturnOrder.total_paise || 0),
+          (shopReturnOrder.lines || []).reduce((sum, ln) => {
+            const sid = String(ln.store_item_id || ln.id || "");
+            const st = sid ? (lineStatusByItemId[sid] ?? getReturnLineStatus(ln, shopReturnOrder, returnPolicy)) : null;
+            if (!sid || !st || !st.eligible) return sum;
+            const q = Math.min(st.remainingQty, Math.max(0, Number(shopReturnQtys[sid] ?? 0)));
+            return sum + Math.round(q * Number(ln.unit_price_paise || 0));
+          }, 0),
+        );
 
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-              {/* GPS Detection Bar */}
-              <button
-                type="button"
-                disabled={detectingLocation}
-                onClick={() => {
-                  setDetectingLocation(true);
-                  if ("geolocation" in navigator) {
-                    navigator.geolocation.getCurrentPosition(
-                      (pos) => {
-                        setLatitude(pos.coords.latitude);
-                        setLongitude(pos.coords.longitude);
-                        setLiveLocationUrl(
-                          `https://maps.google.com/?q=${pos.coords.latitude},${pos.coords.longitude}`
-                        );
-                        setLocationSuccess(true);
-                        setDetectingLocation(false);
-                        setMessage("GPS location detected accurately!");
-                      },
-                      () => {
-                        setDetectingLocation(false);
-                        setMessage("Could not access GPS. Please ensure location permissions are allowed.");
-                      },
-                      { enableHighAccuracy: true, timeout: 8000 }
-                    );
-                  } else {
-                    setDetectingLocation(false);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+            <div
+              className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
+              style={{
+                backgroundColor: unifiedPalette.surface,
+                borderColor: unifiedPalette.border,
+                color: unifiedPalette.text,
+              }}
+            >
+              <div
+                className="flex items-center justify-between border-b px-5 py-4 shrink-0"
+                style={{ borderColor: unifiedPalette.border }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="grid size-8 place-items-center rounded-xl"
+                    style={{ backgroundColor: unifiedPalette.primarySoft, color: unifiedPalette.primary }}
+                  >
+                    <RotateCcw size={16} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold" style={{ color: unifiedPalette.text }}>
+                      Request Return / Refund
+                    </h3>
+                    <p className="text-[11px]" style={{ color: unifiedPalette.muted }}>
+                      Order #{shopReturnOrder.number} · {returnPolicy.returnWindowDays}-day return policy
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShopReturnOrder(null)}
+                  className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
+                  style={{ color: unifiedPalette.muted }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const selectedLines = (shopReturnOrder.lines || [])
+                    .map((l) => {
+                      const sid = String(l.store_item_id || l.id || "");
+                      const st = sid ? (lineStatusByItemId[sid] ?? getReturnLineStatus(l, shopReturnOrder, returnPolicy)) : null;
+                      const maxRem = st?.eligible ? st.remainingQty : 0;
+                      return {
+                        store_item_id: sid,
+                        qty: Math.min(maxRem, Math.max(0, Number(shopReturnQtys[sid] ?? 0))),
+                      };
+                    })
+                    .filter((l) => l.store_item_id && l.qty > 0);
+                  if (selectedLines.length === 0) {
+                    setShopReturnFeedback({ ok: false, text: "Select at least one returnable item quantity." });
+                    return;
+                  }
+                  if (returnPolicy.requireCustomerNote && !shopReturnNotes.trim()) {
+                    setShopReturnFeedback({ ok: false, text: "Please provide a brief explanation note for this request." });
+                    return;
+                  }
+                  if (returnPolicy.requirePhotoEvidence && shopReturnEvidenceUrls.length === 0) {
+                    setShopReturnFeedback({ ok: false, text: "Please upload at least one photo as evidence." });
+                    return;
+                  }
+
+                  setShopSubmittingReturn(true);
+                  setShopReturnFeedback(null);
+                  try {
+                    const effectiveMethod =
+                      shopReturnRequestType === "replacement"
+                        ? undefined
+                        : effectiveRefundMethods.includes(shopReturnMethod)
+                          ? shopReturnMethod
+                          : effectiveRefundMethods[0];
+                    const res = await submitOrderReturnRequest(slug, shopReturnOrder.number || shopReturnOrder.id, {
+                      phone: (phone || shopReturnOrder.customer_phone || "").trim() || undefined,
+                      request_type: shopReturnRequestType,
+                      reason_code: shopReturnReason,
+                      refund_method: effectiveMethod,
+                      customer_notes: shopReturnNotes.trim() || undefined,
+                      evidence_urls: shopReturnEvidenceUrls.length > 0 ? shopReturnEvidenceUrls : undefined,
+                      lines: selectedLines,
+                    });
+                    const rmaLabel = res.return.rma_number || res.return.return_number || "request";
+                    setShopReturnOrder(null);
+                    setMessage(`Return request ${rmaLabel} submitted for store review`);
+                    void refreshCustomerOrders(phone, true);
+                    void refreshCustomerReturns(slug);
+                  } catch (err) {
+                    setShopReturnFeedback({
+                      ok: false,
+                      text: err instanceof Error ? err.message : "Could not submit return request.",
+                    });
+                  } finally {
+                    setShopSubmittingReturn(false);
                   }
                 }}
-                className="w-full flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs font-bold text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                className="flex-1 overflow-y-auto p-5 space-y-4"
               >
-                <Compass size={16} className={detectingLocation ? "animate-spin" : ""} />
-                <span>{detectingLocation ? "Detecting GPS Coordinates..." : "Use Current GPS Location"}</span>
-              </button>
+                {/* 1. Select Items & Quantities */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                    1. Select Items &amp; Quantities
+                  </div>
+                  <div className="max-h-44 overflow-y-auto space-y-2 pr-0.5">
+                    {(shopReturnOrder.lines || []).map((ln, idx) => {
+                      const sid = String(ln.store_item_id || ln.id || `line-${idx}`);
+                      const lineStatus = lineStatusByItemId[sid] ?? getReturnLineStatus(ln, shopReturnOrder, returnPolicy);
+                      const isReturnable = lineStatus.isReturnable;
+                      const isWindowExpired = lineStatus.windowExpired;
+                      const maxQty = lineStatus.eligible ? lineStatus.remainingQty : 0;
+                      const curQty = lineStatus.eligible ? Math.min(maxQty, Math.max(0, Number(shopReturnQtys[sid] ?? 0))) : 0;
+                      const disabled = !lineStatus.eligible || maxQty <= 0;
 
-              {savedAddresses.length === 0 ? (
-                <div className="text-center py-6 text-xs text-slate-400">
-                  No saved addresses yet. Save an address during checkout or add one below.
+                      return (
+                        <div
+                          key={sid}
+                          className="flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-xs"
+                          style={{
+                            backgroundColor: unifiedPalette.canvas,
+                            borderColor: curQty > 0 ? unifiedPalette.primary : unifiedPalette.border,
+                            opacity: disabled ? 0.72 : 1,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={!disabled && curQty > 0}
+                            disabled={disabled}
+                            onChange={(e) => {
+                              if (disabled) return;
+                              setShopReturnQtys((cur) => ({ ...cur, [sid]: e.target.checked ? maxQty : 0 }));
+                            }}
+                            aria-label={`Select ${ln.name} for return`}
+                            className="size-4 shrink-0 rounded disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                            style={{ accentColor: unifiedPalette.primary }}
+                          />
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold truncate" style={{ color: unifiedPalette.text }}>
+                                {ln.name}
+                              </span>
+                              {!isReturnable && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                                  style={{
+                                    backgroundColor: unifiedPalette.isDark ? "#33121B" : "#FFF1F2",
+                                    borderColor: unifiedPalette.isDark ? "#7F1D1D" : "#FECDD3",
+                                    color: unifiedPalette.isDark ? "#FDA4AF" : "#BE123C",
+                                  }}
+                                >
+                                  <Ban size={10} /> Not eligible for return / refund
+                                </span>
+                              )}
+                              {isReturnable && isWindowExpired && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                                  style={{
+                                    backgroundColor: unifiedPalette.isDark ? "#2D210B" : "#FEF3C7",
+                                    borderColor: unifiedPalette.isDark ? "#5C4212" : "#FDE68A",
+                                    color: unifiedPalette.isDark ? "#FCD34D" : "#92400E",
+                                  }}
+                                >
+                                  <Clock size={10} /> Return window expired ({lineStatus.effectiveWindowDays}d)
+                                </span>
+                              )}
+                              {isReturnable && !isWindowExpired && maxQty <= 0 && (
+                                <span
+                                  className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                  style={{
+                                    backgroundColor: unifiedPalette.surfaceAlt,
+                                    color: unifiedPalette.muted,
+                                  }}
+                                >
+                                  Already Requested
+                                </span>
+                              )}
+                              {lineStatus.eligible && lineStatus.hasCustomWindow && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                                  style={{
+                                    backgroundColor: unifiedPalette.isDark ? "#0F291A" : "#ECFDF5",
+                                    borderColor: unifiedPalette.isDark ? "#166534" : "#A7F3D0",
+                                    color: unifiedPalette.isDark ? "#4ADE80" : "#047857",
+                                  }}
+                                >
+                                  <RotateCcw size={9.5} /> {lineStatus.effectiveWindowDays}d return window
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] mt-0.5" style={{ color: unifiedPalette.muted }}>
+                              {formatPaise(ln.unit_price_paise || 0, resolvedCurrency)} each · Ordered {ln.qty}
+                              {curQty > 0 ? ` · Refund ${formatPaise(curQty * (ln.unit_price_paise || 0), resolvedCurrency)}` : ""}
+                            </div>
+                          </div>
+
+                          <div
+                            className="inline-flex items-center rounded-lg border shrink-0"
+                            style={{
+                              backgroundColor: unifiedPalette.surface,
+                              borderColor: unifiedPalette.border,
+                            }}
+                          >
+                            <button
+                              type="button"
+                              disabled={disabled || curQty <= 0}
+                              onClick={() =>
+                                setShopReturnQtys((cur) => ({ ...cur, [sid]: Math.max(0, curQty - 1) }))
+                              }
+                              className="grid size-7 place-items-center disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              style={{ color: unifiedPalette.text }}
+                              aria-label="Decrease return quantity"
+                            >
+                              <Minus size={12} />
+                            </button>
+                            <span
+                              className="w-7 text-center font-mono text-xs font-bold"
+                              style={{ color: unifiedPalette.text }}
+                            >
+                              {curQty}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={disabled || curQty >= maxQty}
+                              onClick={() =>
+                                setShopReturnQtys((cur) => ({ ...cur, [sid]: Math.min(maxQty, curQty + 1) }))
+                              }
+                              className="grid size-7 place-items-center disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              style={{ color: unifiedPalette.text }}
+                              aria-label="Increase return quantity"
+                            >
+                              <Plus size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              ) : (
-                savedAddresses.map((addr) => (
-                  <div
-                    key={addr.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-1.5"
+
+                {/* 2. Request Type */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                    2. Request Type
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {returnPolicy.allowedRequestTypes.map((rt) => {
+                      const active = shopReturnRequestType === rt;
+                      return (
+                        <button
+                          key={rt}
+                          type="button"
+                          onClick={() => setShopReturnRequestType(rt)}
+                          className="rounded-xl border px-2.5 py-2 text-[11px] font-bold transition cursor-pointer text-center"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: unifiedPalette.primary,
+                                  borderColor: unifiedPalette.primary,
+                                  color: unifiedPalette.primaryInk,
+                                }
+                              : {
+                                  backgroundColor: unifiedPalette.canvas,
+                                  borderColor: unifiedPalette.border,
+                                  color: unifiedPalette.text,
+                                }
+                          }
+                        >
+                          {RETURN_REQUEST_TYPE_LABELS[rt] || rt.replace(/_/g, " ")}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Reason & Refund Method */}
+                <div className={`grid gap-2.5 ${shopReturnRequestType === "replacement" ? "grid-cols-1" : "grid-cols-2"}`}>
+                  <label className="text-xs font-bold block" style={{ color: unifiedPalette.text }}>
+                    Reason
+                    <select
+                      value={shopReturnReason}
+                      onChange={(e) => setShopReturnReason(e.target.value)}
+                      className="mt-1 h-9 w-full rounded-xl border px-2.5 text-xs font-medium outline-none"
+                      style={{
+                        backgroundColor: unifiedPalette.canvas,
+                        borderColor: unifiedPalette.border,
+                        color: unifiedPalette.text,
+                      }}
+                    >
+                      {reasonOptions.map((r) => (
+                        <option key={r.code} value={r.code}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {shopReturnRequestType !== "replacement" && (
+                    <label className="text-xs font-bold block" style={{ color: unifiedPalette.text }}>
+                      Refund Method
+                      <select
+                        value={
+                          effectiveRefundMethods.includes(shopReturnMethod)
+                            ? shopReturnMethod
+                            : effectiveRefundMethods[0]
+                        }
+                        onChange={(e) => setShopReturnMethod(e.target.value)}
+                        className="mt-1 h-9 w-full rounded-xl border px-2.5 text-xs font-medium outline-none"
+                        style={{
+                          backgroundColor: unifiedPalette.canvas,
+                          borderColor: unifiedPalette.border,
+                          color: unifiedPalette.text,
+                        }}
+                      >
+                        {effectiveRefundMethods.map((m) => (
+                          <option key={m} value={m}>
+                            {RETURN_REFUND_METHOD_LABELS[m] || m.replace(/_/g, " ")}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                {/* 4. Explanation Note */}
+                <label className="text-xs font-bold block" style={{ color: unifiedPalette.text }}>
+                  <span>Explanation Note </span>
+                  <span
+                    className="font-semibold text-[10.5px]"
+                    style={{ color: returnPolicy.requireCustomerNote ? "#e11d48" : unifiedPalette.muted }}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-700">
-                        {addr.label}
+                    {returnPolicy.requireCustomerNote ? "(Required)" : "(Optional)"}
+                  </span>
+                  <textarea
+                    rows={2}
+                    required={returnPolicy.requireCustomerNote}
+                    value={shopReturnNotes}
+                    onChange={(e) => setShopReturnNotes(e.target.value)}
+                    placeholder="Describe the item condition or issue clearly..."
+                    className="mt-1 w-full rounded-xl border p-2.5 text-xs font-normal outline-none"
+                    style={{
+                      backgroundColor: unifiedPalette.canvas,
+                      borderColor: unifiedPalette.border,
+                      color: unifiedPalette.text,
+                    }}
+                  />
+                </label>
+
+                {/* 5. Photo Evidence Upload */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span style={{ color: unifiedPalette.text }}>
+                      Photo Evidence{" "}
+                      <span
+                        className="font-semibold text-[10.5px]"
+                        style={{ color: returnPolicy.requirePhotoEvidence ? "#e11d48" : unifiedPalette.muted }}
+                      >
+                        {returnPolicy.requirePhotoEvidence ? "(Required)" : "(Optional, up to 5)"}
                       </span>
-                      {addr.isDefault && (
-                        <span className="text-[10px] font-bold text-emerald-700">Default</span>
-                      )}
-                    </div>
-                    <div className="text-xs font-semibold text-slate-800">{addr.address}</div>
-                    {addr.landmark && (
-                      <div className="text-[11px] text-slate-500">Landmark: {addr.landmark}</div>
-                    )}
-                    <div className="text-[11px] font-mono text-slate-400">PIN: {addr.pincode}</div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="flex justify-end pt-2 border-t border-slate-100 shrink-0">
-              <button
-                type="button"
-                onClick={() => setProfileAddressesOpen(false)}
-                className="h-8 rounded-xl bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Coupons Modal */}
-      {profileCouponsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Tag size={18} className="text-orange-600" />
-                <h3 className="text-sm font-bold text-slate-900">Store Promotional Coupons</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProfileCouponsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              {[
-                { code: "WELCOME10", desc: "10% off on your order", min: "Min. order ₹200" },
-                { code: "FREESHIP", desc: "Free Doorstep Delivery", min: "Min. order ₹350" },
-                { code: "FLAT50", desc: "Flat ₹50 discount on groceries", min: "Min. order ₹500" },
-              ].map((c) => (
-                <div
-                  key={c.code}
-                  className="flex items-center justify-between rounded-xl border border-dashed border-orange-200 bg-orange-50/60 p-3"
-                >
-                  <div>
-                    <span className="font-mono text-xs font-bold text-orange-800 tracking-wider">
-                      {c.code}
                     </span>
-                    <p className="text-[11px] font-medium text-slate-700 mt-0.5">{c.desc}</p>
-                    <span className="text-[10px] text-slate-400">{c.min}</span>
+                    {shopReturnEvidenceUrls.length < 5 && (
+                      <label
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer transition hover:opacity-90"
+                        style={{
+                          backgroundColor: unifiedPalette.primarySoft,
+                          borderColor: unifiedPalette.primary,
+                          color: unifiedPalette.primary,
+                        }}
+                      >
+                        <Camera size={12} />
+                        <span>{shopUploadingEvidence ? "Uploading..." : "Upload Photo"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          disabled={shopUploadingEvidence}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const files = Array.from(e.target.files || []).slice(
+                              0,
+                              Math.max(0, 5 - shopReturnEvidenceUrls.length),
+                            );
+                            e.target.value = "";
+                            if (files.length === 0) return;
+                            setShopUploadingEvidence(true);
+                            setShopReturnFeedback(null);
+                            try {
+                              const uploaded: string[] = [];
+                              for (const file of files) {
+                                const res = await uploadReturnEvidence(slug, file);
+                                if (res.url) uploaded.push(res.url);
+                              }
+                              if (uploaded.length > 0) {
+                                setShopReturnEvidenceUrls((prev) => [...prev, ...uploaded].slice(0, 5));
+                              }
+                            } catch (err) {
+                              setShopReturnFeedback({
+                                ok: false,
+                                text: err instanceof Error ? err.message : "Could not upload photo.",
+                              });
+                            } finally {
+                              setShopUploadingEvidence(false);
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
+
+                  {shopReturnEvidenceUrls.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {shopReturnEvidenceUrls.map((url, idx) => (
+                        <div
+                          key={`${url}-${idx}`}
+                          className="relative h-16 w-16 rounded-xl border overflow-hidden"
+                          style={{ borderColor: unifiedPalette.border, backgroundColor: unifiedPalette.canvas }}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={url} alt={`Evidence ${idx + 1}`} className="h-full w-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShopReturnEvidenceUrls((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="absolute right-0.5 top-0.5 grid size-5 place-items-center rounded-full bg-black/75 text-white cursor-pointer"
+                            aria-label="Remove photo"
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Estimated Refund Box & Explicit Store Review Notice */}
+                <div
+                  className="rounded-xl border p-3 space-y-1.5"
+                  style={{
+                    backgroundColor: unifiedPalette.primarySoft,
+                    borderColor: unifiedPalette.primary,
+                  }}
+                >
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span style={{ color: unifiedPalette.text }}>
+                      {shopReturnRequestType === "replacement" ? "Request Summary" : "Estimated Refund Amount"}
+                    </span>
+                    <span className="font-mono text-sm font-extrabold" style={{ color: unifiedPalette.primary }}>
+                      {shopReturnRequestType === "replacement"
+                        ? "Item Replacement"
+                        : formatPaise(estimatedRefundPaise, resolvedCurrency)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] flex items-start gap-1.5" style={{ color: unifiedPalette.muted }}>
+                    <Info size={13} className="mt-0.5 shrink-0" style={{ color: unifiedPalette.primary }} />
+                    <span>Your request will be reviewed by the store before approval &amp; refund.</span>
+                  </p>
+                  {returnPolicy.policyNotice && (
+                    <p className="text-[10.5px]" style={{ color: unifiedPalette.muted }}>
+                      {returnPolicy.policyNotice}
+                    </p>
+                  )}
+                </div>
+
+                {shopReturnFeedback && (
+                  <p
+                    className="rounded-xl px-3 py-2 text-xs font-semibold border"
+                    style={
+                      shopReturnFeedback.ok
+                        ? {
+                            backgroundColor: unifiedPalette.successSoft,
+                            borderColor: unifiedPalette.success,
+                            color: unifiedPalette.success,
+                          }
+                        : {
+                            backgroundColor: unifiedPalette.isDark ? "#33121B" : "#FFF1F2",
+                            borderColor: unifiedPalette.isDark ? "#7F1D1D" : "#FECDD3",
+                            color: unifiedPalette.isDark ? "#FDA4AF" : "#BE123C",
+                          }
+                    }
+                  >
+                    {shopReturnFeedback.text}
+                  </p>
+                )}
+
+                <div
+                  className="flex justify-end gap-2 border-t pt-3"
+                  style={{ borderColor: unifiedPalette.border }}
+                >
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(c.code);
-                      setCoupon(c.code);
-                      setMessage(`Coupon ${c.code} copied!`);
+                    onClick={() => setShopReturnOrder(null)}
+                    className="h-9 rounded-xl border px-4 text-xs font-semibold cursor-pointer"
+                    style={{
+                      borderColor: unifiedPalette.border,
+                      backgroundColor: unifiedPalette.canvas,
+                      color: unifiedPalette.text,
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-orange-700 cursor-pointer"
                   >
-                    <Copy size={12} />
-                    <span>Copy</span>
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={shopSubmittingReturn || shopUploadingEvidence}
+                    className="h-9 rounded-xl px-4 text-xs font-bold disabled:opacity-50 cursor-pointer hover:opacity-95"
+                    style={{
+                      backgroundColor: unifiedPalette.primary,
+                      color: unifiedPalette.primaryInk,
+                    }}
+                  >
+                    {shopSubmittingReturn ? "Submitting..." : "Submit for Store Review"}
                   </button>
                 </div>
-              ))}
-            </div>
-
-            <div className="flex justify-end pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setProfileCouponsOpen(false)}
-                className="h-8 rounded-xl bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-              >
-                Close
-              </button>
+              </form>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* Payment Modes Modal */}
-      {profilePaymentsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <CreditCard size={18} className="text-emerald-600" />
-                <h3 className="text-sm font-bold text-slate-900">Supported Payment Methods</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProfilePaymentsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      {/* Account Modals (Profile Edit, Saved Addresses, Coupons, Payment Modes, Returns, Wallet) */}
+      <LiveShopProfileEditModal
+        open={profileEditOpen}
+        unifiedPalette={unifiedPalette}
+        name={name}
+        setName={setName}
+        email={email}
+        setEmail={setEmail}
+        phone={phone}
+        onSave={handleSaveProfile}
+        onClose={() => setProfileEditOpen(false)}
+      />
 
-            <div className="space-y-2 text-xs">
-              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 font-bold">
-                  UPI
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">Instant UPI &amp; Dynamic QR</div>
-                  <div className="text-[11px] text-slate-500">Google Pay, PhonePe, Paytm, BHIM</div>
-                </div>
-              </div>
+      <LiveShopSavedAddressesModal
+        open={profileAddressesOpen}
+        unifiedPalette={unifiedPalette}
+        detectingLocation={detectingLocation}
+        savedAddresses={savedAddresses}
+        onDetectGps={() => {
+          setDetectingLocation(true);
+          if ("geolocation" in navigator) {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                const detectedCoords = toValidBuyerCoords(
+                  pos.coords.latitude,
+                  pos.coords.longitude,
+                );
+                setLatitude(pos.coords.latitude);
+                setLongitude(pos.coords.longitude);
+                setBuyerCoords(detectedCoords);
+                setLiveLocationUrl(
+                  `https://maps.google.com/?q=${pos.coords.latitude},${pos.coords.longitude}`,
+                );
+                setLocationSuccess(true);
+                setDetectingLocation(false);
+                setMessage("GPS location detected accurately!");
+                if (slug && detectedCoords) {
+                  void handleCheckPincode({ pincode: pincode.trim(), coords: detectedCoords });
+                }
+              },
+              () => {
+                setDetectingLocation(false);
+                setMessage(
+                  "Could not access GPS. Please ensure location permissions are allowed.",
+                );
+              },
+              { enableHighAccuracy: true, timeout: 8000 },
+            );
+          } else {
+            setDetectingLocation(false);
+          }
+        }}
+        onClose={() => setProfileAddressesOpen(false)}
+      />
 
-              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-600 font-bold">
-                  Card
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">Credit / Debit Cards</div>
-                  <div className="text-[11px] text-slate-500">Visa, Mastercard, RuPay, Maestro</div>
-                </div>
-              </div>
+      <LiveShopCouponsModal
+        open={profileCouponsOpen}
+        unifiedPalette={unifiedPalette}
+        publicCoupons={publicCoupons}
+        currencySymbol={currencySymbol}
+        onApplyCoupon={(code) => {
+          setAppliedCouponCode(code);
+          setProfileCouponsOpen(false);
+          setCustomerProfileOpen(false);
+          setCartDrawerOpen(true);
+          setMessage(`Coupon ${code} selected for your cart!`);
+        }}
+        onClose={() => setProfileCouponsOpen(false)}
+      />
 
-              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-600 font-bold">
-                  COD
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">Pay on Delivery &amp; Counter Collection</div>
-                  <div className="text-[11px] text-slate-500">Cash, Store POS UPI, or Card Swipe</div>
-                </div>
-              </div>
-            </div>
+      <LiveShopPaymentModesModal
+        open={profilePaymentsOpen}
+        unifiedPalette={unifiedPalette}
+        enabledRealGateways={enabledRealGateways}
+        onClose={() => setProfilePaymentsOpen(false)}
+      />
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setProfilePaymentsOpen(false)}
-                className="h-8 rounded-xl bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-              >
-                Got It
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <LiveShopReturnsModal
+        open={profileRefundsOpen}
+        unifiedPalette={unifiedPalette}
+        displayStoreName={displayStoreName}
+        loadingReturns={loadingReturns}
+        customerReturns={customerReturns}
+        highlightedReturnId={highlightedReturnId}
+        resolvedCurrency={resolvedCurrency}
+        returnPolicy={returnPolicy}
+        onRefresh={() => void refreshCustomerReturns(slug)}
+        onClose={() => setProfileRefundsOpen(false)}
+      />
 
-      {/* Refunds & Returns Modal */}
-      {profileRefundsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Receipt size={18} className="text-purple-600" />
-                <h3 className="text-sm font-bold text-slate-900">My Returns &amp; Refunds</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProfileRefundsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      <LiveShopWalletModal
+        open={profileWalletOpen}
+        unifiedPalette={unifiedPalette}
+        displayStoreName={displayStoreName}
+        loadingWallet={loadingWallet}
+        walletBalancePaise={walletBalancePaise}
+        walletTransactions={walletTransactions}
+        resolvedCurrency={resolvedCurrency}
+        onRefresh={() => void refreshCustomerWallet(slug)}
+        onClose={() => setProfileWalletOpen(false)}
+      />
 
-            <div className="space-y-3 text-xs text-slate-600">
-              <p>
-                Returns can be initiated within <strong className="text-slate-900">7 days</strong> of delivery for eligible items in their original packaging.
-              </p>
-              <div className="rounded-xl border border-purple-200 bg-purple-50/70 p-3 space-y-1">
-                <div className="font-bold text-purple-900">Refund Processing Timeline:</div>
-                <div className="text-[11px] text-purple-800">
-                  &bull; Instant UPI / Store Credit: 2 to 4 hours<br />
-                  &bull; Debit / Credit Card: 3 to 5 business days
-                </div>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                To request a return or check refund status for a specific order, reach out to our store helpdesk or contact us with your order number.
-              </p>
-            </div>
+      {/* Storefront Delivery Location Picker & Interactive Map Modal */}
+      <DeliveryLocationModal
+        open={locationModalOpen}
+        onClose={() => {
+          pendingMapCallbackRef.current = null;
+          setLocationModalOpen(false);
+        }}
+        required={false}
+        brandPrimaryColor={brandPrimaryColor}
+        googleMapsApiKey={onlineSettings?.contact?.googleMapsApiKey}
+        initialAddress={address}
+        initialLandmark={landmark}
+        initialPincode={pincode}
+        initialLat={latitude}
+        initialLng={longitude}
+        storeLat={storeLat}
+        storeLng={storeLng}
+        initialLabel={newAddressLabel || "Home"}
+        savedAddresses={savedAddresses}
+        selectedAddressId={selectedAddressId}
+        onSelectSavedAddress={(addr) => {
+          selectAddress(addr);
+          setNewAddressLabel(addr.label || "Home");
+        }}
+        onDeleteSavedAddress={deleteSavedAddress}
+        onConfirmLocation={(res) => {
+          if (pendingMapCallbackRef.current) {
+            const cb = pendingMapCallbackRef.current;
+            pendingMapCallbackRef.current = null;
+            cb({
+              address: res.address,
+              landmark: res.landmark,
+              pincode: res.pincode,
+              latitude: res.latitude,
+              longitude: res.longitude,
+            });
+            return;
+          }
+          setAddress(res.address);
+          setLandmark(res.landmark);
+          if (res.pincode) {
+            setPincode(res.pincode);
+            setActivePincode(res.pincode);
+          }
+          const confirmedCoords = toValidBuyerCoords(res.latitude, res.longitude);
+          setLatitude(confirmedCoords ? confirmedCoords.lat : null);
+          setLongitude(confirmedCoords ? confirmedCoords.lng : null);
+          setBuyerCoords(confirmedCoords);
+          setLiveLocationUrl(res.liveLocationUrl);
+          setLocationSuccess(Boolean(confirmedCoords));
+          setNewAddressLabel(res.label || "Home");
+          if (slug && (res.pincode || confirmedCoords)) {
+            void handleCheckPincode({
+              pincode: (res.pincode || "").trim(),
+              coords: confirmedCoords,
+            });
+          }
+          try {
+            const rawCust = window.localStorage.getItem(CUSTOMER_STORAGE_KEY);
+            const prevCust = rawCust ? (JSON.parse(rawCust) as Record<string, unknown>) : {};
+            window.localStorage.setItem(
+              CUSTOMER_STORAGE_KEY,
+              JSON.stringify({
+                ...prevCust,
+                address: res.address,
+                landmark: res.landmark,
+                pincode: res.pincode,
+                latitude: res.latitude,
+                longitude: res.longitude,
+              }),
+            );
+          } catch {
+            // ignore
+          }
+          if (res.saveToList) {
+            const newId = `addr-${Date.now()}`;
+            const nextAddr: SavedCustomerAddress = {
+              id: newId,
+              label: res.label || "Home",
+              name: name.trim() || "Customer",
+              phone: phone.trim() || "",
+              address: res.address,
+              landmark: res.landmark,
+              pincode: res.pincode,
+              latitude: res.latitude,
+              longitude: res.longitude,
+              isDefault: savedAddresses.length === 0,
+            };
+            const updatedList = [nextAddr, ...savedAddresses.filter((a) => a.address !== res.address)];
+            setSavedAddresses(updatedList);
+            setSelectedAddressId(newId);
+            try {
+              window.localStorage.setItem(SAVED_ADDRESSES_STORAGE_KEY, JSON.stringify(updatedList));
+            } catch {
+              // ignore
+            }
+          }
+        }}
+      />
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setProfileRefundsOpen(false)}
-                className="h-8 rounded-xl bg-slate-900 px-4 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Advanced Filters & Sorting Sheet */}
+      <AdvancedFiltersModal
+        open={filtersModalOpen}
+        darkMode={darkMode}
+        primaryColor={brandPrimaryColor}
+        currencySymbol={currencySymbol}
+        filters={advancedFilters}
+        activeCategory={activeCategory}
+        availableCategories={categoriesWithCounts}
+        availableBrands={availableBrands}
+        availableCollections={availableCollections}
+        matchedCount={visibleGroupedItems.length}
+        onSelectCategory={(cat) => setActiveCategory(cat)}
+        onChange={(next) => {
+          setAdvancedFilters(next);
+          if (next.sortBy !== "discount_desc") {
+            setSortBy(next.sortBy);
+          }
+        }}
+        onClearAll={() => {
+          setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+          setActiveCategory("All");
+          setSortBy("relevance");
+        }}
+        onClose={() => setFiltersModalOpen(false)}
+      />
 
-      {/* Live Order Tracking & Map Modal */}
-      {liveMapModalOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 bg-[#fbfcfb] px-4 sm:px-5 py-3">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-white"
-                  style={{ backgroundColor: brandPrimaryColor }}
-                >
-                  <Navigation size={16} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Live Delivery Tracking · #{liveMapModalOrder.number}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">Real-time driver location and order status</p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setLiveMapModalOrder(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Modal Map & Details */}
-            <div className="p-4 sm:p-5 overflow-y-auto">
-              <LiveOrderMap
-                storeLat={storeLat ?? 12.9716}
-                storeLng={storeLng ?? 77.5946}
-                storeName={displayStoreName}
-                storeAddress={storeAddress || onlineSettings?.contact?.storeAddress}
-                customerLat={liveMapModalOrder.latitude}
-                customerLng={liveMapModalOrder.longitude}
-                customerAddress={liveMapModalOrder.address || "Your Address"}
-                orderNumber={liveMapModalOrder.number}
-                orderStatus={liveMapModalOrder.status}
-                fulfillment={liveMapModalOrder.fulfillment}
-                deliveryStaffName={liveMapModalOrder.delivery_staff_name}
-                deliveryStaffPhone={liveMapModalOrder.delivery_staff_phone}
-                googleMapsApiKey={onlineSettings?.contact?.googleMapsApiKey}
-                liveLocationUrl={liveMapModalOrder.live_location_url}
-                brandPrimaryColor={brandPrimaryColor}
-                allowWhatsapp={onlineSettings?.contact?.enableFloatingWhatsapp === true}
-                heightClass="h-72 sm:h-80"
-                showDetails={true}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {showNavDock ? (
+        <StorefrontNavDock
+          storeName={displayStoreName}
+          logoUrl={logoUrl}
+          primaryColor={brandPrimaryColor}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode(!darkMode)}
+          activeTab={navDockActiveTab}
+          cartCount={totalItemsCount}
+          ordersCount={isVerifiedSignIn ? customerOrders.length : 0}
+          isSignedIn={isVerifiedSignIn}
+          customerShortName={name ? name.split(" ")[0] : undefined}
+          phoneSignInEnabled={onlineSettings?.basics?.phoneSignIn !== false}
+          hideMobileBar={viewMode === "checkout" || Boolean(orderConfirmed) || defaultSubView.kind === "product"}
+          hideDesktopRail={true}
+          onAiChat={aiPublicStatus.storefrontAiReady ? () => setAiChatOpen(true) : undefined}
+          onHome={() => {
+            setCartDrawerOpen(false);
+            setOrdersDrawerOpen(false);
+            setCustomerProfileOpen(false);
+            setOrderConfirmed(null);
+            setDefaultSubView({ kind: "home" });
+            setViewMode("catalog");
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onCategories={() => {
+            setCartDrawerOpen(false);
+            setOrdersDrawerOpen(false);
+            setCustomerProfileOpen(false);
+            setOrderConfirmed(null);
+            setViewMode("catalog");
+            setDefaultSubView({ kind: "categories" });
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onOrders={() => {
+            setCartDrawerOpen(false);
+            if (isVerifiedSignIn) {
+              setCustomerProfileOpen(true);
+              if (phone) void refreshCustomerOrders(phone, true);
+            } else {
+              setOrdersDrawerOpen(true);
+            }
+          }}
+          onCart={() => {
+            setOrdersDrawerOpen(false);
+            setCustomerProfileOpen(false);
+            setCartDrawerOpen(true);
+          }}
+          onTrack={() => {
+            if (typeof window !== "undefined") {
+              window.location.href = buildTrackOrderHref(activeTrackingOrder);
+            }
+          }}
+          onAccount={() => {
+            if (isVerifiedSignIn) {
+              setCustomerProfileOpen(true);
+              if (phone) void refreshCustomerOrders(phone, true);
+            } else {
+              setLoginModalOpen(true);
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }

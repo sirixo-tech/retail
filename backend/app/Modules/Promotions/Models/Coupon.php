@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 class Coupon extends Model
 {
-    use HasUuids, BelongsToTenant;
+    use BelongsToTenant, HasUuids;
 
     public $incrementing = false;
 
@@ -17,7 +17,24 @@ class Coupon extends Model
 
     protected $table = 'coupons';
 
-    protected $guarded = [];
+    protected $fillable = [
+        'tenant_id',
+        'code',
+        'kind',
+        'value',
+        'status',
+        'description',
+        'max_redemptions',
+        'redeemed_count',
+        'per_customer_limit',
+        'expires_at',
+        'buy_qty',
+        'get_qty',
+        'min_order_paise',
+        'max_discount_paise',
+        'applies_to_pos',
+        'rule_json',
+    ];
 
     public function newUniqueId(): string
     {

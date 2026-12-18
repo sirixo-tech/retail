@@ -6,6 +6,7 @@ use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class PlatformAppController
@@ -121,7 +122,7 @@ class PlatformAppController
                     'description' => $row->description,
                     'is_active' => (bool) $row->is_active,
                     'platforms' => json_decode($row->platforms ?? '[]', true) ?: [],
-                    'download_links' => json_decode($row->download_links ?? '[]', true) ?: [],
+                    'download_links' => $this->normalizeDownloadLinks(json_decode($row->download_links ?? '[]', true) ?: []),
                     'in_app_updates' => json_decode($row->in_app_updates ?? '[]', true) ?: [],
                     'sort_order' => (int) $row->sort_order,
                     'icon' => $row->icon ?? 'monitor',
@@ -131,8 +132,6 @@ class PlatformAppController
                     'updated_at' => $row->updated_at,
                 ];
             });
-
-        $pageCopy = DB::table('platform_settings')->value('address'); // or separate field
 
         return ApiResponse::ok([
             'apps' => $apps,
@@ -159,33 +158,41 @@ class PlatformAppController
             'is_active' => ['nullable', 'boolean'],
             'platforms' => ['nullable', 'array'],
             'download_links' => ['nullable', 'array'],
+            'download_links.*.platform' => ['required', 'string', 'max:32'],
+            'download_links.*.url' => ['nullable', 'string', 'max:1000'],
+            'download_links.*.store_url' => ['nullable', 'string', 'max:1000'],
+            'download_links.*.filename' => ['nullable', 'string', 'max:255'],
+            'download_links.*.size' => ['nullable', 'string', 'max:64'],
+            'download_links.*.sha256' => ['nullable', 'string', 'max:128'],
             'in_app_updates' => ['nullable', 'array'],
             'icon' => ['nullable', 'string', 'max:50'],
             'color' => ['nullable', 'string', 'max:50'],
         ]);
 
         $id = (string) Str::uuid();
-        $baseKey = !empty($data['key']) ? Str::slug($data['key']) : Str::slug($data['name']);
+        $baseKey = ! empty($data['key']) ? Str::slug($data['key']) : Str::slug($data['name']);
         if (empty($baseKey)) {
-            $baseKey = 'app-' . time();
+            $baseKey = 'app-'.time();
         }
         $key = $baseKey;
         $counter = 1;
         while (DB::table('platform_apps')->where('key', $key)->exists()) {
-            $key = $baseKey . '-' . $counter;
+            $key = $baseKey.'-'.$counter;
             $counter++;
         }
+
+        $downloadLinks = $this->normalizeDownloadLinks($data['download_links'] ?? []);
 
         DB::table('platform_apps')->insert([
             'id' => $id,
             'key' => $key,
             'name' => $data['name'],
             'tag' => $data['tag'] ?? 'Custom',
-            'category' => $data['category'] ?? 'app-' . time(),
+            'category' => $data['category'] ?? 'app-'.time(),
             'description' => $data['description'] ?? 'Custom retail companion app',
             'is_active' => isset($data['is_active']) ? (bool) $data['is_active'] : true,
             'platforms' => json_encode($data['platforms'] ?? ['android']),
-            'download_links' => json_encode($data['download_links'] ?? []),
+            'download_links' => json_encode($downloadLinks),
             'in_app_updates' => json_encode($data['in_app_updates'] ?? []),
             'icon' => $data['icon'] ?? 'monitor',
             'color' => $data['color'] ?? null,
@@ -199,12 +206,21 @@ class PlatformAppController
 
     public function destroy(string $id): JsonResponse
     {
-        DB::table('platform_apps')->where('id', $id)->orWhere('key', $id)->delete();
+        $app = $this->findApp($id);
+        if ($app) {
+            DB::table('platform_apps')->where('id', $app->id)->delete();
+        }
+
         return ApiResponse::ok(['deleted' => true]);
     }
 
     public function update(Request $request, string $id): JsonResponse
     {
+        $app = $this->findApp($id);
+        if (! $app) {
+            return ApiResponse::error('not_found', 'App not found', 404);
+        }
+
         $data = $request->validate([
             'name' => ['nullable', 'string', 'max:120'],
             'category' => ['nullable', 'string', 'max:60'],
@@ -212,6 +228,12 @@ class PlatformAppController
             'is_active' => ['nullable', 'boolean'],
             'platforms' => ['nullable', 'array'],
             'download_links' => ['nullable', 'array'],
+            'download_links.*.platform' => ['required', 'string', 'max:32'],
+            'download_links.*.url' => ['nullable', 'string', 'max:1000'],
+            'download_links.*.store_url' => ['nullable', 'string', 'max:1000'],
+            'download_links.*.filename' => ['nullable', 'string', 'max:255'],
+            'download_links.*.size' => ['nullable', 'string', 'max:64'],
+            'download_links.*.sha256' => ['nullable', 'string', 'max:128'],
             'in_app_updates' => ['nullable', 'array'],
             'sort_order' => ['nullable', 'integer'],
             'icon' => ['nullable', 'string', 'max:50'],
@@ -219,30 +241,50 @@ class PlatformAppController
         ]);
 
         $update = ['updated_at' => now()];
-        if (isset($data['name'])) $update['name'] = $data['name'];
-        if (isset($data['category'])) $update['category'] = $data['category'];
-        if (isset($data['description'])) $update['description'] = $data['description'];
-        if (isset($data['is_active'])) $update['is_active'] = $data['is_active'];
-        if (isset($data['platforms'])) $update['platforms'] = json_encode($data['platforms']);
-        if (isset($data['download_links'])) $update['download_links'] = json_encode($data['download_links']);
-        if (isset($data['in_app_updates'])) $update['in_app_updates'] = json_encode($data['in_app_updates']);
-        if (isset($data['sort_order'])) $update['sort_order'] = $data['sort_order'];
-        if (array_key_exists('icon', $data)) $update['icon'] = $data['icon'];
-        if (array_key_exists('color', $data)) $update['color'] = $data['color'];
+        if (isset($data['name'])) {
+            $update['name'] = $data['name'];
+        }
+        if (isset($data['category'])) {
+            $update['category'] = $data['category'];
+        }
+        if (isset($data['description'])) {
+            $update['description'] = $data['description'];
+        }
+        if (isset($data['is_active'])) {
+            $update['is_active'] = $data['is_active'];
+        }
+        if (isset($data['platforms'])) {
+            $update['platforms'] = json_encode($data['platforms']);
+        }
+        if (isset($data['download_links'])) {
+            $update['download_links'] = json_encode($this->normalizeDownloadLinks($data['download_links']));
+        }
+        if (isset($data['in_app_updates'])) {
+            $update['in_app_updates'] = json_encode($data['in_app_updates']);
+        }
+        if (isset($data['sort_order'])) {
+            $update['sort_order'] = $data['sort_order'];
+        }
+        if (array_key_exists('icon', $data)) {
+            $update['icon'] = $data['icon'];
+        }
+        if (array_key_exists('color', $data)) {
+            $update['color'] = $data['color'];
+        }
 
-        DB::table('platform_apps')->where('id', $id)->orWhere('key', $id)->update($update);
+        DB::table('platform_apps')->where('id', $app->id)->update($update);
 
         return ApiResponse::ok(['updated' => true]);
     }
 
     public function toggle(Request $request, string $id): JsonResponse
     {
-        $app = DB::table('platform_apps')->where('id', $id)->orWhere('key', $id)->first();
-        if (!$app) {
+        $app = $this->findApp($id);
+        if (! $app) {
             return ApiResponse::error('not_found', 'App not found', 404);
         }
 
-        $nextState = !$app->is_active;
+        $nextState = ! $app->is_active;
         DB::table('platform_apps')->where('id', $app->id)->update([
             'is_active' => $nextState,
             'updated_at' => now(),
@@ -253,7 +295,7 @@ class PlatformAppController
 
     public function restoreDefaults(): JsonResponse
     {
-        DB::table('platform_apps')->truncate();
+        DB::table('platform_apps')->delete();
         $this->seedDefaults();
 
         return ApiResponse::ok(['restored' => true]);
@@ -285,9 +327,13 @@ class PlatformAppController
 
     public function checkUpdate(Request $request): JsonResponse
     {
-        $appKey = $request->query('app');
-        $platform = strtolower((string) $request->query('platform', 'android'));
-        $currentVersion = (string) $request->query('version', '1.0.0');
+        $appKey = trim((string) $request->query('app', ''));
+        $platform = strtolower(trim((string) $request->query('platform', 'android')));
+        $currentVersion = trim((string) $request->query('version', '1.0.0')) ?: '1.0.0';
+
+        if ($appKey === '') {
+            return ApiResponse::ok(['update_available' => false]);
+        }
 
         $app = DB::table('platform_apps')
             ->where('is_active', true)
@@ -296,76 +342,253 @@ class PlatformAppController
             })
             ->first();
 
-        if (!$app) {
+        if (! $app) {
             return ApiResponse::ok(['update_available' => false]);
         }
 
         $updates = json_decode($app->in_app_updates ?? '[]', true) ?: [];
         $target = null;
         foreach ($updates as $up) {
-            if (strtolower($up['platform'] ?? '') === $platform) {
+            if (is_array($up) && strtolower(trim((string) ($up['platform'] ?? ''))) === $platform) {
                 $target = $up;
                 break;
             }
         }
 
-        if (!$target || empty($target['version'])) {
+        if (! $target || empty($target['version'])) {
             return ApiResponse::ok(['update_available' => false]);
         }
 
-        $latestVersion = $target['version'];
-        $hasUpdate = version_compare($latestVersion, $currentVersion, '>');
+        $latestVersion = trim((string) $target['version']);
+        $minVersion = trim((string) ($target['min_version'] ?? ''));
+        $cmpCurrent = ltrim($currentVersion, 'vV');
+        $cmpLatest = ltrim($latestVersion, 'vV');
+        $cmpMin = ltrim($minVersion, 'vV');
+        $belowMin = $cmpMin !== '' && version_compare($cmpCurrent, $cmpMin, '<');
+        $hasUpdate = $belowMin || version_compare($cmpLatest, $cmpCurrent, '>');
+        $forceUpdate = $hasUpdate && ($belowMin || (bool) ($target['force'] ?? $target['force_update'] ?? false));
 
         $downloadLinks = json_decode($app->download_links ?? '[]', true) ?: [];
         $downloadUrl = null;
+        $storeUrl = null;
+        $sha256 = null;
         foreach ($downloadLinks as $dl) {
-            if (strtolower($dl['platform'] ?? '') === $platform) {
-                $downloadUrl = $dl['url'];
+            if (is_array($dl) && strtolower(trim((string) ($dl['platform'] ?? ''))) === $platform) {
+                $downloadUrl = $this->normalizeDownloadUrl(isset($dl['url']) && is_string($dl['url']) ? $dl['url'] : null);
+                $storeUrl = isset($dl['store_url']) && is_string($dl['store_url']) && trim($dl['store_url']) !== ''
+                    ? trim($dl['store_url'])
+                    : null;
+                $sha256 = isset($dl['sha256']) && is_string($dl['sha256']) && trim($dl['sha256']) !== ''
+                    ? trim($dl['sha256'])
+                    : null;
                 break;
             }
         }
 
-        return ApiResponse::ok([
+        if ($downloadUrl === null && ! empty($target['download_url']) && is_string($target['download_url'])) {
+            $downloadUrl = $this->normalizeDownloadUrl($target['download_url']);
+        }
+        if ($sha256 === null && ! empty($target['sha256']) && is_string($target['sha256'])) {
+            $sha256 = trim($target['sha256']);
+        }
+
+        $payload = [
             'update_available' => $hasUpdate,
             'current_version' => $currentVersion,
             'latest_version' => $latestVersion,
-            'force_update' => (bool) ($target['force'] ?? false),
+            'min_version' => $minVersion !== '' ? $minVersion : null,
+            'force_update' => $forceUpdate,
+            'rollout_pct' => (int) ($target['rollout_pct'] ?? 100),
             'notes' => $target['notes'] ?? '',
             'download_url' => $downloadUrl,
-        ]);
+            'store_url' => $storeUrl,
+            'sha256' => $sha256,
+        ];
+        $etag = '"'.sha1(json_encode($payload) ?: '').'"';
+
+        return ApiResponse::ok($payload)
+            ->header('Cache-Control', 'public, max-age=120')
+            ->header('ETag', $etag);
     }
 
     public function uploadInstaller(Request $request, string $id): JsonResponse
     {
         $request->validate([
             'file' => ['required', 'file', 'max:512000'],
-            'platform' => ['required', 'string'],
+            'platform' => ['required', 'string', 'max:32'],
         ]);
-
-        $app = DB::table('platform_apps')->where('id', $id)->orWhere('key', $id)->first();
-        $appKey = $app ? $app->key : 'app-' . time();
-        $platform = Str::slug($request->input('platform', 'general'));
 
         $file = $request->file('file');
         $originalName = $file->getClientOriginalName();
-        $cleanName = preg_replace('/[^a-zA-Z0-9_\.-]/', '-', $originalName);
-        $filename = time() . '-' . $cleanName;
-
-        $targetDir = public_path("media/app-downloads/{$appKey}/{$platform}");
-        if (!file_exists($targetDir)) {
-            mkdir($targetDir, 0755, true);
+        $ext = strtolower($file->getClientOriginalExtension());
+        $allowedExtensions = ['apk', 'aab', 'ipa', 'exe', 'msi', 'dmg', 'pkg', 'appimage', 'deb', 'rpm', 'zip'];
+        if (! in_array($ext, $allowedExtensions, true)) {
+            return ApiResponse::error(
+                'validation.failed',
+                'Unsupported installer file type. Allowed: '.implode(', ', $allowedExtensions).'.',
+                422
+            );
         }
 
-        $file->move($targetDir, $filename);
+        $app = $this->findApp($id);
+        if (! $app) {
+            return ApiResponse::error('not_found', 'App not found', 404);
+        }
 
-        $url = "/media/app-downloads/{$appKey}/{$platform}/{$filename}";
-        $sizeBytes = @filesize($targetDir . '/' . $filename);
-        $sizeFormatted = $sizeBytes ? round($sizeBytes / 1048576, 1) . ' MB' : 'Installer';
+        $appKey = Str::slug((string) $app->key) ?: 'app-'.time();
+        $platform = Str::slug((string) $request->input('platform', 'general')) ?: 'general';
+
+        $baseName = pathinfo($originalName, PATHINFO_FILENAME);
+        $cleanBase = trim((string) preg_replace('/[^a-zA-Z0-9_-]+/', '-', $baseName), '-');
+        if ($cleanBase === '') {
+            $cleanBase = 'installer';
+        }
+        $safeFilename = time().'-'.$cleanBase.'.'.$ext;
+
+        $realPath = $file->getRealPath();
+        $sizeBytes = $file->getSize() ?: ($realPath && is_file($realPath) ? @filesize($realPath) : 0);
+        if ($sizeBytes >= 1048576) {
+            $sizeFormatted = round($sizeBytes / 1048576, 1).' MB';
+        } elseif ($sizeBytes >= 1024) {
+            $sizeFormatted = round($sizeBytes / 1024, 1).' KB';
+        } elseif ($sizeBytes > 0) {
+            $sizeFormatted = $sizeBytes.' B';
+        } else {
+            $sizeFormatted = 'Installer';
+        }
+        $sha256 = $realPath && is_file($realPath) ? hash_file('sha256', $realPath) : null;
+
+        $disk = Storage::disk('public');
+        $storedPath = $disk->putFileAs(
+            "media/app-downloads/{$appKey}/{$platform}",
+            $file,
+            $safeFilename,
+            ['visibility' => 'public']
+        );
+        $normalizedPath = is_string($storedPath) ? ltrim($storedPath, '/') : '';
+
+        if ($normalizedPath === '' || ! $disk->exists($normalizedPath)) {
+            return ApiResponse::error('storage.failed', 'Could not store uploaded installer file.', 500);
+        }
+
+        if ($sha256 === null) {
+            $contents = $disk->get($normalizedPath);
+            $sha256 = is_string($contents) ? hash('sha256', $contents) : null;
+        }
+
+        $url = '/api/v1/public/asset/storage/'.$normalizedPath;
+
+        $downloadLinks = $this->normalizeDownloadLinks(
+            json_decode($app->download_links ?? '[]', true) ?: []
+        );
+
+        $existingStoreUrl = null;
+        $replaced = false;
+        foreach ($downloadLinks as $index => $entry) {
+            if (is_array($entry) && strtolower(trim((string) ($entry['platform'] ?? ''))) === $platform) {
+                if (! empty($entry['store_url']) && is_string($entry['store_url'])) {
+                    $existingStoreUrl = trim($entry['store_url']);
+                }
+                $downloadLinks[$index] = array_filter([
+                    'platform' => $platform,
+                    'url' => $url,
+                    'filename' => $safeFilename,
+                    'size' => $sizeFormatted,
+                    'sha256' => $sha256,
+                    'store_url' => $existingStoreUrl,
+                ], static fn ($value) => $value !== null);
+                $replaced = true;
+                break;
+            }
+        }
+
+        if (! $replaced) {
+            $downloadLinks[] = array_filter([
+                'platform' => $platform,
+                'url' => $url,
+                'filename' => $safeFilename,
+                'size' => $sizeFormatted,
+                'sha256' => $sha256,
+            ], static fn ($value) => $value !== null);
+        }
+
+        $downloadLinks = array_values($downloadLinks);
+
+        DB::table('platform_apps')->where('id', $app->id)->update([
+            'download_links' => json_encode($downloadLinks),
+            'updated_at' => now(),
+        ]);
 
         return ApiResponse::ok([
             'url' => $url,
-            'filename' => $filename,
+            'filename' => $safeFilename,
             'size' => $sizeFormatted,
+            'sha256' => $sha256,
+            'platform' => $platform,
+            'download_links' => $downloadLinks,
         ]);
+    }
+
+    private function findApp(string $idOrKey): ?object
+    {
+        $query = DB::table('platform_apps');
+        if (Str::isUuid($idOrKey)) {
+            $query->where('id', $idOrKey)->orWhere('key', $idOrKey);
+        } else {
+            $query->where('key', $idOrKey);
+        }
+
+        return $query->first();
+    }
+
+    private function normalizeDownloadUrl(?string $url): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, '/storage/')) {
+            return '/api/v1/public/asset'.$trimmed;
+        }
+
+        if (str_starts_with($trimmed, 'storage/media/')) {
+            return '/api/v1/public/asset/'.$trimmed;
+        }
+
+        return $trimmed;
+    }
+
+    /**
+     * @param  array<int, mixed>  $links
+     * @return array<int, mixed>
+     */
+    private function normalizeDownloadLinks(array $links): array
+    {
+        return array_values(array_map(function ($entry) {
+            if (! is_array($entry)) {
+                return $entry;
+            }
+
+            if (array_key_exists('url', $entry) && is_string($entry['url'])) {
+                $normalized = $this->normalizeDownloadUrl($entry['url']);
+                $entry['url'] = $normalized ?? '';
+            }
+
+            if (array_key_exists('sha256', $entry)) {
+                $sha = is_string($entry['sha256']) ? trim($entry['sha256']) : null;
+                if ($sha === null || $sha === '') {
+                    unset($entry['sha256']);
+                } else {
+                    $entry['sha256'] = $sha;
+                }
+            }
+
+            return $entry;
+        }, $links));
     }
 }

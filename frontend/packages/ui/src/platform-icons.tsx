@@ -57,3 +57,27 @@ export function WindowsIcon({ className = "size-4" }: { className?: string }) {
     </svg>
   );
 }
+
+/** Official multi-color Google Play triangle brand mark (A10) */
+export function GooglePlayIcon({ className = "size-5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-label="Google Play" xmlns="http://www.w3.org/2000/svg">
+      <path fill="#4285F4" d="M3.61 1.814L13.793 12 3.61 22.186a1.48 1.48 0 0 1-.61-1.2V3.014c0-.49.24-.92.61-1.2z" />
+      <path fill="#34A853" d="M17.207 8.586L13.793 12 3.61 1.814c.32-.24.75-.3 1.15-.07l12.447 6.842z" />
+      <path fill="#FBBC04" d="M20.39 10.757c.81.445.81 1.61 0 2.055l-3.183 1.75L13.793 12l3.414-3.414 3.183 2.171z" />
+      <path fill="#EA4335" d="M13.793 12l3.414 3.414-12.447 6.842c-.4.22-.83.17-1.15-.07L13.793 12z" />
+    </svg>
+  );
+}
+
+/** Official 4-pane Microsoft Windows brand mark (A10) */
+export function MicrosoftWindowsBrandIcon({ className = "size-5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-label="Microsoft Windows" xmlns="http://www.w3.org/2000/svg">
+      <rect x="2" y="2" width="9.3" height="9.3" fill="#F25022" />
+      <rect x="12.7" y="2" width="9.3" height="9.3" fill="#7FBA00" />
+      <rect x="2" y="12.7" width="9.3" height="9.3" fill="#00A4EF" />
+      <rect x="12.7" y="12.7" width="9.3" height="9.3" fill="#FFB900" />
+    </svg>
+  );
+}

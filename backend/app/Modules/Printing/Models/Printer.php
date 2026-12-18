@@ -8,11 +8,12 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Printer extends Model
 {
-    use SoftDeletes, BelongsToTenant;
+    use BelongsToTenant, SoftDeletes;
 
     protected $table = 'printers';
 
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [
@@ -24,12 +25,21 @@ class Printer extends Model
         'driver',
         'connection_params',
         'device_token',
+        'device_token_hash',
         'status',
+        'is_active',
+        'is_default',
+        'is_pos_receipt',
         'last_heartbeat_at',
+        'last_printed_at',
     ];
 
     protected $casts = [
         'connection_params' => 'array',
+        'is_active' => 'boolean',
+        'is_default' => 'boolean',
+        'is_pos_receipt' => 'boolean',
         'last_heartbeat_at' => 'datetime',
+        'last_printed_at' => 'datetime',
     ];
 }

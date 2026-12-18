@@ -14,5 +14,6 @@ class SaleCompleted
         public string $saleId,
         public string $storeId,
         public ?string $tenantId = null,
+        public bool $skipCustomerReceipt = false,
     ) {}
 }

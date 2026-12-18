@@ -2,12 +2,13 @@
 
 namespace App\Modules\Hardware\Http\Controllers;
 
+use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\PlatformConfig;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -30,7 +31,7 @@ class HardwareMarketplaceController
                     if (array_keys($rawSpecs) !== range(0, count($rawSpecs) - 1)) {
                         foreach ($rawSpecs as $k => $v) {
                             $keyName = ucwords(str_replace('_', ' ', (string) $k));
-                            $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: " . json_encode($v);
+                            $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: ".json_encode($v);
                         }
                     } else {
                         $specsList = array_map('strval', $rawSpecs);
@@ -44,6 +45,7 @@ class HardwareMarketplaceController
                 $p->stock_quantity = (int) $p->stock_qty;
                 $p->rent_price_monthly_paise = (int) $p->monthly_rent_paise;
                 $p->deposit_paise = (int) $p->security_deposit_paise;
+
                 return $p;
             });
 
@@ -66,7 +68,7 @@ class HardwareMarketplaceController
             if (array_keys($rawSpecs) !== range(0, count($rawSpecs) - 1)) {
                 foreach ($rawSpecs as $k => $v) {
                     $keyName = ucwords(str_replace('_', ' ', (string) $k));
-                    $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: " . json_encode($v);
+                    $specsList[] = is_string($v) ? "{$keyName}: {$v}" : "{$keyName}: ".json_encode($v);
                 }
             } else {
                 $specsList = array_map('strval', $rawSpecs);
@@ -198,20 +200,43 @@ class HardwareMarketplaceController
             return ApiResponse::error('resource.not_found', 'Hardware order not found.', 404);
         }
 
+        $reference = trim((string) ($data['payment_id'] ?? $data['reference_id']));
+        $provider = trim((string) ($order->payment_gateway ?? ''));
+        $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
+        $paid = false;
+        $expectedPaise = max(1, (int) ($order->amount_paise + $order->deposit_paise));
+        if ($store && $provider !== '' && $reference !== '') {
+            try {
+                $verified = app(PaymentGatewayService::class)->verifyPosQrStatus($store, $reference, $provider, $expectedPaise);
+                $paid = ($verified['paid'] ?? false) === true;
+            } catch (\Throwable) {
+                $paid = false;
+            }
+        }
+        if (! $paid) {
+            AuditLog::write($tenantId, $request->user()?->id, 'hardware.payment_not_verified', $order->order_number);
+
+            return ApiResponse::error(
+                'payment.not_verified',
+                'Payment was not verified. The order is not confirmed.',
+                422,
+            );
+        }
+
         $newStatus = $order->type === 'rent' ? 'active_rental' : 'confirmed';
 
         DB::table('selfx_hardware_orders')
             ->where('id', $order->id)
             ->update([
                 'status' => $newStatus,
-                'payment_reference' => $data['payment_id'] ?? $data['reference_id'],
+                'payment_reference' => $reference,
                 'updated_at' => now(),
             ]);
 
         // Create billing invoice entry for tenant records
         $totalPaise = (int) ($order->amount_paise + $order->deposit_paise);
         $subId = DB::table('subscriptions')->where('tenant_id', $tenantId)->value('id') ?: (string) Str::uuid7();
-        $invoiceNumber = 'INV-HW-' . date('Ymd') . '-' . strtoupper(Str::random(6));
+        $invoiceNumber = 'INV-HW-'.date('Ymd').'-'.strtoupper(Str::random(6));
 
         DB::table('billing_invoices')->insert([
             'id' => (string) Str::uuid7(),
@@ -325,6 +350,7 @@ class HardwareMarketplaceController
                 $row->demo_details = $row->demo_details ? json_decode($row->demo_details, true) : null;
                 $row->rma_details = $row->rma_details ? json_decode($row->rma_details, true) : null;
                 $row->courier_details = $row->courier_details ? json_decode($row->courier_details, true) : null;
+
                 return $row;
             });
 

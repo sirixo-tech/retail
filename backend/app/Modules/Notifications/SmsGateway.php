@@ -2,8 +2,11 @@
 
 namespace App\Modules\Notifications;
 
+use App\Modules\Plans\Support\Entitlement;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -69,8 +72,17 @@ class SmsGateway
     /**
      * @return array{status: string, detail: string}
      */
-    public function send(?string $phone, string $message): array
+    public function send(?string $phone, string $message, ?string $tenantId = null): array
     {
+        $resolvedTenantId = $tenantId ?: app(TenantContext::class)->id();
+        if ($resolvedTenantId) {
+            try {
+                app(Entitlement::class)->assertSms($resolvedTenantId);
+            } catch (\RuntimeException $e) {
+                return ['status' => 'quota_exceeded', 'detail' => 'Monthly SMS limit reached for your subscription plan.'];
+            }
+        }
+
         $active = $this->active();
         if (! $active) {
             return ['status' => 'not_configured', 'detail' => 'No SMS provider is active.'];
@@ -119,7 +131,7 @@ class SmsGateway
         }
 
         if ($tenantId) {
-            \Illuminate\Support\Facades\DB::table('notification_logs')->insert([
+            DB::table('notification_logs')->insert([
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $tenantId,
                 'channel' => 'sms',
@@ -161,7 +173,8 @@ class SmsGateway
      */
     private function sendLog(string $to, string $message): array
     {
-        Log::info('SMS log provider', ['to' => $to, 'message' => $message]);
+        $maskedMessage = preg_replace('/\b\d{4,8}\b/', '******', $message) ?? $message;
+        Log::info('SMS log provider', ['to' => $to, 'message' => $maskedMessage]);
 
         return ['status' => 'logged', 'detail' => 'Written to the application log. No SMS was sent.'];
     }

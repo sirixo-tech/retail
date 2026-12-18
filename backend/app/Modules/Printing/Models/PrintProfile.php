@@ -10,10 +10,12 @@ class PrintProfile extends Model
     protected $table = 'print_profiles';
 
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [
         'id',
+        'tenant_id',
         'store_id',
         'document_kind',
         'printer_id',

@@ -1,0 +1,11 @@
+{
+    "preset": "laravel",
+    "exclude": [
+        "vendor",
+        "vendor.nosync",
+        "storage",
+        "bootstrap/cache",
+        "node_modules",
+        "node_modules.nosync"
+    ]
+}

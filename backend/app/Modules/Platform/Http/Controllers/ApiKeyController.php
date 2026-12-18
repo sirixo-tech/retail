@@ -4,6 +4,7 @@ namespace App\Modules\Platform\Http\Controllers;
 
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,9 +12,7 @@ use Illuminate\Support\Str;
 
 class ApiKeyController
 {
-    public function __construct(private Entitlement $entitlements)
-    {
-    }
+    public function __construct(private Entitlement $entitlements) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -59,12 +58,32 @@ class ApiKeyController
     {
         $header = (string) $request->header('Authorization', '');
         $token = str_starts_with($header, 'Bearer ') ? trim(substr($header, 7)) : '';
-        $row = $token === '' ? null : DB::table('api_keys')->where('key_hash', hash('sha256', $token))->whereNull('revoked_at')->first();
-        if (! $row) {
+        if ($token === '') {
             return ApiResponse::error('auth.invalid_key', 'That API key is not valid.', 401);
         }
+
+        $tenantContext = app(TenantContext::class);
+        $resolved = $tenantContext->withoutTenantScope(function () use ($token): ?object {
+            return DB::table('api_keys as ak')
+                ->join('tenants as t', 't.id', '=', 'ak.tenant_id')
+                ->where('ak.key_hash', hash('sha256', $token))
+                ->whereNull('ak.revoked_at')
+                ->whereNull('t.deleted_at')
+                ->first(['ak.id', 'ak.tenant_id', 't.status as tenant_status']);
+        });
+
+        if (! $resolved) {
+            return ApiResponse::error('auth.invalid_key', 'That API key is not valid.', 401);
+        }
+
+        if (($resolved->tenant_status ?? '') !== 'active') {
+            return ApiResponse::error('tenant.suspended', 'This store account is not active.', 403);
+        }
+
+        $tenantContext->setTenantId((string) $resolved->tenant_id);
+
         $items = DB::table('store_items')
-            ->where('tenant_id', $row->tenant_id)
+            ->where('tenant_id', $resolved->tenant_id)
             ->whereNull('deleted_at')
             ->orderBy('sku')
             ->limit(100)

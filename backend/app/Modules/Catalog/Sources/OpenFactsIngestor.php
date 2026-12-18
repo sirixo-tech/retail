@@ -48,7 +48,7 @@ class OpenFactsIngestor
         }
         try {
             $gtin = Gtin::normalise((string) ($item['code'] ?? ''));
-        } catch (\InvalidArgumentException) {
+        } catch (InvalidArgumentException) {
             return false;
         }
         if (Identifier::query()->where('value_normalised', $gtin)->exists()) {

@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 class StaffProfile extends Model
 {
-    use HasUuids, BelongsToTenant;
+    use BelongsToTenant, HasUuids;
 
     public $incrementing = false;
 

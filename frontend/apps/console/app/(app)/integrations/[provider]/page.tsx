@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { use, useCallback, useEffect, useState } from "react";
 import { ChannelIntegrationView, type ChannelProviderId } from "./channel-view";
+import { EmailIntegrationView } from "../email-view";
+import { SmsIntegrationView } from "../sms-view";
+import { WhatsappIntegrationView } from "../whatsapp-view";
 import { ShopifyIntegrationView } from "./shopify-view";
 import { WooCommerceIntegrationView, type WooIntegrationData } from "./woocommerce-view";
 import { TryOnIntegrationView } from "./tryon-view";
@@ -12,6 +15,8 @@ const SUPPORTED_PROVIDERS = [
   "shopify",
   "telegram",
   "whatsapp",
+  "email",
+  "sms",
   "webhooks",
   "google_sheets",
   "tryon",
@@ -210,7 +215,7 @@ export default function IntegrationDetailPage({
 
   async function handleRunSync(options: {
     scope: string;
-    direction?: "pull" | "push";
+    direction?: "pull" | "push" | "both";
     create_missing?: boolean;
     only_unsynced?: boolean;
     dry_run?: boolean;
@@ -239,7 +244,7 @@ export default function IntegrationDetailPage({
       } else {
         setNotice({
           type: "error",
-          text: result.message ?? body?.message ?? "Synchronization reported an error.",
+          text: result.message ?? body?.error?.message ?? body?.message ?? "Synchronization reported an error.",
         });
       }
       await loadData();
@@ -405,6 +410,18 @@ export default function IntegrationDetailPage({
         notice={notice}
       />
     );
+  }
+
+  if (provider === "email") {
+    return <EmailIntegrationView />;
+  }
+
+  if (provider === "whatsapp") {
+    return <WhatsappIntegrationView />;
+  }
+
+  if (provider === "sms") {
+    return <SmsIntegrationView />;
   }
 
   if (provider === "shopify") {

@@ -10,14 +10,12 @@ use Illuminate\Http\Request;
 
 class InventoryReportController
 {
-    public function __construct(private InventoryReportService $service)
-    {
-    }
+    public function __construct(private InventoryReportService $service) {}
 
     public function deadStock(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
-        $days = (int) $request->query('days', 90);
+        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+        $days = $request->filled('days') ? (int) $request->query('days') : null;
 
         $report = $this->service->deadStockAnalysis($tenantId, $days);
 

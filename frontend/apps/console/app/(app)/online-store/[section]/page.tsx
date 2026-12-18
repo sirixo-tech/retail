@@ -6,16 +6,9 @@ import { OnlineStoreWorkspace, type OnlineStoreSectionId } from "../page";
 
 const VALID_SECTIONS = new Set<OnlineStoreSectionId>([
   "settings",
-  "loyalty",
-  "orders",
   "collections",
   "banners",
   "subscribers",
-  "messages",
-  "invite-codes",
-  "pending-customers",
-  "guest-customers",
-  "registered-customers",
   "shipping",
   "taxes",
 ]);
@@ -27,10 +20,29 @@ export default function OnlineStoreSectionPage({ params }: { params: Promise<{ s
   useEffect(() => {
     if (section === "payments") {
       router.replace("/settings/gateways");
+    } else if (section === "loyalty") {
+      router.replace("/loyalty");
+    } else if (section === "orders") {
+      router.replace("/orders");
+    } else if (section === "invite-codes") {
+      router.replace("/online-store/coupons");
+    } else if (section === "messages") {
+      router.replace("/support");
+    } else if (section === "pending-customers" || section === "guest-customers" || section === "registered-customers") {
+      router.replace("/customers");
     }
   }, [section, router]);
 
-  if (section === "payments") {
+  if (
+    section === "payments" ||
+    section === "loyalty" ||
+    section === "orders" ||
+    section === "invite-codes" ||
+    section === "messages" ||
+    section === "pending-customers" ||
+    section === "guest-customers" ||
+    section === "registered-customers"
+  ) {
     return null;
   }
 

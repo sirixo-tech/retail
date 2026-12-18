@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { confirmAction, FilterPanel, FilterSearchRow, FilterSegmentedTabs, FilterSummaryBar } from "@selfx/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -53,9 +54,11 @@ export default function NotificationsPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [clearing, setClearing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchNotifications = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const params = new URLSearchParams();
       params.set("with_summary", "1");
@@ -68,8 +71,20 @@ export default function NotificationsPage() {
         headers: { Accept: "application/json" },
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         window.location.href = "/login";
+        return;
+      }
+      if (res.status === 403) {
+        const errBody = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+          message?: string;
+        } | null;
+        setLoadError(
+          errBody?.error?.message ??
+            errBody?.message ??
+            "You don't have permission to view notification logs. Contact your store owner if you need access.",
+        );
         return;
       }
 
@@ -117,7 +132,13 @@ export default function NotificationsPage() {
   };
 
   const handleClearAll = async () => {
-    if (!window.confirm("Are you sure you want to clear all notification logs?")) return;
+    const confirmed = await confirmAction({
+      title: "Clear notification logs?",
+      message: "Are you sure you want to clear all notification logs?",
+      confirmLabel: "Clear all",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     setClearing(true);
     try {
       const res = await fetch("/api/v1/notifications/clear", {
@@ -259,6 +280,13 @@ export default function NotificationsPage() {
         </div>
       </div>
 
+      {loadError ? (
+        <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      ) : null}
+
       {/* KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -311,85 +339,47 @@ export default function NotificationsPage() {
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        {/* Channel Pills */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveChannel("all")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeChannel === "all" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            All Channels
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveChannel("sms")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeChannel === "sms" ? "bg-blue-600 text-white" : "bg-blue-50 text-blue-700 hover:bg-blue-100"
-            }`}
-          >
-            <Smartphone className="h-3 w-3" />
-            SMS {summary?.channels?.sms !== undefined && `(${summary.channels.sms})`}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveChannel("whatsapp")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeChannel === "whatsapp" ? "bg-emerald-600 text-white" : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-            }`}
-          >
-            <Send className="h-3 w-3" />
-            WhatsApp {summary?.channels?.whatsapp !== undefined && `(${summary.channels.whatsapp})`}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveChannel("email")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeChannel === "email" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-700 hover:bg-amber-100"
-            }`}
-          >
-            <Mail className="h-3 w-3" />
-            Email {summary?.channels?.email !== undefined && `(${summary.channels.email})`}
-          </button>
-        </div>
-
-        {/* Search and Status Dropdown */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search notifications..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-slate-400 focus:bg-white"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <select
-            value={activeStatus}
-            onChange={(e) => setActiveStatus(e.target.value)}
-            className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none focus:border-slate-400 focus:bg-white"
-          >
-            <option value="all">All Statuses</option>
-            <option value="sent">Delivered (Sent)</option>
-            <option value="not_configured">Not Configured</option>
-            <option value="failed">Failed</option>
-          </select>
-        </div>
-      </div>
+      {/* Filter and Search Bar (Image-4 Style) */}
+      <FilterPanel>
+        <FilterSummaryBar
+          contextPill={<span>Notification Log</span>}
+          metrics={[{ value: rows.length, label: rows.length === 1 ? "event" : "events" }]}
+          hasActiveFilters={Boolean(searchQuery.trim() || activeChannel !== "all" || activeStatus !== "all")}
+          onReset={() => {
+            setSearchQuery("");
+            setActiveChannel("all");
+            setActiveStatus("all");
+          }}
+        />
+        <FilterSearchRow
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search notifications..."
+          right={
+            <select
+              value={activeStatus}
+              onChange={(e) => setActiveStatus(e.target.value)}
+              aria-label="Notification status"
+              className="h-9.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink outline-none"
+            >
+              <option value="all">All Statuses</option>
+              <option value="sent">Delivered (Sent)</option>
+              <option value="not_configured">Not Configured</option>
+              <option value="failed">Failed</option>
+            </select>
+          }
+        />
+        <FilterSegmentedTabs
+          value={activeChannel}
+          onChange={setActiveChannel}
+          tabs={[
+            { id: "all", label: "All Channels", count: summary?.total },
+            { id: "sms", label: "SMS", count: summary?.channels?.sms },
+            { id: "whatsapp", label: "WhatsApp", count: summary?.channels?.whatsapp },
+            { id: "email", label: "Email", count: summary?.channels?.email },
+          ]}
+        />
+      </FilterPanel>
 
       {/* Notifications List */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -492,7 +482,7 @@ export default function NotificationsPage() {
 
                         {orderNumber && (
                           <Link
-                            href="/online-store/orders"
+                            href="/orders"
                             className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
                           >
                             View Order ({orderNumber})

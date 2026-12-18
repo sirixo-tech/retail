@@ -16,7 +16,7 @@ class Plan extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['code', 'name', 'status', 'sort', 'is_public'];
+    protected $fillable = ['code', 'name', 'description', 'target_kind', 'status', 'sort', 'is_public'];
 
     protected function casts(): array
     {

@@ -6,6 +6,8 @@ use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 class PrepaidGatewayTest extends TestCase
@@ -52,6 +54,7 @@ class PrepaidGatewayTest extends TestCase
             'slug' => 'annapurna',
         ])->assertOk();
         $this->changeRequiredPassword();
+        $this->enableStorefront();
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 0,
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
@@ -86,7 +89,7 @@ class PrepaidGatewayTest extends TestCase
         $placed = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'payment_method' => 'razorpay',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated();
@@ -133,7 +136,7 @@ class PrepaidGatewayTest extends TestCase
         $placed = $this->postJson('/api/v1/public/stores/annapurna/checkout', [
             'customer_name' => 'Meera',
             'customer_phone' => '9876543210',
-            'fulfillment' => 'pickup',
+            'fulfillment' => 'delivery',
             'payment_method' => 'razorpay',
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated();
@@ -154,7 +157,15 @@ class PrepaidGatewayTest extends TestCase
         $this->assertSame(1, DB::table('stock_ledger_entries')->where('reason', 'sale')->count());
     }
 
-    private function webhook(string $orderId, string $eventId, int $amount, string $secret, ?string $signature = null): \Illuminate\Testing\TestResponse
+    public function test_public_test_capture_is_refused_outside_local_and_testing(): void
+    {
+        $this->app['env'] = 'production';
+        $this->postJson('/api/v1/public/payments/'.(string) Str::uuid7().'/capture', [
+            'token' => 'not-a-real-token',
+        ])->assertForbidden();
+    }
+
+    private function webhook(string $orderId, string $eventId, int $amount, string $secret, ?string $signature = null): TestResponse
     {
         $raw = json_encode([
             'event_id' => $eventId,

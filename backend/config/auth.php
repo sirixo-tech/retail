@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Modules\Pos\Models\TerminalDevice;
 
 return [
 
@@ -42,6 +43,10 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+        'sanctum' => [
+            'driver' => 'sanctum',
+            'provider' => 'users',
+        ],
     ],
 
     /*
@@ -65,6 +70,11 @@ return [
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', User::class),
+        ],
+
+        'terminals' => [
+            'driver' => 'eloquent',
+            'model' => TerminalDevice::class,
         ],
 
         // 'users' => [

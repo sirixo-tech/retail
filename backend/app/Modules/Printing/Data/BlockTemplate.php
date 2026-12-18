@@ -5,9 +5,7 @@ namespace App\Modules\Printing\Data;
 class BlockTemplate
 {
     /**
-     * @param array<object> $blocks
-     * @param int $paperWidth
-     * @param string $locale
+     * @param  array<object>  $blocks
      */
     public function __construct(
         public array $blocks = [],

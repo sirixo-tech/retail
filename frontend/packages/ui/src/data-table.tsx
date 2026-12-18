@@ -11,8 +11,8 @@ export function DataTable<T>({ columns, data }: { columns: ColumnDef<T, unknown>
   const table = useReactTable({ data, columns, getCoreRowModel: getCoreRowModel() });
 
   return (
-    <div className="overflow-hidden rounded-[10px] border border-line bg-surface">
-      <table className="w-full border-collapse text-left text-sm">
+    <div className="overflow-x-auto rounded-[10px] border border-line bg-surface">
+      <table className="w-full min-w-[600px] border-collapse text-left text-sm">
         <thead className="sticky top-0 bg-surface">
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="border-b border-line">

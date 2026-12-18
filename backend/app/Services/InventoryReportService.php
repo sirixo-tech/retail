@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\TenantSettings;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -11,28 +12,37 @@ class InventoryReportService
     /**
      * Dead Stock Analysis: items with positive balance but no sales in $days.
      */
-    public function deadStockAnalysis(string $tenantId, int $days = 90): array
+    public function deadStockAnalysis(string $tenantId, ?int $days = null): array
     {
+        if ($days === null) {
+            $prefs = TenantSettings::forTenant($tenantId)['report_preferences'] ?? [];
+            $days = max(7, min(365, (int) ($prefs['dead_stock_days'] ?? 90)));
+        }
         $cutoff = now()->subDays($days);
 
         $deadStock = DB::table('store_items')
-            ->leftJoin('sale_lines', 'store_items.id', '=', 'sale_lines.store_item_id')
-            ->leftJoin('sales', function ($join) use ($cutoff) {
-                $join->on('sale_lines.sale_id', '=', 'sales.id')
+            ->join('stock_balances', function ($j) {
+                $j->on('store_items.id', '=', 'stock_balances.store_item_id')
+                    ->on('store_items.store_id', '=', 'stock_balances.store_id');
+            })
+            ->where('store_items.tenant_id', $tenantId)
+            ->whereNull('store_items.deleted_at')
+            ->where('stock_balances.on_hand', '>', 0)
+            ->whereNotExists(function ($sub) use ($cutoff) {
+                $sub->select(DB::raw(1))
+                    ->from('sale_lines')
+                    ->join('sales', 'sale_lines.sale_id', '=', 'sales.id')
+                    ->whereColumn('sale_lines.store_item_id', 'store_items.id')
                     ->where('sales.created_at', '>=', $cutoff)
                     ->where('sales.status', '!=', 'voided');
             })
-            ->join('stock_balances', 'store_items.id', '=', 'stock_balances.store_item_id')
-            ->where('store_items.tenant_id', $tenantId)
-            ->whereNull('sales.id')
-            ->where('stock_balances.on_hand', '>', 0)
             ->select([
                 'store_items.id',
                 'store_items.sku',
                 'store_items.name_override',
                 'store_items.cost_paise',
                 'stock_balances.on_hand',
-                DB::raw('stock_balances.on_hand * store_items.cost_paise as blocked_value_paise'),
+                DB::raw('stock_balances.on_hand * COALESCE(store_items.cost_paise, 0) as blocked_value_paise'),
             ])
             ->orderByDesc('blocked_value_paise')
             ->get();
@@ -56,6 +66,8 @@ class InventoryReportService
         $items = DB::table('store_items')
             ->join('stock_balances', 'store_items.id', '=', 'stock_balances.store_item_id')
             ->where('store_items.tenant_id', $tenantId)
+            ->whereNull('store_items.deleted_at')
+            ->whereColumn('store_items.store_id', 'stock_balances.store_id')
             ->where('stock_balances.on_hand', '>', 0)
             ->select([
                 'store_items.id',
@@ -68,22 +80,42 @@ class InventoryReportService
             ])
             ->get();
 
+        $prefs = TenantSettings::forTenant($tenantId)['report_preferences'] ?? [];
+        $rawBuckets = array_values(array_filter(
+            array_map('intval', explode(',', (string) ($prefs['aging_buckets'] ?? '30,60,90'))),
+            fn (int $v) => $v > 0
+        ));
+        sort($rawBuckets);
+        $b1 = $rawBuckets[0] ?? 30;
+        $b2 = $rawBuckets[1] ?? max($b1 + 30, 60);
+        $b3 = $rawBuckets[2] ?? max($b2 + 30, 90);
+
         $buckets = [
-            '0_30' => ['label' => '0 - 30 days', 'count' => 0, 'value_paise' => 0, 'items' => []],
-            '31_60' => ['label' => '31 - 60 days', 'count' => 0, 'value_paise' => 0, 'items' => []],
-            '61_90' => ['label' => '61 - 90 days', 'count' => 0, 'value_paise' => 0, 'items' => []],
-            '90_plus' => ['label' => '90+ days', 'count' => 0, 'value_paise' => 0, 'items' => []],
+            '0_30' => ['label' => "0 - {$b1} days", 'count' => 0, 'value_paise' => 0, 'items' => []],
+            '31_60' => ['label' => ($b1 + 1)." - {$b2} days", 'count' => 0, 'value_paise' => 0, 'items' => []],
+            '61_90' => ['label' => ($b2 + 1)." - {$b3} days", 'count' => 0, 'value_paise' => 0, 'items' => []],
+            '90_plus' => ['label' => "{$b3}+ days", 'count' => 0, 'value_paise' => 0, 'items' => []],
         ];
 
+        $earliestBatches = Schema::hasTable('stock_batches')
+            ? DB::table('stock_batches')
+                ->where('tenant_id', $tenantId)
+                ->where('qty_remaining', '>', 0)
+                ->groupBy('store_item_id')
+                ->selectRaw('store_item_id, MIN(created_at) as oldest_batch_at')
+                ->pluck('oldest_batch_at', 'store_item_id')
+            : collect();
+
         foreach ($items as $item) {
-            $ageDays = Carbon::parse($item->created_at)->diffInDays($now);
+            $basisDate = $earliestBatches[$item->id] ?? $item->created_at;
+            $ageDays = Carbon::parse($basisDate)->diffInDays($now);
             $val = (int) $item->value_paise;
 
-            if ($ageDays <= 30) {
+            if ($ageDays <= $b1) {
                 $bucket = '0_30';
-            } elseif ($ageDays <= 60) {
+            } elseif ($ageDays <= $b2) {
                 $bucket = '31_60';
-            } elseif ($ageDays <= 90) {
+            } elseif ($ageDays <= $b3) {
                 $bucket = '61_90';
             } else {
                 $bucket = '90_plus';
@@ -95,7 +127,7 @@ class InventoryReportService
                 $buckets[$bucket]['items'][] = [
                     'sku' => $item->sku,
                     'name' => $item->name_override,
-                    'qty' => (float) $item->qty,
+                    'qty' => (float) $item->on_hand,
                     'age_days' => $ageDays,
                     'value_paise' => $val,
                 ];
@@ -117,24 +149,31 @@ class InventoryReportService
         $records = [];
         $totalLostValue = 0;
         $totalLostQty = 0;
+        $seenKeys = [];
 
-        if (Schema::hasTable('stock_adjustments')) {
-            $adjustments = DB::table('stock_adjustments')
-                ->join('store_items', 'stock_adjustments.store_item_id', '=', 'store_items.id')
-                ->where('stock_adjustments.tenant_id', $tenantId)
-                ->whereBetween('stock_adjustments.created_at', [$start, $end])
-                ->where('stock_adjustments.delta_qty', '<', 0)
+        // INV-11: Use stock_ledger_entries as the primary shrinkage/loss source and avoid double-counting
+        // items already deducted via stock_ledger_entries when checking stock_condition_buckets.
+        if (Schema::hasTable('stock_ledger_entries')) {
+            $adjustments = DB::table('stock_ledger_entries')
+                ->join('store_items', 'stock_ledger_entries.store_item_id', '=', 'store_items.id')
+                ->where('stock_ledger_entries.tenant_id', $tenantId)
+                ->whereBetween('stock_ledger_entries.created_at', [$start, $end])
+                ->where('stock_ledger_entries.qty_delta', '<', 0)
+                ->whereIn('stock_ledger_entries.reason', [
+                    'damage', 'damaged', 'expiry', 'expired', 'shrinkage', 'wastage', 'write_off', 'loss', 'adjustment',
+                ])
                 ->select([
-                    'stock_adjustments.id',
-                    'stock_adjustments.reason',
-                    'stock_adjustments.delta_qty',
-                    'stock_adjustments.created_at',
+                    'stock_ledger_entries.id',
+                    'stock_ledger_entries.store_item_id',
+                    'stock_ledger_entries.reason as reason',
+                    'stock_ledger_entries.qty_delta as delta_qty',
+                    'stock_ledger_entries.created_at',
                     'store_items.sku',
                     'store_items.name_override',
                     'store_items.cost_paise',
-                    DB::raw('ABS(stock_adjustments.delta_qty) * store_items.cost_paise as lost_value_paise'),
+                    DB::raw('ABS(stock_ledger_entries.qty_delta) * COALESCE(store_items.cost_paise, 0) as lost_value_paise'),
                 ])
-                ->orderByDesc('stock_adjustments.created_at')
+                ->orderByDesc('stock_ledger_entries.created_at')
                 ->get();
 
             foreach ($adjustments as $adj) {
@@ -142,6 +181,8 @@ class InventoryReportService
                 $lostVal = (int) $adj->lost_value_paise;
                 $totalLostQty += $lostQty;
                 $totalLostValue += $lostVal;
+                $dayKey = $adj->store_item_id.'|'.substr((string) $adj->created_at, 0, 10).'|'.round($lostQty, 3);
+                $seenKeys[$dayKey] = ($seenKeys[$dayKey] ?? 0) + 1;
 
                 $records[] = [
                     'id' => $adj->id,
@@ -149,9 +190,59 @@ class InventoryReportService
                     'name' => $adj->name_override,
                     'reason' => $adj->reason,
                     'qty_lost' => $lostQty,
-                    'cost_paise' => $adj->cost_paise,
+                    'cost_paise' => (int) ($adj->cost_paise ?? 0),
                     'lost_value_paise' => $lostVal,
                     'date' => $adj->created_at,
+                ];
+            }
+        }
+
+        // Only include non-ledger condition bucket entries (e.g. damaged customer returns that bypassed PostStock)
+        // that are not already represented in stock_ledger_entries.
+        if (Schema::hasTable('stock_condition_buckets')) {
+            $buckets = DB::table('stock_condition_buckets')
+                ->join('store_items', 'stock_condition_buckets.store_item_id', '=', 'store_items.id')
+                ->where('stock_condition_buckets.tenant_id', $tenantId)
+                ->whereBetween('stock_condition_buckets.updated_at', [$start, $end])
+                ->where('stock_condition_buckets.qty', '>', 0)
+                ->whereIn('stock_condition_buckets.condition', ['damaged', 'expired', 'write_off'])
+                ->select([
+                    'stock_condition_buckets.id',
+                    'stock_condition_buckets.store_item_id',
+                    'stock_condition_buckets.condition as reason',
+                    'stock_condition_buckets.qty',
+                    'stock_condition_buckets.reference_type',
+                    'stock_condition_buckets.updated_at',
+                    'store_items.sku',
+                    'store_items.name_override',
+                    'store_items.cost_paise',
+                ])
+                ->get();
+
+            foreach ($buckets as $b) {
+                $lostQty = (float) $b->qty;
+                $dayKey = $b->store_item_id.'|'.substr((string) $b->updated_at, 0, 10).'|'.round($lostQty, 3);
+                if (($seenKeys[$dayKey] ?? 0) > 0) {
+                    $seenKeys[$dayKey]--;
+
+                    continue;
+                }
+                // Skip buckets that were created alongside a stock_ledger_entries deduction
+                if (in_array((string) ($b->reference_type ?? ''), ['stock_adjustment', 'condition_bucket', 'manual'], true) && $records !== []) {
+                    continue;
+                }
+                $lostVal = (int) round($lostQty * (int) ($b->cost_paise ?? 0));
+                $totalLostQty += $lostQty;
+                $totalLostValue += $lostVal;
+                $records[] = [
+                    'id' => $b->id,
+                    'sku' => $b->sku,
+                    'name' => $b->name_override,
+                    'reason' => 'condition_'.$b->reason,
+                    'qty_lost' => $lostQty,
+                    'cost_paise' => (int) ($b->cost_paise ?? 0),
+                    'lost_value_paise' => $lostVal,
+                    'date' => $b->updated_at,
                 ];
             }
         }

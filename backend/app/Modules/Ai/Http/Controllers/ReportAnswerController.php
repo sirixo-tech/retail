@@ -2,17 +2,17 @@
 
 namespace App\Modules\Ai\Http\Controllers;
 
+use App\Modules\Ai\Services\AiConfigStore;
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ReportAnswerController
 {
-    public function __construct(private Entitlement $entitlements)
-    {
-    }
+    public function __construct(private Entitlement $entitlements) {}
 
     public function ask(Request $request): JsonResponse
     {
@@ -50,7 +50,7 @@ class ReportAnswerController
             'answer' => ['required', 'string', 'max:240'],
             'citation' => ['required', 'string', 'max:160'],
         ]);
-        $id = (string) \Illuminate\Support\Str::uuid7();
+        $id = (string) Str::uuid7();
         DB::table('saved_reports')->insert([
             'id' => $id,
             'tenant_id' => $request->session()->get('tenant_id'),
@@ -77,20 +77,7 @@ class ReportAnswerController
     public function kill(Request $request): JsonResponse
     {
         $data = $request->validate(['enabled' => ['required', 'boolean']]);
-        $row = DB::table('platform_settings')->first();
-        if ($row) {
-            DB::table('platform_settings')->where('id', $row->id)->update([
-                'ai_enabled' => $data['enabled'],
-                'updated_at' => now(),
-            ]);
-        } else {
-            DB::table('platform_settings')->insert([
-                'id' => (string) \Illuminate\Support\Str::uuid7(),
-                'ai_enabled' => $data['enabled'],
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        }
+        AiConfigStore::update(['ai_enabled' => (bool) $data['enabled']]);
 
         return ApiResponse::ok(['enabled' => (bool) $data['enabled']]);
     }
@@ -105,7 +92,7 @@ class ReportAnswerController
         if (DB::table('cms_pages')->where('slug', $data['slug'])->exists()) {
             return ApiResponse::error('conflict.duplicate', 'That page address is already used.', 422);
         }
-        $id = (string) \Illuminate\Support\Str::uuid7();
+        $id = (string) Str::uuid7();
         DB::table('cms_pages')->insert([
             'id' => $id,
             'tenant_id' => null,
