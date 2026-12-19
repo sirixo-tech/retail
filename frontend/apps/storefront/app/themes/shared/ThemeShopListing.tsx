@@ -372,7 +372,7 @@ export function ThemeShopListing({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2 sm:gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                 {filtered.map((item) => {
                   const img = productImageFor(item);
                   const count = qty[item.id] ?? 0;
@@ -398,13 +398,15 @@ export function ThemeShopListing({
                             onClick={() => {
                               if (showQuickViewModal) onOpenProduct(item);
                             }}
-                            className={`block h-full w-full ${showQuickViewModal ? "cursor-pointer" : "cursor-default"}`}
+                            className={`block h-full w-full transition duration-200 ${showQuickViewModal ? "cursor-pointer" : "cursor-default"} ${
+                              outOfStock ? "grayscale opacity-50" : ""
+                            }`}
                           >
                             {img ? (
                               <img
                                 src={img}
                                 alt={displayName}
-                                className={`h-full w-full ${appearance.imageFitClass} transition duration-300 group-hover:scale-105`}
+                                className={`h-full w-full ${appearance.imageFitClass} transition duration-300 ${outOfStock ? "" : "group-hover:scale-105"}`}
                               />
                             ) : (
                               <div className="grid h-full w-full place-items-center text-xs font-medium text-slate-400">
@@ -413,7 +415,13 @@ export function ThemeShopListing({
                             )}
                           </button>
 
-                          {showDiscountBadge && discountPct >= 1 ? (
+                          {outOfStock ? (
+                            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 sm:py-1.5 px-2 text-center backdrop-blur-[4px]">
+                              <span className="text-[9.5px] sm:text-[10px] font-semibold uppercase tracking-[0.04em] text-white">
+                                {tStorefront(selectedLanguage, "outOfStock")}
+                              </span>
+                            </div>
+                          ) : showDiscountBadge && discountPct >= 1 ? (
                             <span className="absolute left-2.5 top-2.5 rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-xs">
                               {discountPct}% OFF
                             </span>
@@ -447,7 +455,11 @@ export function ThemeShopListing({
                         </div>
 
                         {/* Metadata */}
-                        <div className="p-2 pb-1.5 sm:p-4 sm:pb-2 space-y-1 sm:space-y-1.5">
+                        <div
+                          className={`p-2 pb-1.5 sm:p-4 sm:pb-2 space-y-1 sm:space-y-1.5 transition duration-200 ${
+                            outOfStock ? "opacity-60" : ""
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => {

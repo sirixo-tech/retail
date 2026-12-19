@@ -471,6 +471,7 @@ final class OpenApiGenerator
             'item', 'storeItemId' => 'Store item UUID identifier.',
             'vehicle' => 'Fleet vehicle UUID identifier.',
             'trip' => 'Fleet trip UUID identifier.',
+            'stop' => 'Fleet trip stop UUID identifier.',
             'driver' => 'Staff driver profile UUID identifier.',
             'job' => 'Cloud print job UUID identifier.',
             'po' => 'Purchase order UUID identifier.',
@@ -488,7 +489,7 @@ final class OpenApiGenerator
      */
     private function pathParamSchema(string $name): array
     {
-        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule'], true)) {
+        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'stop', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule'], true)) {
             return ['type' => 'string', 'format' => 'uuid'];
         }
 
@@ -1474,6 +1475,8 @@ final class OpenApiGenerator
                     'lng' => ['type' => ['number', 'null'], 'minimum' => -180, 'maximum' => 180],
                     'state_code' => ['type' => ['string', 'null'], 'maxLength' => 16],
                     'gstin' => ['type' => ['string', 'null'], 'maxLength' => 20],
+                    'fulfillment_type' => ['type' => ['string', 'null'], 'enum' => ['delivery', 'pickup', 'takeaway', null]],
+                    'tip_paise' => ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 50000],
                 ],
             ],
             'CartQuoteResponse' => [
@@ -1498,6 +1501,7 @@ final class OpenApiGenerator
                     'free_delivery_above_paise' => ['type' => 'integer'],
                     'free_delivery_gap_paise' => ['type' => 'integer'],
                     'packaging_fee_paise' => ['type' => 'integer'],
+                    'tip_paise' => ['type' => 'integer', 'minimum' => 0],
                     'cgst_paise' => ['type' => 'integer'],
                     'sgst_paise' => ['type' => 'integer'],
                     'igst_paise' => ['type' => 'integer'],
@@ -1550,6 +1554,7 @@ final class OpenApiGenerator
                     'lng' => ['type' => ['number', 'null']],
                     'coupon_code' => ['type' => ['string', 'null'], 'maxLength' => 40],
                     'loyalty_points' => ['type' => 'integer', 'minimum' => 0],
+                    'tip_paise' => ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 50000],
                     'delivery_slot_id' => ['type' => ['string', 'null'], 'format' => 'uuid'],
                     'notes' => ['type' => ['string', 'null'], 'maxLength' => 500],
                 ],
@@ -1589,6 +1594,7 @@ final class OpenApiGenerator
                     'subtotal_paise' => ['type' => 'integer'],
                     'tax_paise' => ['type' => 'integer'],
                     'delivery_fee_paise' => ['type' => 'integer'],
+                    'tip_paise' => ['type' => 'integer', 'minimum' => 0],
                     'discount_paise' => ['type' => 'integer'],
                     'total_paise' => ['type' => 'integer'],
                     'pickup_qr_code' => ['type' => ['string', 'null']],

@@ -38,6 +38,7 @@ import {
   toFallbackLanguageMeta,
   tStorefront,
 } from "../../lib/storefront-i18n";
+import { isMobileViewport } from "../../components/instamart-product-peek-modal";
 import type { CatalogItem, ThemeLayoutProps } from "../../theme-layouts";
 import { ThemeProductDetail } from "../shared/ThemeProductDetail";
 import { ThemeShopListing } from "../shared/ThemeShopListing";
@@ -71,6 +72,9 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
     onOpenCart,
     onOpenLogin,
     onOpenOrders,
+    onOpenQuickView,
+    promotedProduct,
+    onPromotedProductHandled,
     onOpenContactModal,
     onOpenAddressModal,
     selectedAddressLabel,
@@ -181,7 +185,20 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  useEffect(() => {
+    if (!promotedProduct) return;
+    setSelectedProduct(promotedProduct as CatalogItem);
+    setSubView("product");
+    onPromotedProductHandled?.();
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [promotedProduct, onPromotedProductHandled]);
+
   function openProduct(item: CatalogItem) {
+    if (isMobileViewport()) {
+      const pool = effectiveView === "shop" && visibleItems.length > 0 ? visibleItems : allItems;
+      onOpenQuickView(item, pool);
+      return;
+    }
     setSelectedProduct(item);
     setSubView("product");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
@@ -788,6 +805,7 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                   const mrp = item.mrp_paise ?? 0;
                   const hasDiscount = mrp > price && price > 0;
                   const pct = hasDiscount ? Math.round(((mrp - price) / mrp) * 100) : 0;
+                  const outOfStock = item.in_stock === false || item.is_available === false;
                   const isFav = wishlistIds.includes(item.id);
                   const displayName = localizeProductName(item, langCode);
                   return (
@@ -797,10 +815,22 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                     >
                       <div>
                         <div className={`relative ${appearance.imageAspectClass} w-full overflow-hidden rounded-xl ${darkMode ? "bg-[#1F242E]" : "bg-slate-100"}`}>
-                          <button type="button" onClick={() => showQuickViewModal && openProduct(item)} className="block h-full w-full cursor-pointer">
-                            {img ? <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition group-hover:scale-105`} /> : null}
+                          <button
+                            type="button"
+                            onClick={() => showQuickViewModal && openProduct(item)}
+                            className={`block h-full w-full cursor-pointer transition duration-200 ${
+                              outOfStock ? "grayscale opacity-50" : ""
+                            }`}
+                          >
+                            {img ? <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition ${outOfStock ? "" : "group-hover:scale-105"}`} /> : null}
                           </button>
-                          {showDiscountBadge && pct >= 1 ? (
+                          {outOfStock ? (
+                            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 px-2 text-center backdrop-blur-[4px]">
+                              <span className="text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white">
+                                {tStorefront(langCode, "outOfStock")}
+                              </span>
+                            </div>
+                          ) : showDiscountBadge && pct >= 1 ? (
                             <span className="absolute left-2 top-2 rounded-md bg-[#f97316] px-1.5 py-0.5 text-[10px] font-extrabold text-white">
                               {pct}% OFF
                             </span>
@@ -813,13 +843,13 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                                 onToggleWishlist(item.id);
                               }}
                               aria-label={isFav ? "Remove from wishlist" : "Add to wishlist"}
-                              className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-white/95 text-slate-700 shadow-sm cursor-pointer"
+                              className="absolute right-2 top-2 z-20 grid size-7 place-items-center rounded-full bg-white/95 text-slate-700 shadow-sm cursor-pointer"
                             >
                               <Heart size={12} className={isFav ? "fill-rose-500 text-rose-500" : ""} />
                             </button>
                           ) : null}
                         </div>
-                        <div className="mt-2.5 space-y-0.5">
+                        <div className={`mt-2.5 space-y-0.5 transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                           <div className="text-[11px] text-slate-400 truncate">{item.unit_short || "1 unit"}</div>
                           <button type="button" onClick={() => showQuickViewModal && openProduct(item)} className="block w-full truncate text-left text-xs font-bold text-slate-900 dark:text-white hover:underline cursor-pointer">
                             {displayName}
@@ -840,7 +870,7 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                         </div>
                       </div>
                       <div className="mt-2.5 sm:mt-3 flex items-end justify-between gap-1 sm:gap-1.5 min-w-0">
-                        <div className="min-w-0 leading-tight">
+                        <div className={`min-w-0 leading-tight transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                           {showMrpStrike && hasDiscount ? (
                             <div className="num truncate text-[9.5px] sm:text-[10.5px] text-slate-400 line-through">{formatPrice(mrp)}</div>
                           ) : null}
@@ -848,7 +878,11 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                             {formatPrice(price)}
                           </div>
                         </div>
-                        {count > 0 ? (
+                        {outOfStock ? (
+                          <button type="button" disabled className="inline-flex h-7 sm:h-8 shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 px-2 text-[10px] font-semibold text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed">
+                            {tStorefront(langCode, "soldOut")}
+                          </button>
+                        ) : count > 0 ? (
                           <div className="inline-flex h-7 sm:h-8 shrink-0 items-center rounded-lg bg-[#16a34a] px-0.5 sm:px-1 text-white text-[11px] sm:text-xs font-bold">
                             <button type="button" onClick={() => decItem(item)} className="px-0.5 sm:px-1 cursor-pointer"><Minus size={11} /></button>
                             <span className="num px-0.5 sm:px-1">{count}</span>
@@ -896,6 +930,7 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                     const mrp = item.mrp_paise ?? 0;
                     const hasDiscount = mrp > price && price > 0;
                     const pct = hasDiscount ? Math.round(((mrp - price) / mrp) * 100) : 0;
+                    const outOfStock = item.in_stock === false || item.is_available === false;
                     const isFav = wishlistIds.includes(item.id);
                     const displayName = localizeProductName(item, langCode);
 
@@ -911,18 +946,26 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                               onClick={() => {
                                 if (showQuickViewModal) openProduct(item);
                               }}
-                              className={`block h-full w-full ${showQuickViewModal ? "cursor-pointer" : "cursor-default"}`}
+                              className={`block h-full w-full transition duration-200 ${showQuickViewModal ? "cursor-pointer" : "cursor-default"} ${
+                                outOfStock ? "grayscale opacity-50" : ""
+                              }`}
                             >
                               {img ? (
-                                <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition group-hover:scale-105`} />
+                                <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition ${outOfStock ? "" : "group-hover:scale-105"}`} />
                               ) : null}
                             </button>
-                            {showDiscountBadge && pct >= 1 ? (
+                            {outOfStock ? (
+                              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 px-2 text-center backdrop-blur-[4px]">
+                                <span className="text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white">
+                                  {tStorefront(langCode, "outOfStock")}
+                                </span>
+                              </div>
+                            ) : showDiscountBadge && pct >= 1 ? (
                               <span className="absolute left-2 top-2 rounded-md bg-[#f97316] px-1.5 py-0.5 text-[10px] font-extrabold text-white shadow-xs">
                                 {pct}% OFF
                               </span>
                             ) : null}
-                            <div className="absolute right-2 top-2 flex flex-col gap-1">
+                            <div className="absolute right-2 top-2 z-20 flex flex-col gap-1">
                               {showWishlist ? (
                                 <button
                                   type="button"
@@ -949,7 +992,7 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                             </div>
                           </div>
 
-                          <div className="mt-2.5 space-y-0.5">
+                          <div className={`mt-2.5 space-y-0.5 transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                             <div className="text-[11px] text-slate-400 truncate">{item.unit_short || "1 unit"}</div>
                             <button
                               type="button"
@@ -979,7 +1022,7 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                         </div>
 
                         <div className="mt-2.5 sm:mt-3 flex items-end justify-between gap-1 sm:gap-1.5 min-w-0">
-                          <div className="min-w-0 leading-tight">
+                          <div className={`min-w-0 leading-tight transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                             {showMrpStrike && hasDiscount ? (
                               <div className="num truncate text-[9.5px] sm:text-[10.5px] text-slate-400 line-through">{formatPrice(mrp)}</div>
                             ) : null}
@@ -994,7 +1037,15 @@ export function VerdantMartTheme(props: ThemeLayoutProps) {
                                 +1
                               </span>
                             ) : null}
-                            {count > 0 ? (
+                            {outOfStock ? (
+                              <button
+                                type="button"
+                                disabled
+                                className="inline-flex h-7 sm:h-8 items-center rounded-lg border border-slate-200 bg-slate-100 px-2 text-[10px] font-semibold text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed"
+                              >
+                                {tStorefront(langCode, "soldOut")}
+                              </button>
+                            ) : count > 0 ? (
                               <div className={`inline-flex h-7 sm:h-8 items-center rounded-lg bg-[#16a34a] px-0.5 sm:px-1 text-white text-[11px] sm:text-xs font-bold ${recentlyAddedId === item.id ? "sf-cart-pop" : ""}`}>
                                 <button type="button" onClick={() => decItem(item)} className="px-0.5 sm:px-1 cursor-pointer">
                                   <Minus size={11} />

@@ -186,7 +186,7 @@ type PlatformSettingsData = {
     require_admin_approval: boolean;
     email_admin_on_signup: boolean;
   };
-  maps: { api_key: string };
+  maps: { api_key: string; server_api_key?: string };
   whatsapp: {
     provider: string;
     phone_number_id: string;
@@ -1064,7 +1064,7 @@ const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsData = {
     require_admin_approval: false,
     email_admin_on_signup: false,
   },
-  maps: { api_key: "" },
+  maps: { api_key: "", server_api_key: "" },
   whatsapp: {
     provider: "Meta Cloud API",
     phone_number_id: "",
@@ -1787,20 +1787,46 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                     </label>
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 bg-white p-4">
-                    <h4 className="text-xs font-semibold text-slate-900">Google Maps</h4>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      One key for every store. Stores cannot set their own key. Restrict it by HTTP referrer in Google Cloud.
-                    </p>
-                    <label className="mt-3 block text-xs font-semibold text-slate-700">
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">Google Maps</h4>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        One key for every store. Stores cannot set their own key. Restrict the browser key by HTTP referrer in Google Cloud.
+                      </p>
+                    </div>
+                    <label className="block text-xs font-semibold text-slate-700">
                       Maps JavaScript API key
                       <input
                         value={settings.maps?.api_key ?? ""}
-                        onChange={(e) => setSettings({ ...settings, maps: { api_key: e.target.value.trim() } })}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            maps: { ...settings.maps, api_key: e.target.value.trim() },
+                          })
+                        }
                         placeholder="AIza..."
                         className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:outline-none focus:border-accent"
                       />
                     </label>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Server / Places API Key (optional)
+                        <input
+                          value={settings.maps?.server_api_key ?? ""}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              maps: { ...settings.maps, server_api_key: e.target.value.trim() },
+                            })
+                          }
+                          placeholder="AIza... (optional)"
+                          className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:outline-none focus:border-accent"
+                        />
+                      </label>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                        If the primary browser key above is HTTP-referrer restricted, place a server-side key here (with Places, Geocoding &amp; Directions APIs enabled) to power mobile and backend Places search &amp; Directions. Leave blank to reuse the primary key.
+                      </p>
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">

@@ -1052,7 +1052,15 @@ class AuthController
 
     public function maps(): JsonResponse
     {
-        return ApiResponse::ok(['api_key' => PlatformConfig::mapsKey()]);
+        $browserKey = PlatformConfig::mapsKey();
+        $serverKey = PlatformConfig::mapsServerKey();
+
+        return ApiResponse::ok([
+            'api_key' => $browserKey,
+            'enabled' => $browserKey !== null || $serverKey !== null,
+            'places_enabled' => $serverKey !== null,
+            'directions_enabled' => $serverKey !== null,
+        ]);
     }
 
     public function requestPhoneOtp(Request $request): JsonResponse

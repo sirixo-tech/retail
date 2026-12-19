@@ -1,264 +1,680 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import React from "react";
 
-interface IconProps {
+interface LineIconProps {
   size?: number;
+  strokeColor: string;
   className?: string;
 }
 
+export type TazaPastelTone = "butter" | "mint" | "blush" | "linen";
+
+const TAZA_PASTEL_TOKENS: Record<
+  TazaPastelTone,
+  { lightBg: string; darkBg: string }
+> = {
+  butter: {
+    lightBg: "#FEF7DB",
+    darkBg: "rgba(254, 247, 219, 0.12)",
+  },
+  mint: {
+    lightBg: "#E6F6EE",
+    darkBg: "rgba(230, 246, 238, 0.12)",
+  },
+  blush: {
+    lightBg: "#FDECE4",
+    darkBg: "rgba(253, 236, 228, 0.12)",
+  },
+  linen: {
+    lightBg: "#EFECE6",
+    darkBg: "rgba(239, 236, 230, 0.10)",
+  },
+};
+
+const TAZA_FALLBACK_ORDER: TazaPastelTone[] = [
+  "butter",
+  "mint",
+  "blush",
+  "linen",
+];
+
+function resolveCategoryKey(name: string): string {
+  const n = name.toLowerCase().trim();
+  if (!n || n === "all" || n === "all categories") return "all";
+  if (
+    n.includes("fruit") ||
+    n.includes("veg") ||
+    n.includes("fresh") ||
+    n.includes("produce") ||
+    n.includes("organic") ||
+    n.includes("salad")
+  ) {
+    return "produce";
+  }
+  if (
+    n.includes("bakery") ||
+    n.includes("bread") ||
+    n.includes("cake") ||
+    n.includes("bun") ||
+    n.includes("pastry") ||
+    n.includes("croissant")
+  ) {
+    return "bakery";
+  }
+  if (
+    n.includes("dairy") ||
+    n.includes("milk") ||
+    n.includes("egg") ||
+    n.includes("curd") ||
+    n.includes("paneer") ||
+    n.includes("cheese") ||
+    n.includes("butter") ||
+    n.includes("yogurt")
+  ) {
+    return "dairy";
+  }
+  if (
+    n.includes("oil") ||
+    n.includes("masala") ||
+    n.includes("spice") ||
+    n.includes("ghee") ||
+    n.includes("sauce") ||
+    n.includes("pickle") ||
+    n.includes("condiment")
+  ) {
+    return "oil_masala";
+  }
+  if (
+    n.includes("atta") ||
+    n.includes("rice") ||
+    n.includes("grain") ||
+    n.includes("wheat") ||
+    n.includes("dal") ||
+    n.includes("pulse") ||
+    n.includes("flour") ||
+    n.includes("staple") ||
+    n.includes("grocery") ||
+    n.includes("dry fruit")
+  ) {
+    return "grains";
+  }
+  if (
+    n.includes("tea") ||
+    n.includes("coffee") ||
+    n.includes("cafe") ||
+    n.includes("brew") ||
+    n.includes("roast")
+  ) {
+    return "tea_coffee";
+  }
+  if (
+    n.includes("cold") ||
+    n.includes("cool") ||
+    n.includes("drink") ||
+    n.includes("drik") ||
+    n.includes("juice") ||
+    n.includes("soda") ||
+    n.includes("cola") ||
+    n.includes("beverage") ||
+    n.includes("water") ||
+    n.includes("shake")
+  ) {
+    return "cold_drinks";
+  }
+  if (
+    n.includes("biscuit") ||
+    n.includes("snack") ||
+    n.includes("cookie") ||
+    n.includes("chip") ||
+    n.includes("sweet") ||
+    n.includes("chocolate") ||
+    n.includes("munch") ||
+    n.includes("namkeen") ||
+    n.includes("candy")
+  ) {
+    return "snacks";
+  }
+  if (
+    n.includes("oral") ||
+    n.includes("tooth") ||
+    n.includes("dental") ||
+    n.includes("mouthwash")
+  ) {
+    return "oral_care";
+  }
+  if (
+    n.includes("hair") ||
+    n.includes("shampoo") ||
+    n.includes("conditioner") ||
+    n.includes("salon")
+  ) {
+    return "hair_care";
+  }
+  if (
+    n.includes("bath") ||
+    n.includes("body") ||
+    n.includes("soap") ||
+    n.includes("shower") ||
+    n.includes("wash")
+  ) {
+    return "bath_body";
+  }
+  if (
+    n.includes("skin") ||
+    n.includes("personal") ||
+    n.includes("beauty") ||
+    n.includes("cosmetic") ||
+    n.includes("makeup") ||
+    n.includes("groom") ||
+    n.includes("perfume") ||
+    n.includes("lotion") ||
+    n.includes("cream")
+  ) {
+    return "skin_care";
+  }
+  if (
+    n.includes("tissue") ||
+    n.includes("foil") ||
+    n.includes("paper") ||
+    n.includes("wrap") ||
+    n.includes("napkin") ||
+    n.includes("stationery") ||
+    n.includes("book")
+  ) {
+    return "tissues_foil";
+  }
+  if (
+    n.includes("pet") ||
+    n.includes("dog") ||
+    n.includes("cat") ||
+    n.includes("puppy")
+  ) {
+    return "pet_care";
+  }
+  if (
+    n.includes("pharma") ||
+    n.includes("health") ||
+    n.includes("med") ||
+    n.includes("wellness") ||
+    n.includes("vitamin") ||
+    n.includes("first aid")
+  ) {
+    return "pharmacy";
+  }
+  if (
+    n.includes("elec") ||
+    n.includes("mobile") ||
+    n.includes("gadget") ||
+    n.includes("phone") ||
+    n.includes("audio") ||
+    n.includes("tech") ||
+    n.includes("appliance") ||
+    n.includes("laptop")
+  ) {
+    return "electronics";
+  }
+  if (
+    n.includes("fashion") ||
+    n.includes("apparel") ||
+    n.includes("cloth") ||
+    n.includes("outerwear") ||
+    n.includes("shirt") ||
+    n.includes("wear") ||
+    n.includes("garment") ||
+    n.includes("footwear") ||
+    n.includes("shoe")
+  ) {
+    return "fashion";
+  }
+  if (
+    n.includes("baby") ||
+    n.includes("kid") ||
+    n.includes("toy") ||
+    n.includes("diaper") ||
+    n.includes("infant")
+  ) {
+    return "baby_kids";
+  }
+  if (
+    n.includes("home") ||
+    n.includes("clean") ||
+    n.includes("detergent") ||
+    n.includes("laundry") ||
+    n.includes("household") ||
+    n.includes("decor") ||
+    n.includes("living")
+  ) {
+    return "home_cleaners";
+  }
+  if (
+    n.includes("food") ||
+    n.includes("meal") ||
+    n.includes("kitchen") ||
+    n.includes("frozen") ||
+    n.includes("meat") ||
+    n.includes("noodle") ||
+    n.includes("pasta") ||
+    n.includes("instant")
+  ) {
+    return "food_kitchen";
+  }
+  return "general";
+}
+
+function resolvePastelTone(name: string): TazaPastelTone {
+  const key = resolveCategoryKey(name);
+  switch (key) {
+    case "oil_masala":
+    case "bakery":
+    case "dairy":
+    case "grains":
+    case "tissues_foil":
+      return "butter";
+    case "produce":
+    case "tea_coffee":
+    case "oral_care":
+    case "pharmacy":
+      return "mint";
+    case "cold_drinks":
+    case "skin_care":
+    case "bath_body":
+    case "pet_care":
+    case "snacks":
+    case "fashion":
+    case "food_kitchen":
+      return "blush";
+    case "all":
+    case "home_cleaners":
+    case "hair_care":
+    case "electronics":
+    case "baby_kids":
+      return "linen";
+    default: {
+      const normalized = name.toLowerCase().trim();
+      if (!normalized || normalized === "general") return "linen";
+      let hash = 0;
+      for (let i = 0; i < normalized.length; i += 1) {
+        hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+      }
+      return TAZA_FALLBACK_ORDER[hash % TAZA_FALLBACK_ORDER.length];
+    }
+  }
+}
+
 /**
- * Rich, multi-tone Zepto-style SVG category illustrations used when category
- * images are disabled or unavailable.
+ * Returns Taza 4-pastel rounded-square tile styling (Butter, Mint, Blush, Linen)
+ * with subtle warm border and deep espresso / warm alabaster stroke ink.
+ */
+export function getTazaCategoryTileStyle(
+  name: string,
+  darkMode: boolean,
+): CSSProperties {
+  const tone = resolvePastelTone(name);
+  const token = TAZA_PASTEL_TOKENS[tone];
+  return {
+    backgroundColor: darkMode ? token.darkBg : token.lightBg,
+    borderColor: darkMode
+      ? "rgba(255, 255, 255, 0.08)"
+      : "rgba(31, 23, 18, 0.06)",
+    color: darkMode ? "#F5EFE8" : "#1F1712",
+  };
+}
+
+/**
+ * Unified Taza 24x24 1.75px espresso line-art category fallback icons used
+ * whenever category images are disabled or unavailable.
  */
 export function ZeptoCategoryIcon({
   name,
-  size = 48,
+  size = 24,
+  darkMode = false,
+  color,
   className = "",
 }: {
   name: string;
   size?: number;
+  darkMode?: boolean;
+  color?: string;
   className?: string;
 }) {
-  const n = name.toLowerCase();
+  const strokeColor = color ?? (darkMode ? "#F5EFE8" : "#1F1712");
+  const key = resolveCategoryKey(name);
 
-  if (n.includes("fruit") || n.includes("veg") || n.includes("fresh") || n.includes("produce")) {
-    return <FreshProduceIcon size={size} className={className} />;
+  switch (key) {
+    case "all":
+      return <AllCategoriesIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "produce":
+      return <FruitsVegIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "dairy":
+      return <DairyEggsIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "bakery":
+      return <BakeryBreadIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "grains":
+      return <AttaRiceIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "oil_masala":
+      return <OilMasalaIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "tea_coffee":
+      return <TeaCoffeeIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "cold_drinks":
+      return <ColdDrinksIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "snacks":
+      return <BiscuitsSnacksIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "skin_care":
+      return <SkinPersonalCareIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "bath_body":
+      return <BathBodyIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "hair_care":
+      return <HairCareIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "oral_care":
+      return <OralCareIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "home_cleaners":
+      return <HomeCleanersIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "tissues_foil":
+      return <TissuesFoilIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "pet_care":
+      return <PetCareIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "electronics":
+      return <ElectronicsIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "fashion":
+      return <FashionApparelIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "pharmacy":
+      return <PharmacyHealthIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "baby_kids":
+      return <BabyKidsIcon size={size} strokeColor={strokeColor} className={className} />;
+    case "food_kitchen":
+      return <FoodKitchenIcon size={size} strokeColor={strokeColor} className={className} />;
+    default:
+      return <GeneralBasketIcon size={size} strokeColor={strokeColor} className={className} />;
   }
-  if (n.includes("dairy") || n.includes("milk") || n.includes("bread") || n.includes("egg")) {
-    return <DairyBreadIcon size={size} className={className} />;
-  }
-  if (n.includes("tea") || n.includes("coffee") || n.includes("cafe")) {
-    return <CoffeeCafeIcon size={size} className={className} />;
-  }
-  if (n.includes("cool") || n.includes("cold") || n.includes("drik") || n.includes("soda") || n.includes("cola")) {
-    return <CoolDrinksCanIcon size={size} className={className} />;
-  }
-  if (n.includes("beverage")) {
-    return <BeveragesIcon size={size} className={className} />;
-  }
-  if (n.includes("drink") || n.includes("juice") || n.includes("water")) {
-    return <DrinksBottleIcon size={size} className={className} />;
-  }
-  if (n.includes("snack") || n.includes("biscuit") || n.includes("sweet") || n.includes("chocolate") || n.includes("munch")) {
-    return <SnacksIcon size={size} className={className} />;
-  }
-  if (n.includes("rice") || n.includes("atta") || n.includes("wheat") || n.includes("dal") || n.includes("masala") || n.includes("grain") || n.includes("grocery")) {
-    return <StaplesIcon size={size} className={className} />;
-  }
-  if (n.includes("fashion") || n.includes("apparel") || n.includes("cloth") || n.includes("outerwear") || n.includes("shirt") || n.includes("wear")) {
-    return <FashionIcon size={size} className={className} />;
-  }
-  if (n.includes("elec") || n.includes("mobile") || n.includes("gadget") || n.includes("phone")) {
-    return <ElectronicsIcon size={size} className={className} />;
-  }
-  if (n.includes("pharma") || n.includes("health") || n.includes("med")) {
-    return <PharmacyIcon size={size} className={className} />;
-  }
-  if (n.includes("kid") || n.includes("toy") || n.includes("baby")) {
-    return <ToysBabyIcon size={size} className={className} />;
-  }
-  if (n.includes("home") || n.includes("clean") || n.includes("care") || n.includes("beauty")) {
-    return <HomeCareIcon size={size} className={className} />;
-  }
-  if (n.includes("food") || n.includes("meal") || n.includes("kitchen") || n.includes("bakery")) {
-    return <FoodKitchenIcon size={size} className={className} />;
-  }
-  return <GeneralBasketIcon size={size} className={className} />;
 }
 
-function GeneralBasketIcon({ size = 48, className = "" }: IconProps) {
+function SvgFrame({
+  size = 24,
+  strokeColor,
+  className = "",
+  children,
+}: LineIconProps & { children: React.ReactNode }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FEF1E8" />
-      <path d="M22 26L27 16H37L42 26" stroke="#C84A0A" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-      <rect x="14" y="25" width="36" height="8" rx="4" fill="#F26B21" />
-      <path d="M17 33H47L44 48C43.6 50.2 41.7 51.8 39.5 51.8H24.5C22.3 51.8 20.4 50.2 20 48L17 33Z" fill="#C84A0A" />
-      <rect x="24" y="38" width="3.5" height="9" rx="1.75" fill="#FED7AA" />
-      <rect x="30.25" y="38" width="3.5" height="9" rx="1.75" fill="#FED7AA" />
-      <rect x="36.5" y="38" width="3.5" height="9" rx="1.75" fill="#FED7AA" />
-      <circle cx="45" cy="21" r="5" fill="#16A34A" />
-      <path d="M43 21H47M45 19V23" stroke="white" strokeWidth="1.8" strokeLinecap="round" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={strokeColor}
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      {children}
     </svg>
   );
 }
 
-function FreshProduceIcon({ size = 48, className = "" }: IconProps) {
+/* 1. All Categories — 2x2 rounded grid */
+function AllCategoriesIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#DCFCE7" />
-      <path d="M33 21C33 17 36 14 40 14C40 18 37 21 33 21Z" fill="#16A34A" />
-      <path d="M31 22C24 22 19 27.5 19 35C19 43 24.5 49 31 49C32.5 49 33.5 48.5 34.5 48.5C35.5 48.5 36.5 49 38 49C44.5 49 49 43 49 35C49 27.5 44 22 37 22C35 22 33 23 31 22Z" fill="#EF4444" />
-      <ellipse cx="26" cy="31" rx="3" ry="5.5" transform="rotate(-15 26 31)" fill="#FCA5A5" opacity="0.7" />
-      <path d="M32 16V23" stroke="#78350F" strokeWidth="2.5" strokeLinecap="round" />
-      <circle cx="20" cy="43" r="7" fill="#22C55E" />
-      <path d="M17 42C19 40 21 40 23 42" stroke="#BBF7D0" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
+    <SvgFrame {...props}>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+    </SvgFrame>
   );
 }
 
-function BeveragesIcon({ size = 48, className = "" }: IconProps) {
+/* 2. Fruits & Vegetables — crisp leafy apple */
+function FruitsVegIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#E0F2FE" />
-      <path d="M37 13L33 24" stroke="#F43F5E" strokeWidth="3" strokeLinecap="round" />
-      <path d="M37 13L43 12" stroke="#F43F5E" strokeWidth="3" strokeLinecap="round" />
-      <path d="M21 24H43L40 49C39.8 50.7 38.4 52 36.7 52H27.3C25.6 52 24.2 50.7 24 49L21 24Z" fill="#38BDF8" />
-      <path d="M22 30H42L40 49C39.8 50.7 38.4 52 36.7 52H27.3C25.6 52 24.2 50.7 24 49L22 30Z" fill="#0284C7" />
-      <rect x="19" y="21" width="26" height="4.5" rx="2.25" fill="#BAE6FD" />
-      <circle cx="28" cy="38" r="2.2" fill="#E0F2FE" />
-      <circle cx="35" cy="43" r="1.8" fill="#E0F2FE" />
-      <circle cx="34" cy="35" r="1.5" fill="#E0F2FE" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M12 7.5c-3.5 0-6 2.5-6 6.2 0 3.7 2.2 6.8 4.4 6.8.7 0 1.2-.3 1.6-.3s.9.3 1.6.3c2.2 0 4.4-3.1 4.4-6.8 0-3.7-2.5-6.2-6-6.2Z" />
+      <path d="M12 7.5V4.2" />
+      <path d="M12.2 5.4c1.3-1.8 3.6-2 4.8-1.4-.3 1.8-1.8 3-4.3 2.8" />
+    </SvgFrame>
   );
 }
 
-function CoolDrinksCanIcon({ size = 48, className = "" }: IconProps) {
+/* 3. Dairy & Eggs — milk carton + egg */
+function DairyEggsIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FEE2E2" />
-      <path d="M24 16H40L43 21V46C43 48.8 40.8 51 38 51H26C23.2 51 21 48.8 21 46V21L24 16Z" fill="#EF4444" />
-      <rect x="21" y="26" width="22" height="14" fill="#DC2626" />
-      <path d="M27 36L37 29" stroke="#FEE2E2" strokeWidth="3" strokeLinecap="round" />
-      <circle cx="28" cy="30" r="2" fill="#FEF08A" />
-      <circle cx="36" cy="36" r="1.8" fill="#FEF08A" />
-      <rect x="25" y="13" width="14" height="3.5" rx="1.75" fill="#94A3B8" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M5.5 9.5L7.5 6V3.75h5V6l2 3.5v10.75a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1V9.5Z" />
+      <path d="M5.5 9.5h9" />
+      <path d="M7.5 6h5" />
+      <path d="M17.2 13.8c1.6 0 2.8 2.2 2.8 4.3a2.8 2.8 0 0 1-5.6 0c0-2.1 1.2-4.3 2.8-4.3Z" />
+    </SvgFrame>
   );
 }
 
-function DrinksBottleIcon({ size = 48, className = "" }: IconProps) {
+/* 4. Bakery & Bread — artisan sliced loaf */
+function BakeryBreadIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FEF3C7" />
-      <rect x="27" y="12" width="10" height="5" rx="2" fill="#EA580C" />
-      <path d="M28 17H36V22L42 29V47C42 49.5 40 51.5 37.5 51.5H26.5C24 51.5 22 49.5 22 47V29L28 22V17Z" fill="#F97316" />
-      <rect x="22" y="31" width="20" height="12" fill="#FFEDD5" />
-      <circle cx="32" cy="37" r="4" fill="#EA580C" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M5 10.2C5 7.4 8.1 5.5 12 5.5s7 1.9 7 4.7c0 1-.5 1.8-1.3 2.3v6.25a1.5 1.5 0 0 1-1.5 1.5H7.8a1.5 1.5 0 0 1-1.5-1.5V12.5C5.5 12 5 11.2 5 10.2Z" />
+      <path d="M9.2 9.5l1.3 2.2" />
+      <path d="M13.5 9.5l1.3 2.2" />
+    </SvgFrame>
   );
 }
 
-function CoffeeCafeIcon({ size = 48, className = "" }: IconProps) {
+/* 5. Atta & Rice / Grains — wheat stalk & grain sack */
+function AttaRiceIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FEF3C7" />
-      <path d="M25 18C25 16 26.5 14.5 26.5 12.5" stroke="#D97706" strokeWidth="2.2" strokeLinecap="round" />
-      <path d="M32 18C32 16 33.5 14.5 33.5 12.5" stroke="#D97706" strokeWidth="2.2" strokeLinecap="round" />
-      <path d="M19 25H41V39C41 44.5 36.5 49 31 49H29C23.5 49 19 44.5 19 39V25Z" fill="#78350F" />
-      <path d="M41 28H44.5C46.7 28 48.5 29.8 48.5 32V34.5C48.5 36.7 46.7 38.5 44.5 38.5H41" stroke="#78350F" strokeWidth="3" />
-      <ellipse cx="30" cy="25" rx="11" ry="3" fill="#D97706" />
-      <rect x="16" y="49" width="28" height="3.5" rx="1.75" fill="#B45309" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M8.5 5.25h7l-1 2.25H9.5l-1-2.25Z" />
+      <path d="M9.5 7.5c-2.6 1.5-4.2 4.6-4.2 8.2 0 2.4 1.6 4.05 4 4.05h5.4c2.4 0 4-1.65 4-4.05 0-3.6-1.6-6.7-4.2-8.2" />
+      <path d="M12 11v5.5" />
+      <path d="M12 13.5c-1.3-.3-2.1-1-2.2-2.1 1.2.1 2 .8 2.2 2.1Z" />
+      <path d="M12 14.5c1.3-.3 2.1-1 2.2-2.1-1.2.1-2 .8-2.2 2.1Z" />
+    </SvgFrame>
   );
 }
 
-function DairyBreadIcon({ size = 48, className = "" }: IconProps) {
+/* 6. Oil & Masala — cooking oil bottle with droplet */
+function OilMasalaIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#EFF6FF" />
-      <path d="M19 24L24 16H36L41 24V50H19V24Z" fill="#FFFFFF" stroke="#3B82F6" strokeWidth="2.2" />
-      <rect x="19" y="31" width="22" height="12" fill="#3B82F6" />
-      <circle cx="30" cy="37" r="3.5" fill="white" />
-      <ellipse cx="42" cy="44" rx="8" ry="6" fill="#FDE68A" stroke="#D97706" strokeWidth="2" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M10 3.5h4v2.5h-4V3.5Z" />
+      <path d="M10.2 6v2.2L7 11.4v7.35a1.75 1.75 0 0 0 1.75 1.75h6.5A1.75 1.75 0 0 0 17 18.75V11.4L13.8 8.2V6" />
+      <path d="M12 12.2c1.2 1.4 1.9 2.3 1.9 3.3a1.9 1.9 0 0 1-3.8 0c0-1 .7-1.9 1.9-3.3Z" />
+    </SvgFrame>
   );
 }
 
-function SnacksIcon({ size = 48, className = "" }: IconProps) {
+/* 7. Tea & Coffee — steaming cup on saucer */
+function TeaCoffeeIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FFF1F2" />
-      <rect x="18" y="17" width="22" height="30" rx="4" fill="#F43F5E" />
-      <rect x="21" y="22" width="16" height="16" rx="2" fill="#FFE4E6" />
-      <circle cx="29" cy="30" r="5" fill="#F59E0B" />
-      <circle cx="43" cy="41" r="8" fill="#D97706" />
-      <circle cx="41" cy="39" r="1.3" fill="#451A03" />
-      <circle cx="45" cy="42" r="1.3" fill="#451A03" />
-      <circle cx="40" cy="43" r="1.1" fill="#451A03" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M5 10h10.5v5.2a4.5 4.5 0 0 1-4.5 4.5H9.5A4.5 4.5 0 0 1 5 15.2V10Z" />
+      <path d="M15.5 11.2h1.8a2.2 2.2 0 0 1 0 4.4h-1.8" />
+      <path d="M4 20.25h13" />
+      <path d="M8.5 6.8c0-.9.8-1.4.8-2.3" />
+      <path d="M12 6.8c0-.9.8-1.4.8-2.3" />
+    </SvgFrame>
   );
 }
 
-function StaplesIcon({ size = 48, className = "" }: IconProps) {
+/* 8. Cold Drinks & Juices — chilled glass with straw */
+function ColdDrinksIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FEF9C3" />
-      <path d="M23 20C23 17.5 25 16 27.5 16H36.5C39 16 41 17.5 41 20L45 45C45.5 48 43.2 50.5 40.2 50.5H23.8C20.8 50.5 18.5 48 19 45L23 20Z" fill="#D97706" />
-      <rect x="24" y="28" width="16" height="12" rx="3" fill="#FEF3C7" />
-      <circle cx="32" cy="34" r="3" fill="#16A34A" />
-      <path d="M25 20H39" stroke="#92400E" strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M14.5 3.5L13 8.5" />
+      <path d="M14.5 3.5h3" />
+      <path d="M6.5 8.5h11l-1.35 10.6a1.75 1.75 0 0 1-1.74 1.55H9.59a1.75 1.75 0 0 1-1.74-1.55L6.5 8.5Z" />
+      <path d="M5.5 8.5h13" />
+      <path d="M7.3 13.2h9.4" />
+    </SvgFrame>
   );
 }
 
-function FashionIcon({ size = 48, className = "" }: IconProps) {
+/* 9. Biscuits & Snacks — crisp cookie with bite & chips */
+function BiscuitsSnacksIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FCE7F3" />
-      <path d="M23 18L13 24L17 32L22 29V49H42V29L47 32L51 24L41 18L36 22C34 23.5 30 23.5 28 22L23 18Z" fill="#DB2777" />
-      <path d="M27 18C28.5 21 35.5 21 37 18" stroke="#FCE7F3" strokeWidth="2.5" strokeLinecap="round" />
-      <rect x="26" y="29" width="12" height="14" rx="2" fill="#F472B6" opacity="0.45" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5 3.2 3.2 0 0 1-3.1-2.5 3.2 3.2 0 0 1-2.9-2.9A3.2 3.2 0 0 1 12 3.5Z" />
+      <path d="M8.5 10.5h.01" />
+      <path d="M10.5 15h.01" />
+      <path d="M14.5 14h.01" />
+      <path d="M8.2 14.5h.01" />
+    </SvgFrame>
   );
 }
 
-function ElectronicsIcon({ size = 48, className = "" }: IconProps) {
+/* 10. Skin & Personal Care — serum dropper bottle */
+function SkinPersonalCareIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#EEF2FF" />
-      <rect x="21" y="13" width="22" height="38" rx="4.5" fill="#312E81" />
-      <rect x="23.5" y="17" width="17" height="29" rx="2" fill="#818CF8" />
-      <circle cx="32" cy="48.5" r="1.4" fill="#C7D2FE" />
-      <path d="M28 26L32 22L36 26M29 33H35" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M10.5 3.5h3v3h-3v-3Z" />
+      <path d="M9 6.5h6v2.2H9V6.5Z" />
+      <rect x="7" y="8.7" width="10" height="11.8" rx="2.5" />
+      <path d="M12 12.2c1.1 1.25 1.7 2.05 1.7 2.9a1.7 1.7 0 0 1-3.4 0c0-.85.6-1.65 1.7-2.9Z" />
+    </SvgFrame>
   );
 }
 
-function PharmacyIcon({ size = 48, className = "" }: IconProps) {
+/* 11. Bath & Body — pump soap dispenser */
+function BathBodyIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#ECFDF5" />
-      <rect x="23" y="14" width="18" height="6" rx="2" fill="#059669" />
-      <rect x="20" y="20" width="24" height="30" rx="5" fill="#10B981" />
-      <rect x="26" y="27" width="12" height="16" rx="2" fill="white" />
-      <path d="M32 31V39M28 35H36" stroke="#EF4444" strokeWidth="2.6" strokeLinecap="round" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M10 4.5h6.5a1.5 1.5 0 0 1 1.5 1.5v1" />
+      <path d="M12 4.5v3.7" />
+      <path d="M9.5 8.2h5" />
+      <rect x="7" y="9.8" width="10" height="10.7" rx="2.4" />
+      <path d="M9.5 14.5h5" />
+    </SvgFrame>
   );
 }
 
-function ToysBabyIcon({ size = 48, className = "" }: IconProps) {
+/* 12. Hair Care — shampoo bottle + comb */
+function HairCareIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#F3E8FF" />
-      <rect x="17" y="30" width="14" height="14" rx="3" fill="#8B5CF6" />
-      <rect x="33" y="30" width="14" height="14" rx="3" fill="#EC4899" />
-      <rect x="25" y="16" width="14" height="14" rx="3" fill="#F59E0B" />
-      <circle cx="32" cy="23" r="2.5" fill="white" />
-    </svg>
+    <SvgFrame {...props}>
+      <rect x="5.2" y="7.5" width="7.2" height="13" rx="2" />
+      <path d="M7.3 7.5V4.8a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v2.7" />
+      <path d="M16.5 4.2v16.1" />
+      <path d="M16.5 6.2h2.8M16.5 9.2h2.8M16.5 12.2h2.8M16.5 15.2h2.8M16.5 18.2h2.8" />
+    </SvgFrame>
   );
 }
 
-function HomeCareIcon({ size = 48, className = "" }: IconProps) {
+/* 13. Oral Care — clean toothbrush */
+function OralCareIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#E0E7FF" />
-      <path d="M16 32L32 17L48 32" stroke="#4F46E5" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M21 30V48H43V30" fill="#6366F1" />
-      <rect x="28" y="36" width="8" height="12" rx="1.5" fill="#E0E7FF" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M5.5 18.5L15.8 8.2a2 2 0 0 1 2.8 0l.4.4" />
+      <path d="M12.2 7.5l2.4 2.4" />
+      <path d="M14.2 5.5l2.4 2.4" />
+      <path d="M16.2 3.8l2.2 2.2" />
+      <path d="M7.5 16.5l1.5 1.5" />
+    </SvgFrame>
   );
 }
 
-function FoodKitchenIcon({ size = 48, className = "" }: IconProps) {
+/* 14. Home Needs & Cleaners — spray cleaner bottle */
+function HomeCleanersIcon(props: LineIconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
-      <circle cx="32" cy="32" r="28" fill="#FFEDD5" />
-      <circle cx="32" cy="34" r="15" fill="#FFFFFF" stroke="#EA580C" strokeWidth="2.5" />
-      <circle cx="32" cy="34" r="10" fill="#FDBA74" />
-      <circle cx="29" cy="32" r="2" fill="#DC2626" />
-      <circle cx="35" cy="35" r="2" fill="#16A34A" />
-      <circle cx="31" cy="38" r="1.8" fill="#D97706" />
-    </svg>
+    <SvgFrame {...props}>
+      <path d="M10.5 4.5h5.5l1.5 1.5v1.5h-7v-3Z" />
+      <path d="M15.5 7.5l1 2.5" />
+      <path d="M10.5 7.5v2.3l-2.6 2.8a2 2 0 0 0-.55 1.38V18.8a1.7 1.7 0 0 0 1.7 1.7h5.9a1.7 1.7 0 0 0 1.7-1.7v-4.2a2.8 2.8 0 0 0-.82-1.98L13.5 10.3V7.5" />
+      <path d="M6.5 5.5H5" />
+      <path d="M6.8 3.8L5.5 3.2" />
+    </SvgFrame>
+  );
+}
+
+/* 15. Tissues & Foil — tissue box with pulled sheet */
+function TissuesFoilIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <rect x="3.8" y="10.5" width="16.4" height="9.2" rx="2" />
+      <path d="M8.5 13.2h7" />
+      <path d="M9.5 10.5c0-2.8 1.2-5.2 2.7-5.8 1.4-.5 2.4.7 2.8 2.2.4 1.3.4 2.5.4 3.6" />
+    </SvgFrame>
+  );
+}
+
+/* 16. Pet Care — clean paw print */
+function PetCareIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <circle cx="7.2" cy="9.2" r="1.6" />
+      <circle cx="11.2" cy="6.8" r="1.6" />
+      <circle cx="15.4" cy="7.5" r="1.6" />
+      <circle cx="17.8" cy="11.1" r="1.5" />
+      <path d="M11.8 11.4c-2.5 0-4.6 2.3-4.6 4.7 0 1.8 1.3 2.9 3 2.9.8 0 1.4-.2 1.8-.2s1 .2 1.8.2c1.7 0 3-1.1 3-2.9 0-2.4-2.1-4.7-5-4.7Z" />
+    </SvgFrame>
+  );
+}
+
+/* 17. Electronics — smartphone */
+function ElectronicsIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <rect x="6.5" y="3.2" width="11" height="17.6" rx="2.4" />
+      <path d="M10.5 6h3" />
+      <path d="M12 17.5h.01" />
+    </SvgFrame>
+  );
+}
+
+/* 18. Fashion & Apparel — t-shirt */
+function FashionApparelIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <path d="M8.5 4.8L4 7.5l1.9 3.6L8 10v9.5h8V10l2.1 1.1L20 7.5l-4.5-2.7a3.8 3.8 0 0 1-7 0Z" />
+    </SvgFrame>
+  );
+}
+
+/* 19. Pharmacy & Health — medical cross kit */
+function PharmacyHealthIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <rect x="3.8" y="6.8" width="16.4" height="13" rx="2.4" />
+      <path d="M9 6.8V5.3a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5.3v1.5" />
+      <path d="M12 10.4v5.8" />
+      <path d="M9.1 13.3h5.8" />
+    </SvgFrame>
+  );
+}
+
+/* 20. Baby & Kids — baby bottle */
+function BabyKidsIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <path d="M10.8 3.6c0-.6.54-1.1 1.2-1.1s1.2.5 1.2 1.1v1.7h-2.4V3.6Z" />
+      <path d="M8.8 5.3h6.4v2.4H8.8V5.3Z" />
+      <rect x="7.8" y="7.7" width="8.4" height="12.6" rx="2.2" />
+      <path d="M10.5 11.5h2.5M10.5 14.5h2M10.5 17.5h2.5" />
+    </SvgFrame>
+  );
+}
+
+/* 21. Food & Kitchen — hot bowl with lid */
+function FoodKitchenIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <path d="M4 13.5h16a7.5 7.5 0 0 1-16 0Z" />
+      <path d="M8.5 20.2h7" />
+      <path d="M6.2 13.5a5.8 5.8 0 0 1 11.6 0" />
+      <path d="M12 5.2v2.3" />
+    </SvgFrame>
+  );
+}
+
+/* 22. General / Default — shopping basket */
+function GeneralBasketIcon(props: LineIconProps) {
+  return (
+    <SvgFrame {...props}>
+      <path d="M5 10h14l-1.35 8.1a2 2 0 0 1-1.97 1.65H8.32a2 2 0 0 1-1.97-1.65L5 10Z" />
+      <path d="M8.5 10l2.2-5" />
+      <path d="M15.5 10l-2.2-5" />
+      <path d="M3.8 10h16.4" />
+      <path d="M9.5 13.8v2.7M12 13.8v2.7M14.5 13.8v2.7" />
+    </SvgFrame>
   );
 }

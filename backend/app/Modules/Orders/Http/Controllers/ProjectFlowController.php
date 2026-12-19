@@ -671,6 +671,7 @@ class ProjectFlowController
 
         $deliveryFee = max(0, (int) ($order->delivery_fee_paise ?? 0));
         $packagingFee = max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0));
+        $tipPaise = max(0, (int) ($order->tip_paise ?? ($snapshot['tip_paise'] ?? 0)));
         $discount = min($subtotal, max(0, (int) ($order->discount_paise ?? 0)));
 
         $store = Store::query()->withoutGlobalScopes()->find($order->store_id);
@@ -690,7 +691,7 @@ class ProjectFlowController
                 buyerState: $snapshot['state_code'] ?? $snapshot['state'] ?? null,
                 buyerGstin: $snapshot['gstin'] ?? null,
             );
-            $total = $taxCalc['grand_total_paise'];
+            $total = $taxCalc['grand_total_paise'] + $tipPaise;
             $snapshot['cgst_paise'] = $taxCalc['cgst_paise'];
             $snapshot['sgst_paise'] = $taxCalc['sgst_paise'];
             $snapshot['igst_paise'] = $taxCalc['igst_paise'];
@@ -698,8 +699,9 @@ class ProjectFlowController
             $snapshot['is_interstate'] = $taxCalc['is_interstate'];
             $snapshot['is_tax_inclusive'] = $taxCalc['is_tax_inclusive'];
             $snapshot['packaging_fee_paise'] = $packagingFee;
+            $snapshot['tip_paise'] = $tipPaise;
         } else {
-            $total = max(0, $subtotal - $discount + $deliveryFee + $packagingFee);
+            $total = max(0, $subtotal - $discount + $deliveryFee + $packagingFee + $tipPaise);
         }
 
         $update = [

@@ -612,6 +612,29 @@ class StoreOrderNotifier
                 );
             }
 
+            $driverUserIds = $drivers
+                ->pluck('user_id')
+                ->filter()
+                ->map(static fn ($id): string => (string) $id)
+                ->unique()
+                ->values()
+                ->all();
+            if ($driverUserIds !== []) {
+                $this->sendDriverPush(
+                    $tenantId,
+                    $driverUserIds,
+                    'driver_orders',
+                    $title,
+                    $body,
+                    [
+                        'type' => 'delivery.order_ready',
+                        'order_id' => (string) $order->id,
+                        'order_number' => $orderNum,
+                        'store_id' => (string) $store->id,
+                    ],
+                );
+            }
+
             if (Schema::hasTable('notification_logs')) {
                 DB::table('notification_logs')->insert([
                     'id' => (string) Str::uuid7(),
@@ -626,6 +649,117 @@ class StoreOrderNotifier
             }
         } catch (\Throwable) {
             // Never fail status transitions on dispatch alert failure
+        }
+    }
+
+    /**
+     * Send real non-blocking FCM HTTP v1 push notifications to active registered driver device tokens,
+     * honoring driver `topics` subscriptions and `delivery_partner_settings` preferences (`notify_new_order` / `notify_chat`).
+     *
+     * @param  list<string>  $driverUserIds
+     * @param  array<string, string>  $data
+     */
+    public function sendDriverPush(
+        string $tenantId,
+        array $driverUserIds,
+        string $topic,
+        string $title,
+        string $body,
+        array $data = [],
+    ): int {
+        try {
+            $cleanUserIds = array_values(array_unique(array_filter(
+                array_map('strval', $driverUserIds),
+                static fn (string $id): bool => $id !== '',
+            )));
+            if (
+                $cleanUserIds === []
+                || ! Schema::hasTable('push_device_tokens')
+                || ! Schema::hasTable('platform_push_settings')
+            ) {
+                return 0;
+            }
+
+            $pushSettings = DB::table('platform_push_settings')->where('status', 'ready')->first();
+            if (! $pushSettings || empty($pushSettings->service_account_json)) {
+                return 0;
+            }
+
+            $saRaw = PlatformPushController::decryptServiceAccount($pushSettings->service_account_json);
+            $sa = $saRaw ? json_decode($saRaw, true) : null;
+            if (! is_array($sa) || empty($sa['project_id']) || empty($sa['private_key'])) {
+                return 0;
+            }
+
+            // Respect driver-level notification toggles (notify_new_order / notify_chat)
+            $eligibleUserIds = $cleanUserIds;
+            if (Schema::hasTable('delivery_partner_settings')) {
+                $prefs = DB::table('delivery_partner_settings')
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('user_id', $cleanUserIds)
+                    ->get(['user_id', 'notify_new_order', 'notify_chat'])
+                    ->keyBy('user_id');
+
+                $eligibleUserIds = array_values(array_filter($cleanUserIds, static function (string $uid) use ($prefs, $topic): bool {
+                    $pref = $prefs->get($uid);
+                    if (! $pref) {
+                        return true;
+                    }
+                    if ($topic === 'driver_chat') {
+                        return $pref->notify_chat === null || (bool) $pref->notify_chat;
+                    }
+
+                    return $pref->notify_new_order === null || (bool) $pref->notify_new_order;
+                }));
+            }
+
+            if ($eligibleUserIds === []) {
+                return 0;
+            }
+
+            $deviceRows = DB::table('push_device_tokens')
+                ->where('tenant_id', $tenantId)
+                ->where('is_active', true)
+                ->whereIn('user_id', $eligibleUserIds)
+                ->get(['id', 'user_id', 'token', 'topics']);
+
+            if ($deviceRows->isEmpty()) {
+                return 0;
+            }
+
+            $fcm = app(FcmHttpV1Service::class);
+            $sentCount = 0;
+            $payloadData = array_merge(['topic' => $topic], $data);
+
+            foreach ($deviceRows as $row) {
+                $token = trim((string) ($row->token ?? ''));
+                if ($token === '') {
+                    continue;
+                }
+
+                // Honor device topic subscription when explicitly populated
+                $rawTopics = $row->topics ?? null;
+                $topics = is_string($rawTopics)
+                    ? (json_decode($rawTopics, true) ?: [])
+                    : (is_array($rawTopics) ? $rawTopics : []);
+                if ($topics !== [] && ! in_array($topic, $topics, true)) {
+                    continue;
+                }
+
+                $res = $fcm->sendToToken($sa, $token, $title, $body, $payloadData);
+                if (! empty($res['ok'])) {
+                    $sentCount++;
+                } elseif (! empty($res['unregistered'])) {
+                    DB::table('push_device_tokens')
+                        ->where('id', $row->id)
+                        ->update(['is_active' => false, 'updated_at' => now()]);
+                }
+            }
+
+            return $sentCount;
+        } catch (\Throwable) {
+            // Strictly non-blocking: never fail core delivery workflows on FCM errors
+            return 0;
         }
     }
 

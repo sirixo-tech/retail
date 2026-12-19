@@ -6,6 +6,7 @@ use App\Jobs\DispatchIntegrationNotificationsJob;
 use App\Jobs\PushExternalStockJob;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Models\TimeSlot;
@@ -72,14 +73,15 @@ class PlaceOrder
         ?string $pincode = null,
         string $paymentMethod = 'cod',
         ?string $couponCode = null,
-        ?array $addressData = null
+        ?array $addressData = null,
+        int $tipPaise = 0
     ): array {
         if (! in_array($fulfillment, ['pickup', 'delivery'], true)) {
             throw new RuntimeException('Choose pickup or delivery.');
         }
         $this->entitlements->assertOrders($store->tenant_id);
 
-        $placed = DB::transaction(function () use ($store, $name, $phone, $fulfillment, $lines, $pincode, $paymentMethod, $couponCode, $addressData) {
+        $placed = DB::transaction(function () use ($store, $name, $phone, $fulfillment, $lines, $pincode, $paymentMethod, $couponCode, $addressData, $tipPaise) {
             $built = [];
             $subtotal = 0;
             $isKiosk = ($addressData['order_source'] ?? null) === 'kiosk';
@@ -386,6 +388,12 @@ class PlaceOrder
                 $packagingFee = max(0, (int) $addressData['carry_bag_fee_paise']);
             }
 
+            // Voluntary rider tip (untaxed 100% pass-through to driver; never charged on pickup/takeaway)
+            $rawTipPaise = $tipPaise > 0 ? $tipPaise : (int) ($addressData['tip_paise'] ?? 0);
+            $resolvedTipPaise = in_array($fulfillment, ['pickup', 'takeaway'], true)
+                ? 0
+                : max(0, min(50000, $rawTipPaise));
+
             $authenticatedCustomerId = ! empty($addressData['authenticated_customer_id'])
                 ? (string) $addressData['authenticated_customer_id']
                 : null;
@@ -501,10 +509,11 @@ class PlaceOrder
                 'sgst_pct' => $sgstPct,
                 'is_tax_inclusive' => $inclusive,
                 'packaging_fee_paise' => $packagingFee,
+                'tip_paise' => $resolvedTipPaise,
                 'coupon_code' => $appliedCouponCode,
             ];
 
-            $finalTotal = $taxCalc['grand_total_paise'];
+            $finalTotal = $taxCalc['grand_total_paise'] + $resolvedTipPaise;
 
             if (! $isKiosk) {
                 $maxOrderPaise = max(0, (int) round(((float) ($basicsSettings['maxOrderAmount'] ?? 0)) * 100));
@@ -514,9 +523,10 @@ class PlaceOrder
                 }
             }
 
-            $resolvedPaymentMethod = $paymentMethod;
-            $isPrepaid = in_array($paymentMethod, GatewayController::PREPAID, true);
-            $initialPaymentStatus = 'unpaid';
+            $resolvedPaymentMethod = $paymentMethod === 'store_wallet' ? 'wallet' : $paymentMethod;
+            $isWallet = $resolvedPaymentMethod === 'wallet';
+            $isPrepaid = in_array($resolvedPaymentMethod, GatewayController::PREPAID, true);
+            $initialPaymentStatus = $isWallet ? 'captured' : 'unpaid';
 
             $deliveryPromise = app(DeliveryPromiseService::class)
                 ->computeForOrder($store, $deliverySlotDate, $snapshotArray['delivery_slot'] ?? null);
@@ -569,7 +579,7 @@ class PlaceOrder
                 'number' => $orderNumber,
                 'token_number' => $tokenNumber,
                 'packing_status' => 'new',
-                'status' => $this->openingStatus($store, $isPrepaid, $addressData),
+                'status' => $this->openingStatus($store, $isPrepaid, $addressData, $isWallet),
                 'fulfillment' => $fulfillment,
                 'customer_name' => $name,
                 'customer_phone' => $phone,
@@ -591,6 +601,9 @@ class PlaceOrder
             ];
             if (Schema::hasColumn('orders', 'is_split_order')) {
                 $orderInsert['is_split_order'] = $isSplitOrder;
+            }
+            if (Schema::hasColumn('orders', 'tip_paise')) {
+                $orderInsert['tip_paise'] = $resolvedTipPaise;
             }
             if (Schema::hasColumn('orders', 'fulfillment_count')) {
                 $orderInsert['fulfillment_count'] = $isSplitOrder ? count($preparedLegs) : 1;
@@ -776,7 +789,7 @@ class PlaceOrder
                                 buyerState: is_array($addressData) ? ($addressData['state_code'] ?? $addressData['state'] ?? null) : null,
                                 buyerGstin: is_array($addressData) ? ($addressData['gstin'] ?? null) : null,
                             );
-                            $finalTotal = $reTax['grand_total_paise'];
+                            $finalTotal = $reTax['grand_total_paise'] + $resolvedTipPaise;
                             $snapshotArray['cgst_paise'] = $reTax['cgst_paise'];
                             $snapshotArray['sgst_paise'] = $reTax['sgst_paise'];
                             $snapshotArray['igst_paise'] = $reTax['igst_paise'];
@@ -824,6 +837,39 @@ class PlaceOrder
                             $created = DB::table('orders')->where('id', $orderId)->first();
                         }
                     }
+                }
+            }
+
+            // Q3 Option A: Atomically validate & debit customer store wallet inside the checkout transaction
+            if ($isWallet) {
+                if (! TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled')) {
+                    throw new RuntimeException('wallet.disabled');
+                }
+                if ($authenticatedCustomerId === null) {
+                    throw new RuntimeException('wallet.customer_required');
+                }
+                if ($finalTotal > 0) {
+                    app(CustomerWalletService::class)->debit(
+                        (string) $store->tenant_id,
+                        $authenticatedCustomerId,
+                        $finalTotal,
+                        [
+                            'store_id' => (string) $store->id,
+                            'order_id' => $orderId,
+                            'source' => 'order_checkout',
+                            'reference' => $orderNumber,
+                            'note' => "Online checkout payment for order #{$orderNumber}",
+                        ],
+                    );
+                }
+                if (
+                    $created
+                    && (string) $created->status === 'accepted'
+                    && empty($created->sale_id)
+                    && DB::table('invoice_series')->where('store_id', $store->id)->exists()
+                ) {
+                    $this->invoices->create($created);
+                    $created = DB::table('orders')->where('id', $orderId)->first();
                 }
             }
 
@@ -1217,16 +1263,23 @@ class PlaceOrder
     /**
      * @return array<string, mixed>
      */
-    private function openingStatus(Store $store, bool $isPrepaid, ?array $addressData): string
+    private function openingStatus(Store $store, bool $isPrepaid, ?array $addressData, bool $isWallet = false): string
     {
         if ($isPrepaid) {
             return 'awaiting_payment';
         }
         $source = is_array($addressData) ? (string) ($addressData['order_source'] ?? '') : '';
+        if ($source === 'kiosk') {
+            return 'accepted';
+        }
 
-        // Strictly ONLY kiosk orders auto-open as 'accepted'.
+        // Captured store wallet payments follow prepaid auto-confirm rules (Q3 Option A)
+        if ($isWallet && (($store->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true)) {
+            return 'accepted';
+        }
+
         // Online COD / pay_at_store orders MUST ALWAYS open as 'placed' even if orderAutoConfirm is true.
-        return $source === 'kiosk' ? 'accepted' : 'placed';
+        return 'placed';
     }
 
     public function transition(string $tenantId, string $orderId, string $to, ?string $actorId, ?string $otp = null): array
@@ -1668,6 +1721,7 @@ class PlaceOrder
             'total_paise' => (int) $order->total_paise,
             'subtotal_paise' => (int) ($order->subtotal_paise ?? $order->total_paise),
             'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+            'tip_paise' => (int) ($order->tip_paise ?? 0),
             'discount_paise' => (int) ($order->discount_paise ?? 0),
             'coupon_code' => $order->coupon_code ?? null,
             'customer_id' => $order->customer_id ?? null,

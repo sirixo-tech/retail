@@ -46,6 +46,8 @@ class StorefrontCartQuoteAction
         ?float $lat = null,
         ?float $lng = null,
         bool $isScheduled = false,
+        int $tipPaise = 0,
+        ?string $fulfillmentType = null,
     ): array {
         if (app()->bound('request')) {
             if ($pincode === null) {
@@ -81,7 +83,18 @@ class StorefrontCartQuoteAction
             if (! $isScheduled && (request()->filled('delivery_slot_id') || request()->boolean('is_scheduled'))) {
                 $isScheduled = true;
             }
+            if ($fulfillmentType === null) {
+                $reqFulfillment = trim((string) (request()->input('fulfillment_type') ?? request()->input('fulfillment') ?? ''));
+                if ($reqFulfillment !== '') {
+                    $fulfillmentType = $reqFulfillment;
+                }
+            }
+            if ($tipPaise === 0 && is_numeric(request()->input('tip_paise'))) {
+                $tipPaise = (int) request()->input('tip_paise');
+            }
         }
+        $resolvedFulfillment = strtolower(trim((string) ($fulfillmentType ?: 'delivery')));
+        $isPickup = in_array($resolvedFulfillment, ['pickup', 'takeaway'], true);
         if (! $isScheduled && $slotDate !== null && trim($slotDate) !== '') {
             $isScheduled = true;
         }
@@ -319,7 +332,7 @@ class StorefrontCartQuoteAction
                 ->first()
             : null;
 
-        if ($subtotalPaise > 0) {
+        if ($subtotalPaise > 0 && ! $isPickup) {
             if ($matchedZone) {
                 $deliveryFeePaise = max(0, (int) $matchedZone->charge_paise);
             } elseif ($freeDeliveryAbovePaise > 0 && $subtotalPaise >= $freeDeliveryAbovePaise) {
@@ -333,7 +346,7 @@ class StorefrontCartQuoteAction
         }
 
         // Packaging fee
-        $packagingFeePaise = (! empty($shipping['enablePackagingFee']) && $subtotalPaise > 0)
+        $packagingFeePaise = (! $isPickup && ! empty($shipping['enablePackagingFee']) && $subtotalPaise > 0)
             ? max(0, (int) round(((float) ($shipping['packagingFee'] ?? 0)) * 100))
             : 0;
 
@@ -566,7 +579,11 @@ class StorefrontCartQuoteAction
         $igstPaise = $taxCalc['igst_paise'];
         $cessPaise = $taxCalc['cess_paise'];
         $taxPaise = $taxCalc['total_tax_paise'];
-        $grandTotalPaise = $taxCalc['grand_total_paise'];
+        // Voluntary rider tip is a 100% untaxed pass-through and never charged on Store Pickup.
+        $resolvedTipPaise = ($isPickup || $availableLines === [])
+            ? 0
+            : max(0, min(50000, $tipPaise));
+        $grandTotalPaise = $taxCalc['grand_total_paise'] + $resolvedTipPaise;
         $isComposition = $taxCalc['is_composition'];
         $cgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultCgstPct'] ?? 0.0);
         $sgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultSgstPct'] ?? 0.0);
@@ -605,6 +622,7 @@ class StorefrontCartQuoteAction
             'free_delivery_above_paise' => $freeDeliveryAbovePaise,
             'free_delivery_gap_paise' => $freeDeliveryGapPaise,
             'packaging_fee_paise' => $packagingFeePaise,
+            'tip_paise' => $resolvedTipPaise,
             'cgst_pct' => $cgstPct,
             'sgst_pct' => $sgstPct,
             'cgst_paise' => $cgstPaise,

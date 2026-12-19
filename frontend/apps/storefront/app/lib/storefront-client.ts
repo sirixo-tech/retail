@@ -5,7 +5,7 @@ import {
   type StorefrontCurrencyMeta,
 } from "./storefront-i18n";
 
-export type PaymentMethodKey = "cod" | "razorpay" | "phonepe" | "paytm" | "stripe";
+export type PaymentMethodKey = "cod" | "razorpay" | "phonepe" | "paytm" | "stripe" | "wallet";
 export type StorefrontThemeVariant = "default" | "technova" | "littlejoy" | "freshmart";
 
 export interface StorefrontCustomer {

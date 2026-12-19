@@ -6,6 +6,7 @@ use App\Jobs\DispatchIntegrationNotificationsJob;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Models\CustomerAddress;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Customers\Support\OrderFeedbackResolver;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
@@ -1464,6 +1465,7 @@ class SaleController
                 'coupon_code' => ['nullable', 'string', 'max:32'],
                 'loyalty_points' => ['nullable', 'integer', 'min:0'],
                 'redeem_points' => ['nullable', 'integer', 'min:0'],
+                'tip_paise' => ['nullable', 'integer', 'min:0', 'max:50000'],
                 'lines' => ['required', 'array', 'min:1'],
                 'lines.*.store_item_id' => ['required', 'uuid'],
                 'lines.*.qty' => ['required', 'numeric', 'gt:0'],
@@ -1548,9 +1550,12 @@ class SaleController
                 ])));
             }
 
-            // Strictly allow ONLY the 5 real payment gateways (cod, razorpay, phonepe, paytm, stripe) — User Q3 Option B
+            // Support the 5 real payment gateways (cod, razorpay, phonepe, paytm, stripe) + additive Store Wallet tender (Q3 Option A)
             $method = strtolower(trim((string) ($data['payment_method'] ?? 'cod')));
-            $allowedMethods = array_merge(GatewayController::OFFLINE, GatewayController::PREPAID);
+            if ($method === 'store_wallet') {
+                $method = 'wallet';
+            }
+            $allowedMethods = array_merge(GatewayController::OFFLINE, GatewayController::PREPAID, ['wallet']);
             if ($method === 'pay_at_store') {
                 return ApiResponse::error('validation.failed', 'Pay at Store is no longer supported. Please select Cash on Delivery or an online payment method.', 422);
             }
@@ -1558,29 +1563,39 @@ class SaleController
                 return ApiResponse::error('validation.failed', 'That payment method is not supported for online checkout.', 422);
             }
 
-            $gatewayRow = DB::table('payment_gateways')
-                ->where('store_id', $store->id)
-                ->where('provider', $method)
-                ->where('status', 'active')
-                ->first();
-
-            if (in_array($method, GatewayController::PREPAID, true)) {
-                if (! $gatewayRow || empty($gatewayRow->credentials_ciphertext)) {
-                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+            if ($method === 'wallet') {
+                if (! $authCustomer) {
+                    return ApiResponse::error('auth.unauthenticated', 'Please sign in to pay with your store wallet.', 401);
+                }
+                if (! TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled')) {
+                    return ApiResponse::error('wallet.disabled', 'Store wallet payments are currently disabled for this store.', 422);
                 }
             } else {
-                // COD: allow if active row exists, or if store has zero payment_gateways rows (e.g. legacy branch without seed)
-                $anyRowForMethod = DB::table('payment_gateways')
+                $gatewayRow = DB::table('payment_gateways')
                     ->where('store_id', $store->id)
                     ->where('provider', $method)
-                    ->exists();
-                if ($anyRowForMethod && ! $gatewayRow) {
-                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+                    ->where('status', 'active')
+                    ->first();
+
+                if (in_array($method, GatewayController::PREPAID, true)) {
+                    if (! $gatewayRow || empty($gatewayRow->credentials_ciphertext)) {
+                        return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+                    }
+                } else {
+                    // COD: allow if active row exists, or if store has zero payment_gateways rows (e.g. legacy branch without seed)
+                    $anyRowForMethod = DB::table('payment_gateways')
+                        ->where('store_id', $store->id)
+                        ->where('provider', $method)
+                        ->exists();
+                    if ($anyRowForMethod && ! $gatewayRow) {
+                        return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
+                    }
                 }
             }
 
             $submittedGstin = $data['gstin'] ?? ($data['customer_gstin'] ?? null);
             $requestedLoyaltyPoints = (int) ($data['loyalty_points'] ?? ($data['redeem_points'] ?? 0));
+            $requestedTipPaise = (int) ($data['tip_paise'] ?? 0);
             $addressData = [
                 'name' => $customerName,
                 'phone' => $customerPhone,
@@ -1602,6 +1617,7 @@ class SaleController
                 'authenticated_customer_id' => $authCustomer ? (string) $authCustomer->id : null,
                 'pincode' => $data['pincode'] ?? ($inlineAddrObj['pincode'] ?? ($savedAddr?->pincode ?? null)),
                 'loyalty_points' => $authCustomer ? $requestedLoyaltyPoints : 0,
+                'tip_paise' => $requestedTipPaise,
             ];
 
             // Persist GSTIN onto authenticated customer profile if provided
@@ -1622,7 +1638,8 @@ class SaleController
                     $addressData['pincode'] ?? null,
                     $method,
                     $data['coupon_code'] ?? null,
-                    $addressData
+                    $addressData,
+                    $requestedTipPaise
                 );
             } catch (RuntimeException $e) {
                 if ($e->getMessage() === 'entitlement.limit_exceeded') {
@@ -1654,6 +1671,15 @@ class SaleController
                 }
                 if ($e->getMessage() === 'conflict.insufficient_stock') {
                     return ApiResponse::error('conflict.insufficient_stock', 'Not enough stock is available at any eligible location to fulfill your cart.', 422);
+                }
+                if ($e->getMessage() === 'wallet.insufficient_balance') {
+                    return ApiResponse::error('wallet.insufficient_balance', 'Insufficient store wallet balance to complete this order.', 422);
+                }
+                if ($e->getMessage() === 'wallet.disabled') {
+                    return ApiResponse::error('wallet.disabled', 'Store wallet payments are currently disabled for this store.', 422);
+                }
+                if ($e->getMessage() === 'wallet.customer_required') {
+                    return ApiResponse::error('auth.unauthenticated', 'Please sign in to pay with your store wallet.', 401);
                 }
 
                 return ApiResponse::error('validation.failed', $e->getMessage(), 422);
@@ -2478,6 +2504,7 @@ class SaleController
                 'subtotal_paise' => (int) ($order->subtotal_paise ?? $order->total_paise),
                 'discount_paise' => (int) ($order->discount_paise ?? 0),
                 'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+                'tip_paise' => (int) ($order->tip_paise ?? 0),
                 'total_paise' => (int) $order->total_paise,
                 'sale_id' => $order->sale_id,
                 'pickup_qr' => $order->pickup_qr ?? null,
@@ -3213,6 +3240,7 @@ class SaleController
                 'subtotal_paise' => (int) ($row->subtotal_paise ?? $row->total_paise),
                 'discount_paise' => (int) ($row->discount_paise ?? 0),
                 'delivery_fee_paise' => (int) ($row->delivery_fee_paise ?? 0),
+                'tip_paise' => (int) ($row->tip_paise ?? 0),
                 'cgst_paise' => (int) ($row->cgst_paise ?? 0),
                 'sgst_paise' => (int) ($row->sgst_paise ?? 0),
                 'igst_paise' => (int) ($row->igst_paise ?? 0),
@@ -3560,6 +3588,10 @@ class SaleController
         $rawTrackToken = isset($row->token_number) && $row->token_number !== null ? (int) $row->token_number : null;
         $trackTokenDisplay = OrderNumberGenerator::formatToken($rawTrackToken, $row->number);
 
+        $deliveryRating = $piiUnlocked
+            ? (OrderFeedbackResolver::forOrderIds([(string) $row->id], (string) $row->tenant_id)[(string) $row->id] ?? null)
+            : null;
+
         $maskedPhone = ! empty($row->customer_phone)
             ? '******'.substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -4)
             : null;
@@ -3582,6 +3614,7 @@ class SaleController
             ],
             'subtotal_paise' => (int) $row->subtotal_paise,
             'delivery_fee_paise' => (int) $row->delivery_fee_paise,
+            'tip_paise' => (int) ($row->tip_paise ?? 0),
             'discount_paise' => (int) ($row->discount_paise ?? 0),
             'total_paise' => (int) $row->total_paise,
             'payment_status' => $row->payment_status,
@@ -3606,6 +3639,7 @@ class SaleController
             'driver_lng' => $driverMeta['driver_lng'],
             'delivery_otp_hint' => $deliveryOtpHint,
             'delivery_status' => $driverMeta['delivery_status'],
+            'delivery_rating' => $deliveryRating,
             'store' => [
                 'name' => $store?->name ?? 'Retail Store',
                 'slug' => $store?->public_slug ?? ($store?->slug ?? 'bangalore'),
@@ -3694,8 +3728,9 @@ class SaleController
 
         $stores = DB::table('stores')->whereIn('id', $orders->pluck('store_id')->merge($orders->pluck('allocated_store_id')->filter())->unique())->get()->keyBy('id');
         $telemetryByOrder = DriverTelemetryResolver::forOrders($orders);
+        $ratingsByOrder = OrderFeedbackResolver::forOrderIds($orderIds->map(static fn ($id): string => (string) $id)->all(), $tenantId);
 
-        $result = $orders->map(function ($order) use ($lines, $stores, $telemetryByOrder) {
+        $result = $orders->map(function ($order) use ($lines, $stores, $telemetryByOrder, $ratingsByOrder) {
             $orderLines = $lines->where('order_id', $order->id)->values();
             $store = $stores->get($order->store_id);
             $driverMeta = $telemetryByOrder[(string) $order->id] ?? null;
@@ -3739,6 +3774,7 @@ class SaleController
                 'customer_name' => $order->customer_name,
                 'total_paise' => (int) $order->total_paise,
                 'delivery_fee_paise' => (int) $order->delivery_fee_paise,
+                'tip_paise' => (int) ($order->tip_paise ?? 0),
                 'discount_paise' => (int) ($order->discount_paise ?? 0),
                 'subtotal_paise' => (int) $order->subtotal_paise,
                 'payment_status' => $order->payment_status,
@@ -3761,6 +3797,7 @@ class SaleController
                 'store_name' => $store?->name ?? 'Retail Store',
                 'items_count' => $orderLines->count(),
                 'image_url' => $orderImg,
+                'delivery_rating' => $ratingsByOrder[(string) $order->id] ?? null,
                 'lines' => $mappedLines,
             ];
         });
@@ -3928,6 +3965,7 @@ class SaleController
                 'total_paise' => (int) $order->total_paise,
                 'subtotal_paise' => (int) ($order->subtotal_paise ?? $order->total_paise),
                 'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+                'tip_paise' => (int) ($order->tip_paise ?? 0),
                 'discount_paise' => (int) ($order->discount_paise ?? 0),
                 'payment_status' => $order->payment_status,
                 'payment_method' => $order->payment_method ?? 'cod',
@@ -4040,7 +4078,7 @@ class SaleController
                     ]);
                 } else {
                     $detOtp = DriverTelemetryResolver::generateOrGetOtp($lockedOrder);
-                    DB::table('deliveries')->insert([
+                    $delInsert = [
                         'id' => (string) Str::uuid7(),
                         'tenant_id' => $tenantId,
                         'order_id' => $orderId,
@@ -4049,7 +4087,11 @@ class SaleController
                         'status' => 'assigned',
                         'created_at' => now(),
                         'updated_at' => now(),
-                    ]);
+                    ];
+                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
+                        $delInsert['otp_encrypted'] = Crypt::encryptString($detOtp);
+                    }
+                    DB::table('deliveries')->insert($delInsert);
                 }
             }
 
@@ -4079,6 +4121,18 @@ class SaleController
                 (string) $tenantId,
                 $freshOrder ?? $order,
                 'partner_assigned'
+            );
+            app(StoreOrderNotifier::class)->sendDriverPush(
+                (string) $tenantId,
+                [(string) $profile->user_id],
+                'driver_orders',
+                "Assigned Order #{$order->number}",
+                "You have been assigned to deliver order #{$order->number} to {$order->customer_name}.",
+                [
+                    'type' => 'delivery.assigned',
+                    'order_id' => (string) $order->id,
+                    'order_number' => (string) $order->number,
+                ],
             );
         } catch (\Throwable) {
         }

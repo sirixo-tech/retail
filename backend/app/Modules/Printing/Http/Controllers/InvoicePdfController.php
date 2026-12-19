@@ -435,6 +435,18 @@ class InvoicePdfController extends Controller
             ];
         }
 
+        $tipPaise = max(0, (int) ($order->tip_paise ?? ($snap['tip_paise'] ?? 0)));
+        if ($tipPaise > 0) {
+            $lines[] = [
+                'name' => 'Rider Tip (100% to Driver)',
+                'hsn' => '',
+                'qty' => 1,
+                'unit_price_paise' => $tipPaise,
+                'gst_bps' => 0,
+                'total_paise' => $tipPaise,
+            ];
+        }
+
         $cgstPaise = (int) ($snap['cgst_paise'] ?? 0);
         $sgstPaise = (int) ($snap['sgst_paise'] ?? 0);
         $igstPaise = (int) ($snap['igst_paise'] ?? 0);

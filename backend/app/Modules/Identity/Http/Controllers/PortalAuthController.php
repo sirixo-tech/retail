@@ -95,6 +95,13 @@ final class PortalAuthController extends Controller
                 403
             );
         }
+        if ($data['portal'] === 'driver' && $resolvedTenantId !== null && ! BusinessModules::isEnabledForTenant($resolvedTenantId, 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
+                403
+            );
+        }
 
         $resolved = $this->resolvePortalAccountByPhone($data['portal'], $phone, $resolvedTenantId);
         if (isset($resolved['error'])) {
@@ -106,6 +113,13 @@ final class PortalAuthController extends Controller
             return ApiResponse::error(
                 'module.disabled',
                 'Franchise Partner Portal is disabled for this store.',
+                403
+            );
+        }
+        if ($data['portal'] === 'driver' && ! empty($account['tenant_id']) && ! BusinessModules::isEnabledForTenant((string) $account['tenant_id'], 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
                 403
             );
         }
@@ -183,6 +197,13 @@ final class PortalAuthController extends Controller
                 403
             );
         }
+        if ($data['portal'] === 'driver' && $hintTenantId !== null && ! BusinessModules::isEnabledForTenant($hintTenantId, 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
+                403
+            );
+        }
 
         $otpRow = DB::table('portal_otp_codes')
             ->where('portal', $data['portal'])
@@ -215,6 +236,13 @@ final class PortalAuthController extends Controller
                 403
             );
         }
+        if ($data['portal'] === 'driver' && $resolvedTenantId !== null && ! BusinessModules::isEnabledForTenant($resolvedTenantId, 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
+                403
+            );
+        }
 
         $resolved = $this->resolvePortalAccountByPhone($data['portal'], $phone, $resolvedTenantId);
         if (isset($resolved['error'])) {
@@ -226,6 +254,13 @@ final class PortalAuthController extends Controller
             return ApiResponse::error(
                 'module.disabled',
                 'Franchise Partner Portal is disabled for this store.',
+                403
+            );
+        }
+        if ($data['portal'] === 'driver' && ! empty($account['tenant_id']) && ! BusinessModules::isEnabledForTenant((string) $account['tenant_id'], 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
                 403
             );
         }

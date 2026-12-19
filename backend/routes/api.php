@@ -29,6 +29,7 @@ use App\Modules\Identity\Http\Controllers\AccountController;
 use App\Modules\Identity\Http\Controllers\AttendanceController;
 use App\Modules\Identity\Http\Controllers\AuthController;
 use App\Modules\Identity\Http\Controllers\ImpersonationController;
+use App\Modules\Identity\Http\Controllers\MapsProxyController;
 use App\Modules\Identity\Http\Controllers\PortalAuthController;
 use App\Modules\Identity\Http\Controllers\StaffController;
 use App\Modules\Integrations\Http\Controllers\ChannelMessagingController;
@@ -153,6 +154,12 @@ Route::get('public/pages/{slug}', [PublicShopController::class, 'page']);
 Route::get('public/stores/{slug}/sections', [PublicShopController::class, 'sections']);
 Route::get('public/auth/methods', [AuthController::class, 'methods']);
 Route::get('public/maps', [AuthController::class, 'maps']);
+Route::prefix('public/maps')->middleware('throttle:60,1')->group(function (): void {
+    Route::get('autocomplete', [MapsProxyController::class, 'autocomplete']);
+    Route::get('place-details', [MapsProxyController::class, 'placeDetails']);
+    Route::get('reverse-geocode', [MapsProxyController::class, 'reverseGeocode']);
+    Route::get('directions', [MapsProxyController::class, 'directions']);
+});
 Route::post('auth/phone/request', [AuthController::class, 'requestPhoneOtp'])->middleware('throttle:login');
 Route::post('auth/phone/verify', [AuthController::class, 'verifyPhoneOtp'])->middleware('throttle:login');
 Route::post('auth/phone/firebase', [AuthController::class, 'firebasePhone'])->middleware('throttle:login');
@@ -171,6 +178,7 @@ Route::post('public/stores/{slug}/support/tickets/{ticketNumber}/messages', [Sup
 Route::post('public/stores/{slug}/support/ai', [AiAssistantController::class, 'storefrontSupportAi'])->middleware('throttle:20,1');
 Route::post('public/stores/{slug}/voice-agent', [AiAssistantController::class, 'storefrontVoiceCommand'])->middleware('throttle:20,1');
 Route::post('public/stores/{slug}/orders/{order}/returns', [OrderReturnController::class, 'publicRequestReturn'])->middleware(['throttle:20,1', 'idempotent:public.return']);
+Route::post('public/stores/{slug}/orders/{order}/feedback', [StorefrontCustomerController::class, 'submitOrderFeedback'])->middleware('throttle:30,1');
 Route::post('public/stores/{slug}/returns/evidence', [OrderReturnController::class, 'publicUploadEvidence'])->middleware('throttle:20,1');
 Route::get('public/stores/{slug}/returns', [OrderReturnController::class, 'publicListReturns'])->middleware('throttle:30,1');
 Route::get('public/stores/{slug}', [StorefrontPublicCatalogController::class, 'publicStore']);
@@ -216,13 +224,20 @@ Route::get('public/orders/messages', [DeliveryDeskController::class, 'publicMess
 Route::post('public/orders/messages', [DeliveryDeskController::class, 'publicSend'])->middleware('throttle:20,1');
 
 // Driver PWA Mobile App Endpoints (Strict Email + Password + Delivery Permission Token Auth)
-Route::post('driver-pwa/auth', [DeliveryDeskController::class, 'driverPwaAuth']);
+Route::post('driver-pwa/auth', [DeliveryDeskController::class, 'driverPwaAuth'])->middleware('throttle:login');
 Route::post('driver-pwa/logout', [DeliveryDeskController::class, 'driverPwaLogout']);
+Route::get('driver-pwa/me', [DeliveryDeskController::class, 'driverPwaMe']);
+Route::post('driver-pwa/token/refresh', [DeliveryDeskController::class, 'driverPwaRefreshToken']);
 Route::get('driver-pwa/feed', [DeliveryDeskController::class, 'driverPwaFeed']);
+Route::get('driver-pwa/ledger', [DeliveryDeskController::class, 'driverPwaLedger']);
+Route::get('driver-pwa/trips', [DeliveryDeskController::class, 'driverPwaTrips']);
+Route::post('driver-pwa/trips/{trip}/stops/{stop}/status', [DeliveryDeskController::class, 'driverPwaTripStopStatus']);
+Route::post('driver-pwa/directions', [DeliveryDeskController::class, 'driverPwaDirections']);
 Route::post('driver-pwa/availability', [DeliveryDeskController::class, 'driverPwaAvailability']);
 Route::post('driver-pwa/location', [DeliveryDeskController::class, 'driverPwaLocation']);
 Route::post('driver-pwa/orders/{order}/accept', [DeliveryDeskController::class, 'driverPwaAccept']);
 Route::post('driver-pwa/orders/{order}/status', [DeliveryDeskController::class, 'driverPwaStatus']);
+Route::post('driver-pwa/orders/{order}/proof-photo', [DeliveryDeskController::class, 'driverPwaProofPhoto']);
 Route::put('driver-pwa/settings', [DeliveryDeskController::class, 'driverPwaUpdateSettings']);
 Route::get('driver-pwa/orders/{order}/messages', [DeliveryDeskController::class, 'driverPwaMessages']);
 Route::post('driver-pwa/orders/{order}/messages', [DeliveryDeskController::class, 'driverPwaReply']);
@@ -1073,6 +1088,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('delivery/drivers', [DeliveryDeskController::class, 'createDriver'])->middleware('perm:staff.manage,settings.manage');
         Route::put('delivery/drivers/{id}', [DeliveryDeskController::class, 'updateDriver'])->whereUuid('id')->middleware('perm:staff.manage,settings.manage');
         Route::delete('delivery/drivers/{id}', [DeliveryDeskController::class, 'deleteDriver'])->whereUuid('id')->middleware('perm:staff.manage,settings.manage');
+        Route::post('delivery/drivers/{driver}/cod-remit', [DeliveryDeskController::class, 'remitDriverCod'])->whereUuid('driver')->middleware('perm:orders.delivery,delivery.dashboard,delivery.dispatch,orders.manage');
         Route::get('delivery/orders/{order}/messages', [DeliveryDeskController::class, 'thread'])->middleware('perm:delivery.chat,orders.delivery,delivery.dispatch,orders.manage');
         Route::post('delivery/orders/{order}/messages', [DeliveryDeskController::class, 'reply'])->middleware('perm:delivery.chat,orders.delivery,delivery.dispatch,orders.manage');
         Route::get('delivery/orders', [SaleController::class, 'deliveryOrders'])->middleware('perm:orders.view,orders.manage,orders.delivery,delivery.dispatch,pos.sell');

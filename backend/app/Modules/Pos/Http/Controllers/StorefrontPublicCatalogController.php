@@ -20,6 +20,7 @@ use App\Support\ApiResponse;
 use App\Support\BusinessModules;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
+use App\Support\ProductMedia;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -399,18 +400,12 @@ class StorefrontPublicCatalogController
                     'combo_components' => $resolvedComboComponents,
                 ];
             }
-            $firstDetailImage = null;
-            if (isset($rawDetails['images']) && is_array($rawDetails['images']) && ! empty($rawDetails['images'][0]) && is_string($rawDetails['images'][0])) {
-                $firstDetailImage = $rawDetails['images'][0];
-            } elseif (isset($rawDetails['gallery']) && is_array($rawDetails['gallery']) && ! empty($rawDetails['gallery'][0]) && is_string($rawDetails['gallery'][0])) {
-                $firstDetailImage = $rawDetails['gallery'][0];
-            }
-            $galleryImages = [];
-            if (isset($rawDetails['gallery']) && is_array($rawDetails['gallery'])) {
-                $galleryImages = array_values(array_filter($rawDetails['gallery'], fn ($g) => is_string($g) && trim($g) !== ''));
-            } elseif (isset($rawDetails['images']) && is_array($rawDetails['images'])) {
-                $galleryImages = array_values(array_filter($rawDetails['images'], fn ($g) => is_string($g) && trim($g) !== ''));
-            }
+            $firstDetailImage = ProductMedia::firstDetailImage($rawDetails);
+            $galleryImages = ProductMedia::mergeGallery(
+                is_string($item->image ?? null) ? $item->image : null,
+                is_string($item->image_url ?? null) ? $item->image_url : null,
+                $rawDetails,
+            );
             $resolvedDescription = null;
             if (isset($rawDetails['description']) && is_string($rawDetails['description']) && trim($rawDetails['description']) !== '') {
                 $resolvedDescription = trim($rawDetails['description']);
@@ -819,6 +814,7 @@ class StorefrontPublicCatalogController
         }
         $rawOnline['returns'] = app(OnlineReturnPolicyService::class)->forStore($store);
         $rawOnline['loyalty'] = app(LoyaltyProgramService::class)->effectiveOnlineProgram($store);
+        $themeConfig = is_array($rawOnline['themeConfig'] ?? null) ? $rawOnline['themeConfig'] : [];
         $safeOnlineSettings = PlatformConfig::injectMaps($rawOnline);
 
         $rawTenantCfg = is_array($store->settings['tenant'] ?? null) ? $store->settings['tenant'] : [];
@@ -884,9 +880,11 @@ class StorefrontPublicCatalogController
             'payment_gateways_status' => $gatewayStatuses,
             'gateway_configs' => $sanitizedConfigs,
             'online_store_module_enabled' => BusinessModules::isEnabledForTenant($store->tenant_id, 'online_store'),
+            'wallet_tender_enabled' => TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled'),
             'show_tracking_live_map' => $showLiveMap,
             'has_active_coupons' => $hasActiveCoupons,
             'has_delivery_slots' => $hasDeliverySlots,
+            'enable_store_pickup' => (bool) ($themeConfig['enableStorePickupToggle'] ?? true),
             'cart_view_mode' => $cartViewMode,
             'delivery_promise' => array_merge($deliveryPromiseCfg, $computedPromise),
             'tryon_config' => [

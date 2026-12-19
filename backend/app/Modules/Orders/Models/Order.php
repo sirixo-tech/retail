@@ -42,6 +42,7 @@ class Order extends Model
         'subtotal_paise',
         'discount_paise',
         'delivery_fee_paise',
+        'tip_paise',
         'total_paise',
         'payment_status',
         'payment_method',

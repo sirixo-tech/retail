@@ -99,6 +99,7 @@ import {
 import { StorefrontVoiceAgent } from "./components/storefront-voice-agent";
 import { DeliveryLocationModal } from "./components/delivery-location-modal";
 import { StorefrontNavDock } from "./components/storefront-nav-dock";
+import { StorefrontOrdersPage } from "./components/storefront-orders-page";
 import { StorefrontFooter } from "./components/storefront-footer";
 import {
   formatDriverVehicle,
@@ -177,6 +178,7 @@ import {
   type DefaultSubView,
   type DefaultThemeSubcategory,
 } from "./components/default-storefront-theme";
+import { InstamartProductPeekModal, isMobileViewport } from "./components/instamart-product-peek-modal";
 import { OrderCelebrationHero } from "./components/order-celebration-hero";
 import {
   AdvancedFiltersModal,
@@ -208,7 +210,6 @@ import {
 import {
   LiveShopFashionPickerModal,
   LiveShopPolicyModal,
-  LiveShopQuickViewModal,
   LiveShopSignInModal,
   LiveShopVariantPickerModal,
 } from "./live-shop-modals";
@@ -337,7 +338,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [quickViewItem, setQuickViewItem] = useState<StorefrontProduct | null>(null);
-  const [quickViewAddons, setQuickViewAddons] = useState<string[]>([]);
+  const [quickViewSiblings, setQuickViewSiblings] = useState<StorefrontProduct[]>([]);
+  const [promotedThemeProduct, setPromotedThemeProduct] = useState<StorefrontProduct | null>(null);
   const [variantModalItem, setVariantModalItem] = useState<{
     parentName: string;
     category?: string | null;
@@ -575,6 +577,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [loyaltyExpanded, setLoyaltyExpanded] = useState(false);
   const [joiningLoyalty, setJoiningLoyalty] = useState(false);
   const [walletBalancePaise, setWalletBalancePaise] = useState(0);
+  const [walletTenderEnabled, setWalletTenderEnabled] = useState(false);
   const [walletTransactions, setWalletTransactions] = useState<StorefrontWalletTransaction[]>([]);
   const [loadingWallet, setLoadingWallet] = useState(false);
   const [customerReturns, setCustomerReturns] = useState<StorefrontReturnRecord[]>([]);
@@ -1338,14 +1341,20 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     stage: "start" | "go";
   }>(null);
   const [ordersDrawerOpen, setOrdersDrawerOpen] = useState(false);
+  const [ordersPageOpen, setOrdersPageOpen] = useState(false);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
-  // Refresh loyalty, wallet balance & returns when Profile Drawer opens
+  // Refresh loyalty, wallet balance & returns when Profile Drawer, Orders Page, or Payment Options opens
   useEffect(() => {
-    if (!slug || (!customerProfileOpen && !ordersDrawerOpen) || (!isVerifiedSignIn && !storefrontCustomer)) return;
-    void refreshCustomerLoyalty(slug);
-    void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
-  }, [slug, customerProfileOpen, ordersDrawerOpen, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerReturns, phone]);
+    if (!slug || (!customerProfileOpen && !ordersDrawerOpen && !ordersPageOpen && !paymentScreenOpen) || (!isVerifiedSignIn && !storefrontCustomer)) return;
+    if (paymentScreenOpen && walletTenderEnabled) {
+      void refreshCustomerWallet(slug);
+    }
+    if (customerProfileOpen || ordersDrawerOpen || ordersPageOpen) {
+      void refreshCustomerLoyalty(slug);
+      void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+    }
+  }, [slug, customerProfileOpen, ordersDrawerOpen, ordersPageOpen, paymentScreenOpen, walletTenderEnabled, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerWallet, refreshCustomerReturns, phone]);
 
   // Load authenticated customer orders from server (works for OTP & Google sessions alike)
   const refreshCustomerOrders = useCallback(
@@ -1664,12 +1673,53 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setQty(newQty);
       setCustomerProfileOpen(false);
       setOrdersDrawerOpen(false);
+      setOrdersPageOpen(false);
       setCartDrawerOpen(true);
       setMessage(`Reordered ${addedCount} item(s) from order #${ord.number}!`);
     } else {
       setMessage(`Items from order #${ord.number} could not be found in active inventory.`);
     }
   };
+
+  const handleCancelOrder = useCallback(
+    async (ord: any) => {
+      if (!slug || !ord) return;
+      const orderRef = String(ord.id || ord.number || "");
+      if (!orderRef) return;
+      await cancelUnpaidOrderPayment(
+        slug,
+        orderRef,
+        String(ord.tracking_token || ""),
+        "Order cancelled by customer",
+      );
+      await refreshCustomerOrders(phone, true);
+      setMessage(`Order #${ord.number || orderRef} has been cancelled.`);
+    },
+    [slug, phone, refreshCustomerOrders],
+  );
+
+  const openStandaloneOrdersPage = useCallback(() => {
+    setCartDrawerOpen(false);
+    setCustomerProfileOpen(false);
+    setOrdersDrawerOpen(false);
+    setOrderConfirmed(null);
+    setViewMode("catalog");
+    setOrdersPageOpen(true);
+    if (isVerifiedSignIn || storefrontCustomer) {
+      void refreshCustomerOrders(phone, true);
+      void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+    }
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, [
+    isVerifiedSignIn,
+    storefrontCustomer,
+    refreshCustomerOrders,
+    refreshCustomerReturns,
+    phone,
+    slug,
+  ]);
 
   const handleSaveProfile = async () => {
     if (slug && storefrontCustomer) {
@@ -1865,6 +1915,14 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         setOnlineSettings(loadedSettings);
         setPopularItemsSettings((sData.data as any).popular_items_settings ?? null);
         setTenantSettings(sData.data.tenant_settings ?? null);
+        setWalletTenderEnabled(
+          Boolean(
+            (sData.data as any).wallet_tender_enabled === true ||
+              (sData.data.tenant_settings as any)?.wallet_tender_enabled === true ||
+              (loadedSettings?.payments as any)?.wallet?.enabled === true ||
+              normalizedActive.includes("wallet"),
+          ),
+        );
         setTryonConfig((sData.data as any).tryon_config ?? { enabled: false });
         setOnlineStoreModuleEnabled((sData.data as any).online_store_module_enabled !== false);
 
@@ -3154,7 +3212,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setMessage(errMsg);
       return;
     }
-    if (!enabledRealGateways.includes(method)) {
+    const isWalletMethod = method === "wallet";
+    const payableTotalPaise = effectiveCartQuote?.grand_total_paise ?? grandTotalPaise;
+    if (isWalletMethod) {
+      if (!walletTenderEnabled || !storefrontCustomer) {
+        setPaymentErrorMsg("Store Wallet payment is unavailable for this checkout.");
+        return;
+      }
+      if (walletBalancePaise < payableTotalPaise) {
+        setPaymentErrorMsg("Insufficient Store Wallet balance for this order total.");
+        return;
+      }
+    } else if (!enabledRealGateways.includes(method)) {
       setPaymentErrorMsg("This payment method is currently unavailable.");
       return;
     }
@@ -3207,7 +3276,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       return;
     }
 
-    const isPrepaidMethod = method !== "cod";
+    const isPrepaidMethod = method !== "cod" && method !== "wallet";
     const startedAt = Date.now();
 
     try {
@@ -3405,7 +3474,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         return;
       }
 
-      // Cash on Delivery: keep animated Payment Processing screen visible briefly for smooth UX
+      // Cash on Delivery & Store Wallet: instant confirmation (no external gateway redirect)
+      if (method === "wallet") {
+        void refreshCustomerWallet(slug);
+      }
       const elapsed = Date.now() - startedAt;
       if (elapsed < 950) {
         await new Promise((resolve) => window.setTimeout(resolve, 950 - elapsed));
@@ -3435,14 +3507,14 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         cgstPct: effectiveCartQuote?.cgst_pct ?? cgstPct,
         sgstPct: effectiveCartQuote?.sgst_pct ?? sgstPct,
         taxInclusive: effectiveCartQuote?.tax_inclusive ?? isTaxInclusive,
-        paymentStatus: orderData.payment_status ?? "unpaid",
+        paymentStatus: orderData.payment_status ?? (method === "wallet" ? "paid" : "unpaid"),
         couponCode: appliedCouponCode || null,
         customerName: chosenName || "Customer",
         customerPhone: chosenPhone || null,
         customerEmail: isSignedInOrder ? email || null : guestDetails?.email || null,
         customerGstin: gstin.trim() || null,
         fulfillment: "delivery",
-        payment: "cod",
+        payment: method === "wallet" ? "wallet" : "cod",
         deliverySlot: orderData.delivery_slot ?? (selectedLiveSlotId ? deliverySlot : null),
         estimatedDeliveryLabel: orderData.estimated_delivery_label ?? deliveryPromiseInfo?.estimated_delivery_label ?? null,
         estimatedDeliveryDate: orderData.estimated_delivery_date ?? deliveryPromiseInfo?.estimated_delivery_date ?? null,
@@ -3616,6 +3688,37 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       accent: brandPrimaryColor,
     };
   }, [activeThemeVariant, darkMode, brandPrimaryColor, themePalette.primary]);
+
+  const handleOpenQuickView = useCallback(
+    (item: StorefrontProduct, siblings?: StorefrontProduct[]) => {
+      if (isMobileViewport()) {
+        setQuickViewItem(item);
+        setQuickViewSiblings(
+          siblings && siblings.length > 0
+            ? siblings
+            : visibleItems.length > 0
+              ? visibleItems
+              : items,
+        );
+      } else {
+        setQuickViewItem(null);
+        setQuickViewSiblings([]);
+        if (activeThemeVariant === "default") {
+          setDefaultSubView({ kind: "product", productId: item.id });
+        } else {
+          setPromotedThemeProduct(item);
+        }
+        if (typeof window !== "undefined") {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      }
+    },
+    [activeThemeVariant, visibleItems, items],
+  );
+
+  const handlePromotedThemeProductHandled = useCallback(() => {
+    setPromotedThemeProduct(null);
+  }, []);
 
   const currencySymbol = useMemo(
     () => resolvedCurrency.symbol || resolvedCurrency.code || "₹",
@@ -4250,12 +4353,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   }
 
   const useCustomThemeCatalog =
-    viewMode === "catalog" && !orderConfirmed && activeThemeVariant !== "default";
+    viewMode === "catalog" && !orderConfirmed && !ordersPageOpen && activeThemeVariant !== "default";
   // Mobile bottom navigation is always fixed cleanly on mobile; desktop rail stays hidden
   const showNavDock = true;
   const navDockActiveTab: "home" | "categories" | "orders" | "cart" | "track" | "account" = cartDrawerOpen
     ? "cart"
-    : ordersDrawerOpen
+    : ordersPageOpen || ordersDrawerOpen
       ? "orders"
       : customerProfileOpen || loginModalOpen
         ? "account"
@@ -4315,7 +4418,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       )}
 
       {/* 1. STORE HEADER (Shown on Checkout / Order Confirmed screens for Default Theme; Catalog view uses the unified Immersive Glass Hero Header below) */}
-      {!useCustomThemeCatalog && (viewMode !== "catalog" || Boolean(orderConfirmed)) && (
+      {!useCustomThemeCatalog && !ordersPageOpen && (viewMode !== "catalog" || Boolean(orderConfirmed)) && (
         <header
           className={`${
             onlineSettings?.themeConfig?.stickyHeader !== false ? "sticky top-0 z-30" : "relative z-20"
@@ -4481,14 +4584,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               {onlineSettings?.topbarFooter?.showOrderTrackingLink !== false && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (isVerifiedSignIn) {
-                      setCustomerProfileOpen(true);
-                      if (phone) void refreshCustomerOrders(phone, true);
-                    } else {
-                      setOrdersDrawerOpen(true);
-                    }
-                  }}
+                  onClick={openStandaloneOrdersPage}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs transition relative cursor-pointer"
                   aria-label="Orders"
                 >
@@ -4629,7 +4725,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         const payLabel =
           orderConfirmed.payment === "cod"
             ? "Cash on delivery"
-            : orderConfirmed.payment.replace(/_/g, " ");
+            : orderConfirmed.payment === "wallet"
+              ? "Store Wallet"
+              : orderConfirmed.payment.replace(/_/g, " ");
         const mapHref =
           orderConfirmed.liveLocationUrl ||
           (orderConfirmed.address && orderConfirmed.address !== "Store Counter"
@@ -4969,15 +5067,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               setLoginModalOpen(true);
             }
           }}
-          onOpenOrders={() => {
-            if (isVerifiedSignIn || storefrontCustomer) {
-              setCustomerProfileOpen(true);
-              void refreshCustomerOrders(undefined, true);
-            } else {
-              setOrdersDrawerOpen(true);
-            }
-          }}
-          onOpenQuickView={(item) => setQuickViewItem(item)}
+          onOpenOrders={openStandaloneOrdersPage}
+          onOpenQuickView={handleOpenQuickView}
+          promotedProduct={promotedThemeProduct}
+          onPromotedProductHandled={handlePromotedThemeProductHandled}
           onOpenTryOn={(item) => setTryOnItem(item)}
           onSelectFashionSize={(item) => openFashionPicker(item)}
           tryonEnabled={Boolean(tryonConfig.enabled)}
@@ -5029,7 +5122,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       )}
 
       {/* 2B. DEFAULT THEME CATALOG VIEW (Zepto / Grab2Buy Advanced Quick-Commerce UI) */}
-      {viewMode === "catalog" && !orderConfirmed && activeThemeVariant === "default" && (
+      {viewMode === "catalog" && !orderConfirmed && !ordersPageOpen && activeThemeVariant === "default" && (
         <DefaultStorefrontTheme
           storeName={displayStoreName}
           logoUrl={logoUrl}
@@ -5134,12 +5227,100 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               setLoginModalOpen(true);
             }
           }}
+          onOpenOrders={openStandaloneOrdersPage}
+          ordersCount={isVerifiedSignIn ? customerOrders.length : 0}
           onOpenCart={() => setCartDrawerOpen(true)}
           onOpenVoiceAgent={aiPublicStatus.voiceAgentReady ? () => setVoiceDrawerOpen(true) : undefined}
           tryonEnabled={Boolean(tryonConfig.enabled)}
           onOpenTryOn={(item) => setTryOnItem(item as StorefrontProduct)}
           onSelectFashionSize={(item) => openFashionPicker(item as StorefrontProduct)}
+          onOpenVariantPicker={(group) => {
+            const byId = new Map(items.map((p) => [p.id, p]));
+            const resolvedVariants = group.variants
+              .map((v) => byId.get(v.id) ?? (v as unknown as StorefrontProduct))
+              .filter(Boolean);
+            if (resolvedVariants.length === 0) return;
+            const firstInStock =
+              resolvedVariants.find((v) => v.id === group.selectedVariantId && v.in_stock !== false && v.is_available !== false) ??
+              resolvedVariants.find((v) => v.in_stock !== false && v.is_available !== false) ??
+              resolvedVariants[0];
+            setStorefrontSelectedVariantId(firstInStock.id);
+            setStorefrontVariantQty(1);
+            setVariantModalItem({
+              parentName: group.parentName,
+              category: group.category ?? null,
+              image: group.image ?? productImageFor(firstInStock),
+              variants: resolvedVariants,
+            });
+          }}
           formatMoney={(p) => formatStorefrontMoney(p ?? 0, resolvedCurrency)}
+        />
+      )}
+
+      {/* 2C. DEDICATED STANDALONE ORDERS PAGE (Full-Page Experience, Separate from Profile Drawer) */}
+      {ordersPageOpen && !orderConfirmed && (
+        <StorefrontOrdersPage
+          slug={slug}
+          storeName={displayStoreName}
+          palette={unifiedPalette}
+          darkMode={darkMode}
+          isSignedIn={Boolean(isVerifiedSignIn || storefrontCustomer)}
+          phoneSignInEnabled={onlineSettings?.basics?.phoneSignIn !== false}
+          customerPhone={storefrontCustomer?.phone || phone}
+          customerName={name}
+          customerEmail={email}
+          customerGstin={gstin}
+          orders={customerOrders}
+          loadingOrders={loadingOrders}
+          customerReturns={customerReturns}
+          returnPolicy={returnPolicy}
+          downloadingInvoiceKey={downloadingInvoiceKey}
+          formatPrice={formatStorePrice}
+          resolveLineImage={(line) => {
+            if (line?.image_url) return line.image_url;
+            if (line?.image) return line.image;
+            const matched = items.find(
+              (it) =>
+                (line?.store_item_id && it.id === line.store_item_id) ||
+                (line?.name && it.name.toLowerCase().trim() === line.name.toLowerCase().trim()),
+            );
+            return matched ? productImageFor(matched) : null;
+          }}
+          onBack={() => {
+            setOrdersPageOpen(false);
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onRefresh={() => {
+            void refreshCustomerOrders(phone, true);
+            void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+          }}
+          onOpenSignIn={() => {
+            setCustomerAuthMode("signed_in");
+            setLoginModalOpen(true);
+          }}
+          onReorder={handleReorder}
+          onDownloadInvoicePdf={(orderIdOrNumber, displayNumber, opts) => {
+            void handleDownloadInvoicePdf(orderIdOrNumber, displayNumber, opts);
+          }}
+          onPrintReceipt={handlePrintOrderReceipt}
+          onRequestReturn={(ord) => openReturnModalForOrder(ord)}
+          onViewReturn={(returnId) => {
+            setHighlightedReturnId(returnId);
+            setProfileRefundsOpen(true);
+            void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+          }}
+          onCancelOrder={handleCancelOrder}
+          onFeedbackSaved={(orderIdOrNumber, feedback) => {
+            setCustomerOrders((prev) =>
+              prev.map((o) =>
+                String(o?.id || o?.number || "") === orderIdOrNumber
+                  ? { ...o, delivery_rating: feedback }
+                  : o,
+              ),
+            );
+          }}
         />
       )}
 
@@ -5380,6 +5561,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                   .join(", ")
           }
           enabledGateways={enabledRealGateways}
+          walletTenderEnabled={walletTenderEnabled}
+          walletBalancePaise={walletBalancePaise}
+          isCustomerAuthenticated={Boolean(storefrontCustomer)}
           submitting={submittingOrder}
           errorMessage={paymentErrorMsg}
           onBack={() => {
@@ -5453,7 +5637,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         viewMode={viewMode}
         checkoutStep={checkoutStep}
         cartDrawerOpen={cartDrawerOpen}
-        dismissedCartBar={dismissedCartBar}
+        dismissedCartBar={dismissedCartBar || ordersPageOpen}
         orderConfirmed={orderConfirmed}
         showNavDock={showNavDock}
         defaultSubViewKind={defaultSubView.kind}
@@ -5495,6 +5679,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       {/* Live Cart-Triggered Cross-Sell Shelf (Item / Category / Basket Value ₹ / Always Rules) */}
       {viewMode === "catalog" &&
         !orderConfirmed &&
+        !ordersPageOpen &&
         !cartDrawerOpen &&
         totalItemsCount > 0 &&
         hasMatchedCartRule &&
@@ -5606,6 +5791,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       {/* Unified Storefront Home Footer Across ALL 4 Themes (Completely hidden when showFooter === false) */}
       {viewMode === "catalog" &&
         !orderConfirmed &&
+        !ordersPageOpen &&
         onlineSettings?.topbarFooter?.showFooter !== false && (
           <>
             {newsletterError ? (
@@ -5706,23 +5892,71 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         }}
       />
 
-      {/* Product Quick View, Multi-Variant Picker & Fashion Size Modals */}
-      <LiveShopQuickViewModal
-        item={quickViewItem}
-        quickViewAddons={quickViewAddons}
-        setQuickViewAddons={setQuickViewAddons}
-        qty={qty}
-        returnPolicy={returnPolicy}
-        tryonEnabled={tryonConfig.enabled}
-        brandPrimaryColor={brandPrimaryColor}
-        displayStoreName={displayStoreName}
-        enableSocialShare={onlineSettings?.social?.enableSocialShareOnProducts !== false}
-        formatStorePrice={formatStorePrice}
-        onClose={() => setQuickViewItem(null)}
-        onOpenTryOn={(target) => setTryOnItem(target)}
-        onOpenFashionPicker={openFashionPicker}
-        onUpdateItemQty={updateItemQty}
-      />
+      {/* Mobile/Tablet (<1024px) Instamart-Style Product Detail Overlay, Multi-Variant Picker & Fashion Size Modals */}
+      {quickViewItem ? (
+        <InstamartProductPeekModal
+          product={quickViewItem}
+          siblingProducts={quickViewSiblings.length > 0 ? quickViewSiblings : visibleItems}
+          allProducts={items}
+          storeName={displayStoreName}
+          brandPrimaryColor={brandPrimaryColor}
+          darkMode={darkMode}
+          onlineSettings={onlineSettings}
+          deliveryEtaLabel={
+            deliveryPromiseInfo?.badge_label || deliveryPromiseInfo?.summary_label || ""
+          }
+          cart={qty}
+          totalCartCount={totalItemsCount}
+          wishlistIds={wishlistIds}
+          showWishlist={onlineSettings?.themeConfig?.showAddToWishlist !== false}
+          showMrpStrike={onlineSettings?.themeConfig?.showMrpStrike !== false}
+          showDiscountBadge={onlineSettings?.themeConfig?.showDiscountPercentageBadge !== false}
+          lowStockThreshold={Number(
+            (onlineSettings?.basics as any)?.lowStockBadgeThreshold ??
+              (onlineSettings?.basics as any)?.lowStockThreshold ??
+              5,
+          )}
+          selectedLanguage={selectedLanguage}
+          tryonEnabled={Boolean(tryonConfig.enabled)}
+          formatPrice={formatStorePrice}
+          resolveImage={(target) => productImageFor(target as StorefrontProduct)}
+          onClose={() => {
+            setQuickViewItem(null);
+            setQuickViewSiblings([]);
+          }}
+          onPromoteToDesktop={(currentProduct) => {
+            setQuickViewItem(null);
+            setQuickViewSiblings([]);
+            if (activeThemeVariant === "default") {
+              setDefaultSubView({ kind: "product", productId: currentProduct.id });
+            } else {
+              setPromotedThemeProduct(currentProduct as StorefrontProduct);
+            }
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onUpdateCartQty={(itemId, delta) =>
+            updateItemQty(itemId, Math.max(0, (qty[itemId] || 0) + delta))
+          }
+          onAddQty={(target, addCount) =>
+            updateItemQty(target.id, (qty[target.id] || 0) + addCount)
+          }
+          onBuyNow={(target, addCount) => {
+            updateItemQty(target.id, (qty[target.id] || 0) + addCount);
+            setCartDrawerOpen(true);
+          }}
+          onOpenCart={() => setCartDrawerOpen(true)}
+          onToggleWishlist={handleToggleWishlist}
+          onSelectCategory={(cat) => {
+            setActiveCategory(cat);
+            setQuickViewItem(null);
+            setQuickViewSiblings([]);
+          }}
+          onOpenTryOn={(target) => setTryOnItem(target as StorefrontProduct)}
+          onSelectFashionSize={(target) => openFashionPicker(target as StorefrontProduct)}
+        />
+      ) : null}
 
       <LiveShopVariantPickerModal
         group={variantModalItem}
@@ -5731,6 +5965,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         variantQty={storefrontVariantQty}
         setVariantQty={setStorefrontVariantQty}
         qty={qty}
+        darkMode={darkMode}
         brandPrimaryColor={brandPrimaryColor}
         formatStorePrice={formatStorePrice}
         onUpdateItemQty={updateItemQty}
@@ -5878,7 +6113,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           </div>
         </div>
       )}
-      {activeTrackingOrder && viewMode === "catalog" && !orderConfirmed && !trackingPillMini && !trackingFlight && (
+      {activeTrackingOrder && viewMode === "catalog" && !orderConfirmed && !ordersPageOpen && !trackingPillMini && !trackingFlight && (
         <div
           ref={trackingPillRef}
           className={`hidden md:block fixed z-40 left-1/2 -translate-x-1/2 w-auto min-w-[440px] max-w-lg ${
@@ -8017,6 +8252,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onHome={() => {
             setCartDrawerOpen(false);
             setOrdersDrawerOpen(false);
+            setOrdersPageOpen(false);
             setCustomerProfileOpen(false);
             setOrderConfirmed(null);
             setDefaultSubView({ kind: "home" });
@@ -8028,6 +8264,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onCategories={() => {
             setCartDrawerOpen(false);
             setOrdersDrawerOpen(false);
+            setOrdersPageOpen(false);
             setCustomerProfileOpen(false);
             setOrderConfirmed(null);
             setViewMode("catalog");
@@ -8036,15 +8273,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               window.scrollTo({ top: 0, behavior: "smooth" });
             }
           }}
-          onOrders={() => {
-            setCartDrawerOpen(false);
-            if (isVerifiedSignIn) {
-              setCustomerProfileOpen(true);
-              if (phone) void refreshCustomerOrders(phone, true);
-            } else {
-              setOrdersDrawerOpen(true);
-            }
-          }}
+          onOrders={openStandaloneOrdersPage}
           onCart={() => {
             setOrdersDrawerOpen(false);
             setCustomerProfileOpen(false);
@@ -8056,6 +8285,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             }
           }}
           onAccount={() => {
+            setOrdersPageOpen(false);
             if (isVerifiedSignIn) {
               setCustomerProfileOpen(true);
               if (phone) void refreshCustomerOrders(phone, true);

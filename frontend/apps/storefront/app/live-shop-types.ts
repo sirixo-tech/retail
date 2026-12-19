@@ -379,6 +379,7 @@ export interface TenantSettingsPayload {
   supportPhone?: string;
   registeredAddress?: string;
   currency?: string | null;
+  wallet_tender_enabled?: boolean;
 }
 
 export const CART_STORAGE_KEY = "selfx_storefront_cart_v2";

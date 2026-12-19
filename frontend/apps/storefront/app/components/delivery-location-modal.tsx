@@ -30,12 +30,14 @@ export interface DeliveryLocationResult {
 
 type SearchPrediction = {
   id: string;
+  placeId?: string;
   primary: string;
   secondary: string;
   fullAddress: string;
   pincode: string;
-  lat: number;
-  lng: number;
+  landmark?: string;
+  lat: number | null;
+  lng: number | null;
 };
 
 type GoogleWindow = Window & {
@@ -294,6 +296,7 @@ export function DeliveryLocationModal({
   const [geoError, setGeoError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [resolvingPin, setResolvingPin] = useState(false);
+  const [resolvingPredictionId, setResolvingPredictionId] = useState<string | null>(null);
 
   const defaultLat = initialLat ?? storeLat ?? 12.9716;
   const defaultLng = initialLng ?? storeLng ?? 77.5946;
@@ -334,10 +337,66 @@ export function DeliveryLocationModal({
     async (lat: number, lng: number) => {
       setResolvingPin(true);
       try {
+        const res = await fetch(
+          `/api/v1/public/maps/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+          { headers: { Accept: "application/json" } },
+        );
+        if (res.ok) {
+          const json = (await res.json().catch(() => null)) as {
+            data?: Record<string, unknown>;
+            formatted_address?: string;
+            address?: string | Record<string, unknown>;
+            display_name?: string;
+            pincode?: string;
+            postal_code?: string;
+            postcode?: string;
+            landmark?: string;
+            sublocality?: string;
+            area?: string;
+          } | null;
+          const payload = (json?.data && typeof json.data === "object" ? json.data : json) as Record<
+            string,
+            unknown
+          > | null;
+          if (payload) {
+            const addrObj =
+              payload.address && typeof payload.address === "object"
+                ? (payload.address as Record<string, unknown>)
+                : null;
+            const formatted =
+              (typeof payload.formatted_address === "string" && payload.formatted_address.trim()) ||
+              (typeof payload.address === "string" && payload.address.trim()) ||
+              (typeof payload.display_name === "string" && payload.display_name.trim()) ||
+              "";
+            if (formatted) {
+              setDraftAddress(formatted);
+            }
+            const rawPin =
+              (typeof payload.pincode === "string" && payload.pincode) ||
+              (typeof payload.postal_code === "string" && payload.postal_code) ||
+              (typeof payload.postcode === "string" && payload.postcode) ||
+              (typeof addrObj?.postcode === "string" && addrObj.postcode) ||
+              "";
+            const digits = rawPin.replace(/\D/g, "").slice(0, 6);
+            if (digits) setDraftPincode(digits);
+
+            const near =
+              (typeof payload.landmark === "string" && payload.landmark.trim()) ||
+              (typeof payload.sublocality === "string" && payload.sublocality.trim()) ||
+              (typeof payload.area === "string" && payload.area.trim()) ||
+              (typeof addrObj?.neighbourhood === "string" && addrObj.neighbourhood.trim()) ||
+              (typeof addrObj?.suburb === "string" && addrObj.suburb.trim()) ||
+              "";
+            if (near) setDraftLandmark((prev) => prev || near);
+            if (formatted && payload.provider !== "none") return;
+          }
+        }
+
+        // Secondary browser Google Maps JS Geocoder fallback when key is loaded
         const gw = window as unknown as GoogleWindow;
         if (googleMapsApiKey && gw.google?.maps?.Geocoder) {
           const geocoder = new gw.google.maps.Geocoder();
-          const ok = await new Promise<boolean>((resolve) => {
+          await new Promise<boolean>((resolve) => {
             geocoder.geocode({ location: { lat, lng } }, (results, status) => {
               if (status === "OK" && results && results[0]) {
                 const first = results[0];
@@ -346,7 +405,7 @@ export function DeliveryLocationModal({
                 }
                 const pinComp = first.address_components?.find((c) => c.types.includes("postal_code"));
                 if (pinComp?.long_name) {
-                  setDraftPincode(pinComp.long_name);
+                  setDraftPincode(pinComp.long_name.replace(/\D/g, "").slice(0, 6));
                 }
                 const subComp = first.address_components?.find(
                   (c) => c.types.includes("sublocality_level_1") || c.types.includes("neighborhood"),
@@ -360,37 +419,6 @@ export function DeliveryLocationModal({
               }
             });
           });
-          if (ok) return;
-        }
-
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&addressdetails=1`,
-          { headers: { Accept: "application/json" } },
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            display_name?: string;
-            address?: {
-              house_number?: string;
-              road?: string;
-              neighbourhood?: string;
-              suburb?: string;
-              city?: string;
-              town?: string;
-              village?: string;
-              state?: string;
-              postcode?: string;
-            };
-          };
-          if (data.display_name) {
-            setDraftAddress(data.display_name);
-          }
-          if (data.address?.postcode) {
-            const digits = data.address.postcode.replace(/\D/g, "").slice(0, 6);
-            if (digits) setDraftPincode(digits);
-          }
-          const near = data.address?.neighbourhood || data.address?.suburb;
-          if (near) setDraftLandmark((prev) => prev || near);
         }
       } catch {
         // Silent reverse-geocode fallback: preserve existing draft values
@@ -401,7 +429,7 @@ export function DeliveryLocationModal({
     [googleMapsApiKey, draftLandmark],
   );
 
-  // Debounced place search
+  // Debounced place search via backend Google Maps Proxy (/api/v1/public/maps/autocomplete)
   useEffect(() => {
     if (!open || step !== "search") return;
     const q = searchText.trim();
@@ -410,53 +438,174 @@ export function DeliveryLocationModal({
       return;
     }
 
+    const controller = new AbortController();
     const handle = window.setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&q=${encodeURIComponent(q)}`,
-          { headers: { Accept: "application/json" } },
-        );
-        if (!res.ok) return;
-        const rows = (await res.json()) as Array<{
-          place_id: number;
-          display_name: string;
-          lat: string;
-          lon: string;
-          name?: string;
-          address?: {
-            postcode?: string;
-            road?: string;
-            suburb?: string;
-            city?: string;
-            state?: string;
-          };
-        }>;
-        setPredictions(
-          rows.map((r) => {
-            const parts = r.display_name.split(",").map((p) => p.trim());
-            const primary = r.name || parts[0] || r.display_name;
-            const secondary = parts.slice(1, 4).join(", ");
-            return {
-              id: String(r.place_id),
-              primary,
-              secondary,
-              fullAddress: r.display_name,
-              pincode: r.address?.postcode?.replace(/\D/g, "").slice(0, 6) ?? "",
-              lat: Number(r.lat),
-              lng: Number(r.lon),
-            };
-          }),
-        );
-      } catch {
-        // Ignore network errors during live search
+        const params = new URLSearchParams({ q });
+        if (Number.isFinite(defaultLat) && Number.isFinite(defaultLng)) {
+          params.set("lat", String(defaultLat));
+          params.set("lng", String(defaultLng));
+        }
+        const res = await fetch(`/api/v1/public/maps/autocomplete?${params.toString()}`, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          setPredictions([]);
+          return;
+        }
+        const json = (await res.json().catch(() => null)) as {
+          data?: { predictions?: unknown[] } | unknown[];
+          predictions?: unknown[];
+        } | null;
+        const rawList: unknown[] = Array.isArray(json?.data)
+          ? json.data
+          : Array.isArray((json?.data as { predictions?: unknown[] } | undefined)?.predictions)
+            ? ((json?.data as { predictions?: unknown[] }).predictions ?? [])
+            : Array.isArray(json?.predictions)
+              ? json.predictions
+              : [];
+
+        const mapped: SearchPrediction[] = [];
+        rawList.forEach((entry, idx) => {
+          if (!entry || typeof entry !== "object") return;
+          const r = entry as Record<string, unknown>;
+          const structured =
+            r.structured_formatting && typeof r.structured_formatting === "object"
+              ? (r.structured_formatting as Record<string, unknown>)
+              : null;
+          const addrObj =
+            r.address && typeof r.address === "object" ? (r.address as Record<string, unknown>) : null;
+          const fullAddress = String(
+            r.description || r.formatted_address || r.full_address || r.display_name || r.label || "",
+          ).trim();
+          const parts = fullAddress
+            .split(",")
+            .map((p) => p.trim())
+            .filter(Boolean);
+          const primary = String(
+            r.primary_text ||
+              r.main_text ||
+              structured?.main_text ||
+              r.primary ||
+              r.name ||
+              parts[0] ||
+              fullAddress,
+          ).trim();
+          const secondary = String(
+            r.secondary_text ||
+              structured?.secondary_text ||
+              r.secondary ||
+              parts.slice(1, 4).join(", "),
+          ).trim();
+          if (!primary && !fullAddress) return;
+
+          const placeId = typeof r.place_id === "string" && r.place_id.trim() ? r.place_id.trim() : undefined;
+          const rawLat = r.lat ?? r.latitude;
+          const rawLng = r.lng ?? r.lon ?? r.longitude;
+          const latNum = rawLat !== null && rawLat !== undefined && rawLat !== "" ? Number(rawLat) : NaN;
+          const lngNum = rawLng !== null && rawLng !== undefined && rawLng !== "" ? Number(rawLng) : NaN;
+          const rawPin = String(
+            r.pincode || r.postal_code || r.postcode || addrObj?.postcode || "",
+          );
+
+          mapped.push({
+            id: placeId || String(r.id ?? `${idx}-${primary}`),
+            placeId,
+            primary: primary || fullAddress,
+            secondary,
+            fullAddress: fullAddress || [primary, secondary].filter(Boolean).join(", "),
+            pincode: rawPin.replace(/\D/g, "").slice(0, 6),
+            landmark:
+              (typeof r.landmark === "string" && r.landmark.trim()) ||
+              (typeof r.sublocality === "string" && r.sublocality.trim()) ||
+              undefined,
+            lat: Number.isFinite(latNum) ? latNum : null,
+            lng: Number.isFinite(lngNum) ? lngNum : null,
+          });
+        });
+
+        setPredictions(mapped);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setPredictions([]);
+        }
       } finally {
         setSearching(false);
       }
-    }, 380);
+    }, 320);
 
-    return () => window.clearTimeout(handle);
-  }, [searchText, open, step]);
+    return () => {
+      controller.abort();
+      window.clearTimeout(handle);
+    };
+  }, [searchText, open, step, defaultLat, defaultLng]);
+
+  const handleSelectPrediction = async (pred: SearchPrediction) => {
+    let nextLat = pred.lat;
+    let nextLng = pred.lng;
+    let nextAddress = pred.fullAddress;
+    let nextPincode = pred.pincode;
+    let nextLandmark = pred.landmark || "";
+
+    if (pred.placeId && (nextLat === null || nextLng === null || !nextPincode)) {
+      setResolvingPredictionId(pred.id);
+      try {
+        const res = await fetch(
+          `/api/v1/public/maps/place-details?place_id=${encodeURIComponent(pred.placeId)}`,
+          { headers: { Accept: "application/json" } },
+        );
+        if (res.ok) {
+          const json = (await res.json().catch(() => null)) as {
+            data?: Record<string, unknown>;
+          } & Record<string, unknown> | null;
+          const payload = (json?.data && typeof json.data === "object" ? json.data : json) as Record<
+            string,
+            unknown
+          > | null;
+          if (payload) {
+            const pLat = Number(payload.lat ?? payload.latitude);
+            const pLng = Number(payload.lng ?? payload.lon ?? payload.longitude);
+            if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
+              nextLat = pLat;
+              nextLng = pLng;
+            }
+            const pAddr =
+              (typeof payload.formatted_address === "string" && payload.formatted_address.trim()) ||
+              (typeof payload.address === "string" && payload.address.trim()) ||
+              (typeof payload.display_name === "string" && payload.display_name.trim()) ||
+              "";
+            if (pAddr) nextAddress = pAddr;
+            const pPin = String(payload.pincode || payload.postal_code || payload.postcode || "")
+              .replace(/\D/g, "")
+              .slice(0, 6);
+            if (pPin) nextPincode = pPin;
+            const pNear =
+              (typeof payload.landmark === "string" && payload.landmark.trim()) ||
+              (typeof payload.sublocality === "string" && payload.sublocality.trim()) ||
+              (typeof payload.area === "string" && payload.area.trim()) ||
+              "";
+            if (pNear) nextLandmark = pNear;
+          }
+        }
+      } catch {
+        // Proceed cleanly with prediction metadata
+      } finally {
+        setResolvingPredictionId(null);
+      }
+    }
+
+    if (nextLat !== null && nextLng !== null) {
+      setPinLat(nextLat);
+      setPinLng(nextLng);
+      gmapInstanceRef.current?.setCenter({ lat: nextLat, lng: nextLng });
+    }
+    if (nextAddress) setDraftAddress(nextAddress);
+    if (nextPincode) setDraftPincode(nextPincode);
+    if (nextLandmark) setDraftLandmark((prev) => prev || nextLandmark);
+    setStep("map");
+  };
 
   // Mount Google Maps when key is configured and step === "map"
   useEffect(() => {
@@ -672,32 +821,34 @@ export function DeliveryLocationModal({
                   Search Results
                 </p>
                 <div className="divide-y divide-slate-100">
-                  {predictions.map((pred) => (
-                    <button
-                      key={pred.id}
-                      type="button"
-                      onClick={() => {
-                        setPinLat(pred.lat);
-                        setPinLng(pred.lng);
-                        setDraftAddress(pred.fullAddress);
-                        if (pred.pincode) setDraftPincode(pred.pincode);
-                        setStep("map");
-                      }}
-                      className="flex w-full cursor-pointer items-start gap-3 py-3 text-left transition hover:bg-slate-50 rounded-xl px-1"
-                    >
-                      <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
-                        <MapPin size={15} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13.5px] font-semibold text-slate-900">
-                          {pred.primary}
-                        </p>
-                        <p className="line-clamp-2 text-[13.5px] text-slate-500">
-                          {pred.secondary || pred.fullAddress}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+                  {predictions.map((pred) => {
+                    const isResolving = resolvingPredictionId === pred.id;
+                    return (
+                      <button
+                        key={pred.id}
+                        type="button"
+                        disabled={Boolean(resolvingPredictionId)}
+                        onClick={() => void handleSelectPrediction(pred)}
+                        className="flex w-full cursor-pointer items-start gap-3 py-3 text-left transition hover:bg-slate-50 rounded-xl px-1 disabled:opacity-60"
+                      >
+                        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                          {isResolving ? (
+                            <Loader2 size={15} className="animate-spin" />
+                          ) : (
+                            <MapPin size={15} />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13.5px] font-semibold text-slate-900">
+                            {pred.primary}
+                          </p>
+                          <p className="line-clamp-2 text-[13.5px] text-slate-500">
+                            {pred.secondary || pred.fullAddress}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

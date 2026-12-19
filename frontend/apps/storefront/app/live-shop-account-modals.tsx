@@ -481,6 +481,11 @@ export function LiveShopPaymentModesModal({
       title: "Credit & Debit Cards (Stripe)",
       desc: "Domestic & international cards with 3DS protection",
     },
+    wallet: {
+      badge: "Wallet",
+      title: "Store Wallet",
+      desc: "Pay instantly from your Store Wallet balance",
+    },
     cod: {
       badge: "COD",
       title: "Cash on Delivery",

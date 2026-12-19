@@ -9,6 +9,7 @@ use App\Modules\Fleet\Models\FleetTripStop;
 use App\Modules\Fleet\Models\FleetVehicle;
 use App\Modules\Fleet\Services\FleetGoogleMapsService;
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Notifications\StoreOrderNotifier;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\PlatformConfig;
@@ -992,6 +993,21 @@ class FleetController
             'route_source' => $route['source'],
         ]);
 
+        if ($driverRow !== null && ! empty($driverRow->user_id)) {
+            app(StoreOrderNotifier::class)->sendDriverPush(
+                $tenantId,
+                [(string) $driverRow->user_id],
+                'fleet_trips',
+                "New Fleet Trip #{$trip->trip_number}",
+                "You have been assigned to trip #{$trip->trip_number} ({$trip->stops->count()} stop(s)).",
+                [
+                    'type' => 'fleet.trip_assigned',
+                    'trip_id' => (string) $trip->id,
+                    'trip_number' => (string) $trip->trip_number,
+                ],
+            );
+        }
+
         $lookup = $this->buildLookupContext($tenantId, $stores, collect([$vehicle]), collect([$trip]));
 
         return ApiResponse::ok($this->serializeTrip($trip, $lookup), 201);
@@ -1474,6 +1490,24 @@ class FleetController
             'status' => $model->status,
             'remaining_distance_km' => $model->remaining_distance_km,
         ]);
+
+        if ($action === 'reassign' && ! empty($model->driver_id)) {
+            $reassignedDriver = $this->findActiveDriverProfile($tenantId, (string) $model->driver_id);
+            if ($reassignedDriver && ! empty($reassignedDriver->user_id)) {
+                app(StoreOrderNotifier::class)->sendDriverPush(
+                    $tenantId,
+                    [(string) $reassignedDriver->user_id],
+                    'fleet_trips',
+                    "Assigned Fleet Trip #{$model->trip_number}",
+                    "You have been assigned to trip #{$model->trip_number} ({$model->stops->count()} stop(s)).",
+                    [
+                        'type' => 'fleet.trip_assigned',
+                        'trip_id' => (string) $model->id,
+                        'trip_number' => (string) $model->trip_number,
+                    ],
+                );
+            }
+        }
 
         $lookup = $this->buildLookupContext(
             $tenantId,

@@ -8,6 +8,7 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\RecommendationRule;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Support\ActiveItemPrice;
+use App\Support\ProductMedia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -579,13 +580,13 @@ class RecommendationResolver
             $availableQty = $isAvailable ? $rawAvailable : 0.0;
             $trackStock = (bool) ($row->track_stock ?? true);
 
-            $firstGalleryImage = null;
-            if (isset($rawDetails['images']) && is_array($rawDetails['images']) && ! empty($rawDetails['images'][0]) && is_string($rawDetails['images'][0])) {
-                $firstGalleryImage = $rawDetails['images'][0];
-            } elseif (isset($rawDetails['gallery']) && is_array($rawDetails['gallery']) && ! empty($rawDetails['gallery'][0]) && is_string($rawDetails['gallery'][0])) {
-                $firstGalleryImage = $rawDetails['gallery'][0];
-            }
+            $firstGalleryImage = ProductMedia::firstDetailImage($rawDetails);
             $image = $row->image ?: ($row->image_url ?: ($rawDetails['image'] ?? $firstGalleryImage));
+            $gallery = ProductMedia::mergeGallery(
+                is_string($row->image ?? null) ? $row->image : null,
+                is_string($row->image_url ?? null) ? $row->image_url : null,
+                $rawDetails,
+            );
 
             $map[$id] = [
                 'id' => $id,
@@ -594,6 +595,10 @@ class RecommendationResolver
                 'category_id' => $row->category_id ? (string) $row->category_id : null,
                 'category' => $row->category_id ? ($categories[$row->category_id] ?? null) : null,
                 'image' => is_string($image) && trim($image) !== '' ? $image : null,
+                'gallery' => $gallery,
+                'variant_group_id' => $rawDetails['variant_group_id'] ?? null,
+                'variant_label' => $rawDetails['variant_label'] ?? null,
+                'variant_parent_name' => $rawDetails['variant_parent_name'] ?? null,
                 'selling_price_paise' => $price ? (int) $price->selling_price_paise : null,
                 'mrp_paise' => ($price && $price->mrp_paise !== null) ? (int) $price->mrp_paise : null,
                 'is_available' => $isAvailable,

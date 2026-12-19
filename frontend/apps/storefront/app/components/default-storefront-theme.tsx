@@ -64,9 +64,10 @@ import {
   type StorefrontLanguageMeta,
 } from "../lib/storefront-i18n";
 import { AnimatedSearchPlaceholder } from "./animated-search-placeholder";
+import { InstamartProductPeekModal, isMobileViewport } from "./instamart-product-peek-modal";
 import { filterActiveBanners, StorefrontBanners } from "./storefront-banners";
 import { StorefrontProductDetailView } from "./storefront-product-detail-view";
-import { ZeptoCategoryIcon } from "./zepto-category-icons";
+import { getTazaCategoryTileStyle, ZeptoCategoryIcon } from "./zepto-category-icons";
 
 const BRAND_ORANGE = "#f26b21";
 const BRAND_ORANGE_CTA = "#c84a0a";
@@ -251,11 +252,20 @@ export interface DefaultStorefrontThemeProps {
   onToggleWishlist: (itemId: string) => void;
   onOpenAddressModal: () => void;
   onOpenAuthModal: () => void;
+  onOpenOrders?: () => void;
+  ordersCount?: number;
   onOpenCart: () => void;
   onOpenVoiceAgent?: () => void;
   tryonEnabled?: boolean;
   onOpenTryOn?: (item: DefaultThemeProduct) => void;
   onSelectFashionSize?: (item: DefaultThemeProduct) => void;
+  onOpenVariantPicker?: (group: {
+    parentName: string;
+    category?: string | null;
+    image?: string | null;
+    variants: DefaultThemeProduct[];
+    selectedVariantId?: string;
+  }) => void;
   formatMoney: (paise: number | null | undefined) => string;
 }
 
@@ -942,11 +952,14 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
     onToggleWishlist,
     onOpenAddressModal,
     onOpenAuthModal,
+    onOpenOrders,
+    ordersCount = 0,
     onOpenCart,
     onOpenVoiceAgent,
     tryonEnabled = false,
     onOpenTryOn,
     onSelectFashionSize,
+    onOpenVariantPicker,
     deliveryEtaLabel,
     formatMoney,
   } = props;
@@ -996,6 +1009,10 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   const [selectedVariantByGroup, setSelectedVariantByGroup] = useState<Record<string, string>>({});
   const [fallbackImageIds, setFallbackImageIds] = useState<Record<string, boolean>>({});
   const [flyingItems, setFlyingItems] = useState<FlyingItemData[]>([]);
+  const [peekState, setPeekState] = useState<{
+    product: DefaultThemeProduct;
+    siblings: DefaultThemeProduct[];
+  } | null>(null);
   const flySeqRef = useRef(0);
   const catRailRef = useRef<HTMLDivElement | null>(null);
   const cartPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1258,12 +1275,17 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   }, [availableLanguages, enabledLanguages]);
 
   // Default Theme Product Card — Images 1, 2 & 3 Visual Spec (Exact Present Card Size Preserved)
-  function renderProductCard(item: DefaultThemeProduct, compact = false) {
+  function renderProductCard(
+    item: DefaultThemeProduct,
+    compact = false,
+    siblingPool?: DefaultThemeProduct[],
+  ) {
     const variants = item.variants && item.variants.length > 1 ? item.variants : null;
     const groupKey = item.variant_group_id || item.id;
     const activeVariant = variants
       ? variants.find((v) => v.id === selectedVariantByGroup[groupKey]) ??
         variants.find((v) => (cart[v.id] ?? 0) > 0) ??
+        variants.find((v) => v.in_stock !== false && v.is_available !== false) ??
         variants[0]
       : item;
 
@@ -1272,15 +1294,33 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
       { ...activeVariant, name: baseDisplayName },
       langCode,
     );
-    const qty = cart[activeVariant.id] ?? 0;
+    const qty = variants
+      ? variants.reduce((sum, v) => sum + (cart[v.id] ?? 0), 0)
+      : cart[activeVariant.id] ?? 0;
     const price = activeVariant.selling_price_paise ?? 0;
     const mrp = activeVariant.mrp_paise ?? 0;
     const hasDiscount = mrp > price && price > 0;
     const discountPct = hasDiscount ? Math.round(((mrp - price) / mrp) * 100) : 0;
-    const outOfStock = activeVariant.in_stock === false || activeVariant.is_available === false;
+    const outOfStock = variants
+      ? variants.every((v) => v.in_stock === false || v.is_available === false)
+      : activeVariant.in_stock === false || activeVariant.is_available === false;
     const isTracked = activeVariant.track_stock !== false;
     const maxStock = isTracked && typeof activeVariant.on_hand === "number" && activeVariant.on_hand > 0 ? activeVariant.on_hand : null;
-    const atStockCap = isTracked && maxStock !== null && qty >= maxStock;
+    const atStockCap = !variants && isTracked && maxStock !== null && qty >= maxStock;
+    const openVariantSheet = () => {
+      if (!variants) return;
+      if (onOpenVariantPicker) {
+        onOpenVariantPicker({
+          parentName: displayName,
+          category: activeVariant.category || activeVariant.sub_category || null,
+          image: activeVariant.image || item.image || null,
+          variants,
+          selectedVariantId: activeVariant.id,
+        });
+      } else {
+        handleOpenProduct();
+      }
+    };
     const isLowStock =
       !outOfStock &&
       lowStockThreshold > 0 &&
@@ -1297,8 +1337,15 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
 
     const handleOpenProduct = () => {
       if (!showQuickViewModal) return;
-      onChangeSubView({ kind: "product", productId: activeVariant.id });
-      if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+      if (isMobileViewport()) {
+        const pool = siblingPool && siblingPool.length > 0 ? siblingPool : visibleProducts;
+        setPeekState({ product: activeVariant, siblings: pool });
+      } else {
+        onChangeSubView({ kind: "product", productId: activeVariant.id });
+        if (typeof window !== "undefined") {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      }
     };
 
     const inBag = !outOfStock && qty > 0;
@@ -1336,7 +1383,9 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
             <button
               type="button"
               onClick={handleOpenProduct}
-              className={`block h-full w-full text-left ${showQuickViewModal ? "cursor-pointer" : "cursor-default"}`}
+              className={`block h-full w-full text-left transition duration-200 ${showQuickViewModal ? "cursor-pointer" : "cursor-default"} ${
+                outOfStock ? "grayscale opacity-50" : ""
+              }`}
             >
               <CardProductImage
                 src={activeVariant.image}
@@ -1354,11 +1403,13 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               />
             </button>
 
-            {/* 2. Top-Left Pill: Sold out / Low Stock / Popular */}
+            {/* 2. Sleek Bottom Frosted Out-of-Stock Ribbon OR Top-Left Low Stock / Popular Pill */}
             {outOfStock ? (
-              <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-full bg-[#111318]/90 px-2 py-0.5 text-[9.5px] font-bold text-white shadow-xs">
-                {tStorefront(langCode, "soldOut")}
-              </span>
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 sm:py-1.5 px-2 text-center backdrop-blur-[4px]">
+                <span className="text-[9.5px] sm:text-[10px] font-semibold uppercase tracking-[0.04em] text-white">
+                  {tStorefront(langCode, "outOfStock")}
+                </span>
+              </div>
             ) : isLowStock ? (
               <span
                 className={`pointer-events-none absolute left-2 top-2 z-10 rounded-full px-2 py-0.5 text-[9.5px] font-bold shadow-xs ${
@@ -1382,9 +1433,15 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               </span>
             ) : null}
 
-            {/* 2b. Bottom-Left: High-Contrast % OFF Savings Badge */}
+            {/* 2b. Bottom-Left: Taza Mint % OFF Savings Badge */}
             {!outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
-              <span className="pointer-events-none absolute bottom-1.5 left-1.5 sm:bottom-2 sm:left-2 z-10 rounded-md bg-[#15803d] px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9.5px] font-extrabold tracking-tight text-white shadow-xs">
+              <span
+                className={`pointer-events-none absolute bottom-1.5 left-1.5 sm:bottom-2 sm:left-2 z-10 rounded-md border px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9.5px] font-extrabold tracking-tight tabular-nums shadow-2xs ${
+                  darkMode
+                    ? "bg-[#102B1E] border-[#2F9E66] text-[#7AE2A8]"
+                    : "bg-[#EBF9F1] border-[#2F9E66] text-[#146C43]"
+                }`}
+              >
                 {discountPct}% OFF
               </span>
             ) : null}
@@ -1417,7 +1474,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               </button>
             ) : null}
 
-            {/* 4. Bottom-Right: Tactile 3D "+ Add" Pill OR "− qty +" Stepper preserving exact button color */}
+            {/* 4. Bottom-Right: Tactile 3D "+ Add" Pill OR "− qty +" Stepper (hidden cleanly when Out of Stock) */}
             {!outOfStock ? (
               <div className="absolute bottom-1.5 right-1.5 sm:bottom-2.5 sm:right-2 z-20">
                 {qty > 0 ? (
@@ -1431,21 +1488,42 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onUpdateCartQty(activeVariant.id, -1);
+                        if (variants) {
+                          const targetInCart =
+                            (cart[activeVariant.id] ?? 0) > 0
+                              ? activeVariant
+                              : variants.find((v) => (cart[v.id] ?? 0) > 0) ?? activeVariant;
+                          onUpdateCartQty(targetInCart.id, -1);
+                        } else {
+                          onUpdateCartQty(activeVariant.id, -1);
+                        }
                       }}
                       aria-label="Decrease quantity"
                       className="grid size-4.5 sm:size-5 place-items-center rounded-full text-white/95 transition hover:bg-white/20 active:scale-90 cursor-pointer"
                     >
                       <Minus size={11.5} strokeWidth={2.8} />
                     </button>
-                    <span className="num min-w-[12px] sm:min-w-[14px] text-center text-[10.5px] sm:text-[11.5px] font-extrabold text-white">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (variants) openVariantSheet();
+                      }}
+                      className={`num tabular-nums min-w-[12px] sm:min-w-[14px] text-center text-[10.5px] sm:text-[11.5px] font-extrabold text-white ${
+                        variants ? "cursor-pointer" : "cursor-default"
+                      }`}
+                    >
                       {qty}
-                    </span>
+                    </button>
                     <button
                       type="button"
                       disabled={atStockCap}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (variants) {
+                          openVariantSheet();
+                          return;
+                        }
                         if (atStockCap) return;
                         onUpdateCartQty(activeVariant.id, 1);
                         triggerAddAnimation(activeVariant.id);
@@ -1462,92 +1540,109 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (variants) {
+                        openVariantSheet();
+                        return;
+                      }
                       handleAddWithPreview(activeVariant, e.currentTarget);
                     }}
-                    aria-label={`Add ${displayName} to cart`}
+                    aria-label={variants ? `Select ${displayName} options` : `Add ${displayName} to cart`}
                     style={{ "--btn-cta": effectiveCtaColor } as CSSProperties}
                     className="sf-add-3d inline-flex h-6 sm:h-7 items-center gap-0.5 sm:gap-1 rounded-full px-2 sm:px-2.5 text-[10px] sm:text-[11px] font-bold text-white cursor-pointer"
                   >
                     <Plus size={11} strokeWidth={2.6} className="sm:size-3" />
                     <span>{tStorefront(langCode, "add")}</span>
+                    {variants ? (
+                      <span className="ml-0.5 rounded-full bg-white/22 px-1 py-0.2 text-[8.5px] font-extrabold leading-none tabular-nums">
+                        {variants.length}
+                      </span>
+                    ) : null}
                   </button>
                 )}
               </div>
             ) : null}
           </div>
 
-          {/* 6. Below Image — Row 1: Bold Green Price + / unit on left, Warm Orange Uppercase Brand Pill on right (Images 1 & 2) */}
+          {/* 6. Below Image — Row 1: Crisp Sharp Price & Title (NEVER blurred — subtly muted when Out of Stock) */}
           <div className="mt-2 px-0.5 space-y-1">
-            <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0 overflow-hidden">
-              <div className="flex items-baseline gap-0.5 sm:gap-1 min-w-0 overflow-hidden">
-                <span
-                  className={`num shrink-0 text-[12.5px] sm:text-[14.5px] font-bold leading-tight tracking-[-0.02em] ${
-                    darkMode ? "text-[#4ADE80]" : "text-[#15803D]"
-                  }`}
-                >
-                  {formatCardPrice(price)}
-                </span>
-                {unitLabel ? (
+            <div className={`space-y-1 transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
+              <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0 overflow-hidden">
+                <div className="flex items-baseline gap-0.5 sm:gap-1 min-w-0 overflow-hidden">
                   <span
-                    className={`truncate text-[10px] sm:text-[11px] font-normal ${
-                      darkMode ? "text-[#8B95A8]" : "text-slate-500"
+                    className={`num tabular-nums shrink-0 text-[12.5px] sm:text-[14.5px] font-bold leading-tight tracking-[-0.02em] ${
+                      outOfStock
+                        ? darkMode
+                          ? "text-slate-400"
+                          : "text-slate-500"
+                        : darkMode
+                          ? "text-[#4ADE80]"
+                          : "text-[#15803D]"
                     }`}
                   >
-                    / {unitLabel}
+                    {formatCardPrice(price)}
                   </span>
-                ) : null}
-                {showMrpStrike && hasDiscount ? (
+                  {unitLabel ? (
+                    <span
+                      className={`truncate text-[10px] sm:text-[11px] font-normal ${
+                        darkMode ? "text-[#8B95A8]" : "text-slate-500"
+                      }`}
+                    >
+                      / {unitLabel}
+                    </span>
+                  ) : null}
+                  {showMrpStrike && hasDiscount ? (
+                    <span
+                      className={`num tabular-nums truncate text-[10px] sm:text-[11px] font-normal line-through ${
+                        darkMode ? "text-[#6E778A]" : "text-slate-400"
+                      }`}
+                    >
+                      {formatCardPrice(mrp)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {brandPillLabel ? (
                   <span
-                    className={`num truncate text-[10px] sm:text-[11px] font-normal line-through ${
-                      darkMode ? "text-[#6E778A]" : "text-slate-400"
+                    title={brandPillLabel}
+                    className={`shrink-0 max-w-[40%] sm:max-w-[46%] truncate rounded-[5px] px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-bold uppercase tracking-[0.04em] leading-tight ${
+                      darkMode
+                        ? "bg-[#2C190E] text-[#FB923C]"
+                        : "bg-[#FFF1E6] text-[#C2410C]"
                     }`}
                   >
-                    {formatCardPrice(mrp)}
+                    {brandPillLabel}
                   </span>
                 ) : null}
               </div>
 
-              {brandPillLabel ? (
-                <span
-                  title={brandPillLabel}
-                  className={`shrink-0 max-w-[40%] sm:max-w-[46%] truncate rounded-[5px] px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-bold uppercase tracking-[0.04em] leading-tight ${
-                    darkMode
-                      ? "bg-[#2C190E] text-[#FB923C]"
-                      : "bg-[#FFF1E6] text-[#C2410C]"
-                  }`}
-                >
-                  {brandPillLabel}
-                </span>
+              {/* 7. Row 2: Crisp Semibold Product Title (Zepto Norms typography style) */}
+              <button
+                type="button"
+                onClick={handleOpenProduct}
+                title={displayName}
+                className={`block w-full text-left text-[13px] font-semibold leading-[1.35] tracking-[-0.01em] line-clamp-2 ${
+                  showQuickViewModal ? "cursor-pointer hover:text-[#c2410c] dark:hover:text-orange-300" : "cursor-default"
+                } ${darkMode ? "text-[#F3F5F8]" : "text-[#111827]"}`}
+              >
+                {displayName}
+              </button>
+
+              {activeVariant.is_returnable === false ? (
+                <div className="pt-0.5">
+                  <span
+                    title="Not eligible for return or refund"
+                    className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
+                      darkMode
+                        ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
+                        : "border-rose-200/90 bg-rose-50 text-rose-700"
+                    }`}
+                  >
+                    <Ban size={9} className="shrink-0" />
+                    <span>Non-Returnable</span>
+                  </span>
+                </div>
               ) : null}
             </div>
-
-            {/* 7. Row 2: Crisp Semibold Product Title (Zepto Norms typography style) */}
-            <button
-              type="button"
-              onClick={handleOpenProduct}
-              title={displayName}
-              className={`block w-full text-left text-[13px] font-semibold leading-[1.35] tracking-[-0.01em] line-clamp-2 ${
-                showQuickViewModal ? "cursor-pointer hover:text-[#c2410c] dark:hover:text-orange-300" : "cursor-default"
-              } ${darkMode ? "text-[#F3F5F8]" : "text-[#111827]"}`}
-            >
-              {displayName}
-            </button>
-
-            {activeVariant.is_returnable === false ? (
-              <div className="pt-0.5">
-                <span
-                  title="Not eligible for return or refund"
-                  className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
-                    darkMode
-                      ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
-                      : "border-rose-200/90 bg-rose-50 text-rose-700"
-                  }`}
-                >
-                  <Ban size={9} className="shrink-0" />
-                  <span>Non-Returnable</span>
-                </span>
-              </div>
-            ) : null}
 
             {/* 8. Row 3: Interactive Variant / Pack Chips when product has multiple variants (Image 2) */}
             {variants ? (
@@ -1626,7 +1721,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
         </div>
 
         <div className="flex gap-2 sm:gap-4 overflow-x-auto pb-2 no-scrollbar scroll-smooth">
-          {items.slice(0, 14).map((item) => renderProductCard(item, true))}
+          {items.slice(0, 14).map((item) => renderProductCard(item, true, items))}
         </div>
       </section>
     );
@@ -1728,12 +1823,12 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   const isInvertedHeader = isBrandedHeader || isDarkHeader;
 
   const headerChromeClass = isBrandedHeader
-    ? "border-b border-black/10 text-white"
+    ? "border-b border-black/10 text-white sf-default-mobile-header-grad-branded"
     : isDarkHeader
-      ? "border-b border-[#2A303C] bg-[#171A21] text-white"
+      ? "border-b border-[#2A303C] md:bg-[#171A21] text-white sf-default-mobile-header-grad-dark"
       : isGlassHeader
-        ? "border-b border-slate-200/75 bg-white/80 backdrop-blur-md text-slate-900"
-        : "border-b border-slate-200 bg-white text-slate-900";
+        ? "border-b border-slate-200/75 md:bg-white/80 md:backdrop-blur-md text-slate-900 sf-default-mobile-header-grad-light"
+        : "border-b border-slate-200/80 md:bg-white text-slate-900 sf-default-mobile-header-grad-light";
 
   const storeStatusBadgeEl = null;
 
@@ -1762,7 +1857,12 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
       {/* ================================================================= */}
       <header
         className={`${stickyHeader ? "sticky top-0" : "relative"} z-30 transition-colors duration-300 ${headerChromeClass} ${appearance.headerShadowClass}`}
-        style={isBrandedHeader ? { backgroundColor: effectivePrimary } : undefined}
+        style={
+          {
+            "--sf-hdr-primary": effectivePrimary,
+            ...(isBrandedHeader ? { backgroundColor: effectivePrimary } : {}),
+          } as CSSProperties
+        }
       >
         <div className={`mx-auto ${containerWidthClass} px-3.5 sm:px-6 pt-3 pb-0`}>
           {/* MOBILE HEADER */}
@@ -1893,52 +1993,79 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               </div>
             </div>
 
-            {/* Mobile Search Bar */}
+            {/* Mobile Search Bar + Animated 5-Bar Voice Assistant Button (matches user_app) */}
             {showSearchBar ? (
-              <div
-                className={`relative flex h-10.5 items-center ${appearance.inputRadiusClass} border shadow-2xs ${
-                  isDarkHeader
-                    ? "border-slate-700 bg-slate-900 text-white"
-                    : "border-black/8 bg-white text-slate-900"
-                }`}
-              >
-                <Search size={16} className="ml-3.5 shrink-0 text-slate-400" />
-                <div className="relative flex-1 h-full">
-                  <AnimatedSearchPlaceholder
-                    visible={!searchQuery}
-                    terms={searchPlaceholderTerms}
-                    transition={searchPlaceholderTransition}
-                    prefix={tStorefront(langCode, "searchFor")}
-                    darkMode={isDarkHeader}
-                    className="px-2.5 text-[13.5px] font-medium"
-                  />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label={tStorefront(langCode, "search")}
-                    className="relative z-10 h-full w-full bg-transparent px-2.5 text-[13.5px] font-medium outline-none"
-                  />
+              <div className="flex items-center gap-2">
+                <div
+                  className={`relative flex h-10.5 min-w-0 flex-1 items-center ${appearance.inputRadiusClass} border shadow-[0_2px_8px_rgba(15,23,42,0.04)] ${
+                    isDarkHeader
+                      ? "border-slate-700 bg-slate-900/95 text-white"
+                      : "border-white/90 bg-white/95 text-slate-900"
+                  }`}
+                >
+                  <Search size={16} className="ml-3.5 shrink-0 text-slate-400" />
+                  <div className="relative flex-1 h-full min-w-0">
+                    <AnimatedSearchPlaceholder
+                      visible={!searchQuery}
+                      terms={searchPlaceholderTerms}
+                      transition={searchPlaceholderTransition}
+                      prefix={tStorefront(langCode, "searchFor")}
+                      darkMode={isDarkHeader}
+                      className="px-2.5 text-[13.5px] font-medium"
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      aria-label={tStorefront(langCode, "search")}
+                      className="relative z-10 h-full w-full bg-transparent px-2.5 text-[13.5px] font-medium outline-none"
+                    />
+                  </div>
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      aria-label={tStorefront(langCode, "clearSearch")}
+                      className="mr-1.5 grid size-7 place-items-center rounded-full text-slate-400 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : null}
                 </div>
-                {searchQuery ? (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    aria-label={tStorefront(langCode, "clearSearch")}
-                    className="mr-1.5 grid size-7 place-items-center rounded-full text-slate-400 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <X size={14} />
-                  </button>
-                ) : null}
+
                 {voiceSearchEnabled && onOpenVoiceAgent ? (
                   <button
                     type="button"
                     onClick={onOpenVoiceAgent}
+                    aria-label="Voice Shopping Assistant"
                     title="Voice Shopping Assistant"
-                    className="mr-1.5 grid size-7.5 shrink-0 place-items-center rounded-lg text-white transition hover:opacity-90 cursor-pointer"
-                    style={{ backgroundColor: effectivePrimary }}
+                    className={`flex size-10.5 shrink-0 items-center justify-center rounded-full border transition active:scale-95 cursor-pointer ${
+                      isDarkHeader
+                        ? "border-slate-700 bg-slate-900/95 text-white shadow-[0_3px_10px_rgba(0,0,0,0.24)]"
+                        : "border-white/90 bg-white/95 text-slate-900 shadow-[0_3px_10px_rgba(15,23,42,0.08)]"
+                    }`}
                   >
-                    <Mic size={14} />
+                    <span className="flex h-[18px] items-center justify-center gap-[2.5px]" aria-hidden="true">
+                      {[
+                        { min: 0.28, max: 0.62, delay: "0s" },
+                        { min: 0.46, max: 0.92, delay: "0.18s" },
+                        { min: 0.62, max: 1.0, delay: "0.34s" },
+                        { min: 0.46, max: 0.92, delay: "0.52s" },
+                        { min: 0.28, max: 0.62, delay: "0.68s" },
+                      ].map((bar, idx) => (
+                        <span
+                          key={idx}
+                          className="sf-voice-bar block h-full w-[2.2px] rounded-full bg-current"
+                          style={
+                            {
+                              "--sf-bar-min": bar.min,
+                              "--sf-bar-max": bar.max,
+                              animationDelay: bar.delay,
+                            } as CSSProperties
+                          }
+                        />
+                      ))}
+                    </span>
                   </button>
                 ) : null}
               </div>
@@ -2123,6 +2250,29 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                 </button>
               ) : null}
 
+              {onOpenOrders ? (
+                <button
+                  type="button"
+                  onClick={onOpenOrders}
+                  className={`relative inline-flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[12px] font-medium tracking-[-0.01em] transition hover:opacity-80 active:scale-[0.97] cursor-pointer ${
+                    isInvertedHeader ? "text-white/90" : "text-[#1f2937]"
+                  }`}
+                >
+                  <span className="relative">
+                    <ShoppingBag size={20} strokeWidth={1.75} />
+                    {isSignedIn && ordersCount > 0 ? (
+                      <span
+                        className="absolute -right-2 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white shadow-2xs"
+                        style={{ backgroundColor: isBrandedHeader ? "#0f172a" : effectivePrimary }}
+                      >
+                        {ordersCount > 99 ? "99+" : ordersCount}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span>Orders</span>
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 onClick={onOpenAuthModal}
@@ -2195,8 +2345,11 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                   : undefined
               }
             >
-              <span className="md:hidden">
-                <ZeptoCategoryIcon name="All" size={32} />
+              <span
+                className="md:hidden flex size-9 items-center justify-center overflow-hidden rounded-xl border transition"
+                style={getTazaCategoryTileStyle("All", isInvertedHeader)}
+              >
+                <ZeptoCategoryIcon name="All" size={20} darkMode={isInvertedHeader} />
               </span>
               <ZeptoDesktopCategoryIcon
                 name="All"
@@ -2209,6 +2362,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
 
             {categories.map((cat) => {
               const isSelected = subView.kind === "category_split" && subView.category === cat.name;
+              const hasCatImage = Boolean(showCategoryImages && cat.image);
               return (
                 <button
                   key={cat.name}
@@ -2236,8 +2390,25 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                       : undefined
                   }
                 >
-                  <span className="md:hidden">
-                    <ZeptoCategoryIcon name={cat.name} size={32} />
+                  <span
+                    className={`md:hidden flex size-9 items-center justify-center overflow-hidden rounded-xl border transition ${
+                      hasCatImage
+                        ? isInvertedHeader
+                          ? "border-white/15 bg-[#232836]"
+                          : "border-[rgba(31,23,18,0.06)] bg-[#EAE6DF]"
+                        : ""
+                    }`}
+                    style={hasCatImage ? undefined : getTazaCategoryTileStyle(cat.name, isInvertedHeader)}
+                  >
+                    {hasCatImage ? (
+                      <img
+                        src={cat.image!}
+                        alt={cat.name}
+                        className={`h-full w-full object-cover ${isInvertedHeader ? "" : "mix-blend-multiply"}`}
+                      />
+                    ) : (
+                      <ZeptoCategoryIcon name={cat.name} size={20} darkMode={isInvertedHeader} />
+                    )}
                   </span>
                   <ZeptoDesktopCategoryIcon
                     name={cat.name}
@@ -2291,7 +2462,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               </div>
             ) : (
               <div className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-7 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8">
-                {searchResults.map((item) => renderProductCard(item))}
+                {searchResults.map((item) => renderProductCard(item, false, searchResults))}
               </div>
             )}
           </div>
@@ -2384,7 +2555,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                   </div>
                 ) : (
                   <div className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-7 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8">
-                    {wishlistedProducts.map((item) => renderProductCard(item))}
+                    {wishlistedProducts.map((item) => renderProductCard(item, false, wishlistedProducts))}
                   </div>
                 )}
               </div>
@@ -2409,41 +2580,48 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
             </div>
 
             <div className="flex flex-wrap gap-3 sm:gap-4">
-              {categories.map((cat) => (
-                <button
-                  key={cat.name}
-                  type="button"
-                  onClick={() => onChangeSubView({ kind: "category_split", category: cat.name, subcategory: "ALL" })}
-                  className="group flex w-[76px] sm:w-[86px] flex-col items-center text-center transition cursor-pointer"
-                >
-                  <div
-                    className={`flex size-[68px] sm:size-[76px] items-center justify-center overflow-hidden rounded-2xl border transition ${
-                      darkMode
-                        ? "border-[#2A303C] bg-[#171A21] group-hover:bg-[#1F242E]"
-                        : "border-transparent bg-[#f4f5f7] group-hover:bg-[#eceef2]"
-                    }`}
+              {categories.map((cat) => {
+                const hasCatImage = Boolean(showCategoryImages && cat.image);
+                return (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    onClick={() => onChangeSubView({ kind: "category_split", category: cat.name, subcategory: "ALL" })}
+                    className="group flex w-[76px] sm:w-[86px] flex-col items-center text-center transition cursor-pointer"
                   >
-                    {showCategoryImages && cat.image ? (
-                      <img
-                        src={cat.image}
-                        alt={cat.name}
-                        className={`h-full w-full object-cover transition duration-300 group-hover:scale-105 ${
-                          darkMode ? "" : "mix-blend-multiply"
-                        }`}
-                      />
-                    ) : (
-                      <ZeptoCategoryIcon
-                        name={cat.name}
-                        size={38}
-                        className="transition duration-300 group-hover:scale-110"
-                      />
-                    )}
-                  </div>
-                  <span className="mt-1.5 text-[11px] sm:text-[11.5px] font-semibold leading-tight line-clamp-2 text-slate-800 dark:text-slate-200">
-                    {cat.name}
-                  </span>
-                </button>
-              ))}
+                    <div
+                      style={hasCatImage ? undefined : getTazaCategoryTileStyle(cat.name, darkMode)}
+                      className={`flex size-[68px] sm:size-[76px] items-center justify-center overflow-hidden rounded-2xl border transition ${
+                        hasCatImage
+                          ? darkMode
+                            ? "border-white/10 bg-[#232836]"
+                            : "border-[rgba(31,23,18,0.06)] bg-[#EAE6DF]"
+                          : "group-hover:brightness-[0.98]"
+                      }`}
+                    >
+                      {hasCatImage ? (
+                        <img
+                          src={cat.image!}
+                          alt={cat.name}
+                          className={`h-full w-full object-cover transition duration-300 group-hover:scale-105 ${
+                            darkMode ? "" : "mix-blend-multiply"
+                          }`}
+                        />
+                      ) : (
+                        <ZeptoCategoryIcon
+                          name={cat.name}
+                          size={30}
+                          darkMode={darkMode}
+                          className="transition duration-300 group-hover:scale-110"
+                        />
+                      )}
+                    </div>
+                    <span className="mt-1.5 text-[11px] sm:text-[11.5px] font-semibold leading-tight line-clamp-2 text-slate-800 dark:text-slate-200">
+                      {cat.name}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : subView.kind === "category_split" ? (
@@ -2599,15 +2777,28 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                               style={{ backgroundColor: effectivePrimary }}
                             />
                           ) : null}
-                          <div className="flex size-10 md:size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#f4f5f7] dark:bg-slate-800">
-                            {sub.image ? (
+                          <div
+                            style={
+                              showCategoryImages && sub.image
+                                ? undefined
+                                : getTazaCategoryTileStyle(sub.name, darkMode)
+                            }
+                            className={`flex size-10 md:size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border ${
+                              showCategoryImages && sub.image
+                                ? darkMode
+                                  ? "border-white/10 bg-[#232836]"
+                                  : "border-[rgba(31,23,18,0.06)] bg-[#EAE6DF]"
+                                : ""
+                            }`}
+                          >
+                            {showCategoryImages && sub.image ? (
                               <img
                                 src={sub.image}
                                 alt={sub.name}
                                 className={`h-full w-full object-contain p-1 ${darkMode ? "" : "mix-blend-multiply"}`}
                               />
                             ) : (
-                              <ZeptoCategoryIcon name={sub.name} size={30} />
+                              <ZeptoCategoryIcon name={sub.name} size={20} darkMode={darkMode} />
                             )}
                           </div>
                           <span className={`mt-1 md:mt-0 text-[10px] md:text-[12.5px] leading-tight line-clamp-2 ${active ? "font-bold" : "font-medium"}`}>
@@ -2638,8 +2829,8 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                         No products in this selection yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-3 gap-x-1.5 gap-y-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 sm:gap-x-4 sm:gap-y-7">
-                        {sortedItems.map((item) => renderProductCard(item))}
+                      <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-x-4 sm:gap-y-7">
+                        {sortedItems.map((item) => renderProductCard(item, false, sortedItems))}
                       </div>
                     )}
                   </div>
@@ -2695,8 +2886,8 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                   ) : null}
                 </div>
 
-                <div className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-7 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8">
-                  {sortedItems.map((item) => renderProductCard(item))}
+                <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-x-4 sm:gap-y-7">
+                  {sortedItems.map((item) => renderProductCard(item, false, sortedItems))}
                 </div>
               </div>
             );
@@ -2746,43 +2937,50 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-3 sm:gap-3.5">
-                    {categories.slice(0, 12).map((cat) => (
-                      <button
-                        key={cat.name}
-                        type="button"
-                        onClick={() =>
-                          onChangeSubView({ kind: "category_split", category: cat.name, subcategory: "ALL" })
-                        }
-                        className="group flex w-[74px] sm:w-[82px] flex-col items-center text-center cursor-pointer"
-                      >
-                        <div
-                          className={`flex size-[66px] sm:size-[74px] items-center justify-center overflow-hidden ${appearance.mediaRadiusClass} border transition ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#171A21] group-hover:bg-[#1F242E]"
-                              : "border-transparent bg-[#f4f5f7] group-hover:bg-[#eceef2]"
-                          }`}
+                    {categories.slice(0, 12).map((cat) => {
+                      const hasCatImage = Boolean(showCategoryImages && cat.image);
+                      return (
+                        <button
+                          key={cat.name}
+                          type="button"
+                          onClick={() =>
+                            onChangeSubView({ kind: "category_split", category: cat.name, subcategory: "ALL" })
+                          }
+                          className="group flex w-[74px] sm:w-[82px] flex-col items-center text-center cursor-pointer"
                         >
-                          {showCategoryImages && cat.image ? (
-                            <img
-                              src={cat.image}
-                              alt={cat.name}
-                              className={`h-full w-full object-cover transition duration-300 group-hover:scale-105 ${
-                                darkMode ? "" : "mix-blend-multiply"
-                              }`}
-                            />
-                          ) : (
-                            <ZeptoCategoryIcon
-                              name={cat.name}
-                              size={36}
-                              className="transition duration-300 group-hover:scale-110"
-                            />
-                          )}
-                        </div>
-                        <span className="mt-2 text-[12px] sm:text-[13px] font-semibold leading-[1.3] tracking-[-0.01em] line-clamp-2 text-[#111827] dark:text-slate-200">
-                          {cat.name}
-                        </span>
-                      </button>
-                    ))}
+                          <div
+                            style={hasCatImage ? undefined : getTazaCategoryTileStyle(cat.name, darkMode)}
+                            className={`flex size-[66px] sm:size-[74px] items-center justify-center overflow-hidden ${appearance.mediaRadiusClass} border transition ${
+                              hasCatImage
+                                ? darkMode
+                                  ? "border-white/10 bg-[#232836]"
+                                  : "border-[rgba(31,23,18,0.06)] bg-[#EAE6DF]"
+                                : "group-hover:brightness-[0.98]"
+                            }`}
+                          >
+                            {hasCatImage ? (
+                              <img
+                                src={cat.image!}
+                                alt={cat.name}
+                                className={`h-full w-full object-cover transition duration-300 group-hover:scale-105 ${
+                                  darkMode ? "" : "mix-blend-multiply"
+                                }`}
+                              />
+                            ) : (
+                              <ZeptoCategoryIcon
+                                name={cat.name}
+                                size={28}
+                                darkMode={darkMode}
+                                className="transition duration-300 group-hover:scale-110"
+                              />
+                            )}
+                          </div>
+                          <span className="mt-2 text-[12px] sm:text-[13px] font-semibold leading-[1.3] tracking-[-0.01em] line-clamp-2 text-[#111827] dark:text-slate-200">
+                            {cat.name}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
               ) : null;
@@ -2932,6 +3130,73 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
           })()
         )}
       </main>
+
+      {/* Mobile/Tablet (<1024px) Instamart-Style Immersive Product Detail Overlay */}
+      {peekState ? (
+        <InstamartProductPeekModal
+          product={peekState.product}
+          siblingProducts={peekState.siblings}
+          allProducts={products}
+          storeName={storeName}
+          brandPrimaryColor={effectivePrimary}
+          ctaColor={effectiveCtaColor}
+          darkMode={darkMode}
+          hasCustomPageBackground={hasCustomBg}
+          onlineSettings={onlineSettings}
+          deliveryEtaLabel={deliveryEtaLabel}
+          cart={cart}
+          totalCartCount={totalCartCount}
+          wishlistIds={wishlistIds}
+          showWishlist={showWishlist}
+          showMrpStrike={showMrpStrike}
+          showDiscountBadge={showDiscountBadge}
+          lowStockThreshold={lowStockThreshold}
+          selectedLanguage={langCode}
+          tryonEnabled={tryonEnabled}
+          enableDarkModeToggle={enableDarkModeToggle}
+          onToggleDarkMode={onToggleDarkMode}
+          formatPrice={(p) => formatMoney(p)}
+          onClose={() => setPeekState(null)}
+          onPromoteToDesktop={(currentProduct) => {
+            setPeekState(null);
+            onChangeSubView({ kind: "product", productId: currentProduct.id });
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onUpdateCartQty={(itemId, delta) => {
+            onUpdateCartQty(itemId, delta);
+            if (delta > 0) triggerAddAnimation(itemId);
+          }}
+          onAddQty={(target, addCount) => {
+            onUpdateCartQty(target.id, addCount);
+            triggerAddAnimation(target.id);
+          }}
+          onBuyNow={(target, addCount) => {
+            onUpdateCartQty(target.id, addCount);
+            onOpenCart();
+          }}
+          onOpenCart={onOpenCart}
+          onToggleWishlist={onToggleWishlist}
+          onSelectCategory={(cat) =>
+            onChangeSubView({ kind: "category_split", category: cat, subcategory: "ALL" })
+          }
+          onSelectBrand={(brand) => {
+            const brandItems = products.filter((p) => p.brand === brand);
+            onChangeSubView({ kind: "shelf", title: `${brand} Products`, items: brandItems });
+          }}
+          onOpenTryOn={
+            onOpenTryOn ? (target) => onOpenTryOn(target as DefaultThemeProduct) : undefined
+          }
+          onSelectFashionSize={
+            onSelectFashionSize
+              ? (target) => onSelectFashionSize(target as DefaultThemeProduct)
+              : undefined
+          }
+          getRatingInfo={(target) => getProductRating(target as DefaultThemeProduct)}
+          onRateProduct={handleRateProduct}
+        />
+      ) : null}
 
       {/* Parabolic Fly-to-Cart Drop Orbs */}
       {flyingItems.map((fi) => (

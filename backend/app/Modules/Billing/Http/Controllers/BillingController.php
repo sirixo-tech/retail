@@ -2326,6 +2326,7 @@ class BillingController
         $paths = [
             'mail.password',
             'mail.bounce_webhook_secret',
+            'maps.server_api_key',
             'whatsapp.access_token',
             'whatsapp.app_secret',
             'sms_providers.twilio.auth_token',
@@ -2441,6 +2442,7 @@ class BillingController
             ],
             'maps' => [
                 'api_key' => '',
+                'server_api_key' => '',
             ],
             'whatsapp' => [
                 'provider' => 'Meta Cloud API',

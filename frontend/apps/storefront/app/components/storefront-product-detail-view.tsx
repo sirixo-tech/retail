@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  ChevronLeft,
   ChevronRight,
   Heart,
   Layers,
@@ -22,9 +23,8 @@ import {
   Sun,
   Tag,
   Truck,
-  Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
 
 export interface ProductDetailItem {
@@ -211,6 +211,7 @@ export function StorefrontProductDetailView({
   const [descExpanded, setDescExpanded] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setSelectedQty(1);
@@ -226,6 +227,58 @@ export function StorefrontProductDetailView({
     [product, details, resolveImage],
   );
   const safeImageIdx = gallery.length > 0 ? Math.min(Math.max(0, activeImageIdx), gallery.length - 1) : 0;
+
+  const goPrevImage = useCallback(() => {
+    if (gallery.length <= 1) return;
+    setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
+  }, [gallery.length]);
+
+  const goNextImage = useCallback(() => {
+    if (gallery.length <= 1) return;
+    setActiveImageIdx((prev) => (prev + 1) % gallery.length);
+  }, [gallery.length]);
+
+  useEffect(() => {
+    if (gallery.length <= 1 || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        goPrevImage();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        goNextImage();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [gallery.length, goPrevImage, goNextImage]);
+
+  const handleStageTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (gallery.length <= 1 || e.touches.length === 0) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleStageTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (gallery.length <= 1 || !touchStartRef.current || e.changedTouches.length === 0) {
+      touchStartRef.current = null;
+      return;
+    }
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) goNextImage();
+      else goPrevImage();
+    }
+  };
 
   const displayName = localizeProductName(product, selectedLanguage);
   const brandName = (product.brand || product.brand_name || "").trim();
@@ -461,15 +514,22 @@ export function StorefrontProductDetailView({
     window.setTimeout(() => setJustAdded(false), 1600);
   };
 
-  const heroTintBg = darkMode
-    ? `color-mix(in srgb, ${primary} 17%, #141925)`
-    : `color-mix(in srgb, ${primary} 11%, #f1f5f9)`;
+  const stageBgClass = darkMode ? "bg-[#232836]" : "bg-[#EAE6DF]";
+  const stageBorderClass = darkMode ? "border-white/10" : "border-[rgba(31,23,18,0.06)]";
+  const mintBadgeClass = darkMode
+    ? "bg-[#102B1E] border border-[#2F9E66] text-[#7AE2A8]"
+    : "bg-[#EBF9F1] border border-[#2F9E66] text-[#146C43]";
   const softAccentBg = darkMode
     ? `color-mix(in srgb, ${primary} 20%, #151923)`
     : `color-mix(in srgb, ${primary} 11%, #ffffff)`;
   const softAccentBorder = darkMode
     ? `color-mix(in srgb, ${primary} 38%, #2a303c)`
     : `color-mix(in srgb, ${primary} 26%, #e2e8f0)`;
+  const variantActiveBg = darkMode
+    ? `color-mix(in srgb, ${primary} 18%, #1C212E)`
+    : primary.toLowerCase() === "#f26b21" || primary.toLowerCase() === "#c84b1f"
+      ? "#FFF1EA"
+      : `color-mix(in srgb, ${primary} 10%, #FFF8F5)`;
 
   const subtitleParts = [
     unitLabel || (soldByWeight ? `Per ${weightRateUnit}` : ""),
@@ -683,22 +743,22 @@ export function StorefrontProductDetailView({
         </div>
       ) : null}
 
-      {/* Interactive Variant Chips (when sibling items share variant_group_id) */}
+      {/* Image 5 Pack Size Variant Cards (when sibling items share variant_group_id) */}
       {variantSiblings.length > 1 ? (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span
-              className={`text-[12px] font-bold uppercase tracking-wider ${
-                darkMode ? "text-slate-400" : "text-slate-500"
+              className={`text-[13px] font-bold tracking-tight ${
+                darkMode ? "text-slate-100" : "text-slate-900"
               }`}
             >
-              Select option
+              Select Pack Size
             </span>
-            <span className={`text-[11.5px] font-medium ${darkMode ? "text-slate-500" : "text-slate-400"}`}>
-              {variantSiblings.length} variants
+            <span className={`text-[11.5px] font-semibold tabular-nums ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+              {variantSiblings.length} options
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
             {variantSiblings.map((variant) => {
               const isSelected = variant.id === product.id;
               const vOut = variant.in_stock === false || variant.is_available === false;
@@ -707,35 +767,53 @@ export function StorefrontProductDetailView({
                 variant.unit_short?.trim() ||
                 variant.name;
               const vPrice = variant.selling_price_paise ?? 0;
+              const vMrp = variant.mrp_paise ?? 0;
+              const vHasDiscount = vMrp > vPrice && vPrice > 0;
               return (
                 <button
                   key={variant.id}
                   type="button"
-                  onClick={() => onSelectProduct(variant)}
+                  onClick={() => {
+                    setActiveImageIdx(0);
+                    onSelectProduct(variant);
+                  }}
                   style={
                     isSelected
                       ? {
                           borderColor: primary,
-                          backgroundColor: softAccentBg,
-                          color: darkMode ? "#ffffff" : "#0f172a",
+                          backgroundColor: variantActiveBg,
+                          color: darkMode ? "#ffffff" : "#1F1712",
                         }
                       : undefined
                   }
-                  className={`inline-flex flex-col items-start rounded-2xl border px-3.5 py-2 text-left transition active:scale-[0.97] cursor-pointer ${
+                  className={`inline-flex min-w-[104px] shrink-0 flex-col items-start justify-between rounded-xl px-3 py-2.5 text-left transition active:scale-[0.97] cursor-pointer ${
                     isSelected
-                      ? "ring-2 ring-offset-0 shadow-2xs"
+                      ? "border-[1.5px] shadow-2xs"
                       : darkMode
-                        ? "border-[#2A303C] bg-[#1C212E] text-slate-200 hover:border-slate-600"
-                        : "border-slate-200 bg-white text-slate-800 hover:border-slate-300"
+                        ? "border border-[#2A303C] bg-[#1C212E] text-slate-200 hover:border-slate-600"
+                        : "border border-slate-200 bg-white text-slate-800 hover:border-slate-300"
                   } ${vOut ? "opacity-55" : ""}`}
                 >
                   <span className="text-[12.5px] font-bold leading-tight">{chipTitle}</span>
-                  <span
-                    className="mt-0.5 text-[11px] font-bold tabular-nums"
-                    style={{ color: isSelected ? primary : undefined }}
-                  >
-                    {vOut ? "Out of stock" : formatPrice(vPrice)}
-                  </span>
+                  {vOut ? (
+                    <span className="mt-1 text-[11px] font-semibold text-rose-500 dark:text-rose-400">
+                      Out of stock
+                    </span>
+                  ) : (
+                    <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
+                      <span
+                        className="text-[13px] font-extrabold leading-none tabular-nums"
+                        style={{ color: isSelected ? primary : undefined }}
+                      >
+                        {formatPrice(vPrice)}
+                      </span>
+                      {showMrpStrike && vHasDiscount ? (
+                        <span className="text-[11px] font-medium line-through opacity-60 tabular-nums">
+                          {formatPrice(vMrp)}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -959,19 +1037,14 @@ export function StorefrontProductDetailView({
               </span>
               {showDiscountBadge && hasDiscount && discountPct >= 1 ? (
                 <span
-                  style={{ backgroundColor: primary }}
-                  className="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-extrabold text-white"
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-extrabold tabular-nums ${mintBadgeClass}`}
                 >
                   {discountPct}% OFF
                 </span>
               ) : null}
               {showMrpStrike && lineSavings > 0 ? (
                 <span
-                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
-                    darkMode
-                      ? "bg-emerald-950/60 text-emerald-300"
-                      : "bg-emerald-100 text-emerald-800"
-                  }`}
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-bold tabular-nums ${mintBadgeClass}`}
                 >
                   Save {formatPrice(lineSavings)}
                 </span>
@@ -1089,40 +1162,20 @@ export function StorefrontProductDetailView({
             )}
           </button>
 
-          {/* Secondary Buy Now / Already in Cart Quick Strip */}
-          {!outOfStock && (onBuyNow || (qtyInCart > 0 && onOpenCart)) ? (
-            <div className="flex items-center gap-2">
-              {onBuyNow ? (
-                <button
-                  type="button"
-                  onClick={() => onBuyNow(product, selectedQty)}
-                  className={`flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12.5px] font-bold transition ${
-                    darkMode
-                      ? "border-[#2A303C] bg-[#151923] text-slate-200 hover:bg-[#1E2433]"
-                      : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-                  }`}
-                >
-                  <Zap size={13.5} style={{ color: primary }} />
-                  <span>{tStorefront(selectedLanguage, "buyNow")}</span>
-                </button>
-              ) : null}
-
-              {qtyInCart > 0 && onOpenCart ? (
-                <button
-                  type="button"
-                  onClick={onOpenCart}
-                  style={{
-                    borderColor: softAccentBorder,
-                    backgroundColor: softAccentBg,
-                    color: primary,
-                  }}
-                  className="flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12.5px] font-bold transition hover:opacity-90"
-                >
-                  <ShoppingBag size={13.5} />
-                  <span>{qtyInCart} in Cart · View Cart</span>
-                </button>
-              ) : null}
-            </div>
+          {/* Secondary Buy Now CTA (only Add to Cart & Buy Now — no View Cart pill beside Buy Now) */}
+          {!outOfStock && onBuyNow ? (
+            <button
+              type="button"
+              onClick={() => onBuyNow(product, selectedQty)}
+              className={`flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border text-[13.5px] font-bold transition active:scale-[0.98] ${
+                darkMode
+                  ? "border-[#2A303C] bg-[#151923] text-slate-100 hover:bg-[#1E2433]"
+                  : "border-slate-200 bg-white text-slate-900 hover:bg-slate-50"
+              }`}
+            >
+              <ShoppingBag size={15.5} strokeWidth={2.2} style={{ color: primary }} />
+              <span>{tStorefront(selectedLanguage, "buyNow")}</span>
+            </button>
           ) : null}
         </div>
       </div>
@@ -1266,156 +1319,245 @@ export function StorefrontProductDetailView({
       </div>
 
       {/* ================================================================ */}
-      {/* MOBILE LAYOUT (< lg): IMAGE 3 SHEET FLOW                         */}
+      {/* MOBILE LAYOUT (< lg): SINGLE SEAMLESS WARM-STONE STAGE + SHEET   */}
       {/* ================================================================ */}
       <div className="lg:hidden">
-        {/* Soft Tinted Hero Backdrop with Rounded-Bottom Curve */}
-        <div
-          className="relative overflow-hidden rounded-b-[38px] px-5 pt-16 pb-12"
-          style={{
-            backgroundColor: heroTintBg,
-            backgroundImage: darkMode
-              ? "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.06) 0%, transparent 70%)"
-              : "radial-gradient(circle at 50% 40%, rgba(255,255,255,0.72) 0%, transparent 72%)",
-          }}
-        >
-          {/* Floating Circular ← Back (Top-Left) & Share (Top-Right) */}
-          <div className="absolute inset-x-4 top-4 z-20 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back to store"
-              className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-md backdrop-blur-md transition active:scale-90 ${
-                darkMode
-                  ? "border-white/15 bg-[#151923]/85 text-white"
-                  : "border-white/80 bg-white/90 text-slate-900"
-              }`}
-            >
-              <ArrowLeft size={18} strokeWidth={2.4} />
-            </button>
+        {/* Clean Mobile Top Bar */}
+        <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to store"
+            className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-xs transition active:scale-90 ${
+              darkMode
+                ? "border-white/15 bg-[#151923] text-white"
+                : "border-slate-200/80 bg-white text-slate-900"
+            }`}
+          >
+            <ArrowLeft size={18} strokeWidth={2.4} />
+          </button>
 
-            <div className="flex items-center gap-2">
-              {enableDarkModeToggle && onToggleDarkMode ? (
-                <button
-                  type="button"
-                  onClick={onToggleDarkMode}
-                  aria-label="Toggle theme"
-                  className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-md backdrop-blur-md transition active:scale-90 ${
-                    darkMode
-                      ? "border-white/15 bg-[#151923]/85 text-amber-300"
-                      : "border-white/80 bg-white/90 text-slate-800"
-                  }`}
-                >
-                  {darkMode ? <Sun size={16} /> : <Moon size={16} />}
-                </button>
-              ) : null}
-
+          <div className="flex items-center gap-2">
+            {enableDarkModeToggle && onToggleDarkMode ? (
               <button
                 type="button"
-                onClick={handleShare}
-                aria-label="Share product"
-                className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-md backdrop-blur-md transition active:scale-90 ${
+                onClick={onToggleDarkMode}
+                aria-label="Toggle theme"
+                className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-xs transition active:scale-90 ${
                   darkMode
-                    ? "border-white/15 bg-[#151923]/85 text-white"
-                    : "border-white/80 bg-white/90 text-slate-900"
+                    ? "border-white/15 bg-[#151923] text-amber-300"
+                    : "border-slate-200/80 bg-white text-slate-800"
                 }`}
               >
-                {copiedShare ? <Check size={17} style={{ color: primary }} /> : <Share2 size={17} />}
+                {darkMode ? <Sun size={16} /> : <Moon size={16} />}
               </button>
-            </div>
-          </div>
+            ) : null}
 
-          {/* Centered Product Visual */}
-          <div className="relative mx-auto flex h-[250px] sm:h-[300px] max-w-sm items-center justify-center">
-            {gallery[safeImageIdx] ? (
-              <img
-                src={gallery[safeImageIdx]}
-                alt={displayName}
-                className={`max-h-full max-w-full object-contain drop-shadow-[0_18px_28px_rgba(15,23,42,0.16)] transition duration-300 ${
-                  outOfStock ? "grayscale opacity-75" : ""
-                }`}
-              />
-            ) : (
-              <Package size={64} className={darkMode ? "text-slate-600" : "text-slate-300"} />
-            )}
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="Share product"
+              className={`grid size-10 cursor-pointer place-items-center rounded-full border shadow-xs transition active:scale-90 ${
+                darkMode
+                  ? "border-white/15 bg-[#151923] text-white"
+                  : "border-slate-200/80 bg-white text-slate-900"
+              }`}
+            >
+              {copiedShare ? <Check size={17} style={{ color: primary }} /> : <Share2 size={17} />}
+            </button>
           </div>
-
-          {/* Multi-Image Dots */}
-          {gallery.length > 1 ? (
-            <div className="mt-4 flex items-center justify-center gap-1.5">
-              {gallery.map((imgUrl, idx) => (
-                <button
-                  key={`${imgUrl}-${idx}`}
-                  type="button"
-                  onClick={() => setActiveImageIdx(idx)}
-                  aria-label={`View image ${idx + 1}`}
-                  style={safeImageIdx === idx ? { backgroundColor: primary } : undefined}
-                  className={`h-2 rounded-full transition-all cursor-pointer ${
-                    safeImageIdx === idx
-                      ? "w-6"
-                      : darkMode
-                        ? "w-2 bg-white/25"
-                        : "w-2 bg-slate-900/20"
-                  }`}
-                />
-              ))}
-            </div>
-          ) : null}
         </div>
 
-        {/* Clean Elevated Rounded-t-3xl Content Sheet Rising Smoothly Over Hero */}
+        {/* Single Unified Seamless Warm-Stone Image Stage (Zero Nested Conflicting Backgrounds) */}
+        <div className="px-4 pb-4">
+          <div
+            onTouchStart={handleStageTouchStart}
+            onTouchEnd={handleStageTouchEnd}
+            className={`relative overflow-hidden rounded-2xl border px-6 py-7 select-none ${stageBgClass} ${stageBorderClass}`}
+          >
+            {!outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
+              <span
+                className={`pointer-events-none absolute left-3.5 top-3.5 z-10 rounded-lg px-2.5 py-1 text-[11px] font-extrabold tabular-nums shadow-2xs ${mintBadgeClass}`}
+              >
+                {discountPct}% OFF
+              </span>
+            ) : null}
+
+            <div className="relative mx-auto flex h-[240px] sm:h-[290px] max-w-sm items-center justify-center">
+              {gallery[safeImageIdx] ? (
+                <img
+                  src={gallery[safeImageIdx]}
+                  alt={displayName}
+                  draggable={false}
+                  className={`max-h-full max-w-full object-contain transition duration-300 ${
+                    darkMode ? "rounded-xl" : "mix-blend-multiply"
+                  } ${outOfStock ? "grayscale opacity-50" : ""}`}
+                />
+              ) : (
+                <Package size={64} className={darkMode ? "text-slate-600" : "text-slate-400"} />
+              )}
+            </div>
+
+            {outOfStock ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/80 dark:bg-black/82 py-2 px-4 text-center backdrop-blur-[4px]">
+                <span className="text-xs font-semibold uppercase tracking-[0.06em] text-white">
+                  {tStorefront(selectedLanguage, "outOfStock")}
+                </span>
+              </div>
+            ) : null}
+
+            {/* Floating Circular Prev / Next Gallery Controls */}
+            {gallery.length > 1 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={goPrevImage}
+                  aria-label="Previous image"
+                  className={`absolute left-2.5 top-1/2 z-20 grid size-9 -translate-y-1/2 cursor-pointer place-items-center rounded-full border shadow-sm backdrop-blur-md transition active:scale-90 ${
+                    darkMode
+                      ? "border-white/15 bg-[#151923]/80 text-white hover:bg-[#151923]"
+                      : "border-black/10 bg-white/90 text-slate-900 hover:bg-white"
+                  }`}
+                >
+                  <ChevronLeft size={18} strokeWidth={2.4} />
+                </button>
+                <button
+                  type="button"
+                  onClick={goNextImage}
+                  aria-label="Next image"
+                  className={`absolute right-2.5 top-1/2 z-20 grid size-9 -translate-y-1/2 cursor-pointer place-items-center rounded-full border shadow-sm backdrop-blur-md transition active:scale-90 ${
+                    darkMode
+                      ? "border-white/15 bg-[#151923]/80 text-white hover:bg-[#151923]"
+                      : "border-black/10 bg-white/90 text-slate-900 hover:bg-white"
+                  }`}
+                >
+                  <ChevronRight size={18} strokeWidth={2.4} />
+                </button>
+              </>
+            ) : null}
+
+            {/* Animated Pill Pagination Dots */}
+            {gallery.length > 1 ? (
+              <div className="mt-4 flex items-center justify-center gap-1.5">
+                {gallery.map((imgUrl, idx) => (
+                  <button
+                    key={`${imgUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setActiveImageIdx(idx)}
+                    aria-label={`View image ${idx + 1}`}
+                    style={safeImageIdx === idx ? { backgroundColor: primary } : undefined}
+                    className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                      safeImageIdx === idx
+                        ? "w-6"
+                        : darkMode
+                          ? "w-2 bg-white/25 hover:bg-white/40"
+                          : "w-2 bg-[#1F1712]/20 hover:bg-[#1F1712]/35"
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Clean Elevated Content Sheet */}
         <div
-          className={`relative z-10 -mt-7 rounded-t-[32px] border-t px-5 pt-4 pb-8 shadow-[0_-12px_32px_rgba(15,23,42,0.08)] ${
+          className={`relative z-10 mx-4 rounded-2xl border px-4 py-5 shadow-xs ${
             darkMode
               ? "border-[#2A303C] bg-[#151923]"
-              : "border-slate-200/70 bg-white"
+              : "border-slate-200/80 bg-white"
           }`}
         >
-          <div
-            className={`mx-auto mb-5 h-1 w-10 rounded-full ${
-              darkMode ? "bg-slate-700" : "bg-slate-200"
-            }`}
-          />
           {renderProductDetailsContent()}
         </div>
       </div>
 
       {/* ================================================================ */}
-      {/* DESKTOP LAYOUT (lg+): LUXURY 2-COLUMN GALLERY / DETAILS SPLIT    */}
+      {/* DESKTOP LAYOUT (lg+): 2-COLUMN SEAMLESS GALLERY / DETAILS SPLIT  */}
       {/* ================================================================ */}
       <div className="hidden lg:block mx-auto max-w-6xl px-6 pt-8">
         <div className="grid grid-cols-12 gap-8 items-start">
-          {/* Left Column: Soft Tinted Gallery Stage (Sticky) */}
+          {/* Left Column: Single Seamless Warm-Stone Gallery Stage (Sticky) */}
           <div className="col-span-6 sticky top-24 space-y-4">
             <div
-              className="relative flex aspect-square items-center justify-center overflow-hidden rounded-[34px] p-10 border shadow-xs"
-              style={{
-                backgroundColor: heroTintBg,
-                borderColor: darkMode ? "#2A303C" : "rgba(15,23,42,0.06)",
-                backgroundImage: darkMode
-                  ? "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.06) 0%, transparent 72%)"
-                  : "radial-gradient(circle at 50% 40%, rgba(255,255,255,0.75) 0%, transparent 72%)",
-              }}
+              onTouchStart={handleStageTouchStart}
+              onTouchEnd={handleStageTouchEnd}
+              className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-2xl p-10 border select-none ${stageBgClass} ${stageBorderClass}`}
             >
               {gallery[safeImageIdx] ? (
                 <img
                   src={gallery[safeImageIdx]}
                   alt={displayName}
-                  className={`max-h-full max-w-full object-contain drop-shadow-[0_22px_34px_rgba(15,23,42,0.16)] transition duration-500 hover:scale-[1.04] ${
-                    outOfStock ? "grayscale opacity-75" : ""
-                  }`}
+                  draggable={false}
+                  className={`max-h-full max-w-full object-contain transition duration-500 ${
+                    darkMode ? "rounded-xl" : "mix-blend-multiply"
+                  } ${outOfStock ? "grayscale opacity-50" : "hover:scale-[1.03]"}`}
                 />
               ) : (
-                <Package size={76} className={darkMode ? "text-slate-600" : "text-slate-300"} />
+                <Package size={76} className={darkMode ? "text-slate-600" : "text-slate-400"} />
               )}
 
-              {showDiscountBadge && hasDiscount && discountPct >= 1 ? (
+              {outOfStock ? (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/80 dark:bg-black/82 py-2.5 px-4 text-center backdrop-blur-[4px]">
+                  <span className="text-xs font-semibold uppercase tracking-[0.06em] text-white">
+                    {tStorefront(selectedLanguage, "outOfStock")}
+                  </span>
+                </div>
+              ) : showDiscountBadge && hasDiscount && discountPct >= 1 ? (
                 <span
-                  style={{ backgroundColor: primary }}
-                  className="absolute left-5 top-5 rounded-xl px-3 py-1 text-xs font-extrabold text-white shadow-sm"
+                  className={`pointer-events-none absolute left-4 top-4 z-10 rounded-lg px-3 py-1 text-xs font-extrabold tabular-nums shadow-2xs ${mintBadgeClass}`}
                 >
                   {discountPct}% OFF
                 </span>
+              ) : null}
+
+              {/* Floating Circular Prev / Next Buttons + Animated Pill Dots */}
+              {gallery.length > 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={goPrevImage}
+                    aria-label="Previous image"
+                    className={`absolute left-3.5 top-1/2 z-20 grid size-10 -translate-y-1/2 cursor-pointer place-items-center rounded-full border shadow-sm backdrop-blur-md transition hover:scale-105 active:scale-95 ${
+                      darkMode
+                        ? "border-white/15 bg-[#151923]/85 text-white hover:bg-[#151923]"
+                        : "border-black/10 bg-white/90 text-slate-900 hover:bg-white"
+                    }`}
+                  >
+                    <ChevronLeft size={20} strokeWidth={2.4} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={goNextImage}
+                    aria-label="Next image"
+                    className={`absolute right-3.5 top-1/2 z-20 grid size-10 -translate-y-1/2 cursor-pointer place-items-center rounded-full border shadow-sm backdrop-blur-md transition hover:scale-105 active:scale-95 ${
+                      darkMode
+                        ? "border-white/15 bg-[#151923]/85 text-white hover:bg-[#151923]"
+                        : "border-black/10 bg-white/90 text-slate-900 hover:bg-white"
+                    }`}
+                  >
+                    <ChevronRight size={20} strokeWidth={2.4} />
+                  </button>
+
+                  <div className="absolute inset-x-0 bottom-4 z-20 flex items-center justify-center gap-1.5">
+                    {gallery.map((imgUrl, idx) => (
+                      <button
+                        key={`${imgUrl}-dot-${idx}`}
+                        type="button"
+                        onClick={() => setActiveImageIdx(idx)}
+                        aria-label={`View image ${idx + 1}`}
+                        style={safeImageIdx === idx ? { backgroundColor: primary } : undefined}
+                        className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                          safeImageIdx === idx
+                            ? "w-6"
+                            : darkMode
+                              ? "w-2 bg-white/30 hover:bg-white/50"
+                              : "w-2 bg-[#1F1712]/20 hover:bg-[#1F1712]/40"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </>
               ) : null}
             </div>
 
@@ -1429,15 +1571,19 @@ export function StorefrontProductDetailView({
                     style={
                       safeImageIdx === idx ? { borderColor: primary } : undefined
                     }
-                    className={`size-20 shrink-0 overflow-hidden rounded-2xl border-2 p-2 transition cursor-pointer ${
+                    className={`size-20 shrink-0 overflow-hidden rounded-xl border-2 p-2 transition cursor-pointer ${stageBgClass} ${
                       safeImageIdx === idx
                         ? "shadow-sm"
                         : darkMode
-                          ? "border-[#2A303C] bg-[#151923] opacity-70 hover:opacity-100"
-                          : "border-slate-200 bg-white opacity-75 hover:opacity-100"
+                          ? "border-[#2A303C] opacity-70 hover:opacity-100"
+                          : "border-transparent opacity-75 hover:opacity-100"
                     }`}
                   >
-                    <img src={imgUrl} alt={`${displayName} ${idx + 1}`} className="size-full object-contain" />
+                    <img
+                      src={imgUrl}
+                      alt={`${displayName} ${idx + 1}`}
+                      className={`size-full object-contain ${darkMode ? "rounded-md" : "mix-blend-multiply"}`}
+                    />
                   </button>
                 ))}
               </div>
@@ -1447,7 +1593,7 @@ export function StorefrontProductDetailView({
           {/* Right Column: Clean Elevated Product Details Sheet */}
           <div className="col-span-6">
             <div
-              className={`rounded-[34px] border p-7 xl:p-8 shadow-xs ${
+              className={`rounded-2xl border p-7 xl:p-8 shadow-xs ${
                 darkMode
                   ? "border-[#2A303C] bg-[#151923]"
                   : "border-slate-200/80 bg-white"
@@ -1499,6 +1645,7 @@ export function StorefrontProductDetailView({
                   key={rel.id}
                   type="button"
                   onClick={() => {
+                    setActiveImageIdx(0);
                     onSelectProduct(rel);
                     if (typeof window !== "undefined") {
                       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1511,22 +1658,28 @@ export function StorefrontProductDetailView({
                   }`}
                 >
                   <div
-                    className="relative aspect-square w-full overflow-hidden rounded-xl p-2.5 flex items-center justify-center"
-                    style={{ backgroundColor: heroTintBg }}
+                    className={`relative aspect-square w-full overflow-hidden rounded-xl p-2.5 flex items-center justify-center ${stageBgClass}`}
                   >
                     {rImg ? (
                       <img
                         src={rImg}
                         alt={rName}
-                        className={`max-h-full max-w-full object-contain transition duration-300 group-hover:scale-105 ${
-                          rOut ? "grayscale opacity-65" : ""
-                        }`}
+                        className={`max-h-full max-w-full object-contain transition duration-300 ${
+                          darkMode ? "rounded-md" : "mix-blend-multiply"
+                        } ${rOut ? "grayscale opacity-45" : "group-hover:scale-105"}`}
                       />
                     ) : (
-                      <Package size={28} className="text-slate-400" />
+                      <Package size={28} className={`text-slate-400 ${rOut ? "opacity-45" : ""}`} />
                     )}
+                    {rOut ? (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 px-2 text-center backdrop-blur-[4px]">
+                        <span className="text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white">
+                          {tStorefront(selectedLanguage, "outOfStock")}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="mt-2.5 space-y-0.5 min-w-0">
+                  <div className={`mt-2.5 space-y-0.5 min-w-0 transition ${rOut ? "opacity-55" : ""}`}>
                     <div
                       className={`line-clamp-2 text-[12.5px] font-bold leading-snug ${
                         darkMode ? "text-slate-100" : "text-slate-900"

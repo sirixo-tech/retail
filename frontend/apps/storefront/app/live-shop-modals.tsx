@@ -9,6 +9,7 @@ import {
   Heart,
   KeyRound,
   Minus,
+  Package,
   Phone,
   Plus,
   Receipt,
@@ -276,6 +277,7 @@ export type LiveShopVariantPickerModalProps = {
   variantQty: number;
   setVariantQty: Dispatch<SetStateAction<number>>;
   qty: Record<string, number>;
+  darkMode?: boolean;
   brandPrimaryColor: string;
   formatStorePrice: (paise: number) => string;
   onUpdateItemQty: (id: string, nextQty: number) => void;
@@ -286,9 +288,8 @@ export function LiveShopVariantPickerModal({
   group,
   selectedVariantId,
   setSelectedVariantId,
-  variantQty,
-  setVariantQty,
   qty,
+  darkMode = false,
   brandPrimaryColor,
   formatStorePrice,
   onUpdateItemQty,
@@ -296,201 +297,276 @@ export function LiveShopVariantPickerModal({
 }: LiveShopVariantPickerModalProps) {
   if (!group) return null;
 
-  const selectedVariant =
+  const primary = brandPrimaryColor?.trim() || "#C84B1F";
+  const softPrimaryBg = darkMode
+    ? `color-mix(in srgb, ${primary} 18%, #151923)`
+    : `color-mix(in srgb, ${primary} 9%, #ffffff)`;
+
+  const totalGroupUnits = group.variants.reduce((sum, v) => sum + (qty[v.id] || 0), 0);
+  const totalGroupPaise = group.variants.reduce(
+    (sum, v) => sum + (qty[v.id] || 0) * (v.selling_price_paise ?? 0),
+    0,
+  );
+  const headerVariant =
     group.variants.find((v) => v.id === selectedVariantId) || group.variants[0];
-  const selectedPricePaise = selectedVariant?.selling_price_paise ?? 0;
-  const modalTotalPaise = selectedPricePaise * variantQty;
+  const headerImg = productImageFor(headerVariant) || group.image;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px] p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-md rounded-[24px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] shadow-2xl overflow-hidden"
+        className={`relative w-full max-w-md rounded-t-[24px] sm:rounded-[24px] border shadow-2xl overflow-hidden ${
+          darkMode
+            ? "border-[#2A303C] bg-[#151923] text-slate-100"
+            : "border-slate-200/90 bg-white text-slate-900"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 p-5 border-b border-slate-100 bg-slate-50/50">
+        {/* Header */}
+        <div
+          className={`flex items-center justify-between gap-3 px-5 py-4 border-b ${
+            darkMode ? "border-[#262C3A] bg-[#1B202C]/70" : "border-slate-100 bg-slate-50/70"
+          }`}
+        >
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="size-16 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white flex items-center justify-center">
-              {group.image ? (
+            <div
+              className={`size-14 shrink-0 overflow-hidden rounded-xl flex items-center justify-center p-1.5 ${
+                darkMode ? "bg-[#232836]" : "bg-[#EAE6DF]"
+              }`}
+            >
+              {headerImg ? (
                 <img
-                  src={group.image}
+                  src={headerImg}
                   alt={group.parentName}
-                  className="size-full object-cover"
+                  className={`size-full object-contain ${darkMode ? "rounded-md" : "mix-blend-multiply"}`}
                 />
               ) : (
-                <Utensils size={24} className="text-slate-400" />
+                <Package size={22} className="text-slate-400" />
               )}
             </div>
             <div className="min-w-0">
-              <h3 className="font-bold text-base text-slate-900 leading-snug truncate">
+              <h3 className={`font-bold text-[15px] leading-snug line-clamp-1 ${darkMode ? "text-white" : "text-slate-900"}`}>
                 {group.parentName}
               </h3>
-              <p className="text-xs text-slate-500 truncate mt-0.5">
-                {group.category || "Select pack size / option"}
+              <p className={`text-xs mt-0.5 truncate ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                Select pack size · {group.variants.length} options
               </p>
-              <div
-                className="mt-1 text-base font-extrabold"
-                style={{ color: brandPrimaryColor }}
-              >
-                {formatStorePrice(selectedPricePaise)}
-              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            aria-label="Close variant selector"
+            className={`grid size-8 shrink-0 place-items-center rounded-full transition cursor-pointer ${
+              darkMode
+                ? "bg-[#232836] text-slate-300 hover:bg-[#2E3547] hover:text-white"
+                : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            }`}
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
-        <div className="p-5 space-y-5 max-h-[60vh] overflow-y-auto">
-          <div>
-            <div className="flex items-center gap-2 mb-2.5">
-              <span
-                className="flex size-5 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                style={{ backgroundColor: brandPrimaryColor }}
-              >
-                1
-              </span>
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Choose Variant
-              </span>
-              <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.2 rounded">
-                *Required
-              </span>
-            </div>
+        {/* Variant Option Rows with Live Per-Variant Add / Stepper */}
+        <div className="p-4 space-y-2.5 max-h-[62vh] overflow-y-auto">
+          {group.variants.map((v) => {
+            const vImg = productImageFor(v) || group.image;
+            const inCart = qty[v.id] || 0;
+            const vPrice = v.selling_price_paise ?? 0;
+            const vMrp = v.mrp_paise ?? 0;
+            const hasDisc = vMrp > vPrice && vPrice > 0;
+            const discPct = hasDisc ? Math.round(((vMrp - vPrice) / vMrp) * 100) : 0;
+            const vOut =
+              v.in_stock === false ||
+              v.is_available === false ||
+              (v.track_stock !== false && typeof v.on_hand === "number" && v.on_hand <= 0);
+            const maxCap =
+              v.track_stock !== false && typeof v.on_hand === "number" && v.on_hand > 0
+                ? v.on_hand
+                : null;
+            const atCap = maxCap !== null && inCart >= maxCap;
+            const isHighlighted = inCart > 0 || selectedVariantId === v.id;
 
-            <div className="space-y-2">
-              {group.variants.map((v) => {
-                const isSelected = (selectedVariantId || group.variants[0]?.id) === v.id;
-                const inCart = qty[v.id] || 0;
-                return (
+            return (
+              <div
+                key={v.id}
+                onClick={() => {
+                  if (!vOut) setSelectedVariantId(v.id);
+                }}
+                style={
+                  isHighlighted && !vOut
+                    ? { borderColor: primary, backgroundColor: softPrimaryBg }
+                    : undefined
+                }
+                className={`flex items-center justify-between gap-3 rounded-2xl border p-3 transition ${
+                  vOut
+                    ? darkMode
+                      ? "border-[#262C3A] bg-[#191E29]/60 opacity-60"
+                      : "border-slate-200/80 bg-slate-50/80 opacity-65"
+                    : isHighlighted
+                      ? "cursor-pointer shadow-2xs"
+                      : darkMode
+                        ? "border-[#2A303C] bg-[#1B202C] hover:border-slate-600 cursor-pointer"
+                        : "border-slate-200 bg-white hover:border-slate-300 cursor-pointer"
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
                   <div
-                    key={v.id}
-                    onClick={() => setSelectedVariantId(v.id)}
-                    className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
-                      isSelected
-                        ? "border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/20 shadow-2xs"
-                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
+                    className={`size-11 shrink-0 overflow-hidden rounded-xl flex items-center justify-center p-1 ${
+                      darkMode ? "bg-[#232836]" : "bg-[#EAE6DF]"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`size-4.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          isSelected ? "border-indigo-600" : "border-slate-300"
+                    {vImg ? (
+                      <img
+                        src={vImg}
+                        alt={v.variant_label || v.name}
+                        className={`size-full object-contain ${darkMode ? "rounded-sm" : "mix-blend-multiply"} ${
+                          vOut ? "grayscale opacity-55" : ""
+                        }`}
+                      />
+                    ) : (
+                      <Package size={16} className="text-slate-400" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-[13.5px] font-bold leading-tight truncate ${
+                          darkMode ? "text-white" : "text-slate-900"
                         }`}
                       >
-                        {isSelected && <div className="size-2 rounded-full bg-indigo-600" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">
-                            {v.variant_label || v.name}
-                          </span>
-                          {inCart > 0 && (
-                            <span className="rounded bg-indigo-100 text-indigo-700 px-1.5 py-0.2 text-[9.5px] font-bold">
-                              {inCart} in cart
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10.5px] text-slate-500 flex items-center gap-2 mt-0.5">
-                          {typeof v.on_hand === "number" && (
-                            <span
-                              className={
-                                v.on_hand > 0 && v.in_stock !== false
-                                  ? "text-emerald-600 font-medium"
-                                  : "text-rose-600 font-semibold"
-                              }
-                            >
-                              {v.on_hand > 0 && v.in_stock !== false
-                                ? `${v.on_hand} in stock`
-                                : "Out of stock"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 text-right">
-                      <span
-                        className="text-xs sm:text-[13.5px] font-bold"
-                        style={{ color: brandPrimaryColor }}
-                      >
-                        {formatStorePrice(v.selling_price_paise ?? 0)}
+                        {v.variant_label || v.unit_short || v.name}
                       </span>
+                      {hasDisc && discPct >= 1 && !vOut ? (
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 text-[9.5px] font-extrabold tabular-nums leading-none ${
+                            darkMode
+                              ? "border-[#2F9E66] bg-[#102B1E] text-[#7AE2A8]"
+                              : "border-[#2F9E66] bg-[#EBF9F1] text-[#146C43]"
+                          }`}
+                        >
+                          {discPct}% OFF
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
+                      <span
+                        className={`text-[14px] font-extrabold tabular-nums ${
+                          vOut
+                            ? "text-slate-400"
+                            : darkMode
+                              ? "text-white"
+                              : "text-slate-900"
+                        }`}
+                      >
+                        {formatStorePrice(vPrice)}
+                      </span>
+                      {hasDisc ? (
+                        <span className="text-[11.5px] text-slate-400 line-through tabular-nums">
+                          {formatStorePrice(vMrp)}
+                        </span>
+                      ) : null}
+                      {vOut ? (
+                        <span className="text-[10.5px] font-semibold text-rose-500">
+                          · Out of Stock
+                        </span>
+                      ) : typeof v.on_hand === "number" && v.on_hand > 0 && v.on_hand <= 5 ? (
+                        <span className="text-[10.5px] font-semibold text-amber-600 dark:text-amber-400">
+                          · Only {v.on_hand} left
+                        </span>
+                      ) : null}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          </div>
+                </div>
 
-          <div>
-            <div className="flex items-center gap-2 mb-2.5">
-              <span
-                className="flex size-5 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                style={{ backgroundColor: brandPrimaryColor }}
-              >
-                2
-              </span>
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Quantity
-              </span>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-1">
-                <button
-                  type="button"
-                  onClick={() => setVariantQty((q) => Math.max(1, q - 1))}
-                  disabled={variantQty <= 1}
-                  className="size-8 rounded-lg flex items-center justify-center font-bold text-base hover:bg-slate-100 text-slate-700 transition disabled:opacity-30 cursor-pointer"
-                >
-                  <Minus size={14} />
-                </button>
-                <span className="w-12 text-center text-sm font-extrabold text-slate-900">
-                  {variantQty}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setVariantQty((q) => q + 1)}
-                  className="size-8 rounded-lg flex items-center justify-center font-bold text-base hover:bg-slate-100 text-slate-700 transition cursor-pointer"
-                >
-                  <Plus size={14} />
-                </button>
+                {/* Right: Live Add / Stepper */}
+                <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+                  {vOut ? (
+                    <span
+                      className={`inline-flex h-8 items-center rounded-xl border px-2.5 text-[11px] font-semibold ${
+                        darkMode
+                          ? "border-[#2F3645] bg-[#151923] text-slate-500"
+                          : "border-slate-200 bg-slate-100 text-slate-400"
+                      }`}
+                    >
+                      Sold out
+                    </span>
+                  ) : inCart > 0 ? (
+                    <div
+                      style={{ backgroundColor: primary }}
+                      className="inline-flex h-8.5 items-center gap-1 rounded-xl px-1.5 text-white shadow-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onUpdateItemQty(v.id, Math.max(0, inCart - 1))}
+                        aria-label="Decrease variant quantity"
+                        className="grid size-6 place-items-center rounded-lg hover:bg-white/20 active:scale-90 cursor-pointer"
+                      >
+                        <Minus size={13} strokeWidth={2.6} />
+                      </button>
+                      <span className="min-w-[18px] text-center text-[12.5px] font-extrabold tabular-nums">
+                        {inCart}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={atCap}
+                        onClick={() => {
+                          if (!atCap) onUpdateItemQty(v.id, inCart + 1);
+                        }}
+                        aria-label="Increase variant quantity"
+                        className="grid size-6 place-items-center rounded-lg hover:bg-white/20 active:scale-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Plus size={13} strokeWidth={2.6} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedVariantId(v.id);
+                        onUpdateItemQty(v.id, 1);
+                      }}
+                      style={{ borderColor: primary, color: primary }}
+                      className={`inline-flex h-8.5 items-center gap-1 rounded-xl border-[1.5px] px-3.5 text-[12px] font-extrabold transition active:scale-95 cursor-pointer ${
+                        darkMode ? "bg-[#151923] hover:bg-white/5" : "bg-white hover:bg-slate-50"
+                      }`}
+                    >
+                      <Plus size={13} strokeWidth={2.6} />
+                      <span>Add</span>
+                    </button>
+                  )}
+                </div>
               </div>
-              <span className="text-xs text-slate-500">Units to add</span>
-            </div>
-          </div>
+            );
+          })}
         </div>
 
-        <div className="flex items-center justify-between p-4 border-t border-slate-100 bg-slate-50/80">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
-              Total
+        {/* Footer Summary */}
+        <div
+          className={`flex items-center justify-between gap-3 px-5 py-3.5 border-t ${
+            darkMode ? "border-[#262C3A] bg-[#1B202C]/80" : "border-slate-100 bg-slate-50/90"
+          }`}
+        >
+          <div className="min-w-0">
+            <span className={`text-[11px] font-semibold block ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+              {totalGroupUnits > 0
+                ? `${totalGroupUnits} ${totalGroupUnits === 1 ? "item" : "items"} in cart`
+                : "Choose an option to add"}
             </span>
-            <span className="text-base sm:text-lg font-extrabold text-slate-900">
-              {formatStorePrice(modalTotalPaise)}
+            <span className={`text-[16px] font-extrabold tabular-nums ${darkMode ? "text-white" : "text-slate-900"}`}>
+              {formatStorePrice(totalGroupUnits > 0 ? totalGroupPaise : (headerVariant?.selling_price_paise ?? 0))}
             </span>
           </div>
 
           <button
             type="button"
-            onClick={() => {
-              const vid = selectedVariantId || group.variants[0]?.id;
-              if (vid) {
-                onUpdateItemQty(vid, (qty[vid] || 0) + variantQty);
-              }
-              onClose();
-            }}
-            style={{ backgroundColor: brandPrimaryColor }}
-            className="rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md hover:opacity-95 active:scale-98 transition cursor-pointer"
+            onClick={onClose}
+            style={{ backgroundColor: primary }}
+            className="rounded-xl px-5 py-2.5 text-[13px] font-bold text-white shadow-sm hover:opacity-95 active:scale-[0.98] transition cursor-pointer"
           >
-            Add to Cart
+            {totalGroupUnits > 0 ? "Done" : "Close"}
           </button>
         </div>
       </div>

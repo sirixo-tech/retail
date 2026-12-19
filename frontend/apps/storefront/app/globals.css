@@ -654,3 +654,157 @@
     transform 0.12s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* ============================================================================
+   GPU-Accelerated Storefront Micro-Animations (Peek Modal, Carousel & Orders)
+   ============================================================================ */
+@keyframes sfPeekEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.93);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes sfCarouselEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sfCardStagger {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes sfPeekSwap {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--sf-swap-x, 0px), 4px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes sfGalleryImgIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sfQtyPulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.95);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.sf-peek-enter {
+  will-change: transform, opacity;
+  animation: sfPeekEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-carousel-enter {
+  will-change: transform, opacity;
+  animation: sfCarouselEnter 0.3s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both;
+}
+
+.sf-card-stagger {
+  will-change: transform, opacity;
+  animation: sfCardStagger 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-peek-swap {
+  will-change: transform, opacity;
+  animation: sfPeekSwap 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-gallery-img-in {
+  will-change: transform, opacity;
+  animation: sfGalleryImgIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-qty-pulse {
+  animation: sfQtyPulse 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sfVoiceWaveBar {
+  0%,
+  100% {
+    transform: scaleY(var(--sf-bar-min, 0.36));
+  }
+  50% {
+    transform: scaleY(var(--sf-bar-max, 0.88));
+  }
+}
+
+.sf-voice-bar {
+  transform-origin: center;
+  will-change: transform;
+  animation: sfVoiceWaveBar 1.4s ease-in-out infinite;
+}
+
+@media (max-width: 767px) {
+  .sf-default-mobile-header-grad-light {
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 20%, #ffffff) 0%,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 8%, #fffaf6) 56%,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 2%, #ffffff) 100%
+    );
+  }
+  .sf-default-mobile-header-grad-dark {
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 24%, #171a21) 0%,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 9%, #171a21) 60%,
+      #171a21 100%
+    );
+  }
+  .sf-default-mobile-header-grad-branded {
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 92%, #000000) 0%,
+      var(--sf-hdr-primary, #f26b21) 58%,
+      color-mix(in srgb, var(--sf-hdr-primary, #f26b21) 68%, #ffffff) 100%
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-peek-enter,
+  .sf-carousel-enter,
+  .sf-card-stagger,
+  .sf-peek-swap,
+  .sf-gallery-img-in,
+  .sf-qty-pulse,
+  .sf-voice-bar {
+    animation: none !important;
+  }
+}

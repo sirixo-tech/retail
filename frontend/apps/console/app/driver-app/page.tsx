@@ -217,7 +217,10 @@ type DriverProfile = {
   vehicle: string;
   vehicle_type?: string | null;
   vehicle_number?: string | null;
+  license_number?: string | null;
   is_online?: boolean;
+  driver_lat?: number | null;
+  driver_lng?: number | null;
   last_lat?: number | null;
   last_lng?: number | null;
   last_location_at?: string | null;
@@ -379,7 +382,8 @@ function normalizeVehicleType(raw?: string | null): string {
 }
 
 function isCodOrder(order: Pick<DriverOrder, "payment_method">): boolean {
-  return (order.payment_method || "").trim().toLowerCase() === "cod";
+  const method = (order.payment_method || "").trim().toLowerCase();
+  return method === "cod" || method === "pay_at_store";
 }
 
 type DeliveryStage =
@@ -873,7 +877,13 @@ export default function DriverPwaPage() {
   const [lastGpsSyncedAt, setLastGpsSyncedAt] = useState<number | null>(null);
   const gpsWatchRef = useRef<number | null>(null);
   const gpsLastPostedAtRef = useRef<number>(0);
-  const gpsPendingCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const gpsPendingCoordsRef = useRef<{
+    lat: number;
+    lng: number;
+    heading?: number;
+    speed?: number;
+    accuracy_m?: number;
+  } | null>(null);
   const gpsThrottleTimerRef = useRef<number | null>(null);
   const gpsPostInFlightRef = useRef<boolean>(false);
 
@@ -958,6 +968,7 @@ export default function DriverPwaPage() {
   // Settings Form state + Hydration lock ref so polling never overwrites form edits
   const [vehicleTypeInput, setVehicleTypeInput] = useState("Motorcycle");
   const [vehicleNumberInput, setVehicleNumberInput] = useState("");
+  const [licenseNumberInput, setLicenseNumberInput] = useState("");
   const [sharePhoneInput, setSharePhoneInput] = useState(true);
   const [notifyNewOrderInput, setNotifyNewOrderInput] = useState(true);
   const [notifyChatInput, setNotifyChatInput] = useState(true);
@@ -1049,14 +1060,28 @@ export default function DriverPwaPage() {
       return;
     }
 
-    const pushLocation = (coords: { lat: number; lng: number }) => {
+    const pushLocation = (coords: {
+      lat: number;
+      lng: number;
+      heading?: number;
+      speed?: number;
+      accuracy_m?: number;
+    }) => {
       if (!driverToken || gpsPostInFlightRef.current) return;
       gpsPostInFlightRef.current = true;
       gpsLastPostedAtRef.current = Date.now();
+      const payload: Record<string, number> = {
+        lat: coords.lat,
+        lng: coords.lng,
+      };
+      if (coords.heading !== undefined) payload.heading = coords.heading;
+      if (coords.speed !== undefined) payload.speed = coords.speed;
+      if (coords.accuracy_m !== undefined) payload.accuracy_m = coords.accuracy_m;
+
       apiRequest(
         "POST",
         "/api/v1/driver-pwa/location",
-        { lat: coords.lat, lng: coords.lng },
+        payload,
         driverToken,
       )
         .then(() => {
@@ -1070,7 +1095,13 @@ export default function DriverPwaPage() {
         });
     };
 
-    const scheduleLocationSync = (coords: { lat: number; lng: number }) => {
+    const scheduleLocationSync = (coords: {
+      lat: number;
+      lng: number;
+      heading?: number;
+      speed?: number;
+      accuracy_m?: number;
+    }) => {
       const elapsed = Date.now() - gpsLastPostedAtRef.current;
       if (elapsed >= GPS_LOCATION_THROTTLE_MS) {
         if (gpsThrottleTimerRef.current !== null) {
@@ -1098,12 +1129,34 @@ export default function DriverPwaPage() {
 
     gpsWatchRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        const coords = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        };
-        setDriverGps(coords);
-        scheduleLocationSync(coords);
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const rawHeading = pos.coords.heading;
+        const rawSpeedMs = pos.coords.speed;
+        const rawAccuracy = pos.coords.accuracy;
+        const telemetry: {
+          lat: number;
+          lng: number;
+          heading?: number;
+          speed?: number;
+          accuracy_m?: number;
+        } = { lat, lng };
+        if (
+          typeof rawHeading === "number" &&
+          Number.isFinite(rawHeading) &&
+          rawHeading >= 0 &&
+          rawHeading <= 360
+        ) {
+          telemetry.heading = Number(rawHeading.toFixed(2));
+        }
+        if (typeof rawSpeedMs === "number" && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0) {
+          telemetry.speed = Math.min(300, Number((rawSpeedMs * 3.6).toFixed(2)));
+        }
+        if (typeof rawAccuracy === "number" && Number.isFinite(rawAccuracy) && rawAccuracy >= 0) {
+          telemetry.accuracy_m = Math.min(10000, Number(rawAccuracy.toFixed(2)));
+        }
+        setDriverGps({ lat, lng });
+        scheduleLocationSync(telemetry);
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
@@ -1160,12 +1213,25 @@ export default function DriverPwaPage() {
             isOnlineRef.current = data.driver.is_online;
           }
 
+          const srvLat = data.driver.driver_lat ?? data.driver.last_lat ?? null;
+          const srvLng = data.driver.driver_lng ?? data.driver.last_lng ?? null;
+          if (
+            typeof srvLat === "number" &&
+            typeof srvLng === "number" &&
+            Number.isFinite(srvLat) &&
+            Number.isFinite(srvLng) &&
+            (srvLat !== 0 || srvLng !== 0)
+          ) {
+            setDriverGps((prev) => prev ?? { lat: srvLat, lng: srvLng });
+          }
+
           if (hydratedDriverIdRef.current !== data.driver.id) {
             hydratedDriverIdRef.current = data.driver.id;
             setVehicleTypeInput(
               normalizeVehicleType(data.driver.vehicle_type || data.driver.vehicle),
             );
             setVehicleNumberInput((data.driver.vehicle_number || "").trim());
+            setLicenseNumberInput((data.driver.license_number || "").trim());
             setSharePhoneInput(data.driver.share_phone);
             setNotifyNewOrderInput(data.driver.notify_new_order);
             setNotifyChatInput(data.driver.notify_chat);
@@ -1564,6 +1630,7 @@ export default function DriverPwaPage() {
     try {
       const cleanVehicleType = normalizeVehicleType(vehicleTypeInput);
       const cleanVehicleNumber = vehicleNumberInput.trim().toUpperCase();
+      const cleanLicenseNumber = licenseNumberInput.trim().toUpperCase();
       const cleanNote = noteInput.trim();
       await apiRequest(
         "PUT",
@@ -1571,6 +1638,7 @@ export default function DriverPwaPage() {
         {
           vehicle_type: cleanVehicleType,
           vehicle_number: cleanVehicleNumber || null,
+          license_number: cleanLicenseNumber || null,
           vehicle: cleanVehicleType,
           share_phone: sharePhoneInput,
           notify_new_order: notifyNewOrderInput,
@@ -2328,6 +2396,11 @@ export default function DriverPwaPage() {
                         <ShieldCheck size={15} />
                         <span>Complete Delivery &amp; Verify OTP</span>
                       </button>
+                    ) : focusedStage === "failed" ? (
+                      <div className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3 text-[13px] font-semibold text-rose-700">
+                        <XCircle size={15} />
+                        <span>Delivery Failed</span>
+                      </div>
                     ) : null}
 
                     {focusedStage && ["assigned", "out_for_delivery", "arrived"].includes(focusedStage) ? (
@@ -2618,7 +2691,7 @@ export default function DriverPwaPage() {
                               >
                                 Arrived at Customer
                               </button>
-                            ) : (
+                            ) : stage === "arrived" ? (
                               <button
                                 type="button"
                                 disabled={actionBusyId === order.id}
@@ -2627,17 +2700,29 @@ export default function DriverPwaPage() {
                               >
                                 Complete &amp; Verify OTP
                               </button>
+                            ) : stage === "failed" ? (
+                              <span className="inline-flex flex-1 h-9 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-[12px] font-semibold text-rose-700">
+                                <XCircle size={13} />
+                                <span>Delivery Failed</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex flex-1 h-9 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-[12px] font-semibold text-emerald-700">
+                                <CheckCircle2 size={13} />
+                                <span>Delivered</span>
+                              </span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            disabled={actionBusyId === order.id}
-                            onClick={() => openFailedModal(order)}
-                            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/60 px-3 text-[11.5px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
-                          >
-                            <XCircle size={12} />
-                            <span>Mark Undeliverable / Failed</span>
-                          </button>
+                          {["assigned", "out_for_delivery", "arrived"].includes(stage) ? (
+                            <button
+                              type="button"
+                              disabled={actionBusyId === order.id}
+                              onClick={() => openFailedModal(order)}
+                              className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/60 px-3 text-[11.5px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle size={12} />
+                              <span>Mark Undeliverable / Failed</span>
+                            </button>
+                          ) : null}
                         </div>
                       </div>
                     );
@@ -2866,6 +2951,11 @@ export default function DriverPwaPage() {
                       {driverVehicleType}
                       {driverVehicleNumber ? ` • ${driverVehicleNumber}` : ""}
                     </span>
+                    {driver?.license_number ? (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        DL: {driver.license_number}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -2910,6 +3000,20 @@ export default function DriverPwaPage() {
                     className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-[13px] font-semibold uppercase text-slate-900 outline-none focus:border-[#2563eb] focus:bg-white"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-slate-700">
+                  Driving License Number
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={licenseNumberInput}
+                  onChange={(e) => setLicenseNumberInput(e.target.value.toUpperCase())}
+                  placeholder="KA01-20220012345"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-[13px] font-semibold uppercase text-slate-900 outline-none focus:border-[#2563eb] focus:bg-white"
+                />
               </div>
               <p className="-mt-2 text-[11.5px] text-slate-500">
                 Your vehicle type and registration plate are displayed to customers on their live order tracking page.
@@ -3285,7 +3389,7 @@ export default function DriverPwaPage() {
                 </span>
               </div>
               <p className="mt-1 text-[12.5px] text-slate-500">
-                Ask {otpModalOrder.customer_name} for their 4-digit delivery verification code.
+                Ask {otpModalOrder.customer_name} for their 6-digit delivery verification code.
               </p>
 
               {isCodOrder(otpModalOrder) ? (
@@ -3329,7 +3433,7 @@ export default function DriverPwaPage() {
               maxLength={6}
               value={otpInput}
               onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ""))}
-              placeholder="Enter 4-digit OTP"
+              placeholder="Enter 6-digit OTP"
               className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-center text-lg font-semibold tracking-[0.25em] text-slate-900 outline-none focus:border-[#2563eb] focus:bg-white"
             />
 
@@ -3337,7 +3441,7 @@ export default function DriverPwaPage() {
               type="button"
               disabled={
                 actionBusyId === otpModalOrder.id ||
-                otpInput.trim().length < 4 ||
+                otpInput.trim().length < 6 ||
                 (isCodOrder(otpModalOrder) && !codCollectedConfirmed)
               }
               onClick={() =>

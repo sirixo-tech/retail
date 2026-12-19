@@ -122,6 +122,7 @@ const GATEWAY_LABELS: Record<PaymentMethodKey, { title: string; subtitle: string
   phonepe: { title: "PhonePe (UPI & Wallets)", subtitle: "Fast PhonePe UPI & BHIM checkout", badge: "UPI" },
   paytm: { title: "Paytm (UPI, Wallet & Cards)", subtitle: "Paytm UPI, Wallet, Cards & Banks", badge: "PTM" },
   stripe: { title: "Credit & Debit Cards (Stripe)", subtitle: "Visa, Mastercard, RuPay & Amex", badge: "CARD" },
+  wallet: { title: "Store Wallet", subtitle: "Pay instantly using your available Store Wallet balance", badge: "WLT" },
   cod: { title: "Cash on Delivery", subtitle: "Pay cash at doorstep upon delivery", badge: "COD" },
 };
 

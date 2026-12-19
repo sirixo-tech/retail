@@ -48,7 +48,9 @@ export interface ThemeLayoutProps {
   onOpenCart: () => void;
   onOpenLogin: () => void;
   onOpenOrders: () => void;
-  onOpenQuickView: (item: StorefrontProduct) => void;
+  onOpenQuickView: (item: StorefrontProduct, siblings?: StorefrontProduct[]) => void;
+  promotedProduct?: StorefrontProduct | null;
+  onPromotedProductHandled?: () => void;
   onOpenTryOn?: (item: StorefrontProduct) => void;
   onSelectFashionSize?: (item: StorefrontProduct) => void;
   tryonEnabled?: boolean;

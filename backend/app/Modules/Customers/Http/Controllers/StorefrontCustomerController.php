@@ -7,6 +7,7 @@ use App\Modules\Customers\Models\CustomerAddress;
 use App\Modules\Customers\Services\CustomerAccountDeletionService;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Customers\Support\CustomerWalletService;
+use App\Modules\Customers\Support\OrderFeedbackResolver;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Orders\Actions\StorefrontCartQuoteAction;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
@@ -661,8 +662,9 @@ class StorefrontCustomerController extends Controller
 
         $returnsPolicy = $this->returnPolicy->forStore($store);
         $telemetryByOrder = DriverTelemetryResolver::forOrders($orders);
+        $ratingsByOrder = OrderFeedbackResolver::forOrderIds($orderIds, (string) $store->tenant_id);
 
-        $out = $orders->map(function ($order) use ($linesByOrder, $storeItemMeta, $returnsByOrder, $returnLinesByReturn, $returnsPolicy, $store, $telemetryByOrder): array {
+        $out = $orders->map(function ($order) use ($linesByOrder, $storeItemMeta, $returnsByOrder, $returnLinesByReturn, $returnsPolicy, $store, $telemetryByOrder, $ratingsByOrder): array {
             $snap = is_string($order->address_snapshot ?? null)
                 ? (json_decode($order->address_snapshot, true) ?: [])
                 : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
@@ -743,6 +745,7 @@ class StorefrontCustomerController extends Controller
                 'fulfillment' => (string) ($order->fulfillment ?? 'delivery'),
                 'subtotal_paise' => (int) ($order->subtotal_paise ?? 0),
                 'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+                'tip_paise' => (int) ($order->tip_paise ?? 0),
                 'discount_paise' => (int) ($order->discount_paise ?? 0),
                 'total_paise' => (int) ($order->total_paise ?? 0),
                 'coupon_code' => $order->coupon_code ?? null,
@@ -765,6 +768,7 @@ class StorefrontCustomerController extends Controller
                 'driver_lng' => $driverMeta['driver_lng'] ?? null,
                 'tracking_token' => $this->auth->makeOrderTrackingToken((string) $order->id, (string) $store->tenant_id),
                 'return_eligibility' => $this->returnPolicy->eligibilityForOrder($order, $returnsPolicy, $lines),
+                'delivery_rating' => $ratingsByOrder[(string) $order->id] ?? null,
                 'lines' => $lines,
                 'returns' => $returns,
                 'created_at' => $order->created_at,
@@ -772,6 +776,142 @@ class StorefrontCustomerController extends Controller
         })->values()->all();
 
         return ApiResponse::ok(['orders' => $out]);
+    }
+
+    public function submitOrderFeedback(Request $request, string $slug, string $order): JsonResponse
+    {
+        $store = $this->resolveStore($slug);
+        if (! $store) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        $resolved = $this->auth->resolve($request, $store);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthenticated', 'Please sign in to submit delivery feedback.', 401);
+        }
+
+        $data = $request->validate([
+            'rating' => ['required', 'integer', 'min:1', 'max:5'],
+            'tags' => ['nullable', 'array', 'max:8'],
+            'tags.*' => ['string', 'max:40'],
+            'comment' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $orderRef = trim($order);
+        $orderRow = DB::table('orders')
+            ->where('tenant_id', $store->tenant_id)
+            ->where('store_id', $store->id)
+            ->where(function ($q) use ($orderRef): void {
+                if (Str::isUuid($orderRef)) {
+                    $q->where('id', $orderRef)->orWhere('number', $orderRef);
+                } else {
+                    $q->where('number', $orderRef);
+                }
+            })
+            ->first();
+
+        if (! $orderRow) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+
+        $customer = $resolved['customer'];
+        $owned = false;
+        if (! empty($orderRow->customer_id)) {
+            $owned = (string) $orderRow->customer_id === (string) $customer->id;
+        } else {
+            $custPhone = $this->auth->normalizePhone10((string) ($customer->phone_e164 ?? ''));
+            $orderPhone = $this->auth->normalizePhone10((string) ($orderRow->customer_phone ?? ''));
+            $owned = strlen($custPhone) === 10 && $custPhone === $orderPhone;
+        }
+
+        if (! $owned) {
+            return ApiResponse::error('auth.forbidden', 'You can only rate your own orders.', 403);
+        }
+
+        $isDelivered = in_array((string) $orderRow->status, ['delivered', 'picked_up', 'completed'], true)
+            || (string) ($orderRow->delivery_status ?? '') === 'delivered';
+        if (! $isDelivered) {
+            return ApiResponse::error(
+                'order.not_delivered',
+                'You can rate your order after it has been delivered or picked up.',
+                422
+            );
+        }
+
+        $tags = [];
+        if (isset($data['tags']) && is_array($data['tags'])) {
+            $seen = [];
+            foreach ($data['tags'] as $tag) {
+                $clean = trim((string) $tag);
+                if ($clean !== '' && ! isset($seen[strtolower($clean)])) {
+                    $seen[strtolower($clean)] = true;
+                    $tags[] = $clean;
+                }
+            }
+        }
+        $comment = isset($data['comment']) && trim((string) $data['comment']) !== ''
+            ? trim((string) $data['comment'])
+            : null;
+
+        $saved = DB::transaction(function () use ($store, $customer, $orderRow, $data, $tags, $comment): object {
+            $now = now();
+            $existing = DB::table('customer_feedback')
+                ->where('tenant_id', $store->tenant_id)
+                ->where('order_id', $orderRow->id)
+                ->lockForUpdate()
+                ->first();
+
+            $hasTagsCol = Schema::hasColumn('customer_feedback', 'tags');
+            $hasUpdatedAtCol = Schema::hasColumn('customer_feedback', 'updated_at');
+
+            if ($existing) {
+                $update = [
+                    'rating' => (int) $data['rating'],
+                    'comment' => $comment,
+                ];
+                if ($hasTagsCol) {
+                    $update['tags'] = json_encode($tags);
+                }
+                if ($hasUpdatedAtCol) {
+                    $update['updated_at'] = $now;
+                }
+                DB::table('customer_feedback')->where('id', $existing->id)->update($update);
+
+                return DB::table('customer_feedback')->where('id', $existing->id)->first();
+            }
+
+            $id = (string) Str::uuid7();
+            $insert = [
+                'id' => $id,
+                'tenant_id' => (string) $store->tenant_id,
+                'customer_id' => (string) $customer->id,
+                'order_id' => (string) $orderRow->id,
+                'rating' => (int) $data['rating'],
+                'comment' => $comment,
+                'created_at' => $now,
+            ];
+            if ($hasTagsCol) {
+                $insert['tags'] = json_encode($tags);
+            }
+            if ($hasUpdatedAtCol) {
+                $insert['updated_at'] = $now;
+            }
+            DB::table('customer_feedback')->insert($insert);
+
+            return DB::table('customer_feedback')->where('id', $id)->first();
+        });
+
+        $formatted = OrderFeedbackResolver::formatRow($saved);
+
+        return ApiResponse::ok([
+            'id' => $formatted['id'],
+            'order_id' => (string) $orderRow->id,
+            'rating' => $formatted['rating'],
+            'tags' => $formatted['tags'],
+            'comment' => $formatted['comment'],
+            'created_at' => $formatted['created_at'],
+            'updated_at' => $formatted['updated_at'],
+        ]);
     }
 
     public function publicCoupons(Request $request, string $slug): JsonResponse
@@ -843,6 +983,9 @@ class StorefrontCustomerController extends Controller
             'state_code' => ['nullable', 'string', 'max:16'],
             'gstin' => ['nullable', 'string', 'max:20'],
             'customer_gstin' => ['nullable', 'string', 'max:20'],
+            'fulfillment_type' => ['nullable', 'string', 'in:delivery,pickup,takeaway'],
+            'fulfillment' => ['nullable', 'string', 'in:delivery,pickup,takeaway'],
+            'tip_paise' => ['nullable', 'integer', 'min:0', 'max:50000'],
         ]);
 
         $resolved = $this->auth->resolve($request, $store);
@@ -853,6 +996,8 @@ class StorefrontCustomerController extends Controller
         $isScheduled = ! empty($data['delivery_slot_id'])
             || ! empty($data['delivery_slot_date'])
             || ! empty($data['is_scheduled']);
+        $fulfillmentType = strtolower(trim((string) ($data['fulfillment_type'] ?? ($data['fulfillment'] ?? 'delivery'))));
+        $tipPaise = (int) ($data['tip_paise'] ?? 0);
 
         $quote = $this->quoter->quote(
             $store,
@@ -868,6 +1013,8 @@ class StorefrontCustomerController extends Controller
             $lat,
             $lng,
             $isScheduled,
+            $tipPaise,
+            $fulfillmentType,
         );
 
         return ApiResponse::ok($quote);

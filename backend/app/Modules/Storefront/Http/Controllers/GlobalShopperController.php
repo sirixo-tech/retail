@@ -7,6 +7,7 @@ namespace App\Modules\Storefront\Http\Controllers;
 use App\Http\Controllers\Controller;
 use App\Modules\Customers\Services\CustomerAccountDeletionService;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Customers\Support\OrderFeedbackResolver;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Services\DeliveryPromiseService;
@@ -785,8 +786,9 @@ class GlobalShopperController extends Controller
                 : collect();
 
             $telemetryByOrder = DriverTelemetryResolver::forOrders($orders);
+            $ratingsByOrder = OrderFeedbackResolver::forOrderIds($orderIds);
 
-            return $orders->map(function (object $order) use ($storesById, $linesByOrder, $deliveriesByOrder, $latestReturnByOrder, $telemetryByOrder): array {
+            return $orders->map(function (object $order) use ($storesById, $linesByOrder, $deliveriesByOrder, $latestReturnByOrder, $telemetryByOrder, $ratingsByOrder): array {
                 $orderId = (string) $order->id;
                 $tenantId = (string) $order->tenant_id;
                 /** @var Store|null $store */
@@ -894,6 +896,7 @@ class GlobalShopperController extends Controller
                     'refunded_paise' => (int) ($order->refunded_paise ?? 0),
                     'subtotal_paise' => (int) ($order->subtotal_paise ?? 0),
                     'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+                    'tip_paise' => (int) ($order->tip_paise ?? 0),
                     'discount_paise' => (int) ($order->discount_paise ?? 0),
                     'total_paise' => (int) ($order->total_paise ?? 0),
                     'item_count' => $itemCount,
@@ -911,6 +914,7 @@ class GlobalShopperController extends Controller
                     'driver_lat' => $driverMeta['driver_lat'] ?? null,
                     'driver_lng' => $driverMeta['driver_lng'] ?? null,
                     'return_status' => $latestReturn ? (string) $latestReturn->status : null,
+                    'delivery_rating' => $ratingsByOrder[$orderId] ?? null,
                     'items' => $items,
                     'lines' => $items,
                     'created_at' => $order->created_at,

@@ -18,7 +18,7 @@ use RuntimeException;
 class InvoiceOrder
 {
     /** @var list<string> */
-    private const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe'];
+    private const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe', 'wallet'];
 
     public function __construct(private ReserveStock $reservations, private PostLoyalty $loyalty) {}
 
@@ -102,6 +102,7 @@ class InvoiceOrder
 
             $delivery = (int) ($lockedOrder->delivery_fee_paise ?? 0);
             $packagingFee = max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0));
+            $tipPaise = max(0, (int) ($lockedOrder->tip_paise ?? ($snapshot['tip_paise'] ?? 0)));
 
             // R2-H15: Use canonical OrderTaxCalculator so Final Tax Invoice === PlaceOrder === StorefrontCartQuoteAction
             // with round_off_paise === 0 across 0%/5%/12%/18%/28% GST, Cess, inclusive/exclusive, and interstate IGST.
@@ -181,6 +182,24 @@ class InvoiceOrder
                     'split' => ['taxable' => $packagingFee, 'cgst' => 0, 'sgst' => 0, 'igst' => 0, 'total' => $packagingFee],
                 ];
                 $subtotal += $packagingFee;
+            }
+
+            if ($tipPaise > 0) {
+                $built[] = [
+                    'item_id' => null,
+                    'name' => 'Rider Tip',
+                    'hsn' => null,
+                    'qty' => 1,
+                    'unit' => $tipPaise,
+                    'unit_cost_paise' => 0,
+                    'gross' => $tipPaise,
+                    'discount_paise' => 0,
+                    'gst_bps' => 0,
+                    'cess_bps' => 0,
+                    'cess_paise' => 0,
+                    'split' => ['taxable' => $tipPaise, 'cgst' => 0, 'sgst' => 0, 'igst' => 0, 'total' => $tipPaise],
+                ];
+                $subtotal += $tipPaise;
             }
 
             $computed = $subtotal + $cgst + $sgst + $igst + $cessTotal;

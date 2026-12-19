@@ -41,6 +41,7 @@ import {
   toFallbackLanguageMeta,
   tStorefront,
 } from "../../lib/storefront-i18n";
+import { isMobileViewport } from "../../components/instamart-product-peek-modal";
 import type { CatalogItem, ThemeLayoutProps } from "../../theme-layouts";
 import { ThemeProductDetail } from "../shared/ThemeProductDetail";
 import { ThemeShopListing } from "../shared/ThemeShopListing";
@@ -85,6 +86,9 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
     onOpenCart,
     onOpenLogin,
     onOpenOrders,
+    onOpenQuickView,
+    promotedProduct,
+    onPromotedProductHandled,
     onOpenContactModal,
     onOpenAddressModal,
     selectedAddressLabel,
@@ -193,7 +197,20 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  useEffect(() => {
+    if (!promotedProduct) return;
+    setSelectedProduct(promotedProduct as CatalogItem);
+    setSubView("product");
+    onPromotedProductHandled?.();
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [promotedProduct, onPromotedProductHandled]);
+
   function openProduct(item: CatalogItem) {
+    if (isMobileViewport()) {
+      const pool = effectiveView === "shop" && visibleItems.length > 0 ? visibleItems : allItems;
+      onOpenQuickView(item, pool);
+      return;
+    }
     setSelectedProduct(item);
     setSubView("product");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
@@ -665,6 +682,7 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                   const mrp = item.mrp_paise ?? 0;
                   const hasDiscount = mrp > price && price > 0;
                   const pct = hasDiscount ? Math.round(((mrp - price) / mrp) * 100) : 0;
+                  const outOfStock = item.in_stock === false || item.is_available === false;
                   const isFav = wishlistIds.includes(item.id);
                   const displayName = localizeProductName(item, langCode);
                   return (
@@ -674,10 +692,22 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                     >
                       <div>
                         <div className={`relative ${appearance.imageAspectClass} w-full overflow-hidden rounded-[16px] ${darkMode ? "bg-[#1F242E]" : "bg-slate-100"}`}>
-                          <button type="button" onClick={() => showQuickViewModal && openProduct(item)} className="block h-full w-full cursor-pointer">
-                            {img ? <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition group-hover:scale-105`} /> : null}
+                          <button
+                            type="button"
+                            onClick={() => showQuickViewModal && openProduct(item)}
+                            className={`block h-full w-full cursor-pointer transition duration-200 ${
+                              outOfStock ? "grayscale opacity-50" : ""
+                            }`}
+                          >
+                            {img ? <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition ${outOfStock ? "" : "group-hover:scale-105"}`} /> : null}
                           </button>
-                          {showDiscountBadge && pct >= 1 ? (
+                          {outOfStock ? (
+                            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 px-2 text-center backdrop-blur-[4px]">
+                              <span className="text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white">
+                                {tStorefront(langCode, "outOfStock")}
+                              </span>
+                            </div>
+                          ) : showDiscountBadge && pct >= 1 ? (
                             <span className="absolute left-2 top-2 rounded-full bg-[#ec4899] px-2 py-0.5 text-[10px] font-extrabold text-white">
                               {pct}% OFF
                             </span>
@@ -690,37 +720,43 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                                 onToggleWishlist(item.id);
                               }}
                               aria-label={isFav ? "Remove from wishlist" : "Add to wishlist"}
-                              className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-white/95 text-slate-700 shadow-sm cursor-pointer"
+                              className="absolute right-2 top-2 z-20 grid size-7 place-items-center rounded-full bg-white/95 text-slate-700 shadow-sm cursor-pointer"
                             >
                               <Heart size={12} className={isFav ? "fill-rose-500 text-rose-500" : ""} />
                             </button>
                           ) : null}
                         </div>
-                        <button type="button" onClick={() => showQuickViewModal && openProduct(item)} className="mt-3 block w-full text-left text-xs font-extrabold leading-snug text-[#1e1b4b] dark:text-white line-clamp-2 hover:text-[#7c5cfa] cursor-pointer">
-                          {displayName}
-                        </button>
-                        {item.is_returnable === false ? (
-                          <span
-                            title="Not eligible for return or refund"
-                            className={`mt-1 inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
-                              darkMode
-                                ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
-                                : "border-rose-200 bg-rose-50 text-rose-700"
-                            }`}
-                          >
-                            <Ban size={8.5} className="shrink-0" />
-                            <span>Non-Returnable</span>
-                          </span>
-                        ) : null}
+                        <div className={`transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
+                          <button type="button" onClick={() => showQuickViewModal && openProduct(item)} className="mt-3 block w-full text-left text-xs font-extrabold leading-snug text-[#1e1b4b] dark:text-white line-clamp-2 hover:text-[#7c5cfa] cursor-pointer">
+                            {displayName}
+                          </button>
+                          {item.is_returnable === false ? (
+                            <span
+                              title="Not eligible for return or refund"
+                              className={`mt-1 inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
+                                darkMode
+                                  ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
+                                  : "border-rose-200 bg-rose-50 text-rose-700"
+                              }`}
+                            >
+                              <Ban size={8.5} className="shrink-0" />
+                              <span>Non-Returnable</span>
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                       <div className="mt-2.5 sm:mt-3 flex items-center justify-between gap-1 sm:gap-2 min-w-0">
-                        <div className="min-w-0 flex items-baseline gap-1 sm:gap-1.5 flex-wrap">
+                        <div className={`min-w-0 flex items-baseline gap-1 sm:gap-1.5 flex-wrap transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                           <span className="num truncate text-[12px] sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">{formatPrice(price)}</span>
                           {showMrpStrike && hasDiscount ? (
                             <span className="num truncate text-[10px] sm:text-[11px] text-slate-400 line-through">{formatPrice(mrp)}</span>
                           ) : null}
                         </div>
-                        {count > 0 ? (
+                        {outOfStock ? (
+                          <button type="button" disabled aria-label={`${displayName} out of stock`} className="grid size-7 sm:size-8.5 shrink-0 place-items-center rounded-full border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed">
+                            <ShoppingCart size={13} className="sm:size-3.5 opacity-60" />
+                          </button>
+                        ) : count > 0 ? (
                           <div className="inline-flex h-7 sm:h-8 shrink-0 items-center rounded-full bg-[#7c5cfa] px-0.5 sm:px-1 text-white text-[11px] sm:text-xs font-bold">
                             <button type="button" onClick={() => decItem(item)} className="px-0.5 sm:px-1 cursor-pointer"><Minus size={11} /></button>
                             <span className="num px-0.5 sm:px-1">{count}</span>
@@ -762,6 +798,7 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                 const mrp = item.mrp_paise ?? 0;
                 const hasDiscount = mrp > price && price > 0;
                 const pct = hasDiscount ? Math.round(((mrp - price) / mrp) * 100) : 0;
+                const outOfStock = item.in_stock === false || item.is_available === false;
                 const isFav = wishlistIds.includes(item.id);
                 const displayName = localizeProductName(item, langCode);
 
@@ -777,13 +814,21 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                           onClick={() => {
                             if (showQuickViewModal) openProduct(item);
                           }}
-                          className={`block h-full w-full ${showQuickViewModal ? "cursor-pointer" : "cursor-default"}`}
+                          className={`block h-full w-full transition duration-200 ${showQuickViewModal ? "cursor-pointer" : "cursor-default"} ${
+                            outOfStock ? "grayscale opacity-50" : ""
+                          }`}
                         >
                           {img ? (
-                            <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition group-hover:scale-105`} />
+                            <img src={img} alt={displayName} className={`h-full w-full ${appearance.imageFitClass} transition ${outOfStock ? "" : "group-hover:scale-105"}`} />
                           ) : null}
                         </button>
-                        {showDiscountBadge && pct >= 1 ? (
+                        {outOfStock ? (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-slate-900/78 dark:bg-black/82 py-1 px-2 text-center backdrop-blur-[4px]">
+                            <span className="text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white">
+                              {tStorefront(langCode, "outOfStock")}
+                            </span>
+                          </div>
+                        ) : showDiscountBadge && pct >= 1 ? (
                           <span className="absolute left-2 top-2 rounded-full bg-[#ec4899] px-2 py-0.5 text-[10px] font-extrabold text-white shadow-xs">
                             {pct}% OFF
                           </span>
@@ -792,7 +837,7 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                             {tStorefront(langCode, "popular")}
                           </span>
                         ) : null}
-                        <div className="absolute right-2 top-2 flex flex-col gap-1">
+                        <div className="absolute right-2 top-2 z-20 flex flex-col gap-1">
                           {showWishlist ? (
                             <button
                               type="button"
@@ -819,34 +864,36 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (showQuickViewModal) openProduct(item);
-                        }}
-                        className={`mt-3 block w-full text-left text-xs font-extrabold leading-snug text-[#1e1b4b] dark:text-white line-clamp-2 ${
-                          showQuickViewModal ? "hover:text-[#7c5cfa] cursor-pointer" : "cursor-default"
-                        }`}
-                      >
-                        {displayName}
-                      </button>
-                      {item.is_returnable === false ? (
-                        <span
-                          title="Not eligible for return or refund"
-                          className={`mt-1 inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
-                            darkMode
-                              ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
-                              : "border-rose-200 bg-rose-50 text-rose-700"
+                      <div className={`transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (showQuickViewModal) openProduct(item);
+                          }}
+                          className={`mt-3 block w-full text-left text-xs font-extrabold leading-snug text-[#1e1b4b] dark:text-white line-clamp-2 ${
+                            showQuickViewModal ? "hover:text-[#7c5cfa] cursor-pointer" : "cursor-default"
                           }`}
                         >
-                          <Ban size={8.5} className="shrink-0" />
-                          <span>Non-Returnable</span>
-                        </span>
-                      ) : null}
+                          {displayName}
+                        </button>
+                        {item.is_returnable === false ? (
+                          <span
+                            title="Not eligible for return or refund"
+                            className={`mt-1 inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[9px] font-bold leading-tight ${
+                              darkMode
+                                ? "border-rose-900/60 bg-rose-950/50 text-rose-300"
+                                : "border-rose-200 bg-rose-50 text-rose-700"
+                            }`}
+                          >
+                            <Ban size={8.5} className="shrink-0" />
+                            <span>Non-Returnable</span>
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="mt-2.5 sm:mt-3 flex items-center justify-between gap-1 sm:gap-2 min-w-0">
-                      <div className="min-w-0 flex items-baseline gap-1 sm:gap-1.5 flex-wrap">
+                      <div className={`min-w-0 flex items-baseline gap-1 sm:gap-1.5 flex-wrap transition duration-200 ${outOfStock ? "opacity-60" : ""}`}>
                         <span className="num truncate text-[12px] sm:text-sm font-extrabold text-[#1e1b4b] dark:text-white">
                           {formatPrice(price)}
                         </span>
@@ -861,7 +908,16 @@ export function WonderKidsTheme(props: ThemeLayoutProps) {
                             +1
                           </span>
                         ) : null}
-                        {count > 0 ? (
+                        {outOfStock ? (
+                          <button
+                            type="button"
+                            disabled
+                            aria-label={`${displayName} out of stock`}
+                            className="grid size-7 sm:size-8.5 shrink-0 place-items-center rounded-full border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed"
+                          >
+                            <ShoppingCart size={13} className="sm:size-3.5 opacity-60" />
+                          </button>
+                        ) : count > 0 ? (
                           <div className={`inline-flex h-7 sm:h-8 items-center rounded-full bg-[#7c5cfa] px-0.5 sm:px-1 text-white text-[11px] sm:text-xs font-bold ${recentlyAddedId === item.id ? "sf-cart-pop" : ""}`}>
                             <button type="button" onClick={() => decItem(item)} className="px-0.5 sm:px-1 cursor-pointer">
                               <Minus size={11} />

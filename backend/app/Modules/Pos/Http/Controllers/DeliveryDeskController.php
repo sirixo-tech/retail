@@ -16,6 +16,7 @@ use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\BusinessModules;
 use App\Support\PlatformConfig;
 use App\Support\PortalTokenRevocation;
 use App\Support\Tenancy\TenantContext;
@@ -27,6 +28,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class DeliveryDeskController
@@ -91,6 +93,31 @@ class DeliveryDeskController
 
         $messages = app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order, $body) {
             $this->insertMessage($order, 'customer', (string) ($order->customer_name ?: 'Customer'), $body);
+
+            if (! empty($order->delivery_staff_id)) {
+                try {
+                    $driverUserId = DB::table('staff_profiles')
+                        ->where('tenant_id', $order->tenant_id)
+                        ->where('id', $order->delivery_staff_id)
+                        ->value('user_id');
+                    if ($driverUserId) {
+                        $senderName = trim((string) ($order->customer_name ?: 'Customer'));
+                        app(StoreOrderNotifier::class)->sendDriverPush(
+                            (string) $order->tenant_id,
+                            [(string) $driverUserId],
+                            'driver_chat',
+                            "New message on Order #{$order->number}",
+                            mb_substr("{$senderName}: {$body}", 0, 140),
+                            [
+                                'type' => 'delivery.chat',
+                                'order_id' => (string) $order->id,
+                                'order_number' => (string) $order->number,
+                            ],
+                        );
+                    }
+                } catch (\Throwable) {
+                }
+            }
 
             return $this->messagesFor((string) $order->id);
         });
@@ -894,6 +921,14 @@ class DeliveryDeskController
 
         app(TenantContext::class)->setTenantId((string) $authorizedProfile->tenant_id);
 
+        if (! BusinessModules::isEnabledForTenant((string) $authorizedProfile->tenant_id, 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
+                403
+            );
+        }
+
         if (! PortalAuthController::isMethodEnabled((string) $authorizedProfile->tenant_id, 'driver', 'email_password')) {
             return ApiResponse::error(
                 'auth.method_disabled',
@@ -939,6 +974,108 @@ class DeliveryDeskController
         }
 
         return ApiResponse::ok(['logged_out' => true]);
+    }
+
+    /**
+     * GET /api/v1/driver-pwa/me
+     * Lightweight driver profile + default store coords + duty status without loading 100 orders.
+     */
+    public function driverPwaMe(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver sign-in is required.', 401);
+        }
+        [$tenantId, $staffProfile, $user, $partnerSettings] = $resolved;
+        $staffId = (string) $staffProfile->id;
+
+        $defaultStore = DB::table('stores')
+            ->where('tenant_id', $tenantId)
+            ->orderByDesc('is_default')
+            ->orderBy('created_at')
+            ->first();
+        $storeMeta = $this->extractDriverStoreMeta($defaultStore);
+
+        $driverGps = Cache::get("driver_gps:{$staffId}");
+        $resolvedVehicleType = (property_exists($staffProfile, 'driver_vehicle_type') && ! empty($staffProfile->driver_vehicle_type))
+            ? (string) $staffProfile->driver_vehicle_type
+            : (string) ($partnerSettings->vehicle ?? 'Motorcycle');
+        $resolvedVehicleNumber = (property_exists($staffProfile, 'driver_vehicle_number') && ! empty($staffProfile->driver_vehicle_number))
+            ? (string) $staffProfile->driver_vehicle_number
+            : null;
+        $resolvedLicenseNumber = (property_exists($staffProfile, 'driver_license_number') && ! empty($staffProfile->driver_license_number))
+            ? (string) $staffProfile->driver_license_number
+            : null;
+        $isOnline = property_exists($staffProfile, 'driver_is_online') && $staffProfile->driver_is_online !== null
+            ? (bool) $staffProfile->driver_is_online
+            : true;
+
+        return ApiResponse::ok([
+            'authenticated' => true,
+            'driver' => [
+                'id' => $staffId,
+                'tenant_id' => $tenantId,
+                'user_id' => (string) $staffProfile->user_id,
+                'name' => (string) $staffProfile->display_name,
+                'phone' => (string) ($user->phone_e164 ?? ''),
+                'email' => (string) ($user->email ?? ''),
+                'vehicle' => $resolvedVehicleType,
+                'vehicle_type' => $resolvedVehicleType,
+                'vehicle_number' => $resolvedVehicleNumber,
+                'license_number' => $resolvedLicenseNumber,
+                'is_online' => $isOnline,
+                'driver_lat' => is_array($driverGps) && isset($driverGps['lat']) ? (float) $driverGps['lat'] : null,
+                'driver_lng' => is_array($driverGps) && isset($driverGps['lng']) ? (float) $driverGps['lng'] : null,
+                'battery_pct' => is_array($driverGps) && isset($driverGps['battery_pct']) ? (float) $driverGps['battery_pct'] : null,
+                'share_phone' => (bool) ($partnerSettings->share_phone ?? true),
+                'notify_new_order' => (bool) ($partnerSettings->notify_new_order ?? true),
+                'notify_chat' => (bool) ($partnerSettings->notify_chat ?? true),
+                'note' => $this->sanitizeNote((string) ($partnerSettings->note ?? '')),
+                'store_name' => $storeMeta['name'],
+                'store_address' => $storeMeta['address'],
+                'store_city' => $storeMeta['city'],
+                'store_lat' => $storeMeta['lat'],
+                'store_lng' => $storeMeta['lng'],
+                'store_has_coordinates' => $storeMeta['has_coords'],
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/token/refresh
+     * Rotates an active driver token to a fresh token with full TTL and revokes the previous token.
+     */
+    public function driverPwaRefreshToken(Request $request): JsonResponse
+    {
+        $oldToken = $this->presentedDriverToken($request);
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved || ! is_string($oldToken) || $oldToken === '') {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        if (! BusinessModules::isEnabledForTenant($tenantId, 'delivery')) {
+            return ApiResponse::error(
+                'module.disabled',
+                'Delivery & Driver App module is disabled for this store.',
+                403
+            );
+        }
+
+        $lifetime = $this->driverTokenLifetimeMinutes();
+        $newToken = $this->issueDriverToken(
+            $tenantId,
+            (string) $staffProfile->id,
+            (string) $user->id,
+            $lifetime,
+        );
+        PortalTokenRevocation::revoke('driver', $oldToken, now()->addDays(30));
+
+        return ApiResponse::ok([
+            'token' => $newToken,
+            'driver_token' => $newToken,
+            'expires_at' => now()->addMinutes($lifetime)->toIso8601String(),
+        ]);
     }
 
     /**
@@ -1027,7 +1164,17 @@ class DeliveryDeskController
             ->get(['order_id', 'name_snapshot', 'qty', 'unit_price_paise'])
             ->groupBy('order_id');
 
-        $enriched = $orders->map(function ($order) use ($linesByOrder, $storesById, $defaultStore, $extractStoreMeta) {
+        $proofPhotosByOrder = (
+            $orderIds->isNotEmpty()
+            && Schema::hasTable('deliveries')
+            && Schema::hasColumn('deliveries', 'proof_photo_url')
+        )
+            ? DB::table('deliveries')
+                ->whereIn('order_id', $orderIds)
+                ->pluck('proof_photo_url', 'order_id')
+            : collect();
+
+        $enriched = $orders->map(function ($order) use ($linesByOrder, $proofPhotosByOrder, $storesById, $defaultStore, $extractStoreMeta) {
             $orderLines = collect($linesByOrder->get($order->id, []));
             $address = $order->address_snapshot
                 ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot)
@@ -1066,15 +1213,11 @@ class DeliveryDeskController
             }
 
             $deliveryFeePaise = (int) ($order->delivery_fee_paise ?? 0);
+            $tipPaise = (int) ($order->tip_paise ?? 0);
             $totalPaise = (int) ($order->total_paise ?? 0);
 
             $createdAt = $order->created_at ? Carbon::parse($order->created_at) : now();
             $deliverByTime = $createdAt->copy()->addMinutes($etaMinutes ?? 35)->format('H:i');
-
-            $sourceDigits = preg_replace('/\D+/', '', ($order->number ?? '').($order->id ?? ''));
-            $verificationOtp = strlen((string) $sourceDigits) >= 4
-                ? substr((string) $sourceDigits, -4)
-                : str_pad((string) ($sourceDigits ?: '0000'), 4, '0', STR_PAD_LEFT);
 
             $defaultNavUrl = $hasCustomerCoords
                 ? ($sMeta['has_coords']
@@ -1108,13 +1251,15 @@ class DeliveryDeskController
                 'store_has_coordinates' => $sMeta['has_coords'],
                 'total_paise' => $totalPaise,
                 'delivery_fee_paise' => $deliveryFeePaise,
-                'earning_paise' => $deliveryFeePaise,
+                'tip_paise' => $tipPaise,
+                'earning_paise' => $deliveryFeePaise + $tipPaise,
                 'payment_method' => (string) ($order->payment_method ?: 'cod'),
                 'payment_status' => (string) ($order->payment_status ?: 'pending'),
                 'distance_km' => $distanceKm,
                 'eta_minutes' => $etaMinutes,
                 'deliver_by_time' => $deliverByTime,
                 'otp_required' => true,
+                'proof_photo_url' => $proofPhotosByOrder->get($order->id) ? (string) $proofPhotosByOrder->get($order->id) : null,
                 'items_count' => (float) $orderLines->sum('qty'),
                 'lines' => $orderLines->map(fn ($l) => [
                     'name' => (string) $l->name_snapshot,
@@ -1139,18 +1284,22 @@ class DeliveryDeskController
             return $o['delivery_status'] === 'unassigned' || empty($o['delivery_staff_id']);
         })->values();
 
-        // 2. Active orders strictly assigned to this driver
+        // 2. Active orders strictly assigned to this driver (exclude delivered & failed deliveries)
         $activeOrders = $enriched->filter(function (array $o) use ($staffId) {
-            if (in_array($o['status'], ['delivered', 'picked_up', 'cancelled', 'rejected', 'voided'], true) || $o['delivery_status'] === 'delivered') {
+            if (
+                in_array($o['status'], ['delivered', 'picked_up', 'cancelled', 'rejected', 'voided'], true)
+                || in_array($o['delivery_status'], ['delivered', 'failed'], true)
+            ) {
                 return false;
             }
 
             return $o['delivery_staff_id'] === $staffId;
         })->values();
 
-        // 3. Completed deliveries STRICTLY by this driver (never unassigned delivered orders)
+        // 3. Completed deliveries (including failed attempts) STRICTLY by this driver
         $completedOrders = $enriched->filter(function (array $o) use ($staffId) {
-            $isDone = in_array($o['status'], ['delivered', 'picked_up'], true) || $o['delivery_status'] === 'delivered';
+            $isDone = in_array($o['status'], ['delivered', 'picked_up'], true)
+                || in_array($o['delivery_status'], ['delivered', 'failed'], true);
             if (! $isDone) {
                 return false;
             }
@@ -1158,12 +1307,20 @@ class DeliveryDeskController
             return $o['delivery_staff_id'] === $staffId;
         })->values();
 
-        // 4. Real Platform Delivery Statistics
-        $totalDeliveries = $completedOrders->count();
-        $deliveredOrderValuePaise = (int) $completedOrders->sum('total_paise');
-        $deliveryFeesPaise = (int) $completedOrders->sum('delivery_fee_paise');
-        $totalDistanceKm = round((float) $completedOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)) + (float) $activeOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)), 1);
-        $etaEntries = $completedOrders->concat($activeOrders)->filter(fn (array $o) => $o['eta_minutes'] !== null);
+        $failedOrders = $completedOrders
+            ->filter(static fn (array $o): bool => $o['delivery_status'] === 'failed')
+            ->values();
+
+        $deliveredOnlyOrders = $completedOrders
+            ->filter(static fn (array $o): bool => $o['delivery_status'] !== 'failed')
+            ->values();
+
+        // 4. Real Platform Delivery Statistics (failed deliveries never count as completed earnings/COD)
+        $totalDeliveries = $deliveredOnlyOrders->count();
+        $deliveredOrderValuePaise = (int) $deliveredOnlyOrders->sum('total_paise');
+        $deliveryFeesPaise = (int) $deliveredOnlyOrders->sum('delivery_fee_paise');
+        $totalDistanceKm = round((float) $deliveredOnlyOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)) + (float) $activeOrders->sum(fn (array $o) => (float) ($o['distance_km'] ?? 0)), 1);
+        $etaEntries = $deliveredOnlyOrders->concat($activeOrders)->filter(fn (array $o) => $o['eta_minutes'] !== null);
         $avgEta = $etaEntries->isNotEmpty()
             ? (int) round((float) $etaEntries->avg('eta_minutes'))
             : 0;
@@ -1171,7 +1328,7 @@ class DeliveryDeskController
         $onRoadCount = $activeOrders->filter(fn (array $o) => in_array($o['delivery_status'], ['out_for_delivery', 'arrived'], true))->count();
         $assignedCount = $activeOrders->count();
         $todayStr = now()->toDateString();
-        $deliveredTodayCount = $completedOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $todayStr))->count();
+        $deliveredTodayCount = $deliveredOnlyOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $todayStr))->count();
 
         // Calculate real COD cash in hand: unsettled rider_earnings_ledger COD + today's delivered COD orders not yet in ledger
         $ledgerCodCollectedPaise = 0;
@@ -1196,7 +1353,7 @@ class DeliveryDeskController
                 }
             }
         }
-        $todayUnloggedDeliveredCodPaise = (int) $completedOrders
+        $todayUnloggedDeliveredCodPaise = (int) $deliveredOnlyOrders
             ->filter(function (array $o) use ($todayStr, $ledgerCodOrderIds): bool {
                 if (! in_array($o['payment_method'], ['cod', 'pay_at_store'], true)) {
                     return false;
@@ -1211,7 +1368,7 @@ class DeliveryDeskController
 
         $codCashInHandPaise = max(0, $ledgerCodCollectedPaise - $ledgerCodRemittedPaise) + $todayUnloggedDeliveredCodPaise;
 
-        $allTrackedOrders = $completedOrders->concat($activeOrders);
+        $allTrackedOrders = $deliveredOnlyOrders->concat($activeOrders);
         $codOrdersCount = $allTrackedOrders->filter(fn (array $o) => in_array($o['payment_method'], ['cod', 'pay_at_store'], true))->count();
         $prepaidOrdersCount = $allTrackedOrders->count() - $codOrdersCount;
 
@@ -1221,10 +1378,10 @@ class DeliveryDeskController
         for ($i = 6; $i >= 0; $i--) {
             $day = now()->subDays($i);
             $dayStr = $day->toDateString();
-            $dayOrders = $completedOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $dayStr));
+            $dayOrders = $deliveredOnlyOrders->filter(fn (array $o) => str_starts_with($o['updated_at'] ?: $o['created_at'], $dayStr));
             $cnt = $dayOrders->count();
             $orderVal = (int) $dayOrders->sum('total_paise');
-            $feesVal = (int) $dayOrders->sum('delivery_fee_paise');
+            $feesVal = (int) $dayOrders->sum('delivery_fee_paise') + (int) $dayOrders->sum('tip_paise');
             if ($cnt > 0) {
                 $activeDaysCount++;
             }
@@ -1266,6 +1423,7 @@ class DeliveryDeskController
                 'is_online' => $isOnline,
                 'driver_lat' => is_array($driverGps) && isset($driverGps['lat']) ? (float) $driverGps['lat'] : null,
                 'driver_lng' => is_array($driverGps) && isset($driverGps['lng']) ? (float) $driverGps['lng'] : null,
+                'battery_pct' => is_array($driverGps) && isset($driverGps['battery_pct']) ? (float) $driverGps['battery_pct'] : null,
                 'share_phone' => (bool) ($partnerSettings->share_phone ?? true),
                 'notify_new_order' => (bool) ($partnerSettings->notify_new_order ?? true),
                 'notify_chat' => (bool) ($partnerSettings->notify_chat ?? true),
@@ -1281,6 +1439,7 @@ class DeliveryDeskController
             'incoming_offers' => $incomingOffers,
             'active_orders' => $activeOrders,
             'completed_orders' => $completedOrders->take(25)->values(),
+            'failed_orders' => $failedOrders->take(25)->values(),
             'statistics' => [
                 'avg_eta_minutes' => $avgEta,
                 'total_deliveries' => $totalDeliveries,
@@ -1431,6 +1590,8 @@ class DeliveryDeskController
             'status' => ['required', 'in:assigned,out_for_delivery,arrived,delivered,failed,declined'],
             'otp' => ['nullable', 'string', 'max:12'],
             'note' => ['nullable', 'string', 'max:500'],
+            'proof_photo_url' => ['nullable', 'string', 'max:512'],
+            'cod_collected_paise' => ['nullable', 'integer', 'min:0'],
         ]);
 
         $outcome = DB::transaction(function () use ($tenantId, $staffProfile, $user, $orderId, $data): array {
@@ -1577,6 +1738,9 @@ class DeliveryDeskController
                 if ($data['status'] === 'failed' && ! empty($data['note']) && Schema::hasColumn('deliveries', 'proof_note')) {
                     $deliveryUpdate['proof_note'] = mb_substr((string) $data['note'], 0, 250);
                 }
+                if (! empty($data['proof_photo_url']) && Schema::hasColumn('deliveries', 'proof_photo_url')) {
+                    $deliveryUpdate['proof_photo_url'] = trim((string) $data['proof_photo_url']);
+                }
                 if ($existingDelivery) {
                     DB::table('deliveries')->where('order_id', $order->id)->update($deliveryUpdate);
                 } else {
@@ -1589,6 +1753,15 @@ class DeliveryDeskController
                         'created_at' => $now,
                     ], $deliveryUpdate));
                 }
+            }
+            if (! empty($data['proof_photo_url']) && Schema::hasTable('fleet_trip_stops')) {
+                DB::table('fleet_trip_stops')
+                    ->where('tenant_id', $tenantId)
+                    ->where('order_id', $order->id)
+                    ->update([
+                        'pod_photo_url' => mb_substr(trim((string) $data['proof_photo_url']), 0, 500),
+                        'updated_at' => $now,
+                    ]);
             }
 
             $freshOrder = DB::table('orders')->where('id', $order->id)->first();
@@ -1630,7 +1803,32 @@ class DeliveryDeskController
                             'created_at' => $now,
                         ]);
                     }
-                    if (in_array((string) ($order->payment_method ?? ''), ['cod', 'pay_at_store'], true) && (int) ($order->total_paise ?? 0) > 0) {
+                    $tipPaise = (int) ($order->tip_paise ?? 0);
+                    if ($tipPaise > 0) {
+                        $tipAlreadyPosted = DB::table('rider_earnings_ledger')
+                            ->where('order_id', $order->id)
+                            ->where('entry_type', 'bonus')
+                            ->exists();
+                        if (! $tipAlreadyPosted) {
+                            DB::table('rider_earnings_ledger')->insert([
+                                'id' => (string) Str::uuid7(),
+                                'tenant_id' => $tenantId,
+                                'store_id' => (string) $order->store_id,
+                                'driver_user_id' => (string) $user->id,
+                                'order_id' => (string) $order->id,
+                                'entry_type' => 'bonus',
+                                'amount_paise' => $tipPaise,
+                                'status' => 'posted',
+                                'reference' => (string) ($order->number ?? $order->id),
+                                'notes' => '100% customer delivery tip',
+                                'created_at' => $now,
+                            ]);
+                        }
+                    }
+                    $recordedCodPaise = array_key_exists('cod_collected_paise', $data) && $data['cod_collected_paise'] !== null
+                        ? (int) $data['cod_collected_paise']
+                        : (int) ($order->total_paise ?? 0);
+                    if (in_array((string) ($order->payment_method ?? ''), ['cod', 'pay_at_store'], true) && $recordedCodPaise > 0) {
                         $codExists = DB::table('rider_earnings_ledger')
                             ->where('order_id', $order->id)
                             ->where('entry_type', 'cod_collected')
@@ -1643,7 +1841,7 @@ class DeliveryDeskController
                                 'driver_user_id' => (string) $user->id,
                                 'order_id' => (string) $order->id,
                                 'entry_type' => 'cod_collected',
-                                'amount_paise' => (int) $order->total_paise,
+                                'amount_paise' => $recordedCodPaise,
                                 'status' => 'posted',
                                 'reference' => (string) ($order->number ?? $order->id),
                                 'notes' => 'COD cash collected by driver — pending store remittance',
@@ -1702,12 +1900,22 @@ class DeliveryDeskController
         } catch (\Throwable) {
         }
 
+        $persistedProofUrl = ! empty($data['proof_photo_url'])
+            ? trim((string) $data['proof_photo_url'])
+            : (Schema::hasTable('deliveries') && Schema::hasColumn('deliveries', 'proof_photo_url')
+                ? DB::table('deliveries')->where('order_id', $freshOrder->id)->value('proof_photo_url')
+                : null);
+
         return ApiResponse::ok([
             'order_id' => (string) $freshOrder->id,
             'status' => (string) $freshOrder->status,
             'delivery_status' => (string) $outcome['delivery_status'],
             'payment_status' => (string) ($freshOrder->payment_status ?? 'unpaid'),
             'sale_id' => $freshOrder->sale_id ?? null,
+            'proof_photo_url' => $persistedProofUrl ? (string) $persistedProofUrl : null,
+            'cod_collected_paise' => $data['status'] === 'delivered' && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)
+                ? (array_key_exists('cod_collected_paise', $data) && $data['cod_collected_paise'] !== null ? (int) $data['cod_collected_paise'] : (int) ($freshOrder->total_paise ?? 0))
+                : null,
         ]);
     }
 
@@ -1762,11 +1970,13 @@ class DeliveryDeskController
             'lng' => ['required_without:longitude', 'nullable', 'numeric', 'between:-180,180'],
             'longitude' => ['required_without:lng', 'nullable', 'numeric', 'between:-180,180'],
             'order_id' => ['nullable', 'string', 'max:64'],
+            'trip_id' => ['nullable', 'string', 'max:64'],
             'heading' => ['nullable', 'numeric', 'between:0,360'],
             'heading_deg' => ['nullable', 'numeric', 'between:0,360'],
             'speed' => ['nullable', 'numeric', 'min:0', 'max:300'],
             'speed_kmh' => ['nullable', 'numeric', 'min:0', 'max:300'],
             'fuel_level_pct' => ['nullable', 'integer', 'between:0,100'],
+            'battery_pct' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'accuracy_m' => ['nullable', 'numeric', 'min:0', 'max:10000'],
         ]);
 
@@ -1781,6 +1991,10 @@ class DeliveryDeskController
             ? (float) $data['speed_kmh']
             : (isset($data['speed']) ? (float) $data['speed'] : null);
         $fuelLevelPct = isset($data['fuel_level_pct']) ? (int) $data['fuel_level_pct'] : null;
+        $batteryPct = isset($data['battery_pct']) ? round((float) $data['battery_pct'], 1) : null;
+        $requestedTripId = ! empty($data['trip_id']) && Str::isUuid((string) $data['trip_id'])
+            ? (string) $data['trip_id']
+            : null;
         $accuracyM = isset($data['accuracy_m']) ? (float) $data['accuracy_m'] : null;
 
         $coords = [
@@ -1788,6 +2002,8 @@ class DeliveryDeskController
             'lng' => $lng,
             'heading' => $heading,
             'speed' => $speedKmh,
+            'battery_pct' => $batteryPct,
+            'trip_id' => $requestedTripId,
             'updated_at' => $nowIso,
         ];
         Cache::put("driver_gps:{$staffProfile->id}", $coords, now()->addHours(2));
@@ -1801,14 +2017,23 @@ class DeliveryDeskController
         if (Schema::hasTable('fleet_vehicles') && Schema::hasTable('fleet_telemetry_logs')) {
             $staffId = (string) $staffProfile->id;
 
-            $activeTrip = Schema::hasTable('fleet_trips')
-                ? FleetTrip::query()
+            $activeTrip = null;
+            if ($requestedTripId !== null && Schema::hasTable('fleet_trips')) {
+                $activeTrip = FleetTrip::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $requestedTripId)
+                    ->where('driver_id', $staffId)
+                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
+                    ->first();
+            }
+            if (! $activeTrip && Schema::hasTable('fleet_trips')) {
+                $activeTrip = FleetTrip::query()
                     ->where('tenant_id', $tenantId)
                     ->where('driver_id', $staffId)
                     ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
                     ->latest('created_at')
-                    ->first()
-                : null;
+                    ->first();
+            }
 
             $vehicle = null;
             if ($activeTrip) {
@@ -1942,10 +2167,11 @@ class DeliveryDeskController
             'driver_id' => (string) $staffProfile->id,
             'driver_lat' => $coords['lat'],
             'driver_lng' => $coords['lng'],
+            'battery_pct' => $batteryPct,
             'updated_at' => $nowIso,
             'fleet_synced' => $fleetSynced,
             'vehicle_id' => $syncedVehicleId,
-            'trip_id' => $syncedTripId,
+            'trip_id' => $syncedTripId ?? $requestedTripId,
             'trip_status' => $syncedTripStatus,
             'remaining_distance_km' => $syncedRemainingKm,
         ]);
@@ -2196,6 +2422,771 @@ class DeliveryDeskController
         return ApiResponse::ok(['unregistered' => true]);
     }
 
+    /**
+     * POST /api/v1/driver-pwa/orders/{order}/proof-photo
+     * Upload a Proof of Delivery (POD) photo for an order assigned to the authenticated driver.
+     */
+    public function driverPwaProofPhoto(Request $request, string $orderId): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        $orderRef = trim($orderId);
+        $order = DB::table('orders')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($orderRef): void {
+                if (Str::isUuid($orderRef)) {
+                    $q->where('id', $orderRef)->orWhere('number', $orderRef);
+                } else {
+                    $q->where('number', $orderRef);
+                }
+            })
+            ->first();
+
+        if (! $order) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+        if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+            return ApiResponse::error('conflict.not_delivery_order', 'Proof photo uploads are only permitted for delivery orders.', 422);
+        }
+        if (empty($order->delivery_staff_id) || (string) $order->delivery_staff_id !== (string) $staffProfile->id) {
+            return ApiResponse::error('auth.forbidden', 'This delivery is not assigned to you.', 403);
+        }
+
+        $request->validate([
+            'photo' => ['required', 'image', 'mimes:jpeg,jpg,png,webp', 'max:5120'],
+        ]);
+
+        $file = $request->file('photo');
+        $ext = strtolower((string) ($file->getClientOriginalExtension() ?: $file->extension() ?: 'jpg'));
+        if (! in_array($ext, ['jpeg', 'jpg', 'png', 'webp'], true)) {
+            $ext = 'jpg';
+        }
+        $directory = "delivery-pod/{$tenantId}/{$order->id}";
+        $filename = (string) Str::uuid7().'.'.$ext;
+        $storedPath = Storage::disk('public')->putFileAs($directory, $file, $filename);
+        if (! $storedPath) {
+            return ApiResponse::error('storage.failed', 'Could not store proof of delivery photo.', 500);
+        }
+
+        $proofUrl = '/api/v1/public/asset/storage/'.ltrim((string) $storedPath, '/');
+        $now = now();
+
+        DB::transaction(function () use ($tenantId, $order, $proofUrl, $now): void {
+            if (Schema::hasTable('deliveries') && Schema::hasColumn('deliveries', 'proof_photo_url')) {
+                $existing = DB::table('deliveries')->where('order_id', $order->id)->first();
+                if ($existing) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update([
+                        'proof_photo_url' => $proofUrl,
+                        'updated_at' => $now,
+                    ]);
+                } else {
+                    DB::table('deliveries')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $order->id,
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'status' => (string) ($order->delivery_status ?: 'assigned'),
+                        'proof_photo_url' => $proofUrl,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+
+            if (Schema::hasTable('fleet_trip_stops')) {
+                DB::table('fleet_trip_stops')
+                    ->where('tenant_id', $tenantId)
+                    ->where('order_id', $order->id)
+                    ->update([
+                        'pod_photo_url' => mb_substr($proofUrl, 0, 500),
+                        'updated_at' => $now,
+                    ]);
+            }
+        });
+
+        return ApiResponse::ok([
+            'order_id' => (string) $order->id,
+            'proof_photo_url' => $proofUrl,
+            'path' => (string) $storedPath,
+        ], 201);
+    }
+
+    /**
+     * GET /api/v1/driver-pwa/ledger
+     * Paginated rider earnings & COD settlement ledger with full lifetime summary.
+     */
+    public function driverPwaLedger(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile, $user] = $resolved;
+
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
+        $type = trim((string) $request->query('type', ''));
+        $allowedTypes = ['delivery_fee', 'bonus', 'payout', 'cod_collected', 'cod_remitted'];
+        if ($type !== '' && ! in_array($type, $allowedTypes, true)) {
+            return ApiResponse::error('validation.failed', 'Invalid ledger entry type filter.', 422);
+        }
+
+        if (! Schema::hasTable('rider_earnings_ledger')) {
+            return ApiResponse::ok([
+                'entries' => [],
+                'summary' => [
+                    'total_earned_paise' => 0,
+                    'delivery_fees_paise' => 0,
+                    'bonus_paise' => 0,
+                    'payout_paise' => 0,
+                    'cod_collected_paise' => 0,
+                    'cod_remitted_paise' => 0,
+                    'cod_cash_in_hand_paise' => 0,
+                ],
+                'pagination' => [
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'total' => 0,
+                    'total_pages' => 0,
+                ],
+            ]);
+        }
+
+        $summaryRows = DB::table('rider_earnings_ledger')
+            ->where('tenant_id', $tenantId)
+            ->where('driver_user_id', (string) $user->id)
+            ->selectRaw('entry_type, SUM(amount_paise) as total_paise')
+            ->groupBy('entry_type')
+            ->pluck('total_paise', 'entry_type');
+
+        $deliveryFeesPaise = (int) ($summaryRows['delivery_fee'] ?? 0);
+        $bonusPaise = (int) ($summaryRows['bonus'] ?? 0);
+        $payoutPaise = (int) ($summaryRows['payout'] ?? 0);
+        $codCollectedPaise = (int) ($summaryRows['cod_collected'] ?? 0);
+        $codRemittedPaise = (int) ($summaryRows['cod_remitted'] ?? 0);
+        $totalEarnedPaise = $deliveryFeesPaise + $bonusPaise;
+        $codCashInHandPaise = max(0, $codCollectedPaise - $codRemittedPaise);
+
+        $baseQuery = DB::table('rider_earnings_ledger')
+            ->where('tenant_id', $tenantId)
+            ->where('driver_user_id', (string) $user->id);
+
+        if ($type !== '') {
+            $baseQuery->where('entry_type', $type);
+        }
+
+        $total = (clone $baseQuery)->count();
+        $rows = $baseQuery
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->forPage($page, $perPage)
+            ->get([
+                'id',
+                'store_id',
+                'order_id',
+                'entry_type',
+                'amount_paise',
+                'status',
+                'reference',
+                'notes',
+                'created_at',
+            ]);
+
+        $entries = $rows->map(static fn (object $row): array => [
+            'id' => (string) $row->id,
+            'store_id' => $row->store_id ? (string) $row->store_id : null,
+            'order_id' => $row->order_id ? (string) $row->order_id : null,
+            'entry_type' => (string) $row->entry_type,
+            'amount_paise' => (int) $row->amount_paise,
+            'status' => (string) ($row->status ?? 'posted'),
+            'reference' => $row->reference !== null ? (string) $row->reference : null,
+            'notes' => $row->notes !== null ? (string) $row->notes : null,
+            'created_at' => $row->created_at,
+        ])->values()->all();
+
+        return ApiResponse::ok([
+            'entries' => $entries,
+            'summary' => [
+                'total_earned_paise' => $totalEarnedPaise,
+                'delivery_fees_paise' => $deliveryFeesPaise,
+                'bonus_paise' => $bonusPaise,
+                'payout_paise' => $payoutPaise,
+                'cod_collected_paise' => $codCollectedPaise,
+                'cod_remitted_paise' => $codRemittedPaise,
+                'cod_cash_in_hand_paise' => $codCashInHandPaise,
+            ],
+            'pagination' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'total_pages' => (int) ceil($total / $perPage),
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/delivery/drivers/{driver}/cod-remit
+     * Console endpoint to record a driver's COD cash remittance into rider_earnings_ledger.
+     */
+    public function remitDriverCod(Request $request, string $driver): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if (! $tenantId) {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $data = $request->validate([
+            'amount_paise' => ['required', 'integer', 'min:1'],
+            'note' => ['nullable', 'string', 'max:240'],
+            'reference' => ['nullable', 'string', 'max:80'],
+            'allow_over_remit' => ['nullable', 'boolean'],
+        ]);
+
+        if (! Str::isUuid($driver)) {
+            return ApiResponse::error('resource.not_found', 'Delivery driver not found.', 404);
+        }
+
+        $profile = DB::table('staff_profiles')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($driver): void {
+                $q->where('id', $driver)->orWhere('user_id', $driver);
+            })
+            ->first();
+
+        if (! $profile) {
+            return ApiResponse::error('resource.not_found', 'Delivery driver not found.', 404);
+        }
+
+        $storeId = (string) (
+            $this->resolveActiveStore($request, $tenantId)?->id
+            ?? DB::table('stores')->where('tenant_id', $tenantId)->value('id')
+            ?? ''
+        );
+        $amountPaise = (int) $data['amount_paise'];
+        $allowOverRemit = (bool) ($data['allow_over_remit'] ?? false);
+
+        $outcome = DB::transaction(function () use ($tenantId, $profile, $storeId, $amountPaise, $allowOverRemit, $data): array {
+            $ledgerRows = DB::table('rider_earnings_ledger')
+                ->where('tenant_id', $tenantId)
+                ->where('driver_user_id', (string) $profile->user_id)
+                ->whereIn('entry_type', ['cod_collected', 'cod_remitted'])
+                ->lockForUpdate()
+                ->get(['entry_type', 'amount_paise', 'status']);
+
+            $codCollected = 0;
+            $codRemitted = 0;
+            foreach ($ledgerRows as $r) {
+                if ($r->status !== 'posted') {
+                    continue;
+                }
+                if ($r->entry_type === 'cod_collected') {
+                    $codCollected += (int) $r->amount_paise;
+                } elseif ($r->entry_type === 'cod_remitted') {
+                    $codRemitted += (int) $r->amount_paise;
+                }
+            }
+
+            $cashInHand = max(0, $codCollected - $codRemitted);
+            if (! $allowOverRemit && $amountPaise > $cashInHand) {
+                return [
+                    'error' => 'cod.over_remit',
+                    'message' => 'Remittance amount exceeds the driver\'s current COD cash in hand.',
+                    'http' => 422,
+                ];
+            }
+
+            $entryId = (string) Str::uuid7();
+            $ref = ! empty($data['reference'])
+                ? trim((string) $data['reference'])
+                : 'REMIT-'.strtoupper(substr(str_replace('-', '', $entryId), 0, 8));
+            $notes = ! empty($data['note'])
+                ? trim((string) $data['note'])
+                : 'COD cash remitted to store';
+            $now = now();
+
+            DB::table('rider_earnings_ledger')->insert([
+                'id' => $entryId,
+                'tenant_id' => $tenantId,
+                'store_id' => $storeId,
+                'driver_user_id' => (string) $profile->user_id,
+                'order_id' => null,
+                'entry_type' => 'cod_remitted',
+                'amount_paise' => $amountPaise,
+                'status' => 'posted',
+                'reference' => $ref,
+                'notes' => $notes,
+                'created_at' => $now,
+            ]);
+
+            $nextRemitted = $codRemitted + $amountPaise;
+
+            return [
+                'ok' => true,
+                'entry_id' => $entryId,
+                'reference' => $ref,
+                'notes' => $notes,
+                'cod_collected_paise' => $codCollected,
+                'cod_remitted_paise' => $nextRemitted,
+                'cod_cash_in_hand_paise' => max(0, $codCollected - $nextRemitted),
+                'created_at' => $now->toIso8601String(),
+            ];
+        });
+
+        if (isset($outcome['error'])) {
+            return ApiResponse::error($outcome['error'], $outcome['message'], $outcome['http']);
+        }
+
+        AuditLog::write($tenantId, $request->user()?->id, 'driver.cod_remitted', (string) $profile->id, [
+            'driver_user_id' => (string) $profile->user_id,
+            'amount_paise' => $amountPaise,
+            'reference' => $outcome['reference'],
+            'cod_cash_in_hand_paise' => $outcome['cod_cash_in_hand_paise'],
+        ]);
+
+        return ApiResponse::ok([
+            'entry_id' => $outcome['entry_id'],
+            'driver_id' => (string) $profile->id,
+            'driver_user_id' => (string) $profile->user_id,
+            'amount_paise' => $amountPaise,
+            'reference' => $outcome['reference'],
+            'note' => $outcome['notes'],
+            'cod_collected_paise' => $outcome['cod_collected_paise'],
+            'cod_remitted_paise' => $outcome['cod_remitted_paise'],
+            'cod_cash_in_hand_paise' => $outcome['cod_cash_in_hand_paise'],
+            'created_at' => $outcome['created_at'],
+        ], 201);
+    }
+
+    /**
+     * GET /api/v1/driver-pwa/trips
+     * Lists active and recent Fleet multi-stop trips assigned to the authenticated driver.
+     */
+    public function driverPwaTrips(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        if (! Schema::hasTable('fleet_trips')) {
+            return ApiResponse::ok([
+                'trips' => [],
+                'active_trips' => [],
+                'completed_trips' => [],
+            ]);
+        }
+
+        $trips = FleetTrip::query()
+            ->where('tenant_id', $tenantId)
+            ->where('driver_id', (string) $staffProfile->id)
+            ->with([
+                'vehicle',
+                'originStore',
+                'stops' => fn ($q) => $q->orderBy('sequence'),
+            ])
+            ->orderByDesc('created_at')
+            ->limit(30)
+            ->get();
+
+        $allStops = $trips->flatMap(static fn (FleetTrip $t) => $t->stops);
+        $orderIds = $allStops->pluck('order_id')->filter()->map(static fn ($id): string => (string) $id)->unique()->values()->all();
+        $transferIds = $allStops->pluck('stock_transfer_id')->filter()->map(static fn ($id): string => (string) $id)->unique()->values()->all();
+
+        $orderNumbers = $orderIds === []
+            ? []
+            : DB::table('orders')->where('tenant_id', $tenantId)->whereIn('id', $orderIds)->pluck('number', 'id')->all();
+        $transferNumbers = ($transferIds === [] || ! Schema::hasTable('stock_transfers'))
+            ? []
+            : DB::table('stock_transfers')->where('tenant_id', $tenantId)->whereIn('id', $transferIds)->pluck('transfer_number', 'id')->all();
+
+        $dtos = $trips->map(fn (FleetTrip $t): array => $this->serializeDriverTrip($t, $orderNumbers, $transferNumbers))->values();
+        $activeTrips = $dtos->filter(static fn (array $t): bool => in_array($t['status'], FleetTrip::ACTIVE_STATUSES, true))->values()->all();
+        $completedTrips = $dtos->filter(static fn (array $t): bool => ! in_array($t['status'], FleetTrip::ACTIVE_STATUSES, true))->values()->all();
+
+        return ApiResponse::ok([
+            'trips' => $dtos->all(),
+            'active_trips' => $activeTrips,
+            'completed_trips' => $completedTrips,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/trips/{trip}/stops/{stop}/status
+     * Driver updates an assigned Fleet trip stop status (`en_route`, `arrived`, `completed`, `delayed`)
+     * and auto-advances stop & trip lifecycle transitions.
+     */
+    public function driverPwaTripStopStatus(Request $request, string $trip, string $stop): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+        [$tenantId, $staffProfile] = $resolved;
+
+        if (! Str::isUuid($trip) || ! Str::isUuid($stop)) {
+            return ApiResponse::error('resource.not_found', 'Fleet trip or stop not found.', 404);
+        }
+
+        $data = $request->validate([
+            'status' => ['required', 'string', 'in:en_route,arrived,completed,delayed'],
+            'pod_photo_url' => ['nullable', 'string', 'max:500'],
+            'notes' => ['nullable', 'string', 'max:240'],
+        ]);
+
+        if (! Schema::hasTable('fleet_trips') || ! Schema::hasTable('fleet_trip_stops')) {
+            return ApiResponse::error('resource.not_found', 'Fleet trip not found.', 404);
+        }
+
+        $outcome = DB::transaction(function () use ($tenantId, $staffProfile, $trip, $stop, $data): array {
+            $tripModel = FleetTrip::query()
+                ->where('tenant_id', $tenantId)
+                ->where('id', $trip)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $tripModel) {
+                return ['error' => 'resource.not_found', 'message' => 'Fleet trip not found.', 'http' => 404];
+            }
+            if ((string) ($tripModel->driver_id ?? '') !== (string) $staffProfile->id) {
+                return ['error' => 'auth.forbidden', 'message' => 'This fleet trip is not assigned to you.', 'http' => 403];
+            }
+            if ((string) $tripModel->status === 'cancelled') {
+                return ['error' => 'trip.cancelled', 'message' => 'Cannot update stops on a cancelled trip.', 'http' => 422];
+            }
+
+            $stopModel = FleetTripStop::query()
+                ->where('tenant_id', $tenantId)
+                ->where('trip_id', $tripModel->id)
+                ->where('id', $stop)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $stopModel) {
+                return ['error' => 'resource.not_found', 'message' => 'Trip stop not found.', 'http' => 404];
+            }
+
+            $now = now();
+            $nextStopStatus = (string) $data['status'];
+            $stopModel->status = $nextStopStatus;
+
+            if ($nextStopStatus === 'arrived') {
+                $stopModel->arrived_at = $stopModel->arrived_at ?? $now;
+            } elseif ($nextStopStatus === 'completed') {
+                $stopModel->arrived_at = $stopModel->arrived_at ?? $now;
+                $stopModel->completed_at = $now;
+                $stopModel->delay_reason = null;
+            } elseif ($nextStopStatus === 'delayed') {
+                $stopModel->delay_reason = ! empty($data['notes'])
+                    ? trim((string) $data['notes'])
+                    : ($stopModel->delay_reason ?: 'Reported delayed by driver');
+            } elseif (array_key_exists('notes', $data) && $data['notes'] !== null) {
+                $cleanNote = trim((string) $data['notes']);
+                $stopModel->delay_reason = $cleanNote !== '' ? $cleanNote : null;
+            }
+
+            if (! empty($data['pod_photo_url'])) {
+                $stopModel->pod_photo_url = trim((string) $data['pod_photo_url']);
+            }
+            $stopModel->save();
+
+            $vehicle = FleetVehicle::query()
+                ->where('tenant_id', $tenantId)
+                ->where('id', $tripModel->vehicle_id)
+                ->first();
+
+            if ($nextStopStatus === 'delayed') {
+                $tripModel->status = 'delayed';
+                if ($vehicle && ! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
+                    $vehicle->status = 'delayed';
+                    $vehicle->save();
+                }
+            } elseif (in_array($nextStopStatus, ['en_route', 'arrived'], true)) {
+                if (in_array((string) $tripModel->status, ['planned', 'dispatched', 'on_hold'], true)) {
+                    $tripModel->status = 'in_transit';
+                    $tripModel->started_at = $tripModel->started_at ?? $now;
+                    if ($vehicle && ! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
+                        $vehicle->status = 'in_transit';
+                        $vehicle->save();
+                    }
+                }
+            } elseif ($nextStopStatus === 'completed') {
+                if (in_array((string) $tripModel->status, ['planned', 'dispatched', 'on_hold'], true)) {
+                    $tripModel->status = 'in_transit';
+                    $tripModel->started_at = $tripModel->started_at ?? $now;
+                }
+                $nextPending = FleetTripStop::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('trip_id', $tripModel->id)
+                    ->where('status', 'pending')
+                    ->orderBy('sequence')
+                    ->first();
+                if ($nextPending) {
+                    $nextPending->status = 'en_route';
+                    $nextPending->save();
+                }
+            }
+
+            $allStops = FleetTripStop::query()
+                ->where('tenant_id', $tenantId)
+                ->where('trip_id', $tripModel->id)
+                ->orderBy('sequence')
+                ->get();
+
+            $nonSkipped = $allStops->filter(static fn (FleetTripStop $s): bool => $s->status !== 'skipped')->values();
+            if ($nonSkipped->isNotEmpty() && $nonSkipped->every(static fn (FleetTripStop $s): bool => $s->status === 'completed')) {
+                $tripModel->status = 'completed';
+                $tripModel->completed_at = $tripModel->completed_at ?? $now;
+                $tripModel->remaining_distance_km = 0.0;
+                if ($vehicle && ! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
+                    $vehicle->status = 'idle';
+                    $vehicle->last_speed_kmh = 0.0;
+                    $vehicle->save();
+                }
+            }
+
+            $tripModel->save();
+            $tripModel->load(['vehicle', 'originStore', 'stops' => fn ($q) => $q->orderBy('sequence')]);
+
+            return [
+                'ok' => true,
+                'stop' => $stopModel->fresh(),
+                'trip' => $tripModel,
+            ];
+        });
+
+        if (isset($outcome['error'])) {
+            return ApiResponse::error($outcome['error'], $outcome['message'], $outcome['http']);
+        }
+
+        /** @var FleetTrip $tripModel */
+        $tripModel = $outcome['trip'];
+        /** @var FleetTripStop $stopModel */
+        $stopModel = $outcome['stop'];
+
+        $orderIds = $tripModel->stops->pluck('order_id')->filter()->map(static fn ($id): string => (string) $id)->unique()->values()->all();
+        $transferIds = $tripModel->stops->pluck('stock_transfer_id')->filter()->map(static fn ($id): string => (string) $id)->unique()->values()->all();
+        $orderNumbers = $orderIds === []
+            ? []
+            : DB::table('orders')->where('tenant_id', $tenantId)->whereIn('id', $orderIds)->pluck('number', 'id')->all();
+        $transferNumbers = ($transferIds === [] || ! Schema::hasTable('stock_transfers'))
+            ? []
+            : DB::table('stock_transfers')->where('tenant_id', $tenantId)->whereIn('id', $transferIds)->pluck('transfer_number', 'id')->all();
+
+        $tripDto = $this->serializeDriverTrip($tripModel, $orderNumbers, $transferNumbers);
+        $stopDto = collect($tripDto['stops'])->firstWhere('id', (string) $stopModel->id);
+
+        return ApiResponse::ok([
+            'stop' => $stopDto,
+            'trip' => $tripDto,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/driver-pwa/directions
+     * Authenticated Driver PWA directions proxy backed by FleetGoogleMapsService (6h cached Google Directions + Haversine fallback).
+     */
+    public function driverPwaDirections(Request $request): JsonResponse
+    {
+        $resolved = $this->resolveDriverContext($request);
+        if (! $resolved) {
+            return ApiResponse::error('auth.unauthorized', 'Driver authentication required.', 401);
+        }
+
+        $data = $request->validate([
+            'origin_lat' => ['required', 'numeric', 'between:-90,90'],
+            'origin_lng' => ['required', 'numeric', 'between:-180,180'],
+            'dest_lat' => ['required_without:stops', 'nullable', 'numeric', 'between:-90,90'],
+            'dest_lng' => ['required_without:stops', 'nullable', 'numeric', 'between:-180,180'],
+            'stops' => ['required_without:dest_lat', 'nullable', 'array', 'min:1', 'max:25'],
+            'stops.*.lat' => ['required_with:stops', 'numeric', 'between:-90,90'],
+            'stops.*.lng' => ['required_with:stops', 'numeric', 'between:-180,180'],
+            'optimize' => ['nullable', 'boolean'],
+        ]);
+
+        $origin = [
+            'lat' => (float) $data['origin_lat'],
+            'lng' => (float) $data['origin_lng'],
+        ];
+
+        $stopsList = [];
+        if (! empty($data['stops']) && is_array($data['stops'])) {
+            foreach ($data['stops'] as $pt) {
+                $stopsList[] = [
+                    'lat' => (float) $pt['lat'],
+                    'lng' => (float) $pt['lng'],
+                ];
+            }
+        } else {
+            $stopsList[] = [
+                'lat' => (float) $data['dest_lat'],
+                'lng' => (float) $data['dest_lng'],
+            ];
+        }
+
+        $optimize = array_key_exists('optimize', $data) ? (bool) $data['optimize'] : (count($stopsList) > 1);
+        $route = app(FleetGoogleMapsService::class)->computeMultiStopRoute($origin, $stopsList, $optimize);
+
+        $totalDurationSec = (int) array_sum($route['leg_durations_sec']);
+        $totalDurationMinutes = $totalDurationSec > 0 ? max(1, (int) round($totalDurationSec / 60)) : 0;
+
+        $legs = [];
+        $cursor = $origin;
+        foreach ($route['ordered_indices'] as $pos => $origIdx) {
+            $target = $stopsList[$origIdx] ?? null;
+            if ($target === null) {
+                continue;
+            }
+            $legSec = (int) ($route['leg_durations_sec'][$pos] ?? 600);
+            $legKm = round(FleetGoogleMapsService::haversineKm($cursor['lat'], $cursor['lng'], $target['lat'], $target['lng']) * 1.28, 2);
+            $legs[] = [
+                'stop_index' => (int) $origIdx,
+                'from' => $cursor,
+                'to' => $target,
+                'distance_km' => $legKm,
+                'duration_sec' => $legSec,
+                'duration_minutes' => max(1, (int) round($legSec / 60)),
+            ];
+            $cursor = $target;
+        }
+
+        return ApiResponse::ok([
+            'polyline' => (string) $route['polyline'],
+            'total_distance_km' => (float) $route['total_distance_km'],
+            'total_duration_minutes' => $totalDurationMinutes,
+            'ordered_indices' => $route['ordered_indices'],
+            'source' => (string) $route['source'],
+            'legs' => $legs,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $orderNumbers
+     * @param  array<string, mixed>  $transferNumbers
+     * @return array<string, mixed>
+     */
+    private function serializeDriverTrip(FleetTrip $trip, array $orderNumbers, array $transferNumbers): array
+    {
+        $vehicle = $trip->relationLoaded('vehicle') ? $trip->vehicle : null;
+        $originStore = $trip->relationLoaded('originStore') ? $trip->originStore : null;
+        $stops = $trip->relationLoaded('stops')
+            ? $trip->stops->sortBy('sequence')->values()
+            : $trip->stops()->orderBy('sequence')->get();
+
+        $actionable = $stops->filter(static fn (FleetTripStop $s): bool => $s->status !== 'skipped');
+        if ($trip->status === 'completed') {
+            $progressPct = 100;
+        } elseif ($actionable->isEmpty()) {
+            $progressPct = 0;
+        } else {
+            $progressPct = (int) min(100, max(0, round(($actionable->where('status', 'completed')->count() / $actionable->count()) * 100)));
+        }
+
+        return [
+            'id' => (string) $trip->id,
+            'trip_number' => (string) $trip->trip_number,
+            'trip_kind' => (string) $trip->trip_kind,
+            'status' => (string) $trip->status,
+            'origin_store_id' => $trip->origin_store_id ? (string) $trip->origin_store_id : null,
+            'origin_store_name' => $originStore ? (string) $originStore->name : null,
+            'vehicle_id' => (string) $trip->vehicle_id,
+            'vehicle_code' => $vehicle ? (string) $vehicle->code : null,
+            'vehicle_name' => $vehicle ? (string) $vehicle->name : null,
+            'vehicle_type' => $vehicle ? (string) $vehicle->vehicle_type : null,
+            'vehicle' => $vehicle ? [
+                'id' => (string) $vehicle->id,
+                'code' => (string) $vehicle->code,
+                'name' => (string) $vehicle->name,
+                'vehicle_type' => (string) $vehicle->vehicle_type,
+                'registration_number' => $vehicle->registration_number,
+                'color_hex' => (string) $vehicle->color_hex,
+            ] : null,
+            'total_load_kg' => round((float) $trip->total_load_kg, 2),
+            'total_distance_km' => round((float) $trip->total_distance_km, 2),
+            'remaining_distance_km' => round((float) $trip->remaining_distance_km, 2),
+            'planned_start_at' => $trip->planned_start_at?->toIso8601String(),
+            'started_at' => $trip->started_at?->toIso8601String(),
+            'eta_at' => $trip->eta_at?->toIso8601String(),
+            'completed_at' => $trip->completed_at?->toIso8601String(),
+            'route_polyline' => $trip->route_polyline,
+            'notes' => $trip->notes,
+            'progress_pct' => $progressPct,
+            'stops' => $stops->map(static fn (FleetTripStop $s): array => [
+                'id' => (string) $s->id,
+                'trip_id' => (string) $s->trip_id,
+                'sequence' => (int) $s->sequence,
+                'stop_type' => (string) $s->stop_type,
+                'order_id' => $s->order_id ? (string) $s->order_id : null,
+                'order_number' => $s->order_id ? ($orderNumbers[(string) $s->order_id] ?? null) : null,
+                'stock_transfer_id' => $s->stock_transfer_id ? (string) $s->stock_transfer_id : null,
+                'transfer_number' => $s->stock_transfer_id ? ($transferNumbers[(string) $s->stock_transfer_id] ?? null) : null,
+                'store_id' => $s->store_id ? (string) $s->store_id : null,
+                'label' => (string) $s->label,
+                'address' => $s->address,
+                'lat' => $s->lat !== null ? (float) $s->lat : null,
+                'lng' => $s->lng !== null ? (float) $s->lng : null,
+                'load_kg' => round((float) $s->load_kg, 2),
+                'status' => (string) $s->status,
+                'eta_at' => $s->eta_at?->toIso8601String(),
+                'arrived_at' => $s->arrived_at?->toIso8601String(),
+                'completed_at' => $s->completed_at?->toIso8601String(),
+                'delay_reason' => $s->delay_reason,
+                'pod_photo_url' => $s->pod_photo_url,
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * @return array{name: string, address: string, city: string, lat: ?float, lng: ?float, has_coords: bool}
+     */
+    private function extractDriverStoreMeta(?object $storeObj): array
+    {
+        if (! $storeObj) {
+            return [
+                'name' => 'Retail Store',
+                'address' => 'Storefront Pickup',
+                'city' => '',
+                'lat' => null,
+                'lng' => null,
+                'has_coords' => false,
+            ];
+        }
+        $sSettings = ! empty($storeObj->settings)
+            ? (is_string($storeObj->settings) ? (json_decode($storeObj->settings, true) ?: []) : (array) $storeObj->settings)
+            : [];
+        $onlineCfg = is_array($sSettings['online_store'] ?? null)
+            ? $sSettings['online_store']
+            : (is_array($sSettings['online_store_settings'] ?? null) ? $sSettings['online_store_settings'] : []);
+        $contactCfg = is_array($onlineCfg['contact'] ?? null) ? $onlineCfg['contact'] : [];
+
+        $sName = (string) ($storeObj->name ?? 'Retail Store');
+        $sCity = (string) ($storeObj->city ?? ($contactCfg['city'] ?? ''));
+        $sAddr = trim((string) (($storeObj->address_line ?? ($contactCfg['storeAddress'] ?? ($contactCfg['address'] ?? ''))).($sCity ? ", {$sCity}" : ''))) ?: $sName;
+
+        $rawLat = isset($storeObj->lat) && is_numeric($storeObj->lat)
+            ? (float) $storeObj->lat
+            : (isset($contactCfg['storeLatitude']) && is_numeric($contactCfg['storeLatitude']) ? (float) $contactCfg['storeLatitude'] : null);
+        $rawLng = isset($storeObj->lng) && is_numeric($storeObj->lng)
+            ? (float) $storeObj->lng
+            : (isset($contactCfg['storeLongitude']) && is_numeric($contactCfg['storeLongitude']) ? (float) $contactCfg['storeLongitude'] : null);
+
+        $hasCoords = $rawLat !== null && $rawLng !== null;
+
+        return [
+            'name' => $sName,
+            'address' => $sAddr,
+            'city' => $sCity,
+            'lat' => $hasCoords ? $rawLat : null,
+            'lng' => $hasCoords ? $rawLng : null,
+            'has_coords' => $hasCoords,
+        ];
+    }
+
     private function driverTokenLifetimeMinutes(): int
     {
         $raw = PlatformConfig::all()['security']['driver_token_lifetime_minutes'] ?? null;
@@ -2215,6 +3206,7 @@ class DeliveryDeskController
     {
         $issuedAt = time();
         $payload = base64_encode((string) json_encode([
+            'jti' => (string) Str::uuid7(),
             'tenant_id' => $tenantId,
             'staff_id' => $staffId,
             'user_id' => $userId,
@@ -2270,6 +3262,10 @@ class DeliveryDeskController
         $header = $request->header('X-Driver-Token');
         if (is_string($header) && $header !== '') {
             return $header;
+        }
+        $bearer = $request->bearerToken();
+        if (is_string($bearer) && $bearer !== '' && $this->parseDriverToken($bearer) !== null) {
+            return $bearer;
         }
         $body = $request->request->get('driver_token');
         if (is_string($body) && $body !== '') {

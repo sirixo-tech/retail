@@ -16,6 +16,7 @@ use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
 use App\Support\BrandConfig;
+use App\Support\ProductMedia;
 use App\Support\Tenancy\OrganizationScope;
 use App\Support\Tenancy\TenantContext;
 use App\Support\Tenancy\TenantScope;
@@ -566,27 +567,35 @@ class PublicShopController
                 }
             }
 
+            $itemSelect = [
+                'si.id',
+                'si.store_id',
+                'si.sku',
+                'si.name_override',
+                'si.image',
+                'si.image_url',
+                'si.details',
+                'si.track_stock',
+                'si.is_available',
+                'mp.name as master_name',
+                'mp.image_url as master_image_url',
+                'mp.reference_mrp_paise as master_reference_mrp_paise',
+                'tc.name as category_name',
+                'tb.name as brand_name',
+                'tu.short_name as unit_short',
+            ];
+            if (Schema::hasColumn('store_items', 'is_returnable')) {
+                $itemSelect[] = 'si.is_returnable';
+            }
+            if (Schema::hasColumn('store_items', 'return_window_days')) {
+                $itemSelect[] = 'si.return_window_days';
+            }
+
             $items = $orderedQuery
                 ->orderByRaw('COALESCE(si.name_override, mp.name, si.sku) ASC')
                 ->orderBy('si.id')
                 ->forPage($page, $perPage)
-                ->get([
-                    'si.id',
-                    'si.store_id',
-                    'si.sku',
-                    'si.name_override',
-                    'si.image',
-                    'si.image_url',
-                    'si.details',
-                    'si.track_stock',
-                    'si.is_available',
-                    'mp.name as master_name',
-                    'mp.image_url as master_image_url',
-                    'mp.reference_mrp_paise as master_reference_mrp_paise',
-                    'tc.name as category_name',
-                    'tb.name as brand_name',
-                    'tu.short_name as unit_short',
-                ]);
+                ->get($itemSelect);
 
             $itemIds = $items->pluck('id')->map(static fn ($id): string => (string) $id)->values()->all();
             $latestPrices = $itemIds === [] ? [] : ActiveItemPrice::forItems($itemIds);
@@ -613,18 +622,57 @@ class PublicShopController
                         : (array) $item->details;
                 }
 
-                $firstDetailImage = null;
-                if (isset($rawDetails['images']) && is_array($rawDetails['images']) && ! empty($rawDetails['images'][0]) && is_string($rawDetails['images'][0])) {
-                    $firstDetailImage = $rawDetails['images'][0];
-                } elseif (isset($rawDetails['gallery']) && is_array($rawDetails['gallery']) && ! empty($rawDetails['gallery'][0]) && is_string($rawDetails['gallery'][0])) {
-                    $firstDetailImage = $rawDetails['gallery'][0];
-                }
+                $firstDetailImage = ProductMedia::firstDetailImage($rawDetails);
 
                 $image = $item->image
                     ?: ($item->image_url
                         ?: ($rawDetails['image']
                             ?? ($firstDetailImage
                                 ?? ($item->master_image_url ?? null))));
+
+                $galleryImages = ProductMedia::mergeGallery(
+                    is_string($item->image ?? null) ? $item->image : null,
+                    is_string($item->image_url ?? null) ? $item->image_url : null,
+                    $rawDetails,
+                    is_string($item->master_image_url ?? null) ? $item->master_image_url : null,
+                );
+
+                $isFashion = ! empty($rawDetails['fashion_enabled']) || ! empty($rawDetails['is_fashion_item']);
+                $details = [];
+                if ($rawDetails !== []) {
+                    $details = [
+                        'description' => isset($rawDetails['description']) && is_string($rawDetails['description']) ? Str::limit($rawDetails['description'], 500) : null,
+                        'type' => $rawDetails['type'] ?? null,
+                        'product_type' => $rawDetails['product_type'] ?? ($rawDetails['type'] ?? null),
+                        'tax_type' => $rawDetails['tax_type'] ?? null,
+                        'is_fashion_item' => $isFashion,
+                        'fashion_enabled' => $isFashion,
+                        'fashion_category' => $isFashion ? ($rawDetails['fashion_category'] ?? null) : null,
+                        'tryon_enabled' => $isFashion && ! empty($rawDetails['tryon_enabled']),
+                        'tryon_garment_id' => $isFashion ? ($rawDetails['tryon_garment_id'] ?? null) : null,
+                        'tryon_category' => $isFashion ? ($rawDetails['tryon_category'] ?? null) : null,
+                        'tryon_cutout_url' => $isFashion ? ($rawDetails['tryon_cutout_url'] ?? null) : null,
+                        'fabric' => $isFashion ? ($rawDetails['fabric'] ?? null) : null,
+                        'fit_type' => $isFashion ? ($rawDetails['fit_type'] ?? null) : null,
+                        'gender' => $isFashion ? ($rawDetails['gender'] ?? null) : null,
+                        'sizes' => $isFashion ? ($rawDetails['sizes'] ?? null) : null,
+                        'colors' => $isFashion ? ($rawDetails['colors'] ?? null) : null,
+                        'pattern' => $isFashion ? ($rawDetails['pattern'] ?? null) : null,
+                        'sleeve_neckline' => $isFashion ? ($rawDetails['sleeve_neckline'] ?? null) : null,
+                        'care_instructions' => $isFashion ? ($rawDetails['care_instructions'] ?? null) : null,
+                        'season_occasion' => $isFashion ? ($rawDetails['season_occasion'] ?? null) : null,
+                        'size_guide_note' => $isFashion ? ($rawDetails['size_guide_note'] ?? null) : null,
+                        'dietary_type' => $rawDetails['dietary_type'] ?? null,
+                        'modifiers' => is_array($rawDetails['modifiers'] ?? null) ? $rawDetails['modifiers'] : [],
+                    ];
+                }
+
+                $resolvedDescription = null;
+                if (isset($rawDetails['description']) && is_string($rawDetails['description']) && trim($rawDetails['description']) !== '') {
+                    $resolvedDescription = trim($rawDetails['description']);
+                } elseif (isset($rawDetails['note']) && is_string($rawDetails['note']) && trim($rawDetails['note']) !== '') {
+                    $resolvedDescription = trim($rawDetails['note']);
+                }
 
                 $sellingPaise = $price ? (int) $price->selling_price_paise : 0;
                 $mrpPaise = ($price && $price->mrp_paise !== null) ? (int) $price->mrp_paise : null;
@@ -653,6 +701,16 @@ class PublicShopController
                     'name' => (string) $name,
                     'sku' => (string) $item->sku,
                     'image' => $image,
+                    'gallery' => $galleryImages,
+                    'description' => $resolvedDescription,
+                    'variant_group_id' => $rawDetails['variant_group_id'] ?? null,
+                    'variant_label' => $rawDetails['variant_label'] ?? null,
+                    'variant_parent_name' => $rawDetails['variant_parent_name'] ?? null,
+                    'is_returnable' => property_exists($item, 'is_returnable') ? (bool) ($item->is_returnable ?? true) : true,
+                    'return_window_days' => (property_exists($item, 'return_window_days') && $item->return_window_days !== null)
+                        ? (int) $item->return_window_days
+                        : null,
+                    'details' => $details,
                     'selling_price_paise' => $sellingPaise,
                     'mrp_paise' => $mrpPaise,
                     'unit_short' => $item->unit_short ? (string) $item->unit_short : null,

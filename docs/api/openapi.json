@@ -1358,6 +1358,26 @@
                             "null"
                         ],
                         "maxLength": 20
+                    },
+                    "fulfillment_type": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "enum": [
+                            "delivery",
+                            "pickup",
+                            "takeaway",
+                            null
+                        ]
+                    },
+                    "tip_paise": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "minimum": 0,
+                        "maximum": 50000
                     }
                 }
             },
@@ -1447,6 +1467,10 @@
                     },
                     "packaging_fee_paise": {
                         "type": "integer"
+                    },
+                    "tip_paise": {
+                        "type": "integer",
+                        "minimum": 0
                     },
                     "cgst_paise": {
                         "type": "integer"
@@ -1637,6 +1661,14 @@
                         "type": "integer",
                         "minimum": 0
                     },
+                    "tip_paise": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ],
+                        "minimum": 0,
+                        "maximum": 50000
+                    },
                     "delivery_slot_id": {
                         "type": [
                             "string",
@@ -1796,6 +1828,10 @@
                     },
                     "delivery_fee_paise": {
                         "type": "integer"
+                    },
+                    "tip_paise": {
+                        "type": "integer",
+                        "minimum": 0
                     },
                     "discount_paise": {
                         "type": "integer"
@@ -21177,6 +21213,129 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/delivery/drivers/{driver}/cod-remit": {
+            "post": {
+                "operationId": "post_delivery_drivers_by_driver_cod_remit",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Remit driver cod (Delivery Desk)",
+                "description": "Processes or creates `/api/v1/delivery/drivers/{driver}/cod-remit` under Delivery & Drivers (`DeliveryDeskController@remitDriverCod`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.delivery, delivery.dashboard, delivery.dispatch, orders.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Remit driver cod (Delivery Desk).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "amount_paise": {
+                                        "type": "integer",
+                                        "minimum": 1
+                                    },
+                                    "note": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 240
+                                    },
+                                    "reference": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 80
+                                    },
+                                    "allow_over_remit": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "amount_paise"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "driver",
+                        "in": "path",
+                        "required": true,
+                        "description": "Staff driver profile UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "orders.delivery",
+                    "delivery.dashboard",
+                    "delivery.dispatch",
+                    "orders.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/delivery/drivers/{id}": {
             "put": {
                 "operationId": "put_delivery_drivers_by_id",
@@ -22241,7 +22400,8 @@
                             }
                         }
                     }
-                }
+                },
+                "x-rate-limit": "login"
             }
         },
         "/api/v1/driver-pwa/availability": {
@@ -22324,6 +22484,114 @@
                 }
             }
         },
+        "/api/v1/driver-pwa/directions": {
+            "post": {
+                "operationId": "post_driver_pwa_directions",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa directions (Delivery Desk)",
+                "description": "Processes or creates `/api/v1/driver-pwa/directions` under Delivery & Drivers (`DeliveryDeskController@driverPwaDirections`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Driver pwa directions (Delivery Desk).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "origin_lat": {
+                                        "type": "number"
+                                    },
+                                    "origin_lng": {
+                                        "type": "number"
+                                    },
+                                    "dest_lat": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "dest_lng": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "stops": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "optimize": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "origin_lat",
+                                    "origin_lng"
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/driver-pwa/feed": {
             "get": {
                 "operationId": "get_driver_pwa_feed",
@@ -22366,6 +22634,66 @@
                                             "type": "null"
                                         }
                                     }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/driver-pwa/ledger": {
+            "get": {
+                "operationId": "get_driver_pwa_ledger",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa ledger (Delivery Desk)",
+                "description": "Retrieves `/api/v1/driver-pwa/ledger` under Delivery & Drivers (`DeliveryDeskController@driverPwaLedger`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
                                 }
                             }
                         }
@@ -22555,6 +22883,66 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/driver-pwa/me": {
+            "get": {
+                "operationId": "get_driver_pwa_me",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa me (Delivery Desk)",
+                "description": "Retrieves `/api/v1/driver-pwa/me` under Delivery & Drivers (`DeliveryDeskController@driverPwaMe`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
                             }
                         }
                     }
@@ -22804,6 +23192,99 @@
                                 "additionalProperties": true,
                                 "required": [
                                     "body"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "order",
+                        "in": "path",
+                        "required": true,
+                        "description": "Order UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ]
+            }
+        },
+        "/api/v1/driver-pwa/orders/{order}/proof-photo": {
+            "post": {
+                "operationId": "post_driver_pwa_orders_by_order_proof_photo",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa proof photo (Delivery Desk)",
+                "description": "Processes or creates `/api/v1/driver-pwa/orders/{order}/proof-photo` under Delivery & Drivers (`DeliveryDeskController@driverPwaProofPhoto`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Driver pwa proof photo (Delivery Desk).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "photo": {
+                                        "type": "string",
+                                        "maxLength": 5120
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "photo"
                                 ]
                             }
                         }
@@ -23204,6 +23685,259 @@
                         }
                     }
                 }
+            }
+        },
+        "/api/v1/driver-pwa/token/refresh": {
+            "post": {
+                "operationId": "post_driver_pwa_token_refresh",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa refresh token (Delivery Desk)",
+                "description": "Processes or creates `/api/v1/driver-pwa/token/refresh` under Delivery & Drivers (`DeliveryDeskController@driverPwaRefreshToken`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Driver pwa refresh token (Delivery Desk).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/driver-pwa/trips": {
+            "get": {
+                "operationId": "get_driver_pwa_trips",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa trips (Delivery Desk)",
+                "description": "Retrieves `/api/v1/driver-pwa/trips` under Delivery & Drivers (`DeliveryDeskController@driverPwaTrips`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/driver-pwa/trips/{trip}/stops/{stop}/status": {
+            "post": {
+                "operationId": "post_driver_pwa_trips_by_trip_stops_by_stop_status",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver pwa trip stop status (Delivery Desk)",
+                "description": "Processes or creates `/api/v1/driver-pwa/trips/{trip}/stops/{stop}/status` under Delivery & Drivers (`DeliveryDeskController@driverPwaTripStopStatus`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Driver pwa trip stop status (Delivery Desk).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "status": {
+                                        "type": "string",
+                                        "enum": [
+                                            "en_route",
+                                            "arrived",
+                                            "completed",
+                                            "delayed"
+                                        ]
+                                    },
+                                    "pod_photo_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
+                                    "notes": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 240
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "status"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "trip",
+                        "in": "path",
+                        "required": true,
+                        "description": "Fleet trip UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "stop",
+                        "in": "path",
+                        "required": true,
+                        "description": "Fleet trip stop UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ]
             }
         },
         "/api/v1/expense-categories": {
@@ -68941,6 +69675,142 @@
                 }
             }
         },
+        "/api/v1/public/maps/autocomplete": {
+            "get": {
+                "operationId": "get_public_maps_autocomplete",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Autocomplete (Maps Proxy)",
+                "description": "Retrieves `/api/v1/public/maps/autocomplete` under Public & Storefront (`MapsProxyController@autocomplete`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "60,1"
+            }
+        },
+        "/api/v1/public/maps/directions": {
+            "get": {
+                "operationId": "get_public_maps_directions",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Directions (Maps Proxy)",
+                "description": "Retrieves `/api/v1/public/maps/directions` under Public & Storefront (`MapsProxyController@directions`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "60,1"
+            }
+        },
+        "/api/v1/public/maps/place-details": {
+            "get": {
+                "operationId": "get_public_maps_place_details",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Place details (Maps Proxy)",
+                "description": "Retrieves `/api/v1/public/maps/place-details` under Public & Storefront (`MapsProxyController@placeDetails`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "60,1"
+            }
+        },
+        "/api/v1/public/maps/reverse-geocode": {
+            "get": {
+                "operationId": "get_public_maps_reverse_geocode",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Reverse geocode (Maps Proxy)",
+                "description": "Retrieves `/api/v1/public/maps/reverse-geocode` under Public & Storefront (`MapsProxyController@reverseGeocode`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "60,1"
+            }
+        },
         "/api/v1/public/marketplace/items": {
             "get": {
                 "operationId": "get_public_marketplace_items",
@@ -73721,6 +74591,96 @@
                     }
                 ],
                 "x-rate-limit": "20,1"
+            }
+        },
+        "/api/v1/public/stores/{slug}/orders/{order}/feedback": {
+            "post": {
+                "operationId": "post_public_stores_by_slug_orders_by_order_feedback",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Submit order feedback (Storefront Customer)",
+                "description": "Processes or creates `/api/v1/public/stores/{slug}/orders/{order}/feedback` under Public & Storefront (`StorefrontCustomerController@submitOrderFeedback`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Submit order feedback (Storefront Customer).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "rating": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 5
+                                    },
+                                    "tags": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "comment": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "rating"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "description": "Public URL slug identifying the store or organization.",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "order",
+                        "in": "path",
+                        "required": true,
+                        "description": "Order UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "x-rate-limit": "30,1"
             }
         },
         "/api/v1/public/stores/{slug}/orders/{order}/invoice-pdf": {
@@ -106152,7 +107112,7 @@
             }
         }
     },
-    "x-total-endpoints": 886,
-    "x-total-paths": 886,
-    "x-total-operations": 1099
+    "x-total-endpoints": 899,
+    "x-total-paths": 899,
+    "x-total-operations": 1112
 }

@@ -55,7 +55,7 @@ class FleetGoogleMapsService
             $normalizedStops[$idx] = $this->extractCoords(is_array($stop) ? $stop : []);
         }
 
-        $apiKey = PlatformConfig::mapsKey();
+        $apiKey = PlatformConfig::mapsServerKey();
         $canUseGoogle = $apiKey !== null && $apiKey !== '' && (! app()->runningUnitTests() || $this->isHttpFaked());
 
         $cachePayload = [

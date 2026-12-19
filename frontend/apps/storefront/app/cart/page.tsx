@@ -24,6 +24,7 @@ import {
   cancelUnpaidOrderPayment,
   fetchCartQuote,
   fetchCustomerMe,
+  fetchCustomerWallet,
   fetchPublicCoupons,
   formatPaise,
   getThemePalette,
@@ -164,6 +165,8 @@ export default function UnifiedStorefrontCartPage() {
   const [gstin, setGstin] = useState<string>("");
   const [useLoyaltyPoints, setUseLoyaltyPoints] = useState<boolean>(false);
   const [enabledGateways, setEnabledGateways] = useState<PaymentMethodKey[]>([]);
+  const [walletTenderEnabled, setWalletTenderEnabled] = useState<boolean>(false);
+  const [walletBalancePaise, setWalletBalancePaise] = useState<number>(0);
 
   const [addressSheetOpen, setAddressSheetOpen] = useState<boolean>(false);
   const [authGateOpen, setAuthGateOpen] = useState<boolean>(false);
@@ -341,19 +344,35 @@ export default function UnifiedStorefrontCartPage() {
         const allowed: PaymentMethodKey[] = ["razorpay", "phonepe", "paytm", "stripe", "cod"];
         const gwStatuses = d.payment_gateways_status || {};
         setEnabledGateways(allowed.filter((g) => gwStatuses[g] === "active" || rawActive.includes(g)));
+        setWalletTenderEnabled(
+          Boolean(
+            d.wallet_tender_enabled === true ||
+              d.tenant_settings?.wallet_tender_enabled === true ||
+              d.online_store_settings?.payments?.wallet?.enabled === true ||
+              rawActive.includes("wallet"),
+          ),
+        );
       }
 
-      const [meData, couponList] = await Promise.all([
+      const [meData, couponList, walletData] = await Promise.all([
         fetchCustomerMe(targetSlug),
         fetchPublicCoupons(targetSlug),
+        fetchCustomerWallet(targetSlug).catch(() => null),
       ]);
       setCoupons(couponList);
+      if (walletData && typeof walletData.wallet_balance_paise === "number") {
+        setWalletBalancePaise(walletData.wallet_balance_paise);
+      }
       if (meData?.customer) {
         setCustomer(meData.customer);
         setAddresses(meData.addresses || []);
         const def = (meData.addresses || []).find((a) => a.is_default) || (meData.addresses || [])[0] || null;
         if (def) setSelectedAddressId(def.id);
         if (meData.customer.gstin) setGstin(meData.customer.gstin);
+        const meWallet = Number((meData as any)?.wallet_balance_paise ?? (meData as any)?.loyalty?.wallet_balance_paise ?? 0);
+        if (Number.isFinite(meWallet) && meWallet > 0 && !walletData) {
+          setWalletBalancePaise(meWallet);
+        }
       }
     } finally {
       setLoading(false);
@@ -853,10 +872,11 @@ export default function UnifiedStorefrontCartPage() {
         }),
       });
       const body = await res.json().catch(() => ({}));
+      const isExternalGateway = method !== "cod" && method !== "wallet";
       if (!res.ok) {
         const errText = body?.error?.message || body?.message || "Order could not be placed. Please try again.";
         setProcessingState(null);
-        if (res.status >= 500 || method !== "cod") {
+        if (res.status >= 500 || isExternalGateway) {
           setFailedState({ variant: "failed", reason: errText, orderNumber: null });
         } else {
           setPaymentError(errText);
@@ -873,7 +893,7 @@ export default function UnifiedStorefrontCartPage() {
       const rawQr = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
       const isTrueUpiQr = rawQr.startsWith("upi://") || rawQr.startsWith("phonepe://");
 
-      if (method !== "cod") {
+      if (isExternalGateway) {
         writePendingPayment({
           orderId: orderData.id,
           orderNumber: orderData.number,
@@ -931,7 +951,12 @@ export default function UnifiedStorefrontCartPage() {
         return;
       }
 
-      // COD: hold Payment Processing animation briefly for smooth confirmation transition
+      // COD & Store Wallet: hold Payment Processing animation briefly for smooth confirmation transition
+      if (method === "wallet") {
+        void fetchCustomerWallet(slug).then((w) => {
+          if (w && typeof w.wallet_balance_paise === "number") setWalletBalancePaise(w.wallet_balance_paise);
+        });
+      }
       const elapsed = Date.now() - startedAt;
       if (elapsed < 950) {
         await new Promise((resolve) => window.setTimeout(resolve, 950 - elapsed));
@@ -960,8 +985,8 @@ export default function UnifiedStorefrontCartPage() {
         taxInclusive: quoteSnapshot?.tax_inclusive ?? true,
         couponCode: appliedCouponCode || null,
         deliverySlot: selectedSlotId ? selectedSlotLabel || null : null,
-        payment: "cod",
-        paymentStatus: orderData.payment_status ?? "unpaid",
+        payment: method === "wallet" ? "wallet" : "cod",
+        paymentStatus: orderData.payment_status ?? (method === "wallet" ? "paid" : "unpaid"),
         address: chosenAddress,
         customerName: chosenName || "Customer",
         customerPhone: chosenPhone || null,
@@ -1268,6 +1293,9 @@ export default function UnifiedStorefrontCartPage() {
                   .join(", ")
           }
           enabledGateways={enabledGateways}
+          walletTenderEnabled={walletTenderEnabled}
+          walletBalancePaise={walletBalancePaise}
+          isCustomerAuthenticated={Boolean(customer)}
           submitting={submitting}
           errorMessage={paymentError}
           onBack={() => {

@@ -17,6 +17,7 @@ class PlatformConfig
         'auth_token',
         'auth_key',
         'api_key',
+        'server_api_key',
         'access_key',
         'app_secret',
         'bounce_webhook_secret',
@@ -175,6 +176,18 @@ class PlatformConfig
         $key = is_string($key) ? trim($key) : '';
 
         return $key !== '' ? $key : null;
+    }
+
+    public static function mapsServerKey(): ?string
+    {
+        $maps = self::all()['maps'] ?? [];
+        $serverKey = is_array($maps) ? ($maps['server_api_key'] ?? '') : '';
+        $serverKey = is_string($serverKey) ? trim($serverKey) : '';
+        if ($serverKey !== '') {
+            return $serverKey;
+        }
+
+        return self::mapsKey();
     }
 
     /**
