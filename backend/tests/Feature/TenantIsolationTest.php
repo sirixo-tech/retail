@@ -346,6 +346,12 @@ class TenantIsolationTest extends TestCase
         $this->assertContains('printers', RlsHelper::TENANT_TABLES);
         $this->assertContains('print_jobs', RlsHelper::TENANT_TABLES);
         $this->assertContains('subscriptions', RlsHelper::TENANT_TABLES);
+
+        // Pre-authentication tables must NEVER have strict tenant RLS (StartSession reads
+        // `sessions` before Auth/TenantContext exists; Super Admins have tenant_id = NULL).
+        $this->assertNotContains('sessions', RlsHelper::TENANT_TABLES);
+        $this->assertNotContains('phone_otps', RlsHelper::TENANT_TABLES);
+        $this->assertNotContains('portal_otp_codes', RlsHelper::TENANT_TABLES);
     }
 
     public function test_staff_lists_do_not_include_another_tenants_rows(): void
