@@ -14,6 +14,7 @@ use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Support\ApiResponse;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
+use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -387,6 +388,12 @@ class StoreReceiptSettingsController
             }
 
             $settings['online_store'] = $mergedOnline;
+
+            if (is_array($mergedOnline['basics'] ?? null) && array_key_exists('enabled', $mergedOnline['basics'])) {
+                TenantSettings::merge((string) $model->tenant_id, [
+                    'ecommerce_enabled' => (bool) $mergedOnline['basics']['enabled'],
+                ]);
+            }
 
             $customName = trim((string) ($settings['online_store']['basics']['storeName'] ?? ''));
             if ($customName !== '') {

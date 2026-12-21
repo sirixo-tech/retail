@@ -13,7 +13,7 @@ class TenantSettings
     public static function defaults(bool $existingTenant): array
     {
         return [
-            'ecommerce_enabled' => $existingTenant,
+            'ecommerce_enabled' => true,
             'show_tracking_live_map' => true,
             'gift_voucher_enabled' => false,
             'wallet_tender_enabled' => false,

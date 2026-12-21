@@ -3085,15 +3085,7 @@ function PosScreen() {
   }, [lines, catalog, total, manualDiscountPaise, loyaltyDiscountPaise, couponDiscountPaise, totalDuePaise, panel, storeName, customer, lastSaleId]);
 
   function resolveProductImage(item: Item): string | null {
-    if (item.image) return item.image;
-    const n = item.name.toLowerCase();
-    if (n.includes("coffee") || n.includes("tea") || n.includes("nescafe")) return "/products/coffee.jpg";
-    if (n.includes("orange") || n.includes("juice") || n.includes("drink")) return "/products/orange.jpg";
-    if (n.includes("milk") || n.includes("curd") || n.includes("paneer") || n.includes("dairy")) return "/products/milk.jpg";
-    if (n.includes("apple") || n.includes("fruit") || n.includes("banana")) return "/products/apples.jpg";
-    if (n.includes("rice") || n.includes("atta") || n.includes("dal") || n.includes("grain")) return "/products/rice.jpg";
-    if (n.includes("bread") || n.includes("cake") || n.includes("croissant") || n.includes("biscuit")) return "/products/bread.jpg";
-    return null;
+    return item.image || null;
   }
 
   function toggleFullscreen() {

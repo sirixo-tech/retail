@@ -39,6 +39,7 @@ use App\Support\ActiveItemPrice;
 use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\BusinessModules;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
@@ -1330,7 +1331,7 @@ class SaleController
         }
         app(TenantContext::class)->setTenantId((string) $store->tenant_id);
 
-        if (! TenantSettings::flag($store->tenant_id, 'ecommerce_enabled')) {
+        if (! BusinessModules::isEnabledForTenant((string) $store->tenant_id, 'online_store')) {
             return ApiResponse::error('ecommerce.disabled', 'Online checkout is turned off.', 403);
         }
         $onlineBasics = is_array($store->settings['online_store']['basics'] ?? null)
@@ -1338,6 +1339,12 @@ class SaleController
             : [];
         if (($onlineBasics['enabled'] ?? true) === false) {
             return ApiResponse::error('ecommerce.disabled', 'This online store is currently turned off.', 403);
+        }
+        if (
+            ! TenantSettings::flag($store->tenant_id, 'ecommerce_enabled')
+            && ($onlineBasics['enabled'] ?? null) !== true
+        ) {
+            return ApiResponse::error('ecommerce.disabled', 'Online checkout is turned off.', 403);
         }
         if (! empty($onlineBasics['maintenanceMode'])) {
             $msg = trim((string) ($onlineBasics['maintenanceMessage'] ?? ''));
