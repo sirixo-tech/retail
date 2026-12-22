@@ -48,6 +48,9 @@ return new class extends Migration
     public function down(): void
     {
         if (Schema::hasTable('push_campaigns')) {
+            if (DB::getDriverName() === 'pgsql') {
+                RlsHelper::disableRls('push_campaigns');
+            }
             Schema::table('push_campaigns', function (Blueprint $table): void {
                 foreach (['deep_link', 'image_url', 'audience', 'tenant_id'] as $col) {
                     if (Schema::hasColumn('push_campaigns', $col)) {
