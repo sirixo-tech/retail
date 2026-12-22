@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Clock,
   FileText,
   Gift,
   History,
@@ -21,6 +22,7 @@ import {
   Loader2,
   MapPin,
   Minus,
+  Moon,
   Navigation,
   Plus,
   Receipt,
@@ -132,6 +134,11 @@ interface StorefrontCartViewProps {
   proceedingToPay?: boolean;
   onClose: () => void;
   onOpenSearch?: () => void;
+  storeOpenNow?: boolean;
+  storeNextOpenLabel?: string | null;
+  storeHoursLabel?: string | null;
+  storeClosedMessage?: string | null;
+  allowScheduledWhenClosed?: boolean;
 }
 
 const DELIVERY_INSTRUCTION_PRESETS = [
@@ -197,6 +204,11 @@ export function StorefrontCartView({
   proceedingToPay = false,
   onClose,
   onOpenSearch,
+  storeOpenNow = true,
+  storeNextOpenLabel = null,
+  storeHoursLabel = null,
+  storeClosedMessage = null,
+  allowScheduledWhenClosed = false,
 }: StorefrontCartViewProps) {
   const [couponsModalOpen, setCouponsModalOpen] = useState(false);
   const [manualCouponInput, setManualCouponInput] = useState("");
@@ -262,12 +274,13 @@ export function StorefrontCartView({
     if (
       open &&
       hasDeliverySlots &&
+      (storeOpenNow || allowScheduledWhenClosed) &&
       scheduleOpenTrigger > lastScheduleTriggerRef.current
     ) {
       lastScheduleTriggerRef.current = scheduleOpenTrigger;
       setScheduleModalOpen(true);
     }
-  }, [open, hasDeliverySlots, scheduleOpenTrigger]);
+  }, [open, hasDeliverySlots, storeOpenNow, allowScheduledWhenClosed, scheduleOpenTrigger]);
 
   useEffect(() => {
     if (!open) return;
@@ -393,9 +406,25 @@ export function StorefrontCartView({
     }
   }
 
+  const canCheckoutWhileClosed = Boolean(allowScheduledWhenClosed && hasDeliverySlots);
+  const isStoreHardClosed = !storeOpenNow && !canCheckoutWhileClosed;
+  const needsScheduledSlotWhileClosed = !storeOpenNow && canCheckoutWhileClosed && !selectedSlotId;
+  const canShowScheduleSlots = hasDeliverySlots && (storeOpenNow || allowScheduledWhenClosed);
+  const canScheduleForClosedFailure = hasDeliverySlots && allowScheduledWhenClosed;
+  const resolvedNextOpenLabel = storeNextOpenLabel?.trim() || null;
+  const resolvedHoursLabel = storeHoursLabel?.trim() || null;
+  const resolvedClosedMessage =
+    storeClosedMessage?.trim() ||
+    "Online ordering is paused outside store hours. Your basket is saved — come back when we reopen.";
+  const closedCtaLabel = `Store Closed · ${resolvedNextOpenLabel || "Opens Soon"}`;
+
+  const suppressRedundantClosedAlert =
+    isStoreHardClosed && isClosedFailure && !isOutOfAreaFailure && !isSplitStockFailure;
+
   const showProximityAlertBanner =
-    checkoutAlertMessages.length > 0 ||
-    (quoteCannotCheckout && !hasUnavailable && meetsMinOrder && !exceedsMaxOrder);
+    !suppressRedundantClosedAlert &&
+    (checkoutAlertMessages.length > 0 ||
+      (quoteCannotCheckout && !hasUnavailable && meetsMinOrder && !exceedsMaxOrder));
   const useAmberAlertTone = isClosedFailure || (!quoteCannotCheckout && !isOutOfAreaFailure);
   const proximityAlertHeading = isClosedFailure
     ? "Store is currently closed"
@@ -410,7 +439,19 @@ export function StorefrontCartView({
   const canProceed =
     availableLines.length > 0 &&
     !hasUnavailable &&
+    !isStoreHardClosed &&
     !quoteCannotCheckout &&
+    meetsMinOrder &&
+    !exceedsMaxOrder &&
+    !quoteLoading &&
+    !quoteError;
+
+  const canTriggerScheduleFromCta =
+    availableLines.length > 0 &&
+    !hasUnavailable &&
+    !isStoreHardClosed &&
+    (needsScheduledSlotWhileClosed || (isClosedFailure && canScheduleForClosedFailure && !selectedSlotId)) &&
+    (!quoteCannotCheckout || isClosedFailure) &&
     meetsMinOrder &&
     !exceedsMaxOrder &&
     !quoteLoading &&
@@ -419,6 +460,7 @@ export function StorefrontCartView({
   const canSelectAddressOrSignIn =
     availableLines.length > 0 &&
     !hasUnavailable &&
+    !isStoreHardClosed &&
     (!quoteCannotCheckout || isOutOfAreaFailure) &&
     meetsMinOrder &&
     !exceedsMaxOrder &&
@@ -533,21 +575,35 @@ export function StorefrontCartView({
               className="flex size-9 sm:size-11 shrink-0 items-center justify-center rounded-xl border"
               style={{ borderColor: palette.border, backgroundColor: palette.surfaceAlt, color: palette.text }}
             >
-              <History className="size-4 sm:size-5 stroke-[2]" />
+              {!storeOpenNow && !selectedSlotId ? (
+                <Moon className="size-4 sm:size-5 stroke-[2]" />
+              ) : (
+                <History className="size-4 sm:size-5 stroke-[2]" />
+              )}
             </div>
             <div className="min-w-0">
               <div className="truncate text-[13.5px] sm:text-[15.5px] font-extrabold leading-tight tracking-tight" style={{ color: palette.text }}>
-                {selectedSlotId ? `Scheduled · ${selectedSlotDisplay}` : etaLabel}
+                {selectedSlotId
+                  ? `Scheduled · ${selectedSlotDisplay}`
+                  : !storeOpenNow
+                    ? isStoreHardClosed
+                      ? "Currently Closed"
+                      : "Closed now · Schedule delivery"
+                    : etaLabel}
               </div>
               <div className="mt-0.5 text-[11px] sm:text-[12.5px] font-medium" style={{ color: palette.muted }}>
                 {quote?.item_count ?? totalCartEntries}{" "}
                 {(quote?.item_count ?? totalCartEntries) === 1 ? "item" : "items"}
-                {selectedSlotId && slotDate ? ` · ${slotDate}` : ""}
+                {selectedSlotId && slotDate
+                  ? ` · ${slotDate}`
+                  : !storeOpenNow && resolvedNextOpenLabel
+                    ? ` · ${resolvedNextOpenLabel}`
+                    : ""}
               </div>
             </div>
           </div>
 
-          {hasDeliverySlots ? (
+          {canShowScheduleSlots ? (
             <button
               type="button"
               onClick={() => setScheduleModalOpen(true)}
@@ -1144,9 +1200,9 @@ export function StorefrontCartView({
               ))}
             </div>
           </div>
-          {(isClosedFailure && hasDeliverySlots && !selectedSlotId) || isOutOfAreaFailure ? (
+          {(isClosedFailure && canScheduleForClosedFailure && !selectedSlotId) || isOutOfAreaFailure ? (
             <div className="flex flex-wrap items-center gap-2 pl-6.5 sm:pl-7">
-              {isClosedFailure && hasDeliverySlots && !selectedSlotId ? (
+              {isClosedFailure && canScheduleForClosedFailure && !selectedSlotId ? (
                 <button
                   type="button"
                   onClick={() => setScheduleModalOpen(true)}
@@ -1476,6 +1532,84 @@ export function StorefrontCartView({
               ) : null}
             </div>
           ) : null}
+          {isStoreHardClosed ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-2.5 rounded-2xl border p-3 sm:p-3.5"
+              style={
+                palette.isDark
+                  ? {
+                      borderColor: "rgba(251, 191, 36, 0.25)",
+                      backgroundColor: "#181C26",
+                      color: "#F3F5F8",
+                    }
+                  : {
+                      borderColor: "rgba(15, 23, 42, 0.16)",
+                      backgroundColor: "#1C202B",
+                      color: "#FFFFFF",
+                    }
+              }
+            >
+              <div className="flex items-start gap-2.5">
+                <div
+                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/25"
+                  aria-hidden="true"
+                >
+                  <Moon className="size-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-[12.5px] sm:text-[13px] font-bold tracking-tight text-white">
+                      Currently Closed
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/30 bg-amber-400/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-200">
+                      <Clock className="size-3 shrink-0" />
+                      <span>{resolvedNextOpenLabel || "Opens soon"}</span>
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] sm:text-[12px] leading-snug text-slate-300">
+                    {resolvedClosedMessage}
+                  </p>
+                  {resolvedHoursLabel ? (
+                    <div className="pt-0.5">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-medium text-slate-200">
+                        <Clock className="size-2.5 shrink-0 text-amber-300/90" />
+                        <span>{resolvedHoursLabel}</span>
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {!isStoreHardClosed && !quoteError && !showProximityAlertBanner && needsScheduledSlotWhileClosed ? (
+            <div
+              role="status"
+              className="mb-2.5 flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-[11.5px] sm:text-[12px]"
+              style={{
+                borderColor: palette.isDark ? "#78350F" : "#FCD34D",
+                backgroundColor: palette.isDark ? "#2E1C07" : "#FFFBEB",
+                color: palette.isDark ? "#FDE68A" : "#92400E",
+              }}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <Clock className="mt-0.5 size-3.5 sm:size-4 shrink-0" />
+                <span className="font-semibold leading-snug">
+                  Store is closed right now — choose a scheduled delivery slot to place your order.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(true)}
+                className="shrink-0 inline-flex items-center gap-1 cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-bold transition hover:opacity-90"
+                style={{ backgroundColor: palette.primary, color: palette.primaryInk }}
+              >
+                <CalendarPlus className="size-3 shrink-0" />
+                <span>Schedule a Slot</span>
+              </button>
+            </div>
+          ) : null}
           {!quoteError && showProximityAlertBanner ? (
             <div
               role="alert"
@@ -1500,7 +1634,7 @@ export function StorefrontCartView({
                   {checkoutAlertMessages[0] || proximityAlertHeading}
                 </span>
               </div>
-              {isClosedFailure && hasDeliverySlots && !selectedSlotId ? (
+              {isClosedFailure && canScheduleForClosedFailure && !selectedSlotId ? (
                 <button
                   type="button"
                   onClick={() => setScheduleModalOpen(true)}
@@ -1526,7 +1660,36 @@ export function StorefrontCartView({
               ) : null}
             </div>
           ) : null}
-          {!isLoggedIn && !hasAddress ? (
+          {isStoreHardClosed ? (
+            <div className="flex items-center justify-between gap-3 sm:gap-4">
+              <div className="shrink-0">
+                <div className="text-[15.5px] sm:text-[18px] font-extrabold leading-tight tabular-nums" style={{ color: palette.text }}>
+                  {formatPaise(grandTotalPaise, currencySymbol)}
+                </div>
+                <button
+                  type="button"
+                  onClick={scrollToBill}
+                  className="mt-0.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide hover:underline cursor-pointer"
+                  style={{ color: palette.primary }}
+                >
+                  View Detailed Bill
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                className="flex h-10.5 sm:h-12 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-xl px-3.5 sm:px-5 text-[12.5px] sm:text-[14px] font-bold opacity-80 cursor-not-allowed"
+                style={{
+                  backgroundColor: palette.isDark ? "#2A303C" : "#E2E8F0",
+                  color: palette.isDark ? "#CBD5E1" : "#475569",
+                }}
+              >
+                <Clock className="size-3.5 sm:size-4 shrink-0" />
+                <span className="truncate">{closedCtaLabel}</span>
+              </button>
+            </div>
+          ) : !isLoggedIn && !hasAddress ? (
             <div className="space-y-2 sm:space-y-2.5">
               <div className="flex items-center gap-1.5 text-[11.5px] sm:text-[12.5px] font-semibold" style={{ color: palette.text }}>
                 <Navigation className="size-3.5 shrink-0" style={{ color: palette.primary }} />
@@ -1581,8 +1744,8 @@ export function StorefrontCartView({
               </div>
               <button
                 type="button"
-                disabled={!canProceed || proceedingToPay}
-                onClick={onProceedToPay}
+                disabled={(!canProceed && !canTriggerScheduleFromCta) || proceedingToPay}
+                onClick={canTriggerScheduleFromCta ? () => setScheduleModalOpen(true) : onProceedToPay}
                 className="flex h-10.5 sm:h-12 flex-1 items-center justify-center gap-2 rounded-xl px-4 sm:px-6 text-[13.5px] sm:text-[15px] font-bold shadow-xs transition hover:opacity-95 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 style={{ backgroundColor: palette.primary, color: palette.primaryInk }}
               >
@@ -1597,11 +1760,13 @@ export function StorefrontCartView({
                   "Verifying Cart…"
                 ) : hasUnavailable ? (
                   "Remove Unavailable Items"
+                ) : needsScheduledSlotWhileClosed ? (
+                  "Schedule a Delivery Slot"
                 ) : quoteCannotCheckout ? (
                   isClosedFailure
-                    ? hasDeliverySlots && !selectedSlotId
+                    ? canScheduleForClosedFailure && !selectedSlotId
                       ? "Schedule a Delivery Slot"
-                      : "Store Currently Closed"
+                      : closedCtaLabel
                     : isOutOfAreaFailure
                       ? "Outside Delivery Area"
                       : isSplitStockFailure

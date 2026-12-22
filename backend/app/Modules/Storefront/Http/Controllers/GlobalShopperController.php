@@ -11,6 +11,7 @@ use App\Modules\Customers\Support\OrderFeedbackResolver;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Services\DeliveryPromiseService;
+use App\Modules\Orders\Services\FulfillmentRouter;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Tenancy\Models\Store;
@@ -1000,6 +1001,8 @@ class GlobalShopperController extends Controller
                         ?? ($storeSettings['logo_url'] ?? ($storeSettings['tenant']['logoUrl'] ?? null)));
 
                 $program = $this->loyalty->effectiveOnlineProgram($store);
+                $avail = app(FulfillmentRouter::class)->evaluatePoolAvailability($store);
+                $isOpenNow = (bool) ($avail['open_now'] ?? true);
                 $paisePerPoint = max(1, (int) ($program['redeemPaisePerPoint'] ?? 100));
                 $points = max(0, (int) ($cust->loyalty_points ?? 0));
                 $pointsValuePaise = $points * $paisePerPoint;
@@ -1018,6 +1021,12 @@ class GlobalShopperController extends Controller
                     'store_slug' => $storeSlug,
                     'store_name' => is_string($storeName) && trim($storeName) !== '' ? trim($storeName) : (string) $store->name,
                     'store_logo_url' => $storeLogoUrl,
+                    'open_now' => $isOpenNow,
+                    'is_open' => $isOpenNow,
+                    'next_open_label' => $avail['next_open_label'] ?? null,
+                    'hours_label' => $avail['hours_label'] ?? null,
+                    'closed_message' => $avail['closed_message'] ?? null,
+                    'allow_scheduled_orders_when_closed' => (bool) ($avail['allow_scheduled_orders_when_closed'] ?? false),
                     'points' => $points,
                     'points_balance' => $points,
                     'points_value_paise' => $pointsValuePaise,

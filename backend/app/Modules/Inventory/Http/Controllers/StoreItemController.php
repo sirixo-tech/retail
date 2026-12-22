@@ -63,6 +63,34 @@ class StoreItemController
             $query->where('store_items.category_id', $categoryId);
         }
 
+        if (strtolower(trim((string) $request->query('channel', ''))) === 'pos' || $request->boolean('available_only')) {
+            $query->where(function ($sub): void {
+                $sub->whereNull('store_items.category_id')
+                    ->orWhereNotExists(function ($catSub): void {
+                        $catSub->select(DB::raw(1))
+                            ->from('tenant_categories as tc_chk')
+                            ->whereColumn('tc_chk.id', 'store_items.category_id')
+                            ->where('tc_chk.status', 'inactive');
+                    });
+            })->where(function ($sub): void {
+                $sub->whereNull('store_items.sub_category_id')
+                    ->orWhereNotExists(function ($subCatSub): void {
+                        $subCatSub->select(DB::raw(1))
+                            ->from('tenant_categories as tsc_chk')
+                            ->whereColumn('tsc_chk.id', 'store_items.sub_category_id')
+                            ->where('tsc_chk.status', 'inactive');
+                    });
+            })->where(function ($sub): void {
+                $sub->whereNull('store_items.brand_id')
+                    ->orWhereNotExists(function ($brandSub): void {
+                        $brandSub->select(DB::raw(1))
+                            ->from('tenant_brands as tb_chk')
+                            ->whereColumn('tb_chk.id', 'store_items.brand_id')
+                            ->where('tb_chk.status', 'inactive');
+                    });
+            });
+        }
+
         $updatedSinceRaw = trim((string) $request->query('updated_since', ''));
         $updatedSince = null;
         if ($updatedSinceRaw !== '') {

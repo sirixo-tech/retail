@@ -115,16 +115,30 @@ class FcmHttpV1Service
             return ['ok' => false, 'error' => $auth['error'] ?? 'OAuth2 authentication failed.'];
         }
 
+        $notification = [
+            'title' => $title,
+            'body' => $body,
+        ];
+        if (! empty($data['image_url']) && is_string($data['image_url']) && preg_match('#^https?://#i', trim($data['image_url']))) {
+            $notification['image'] = trim($data['image_url']);
+        }
+
         $payload = [
             'validate_only' => $validateOnly,
             'message' => [
                 'token' => $deviceToken,
-                'notification' => [
-                    'title' => $title,
-                    'body' => $body,
-                ],
+                'notification' => $notification,
             ],
         ];
+        if (! empty($data['channel_id']) && is_string($data['channel_id'])) {
+            $payload['message']['android'] = [
+                'priority' => 'HIGH',
+                'notification' => [
+                    'channel_id' => trim($data['channel_id']),
+                    'sound' => 'default',
+                ],
+            ];
+        }
         if ($data !== []) {
             $payload['message']['data'] = array_map('strval', $data);
         }

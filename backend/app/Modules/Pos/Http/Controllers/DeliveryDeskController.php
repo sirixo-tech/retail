@@ -2352,36 +2352,37 @@ class DeliveryDeskController
         $now = now();
 
         $recordId = app(TenantContext::class)->withoutTenantScope(function () use ($tenantId, $user, $token, $platform, $topics, $now): string {
+            $hasAppType = Schema::hasColumn('push_device_tokens', 'app_type');
+            $hasStoreId = Schema::hasColumn('push_device_tokens', 'store_id');
             $existing = DB::table('push_device_tokens')->where('token', $token)->first();
+            $attrs = [
+                'tenant_id' => $tenantId,
+                'user_id' => (string) $user->id,
+                'customer_id' => null,
+                'platform' => $platform,
+                'topics' => json_encode($topics),
+                'is_active' => true,
+                'last_seen_at' => $now,
+                'updated_at' => $now,
+            ];
+            if ($hasAppType) {
+                $attrs['app_type'] = 'driver';
+            }
+            if ($hasStoreId) {
+                $attrs['store_id'] = null;
+            }
             if ($existing) {
-                DB::table('push_device_tokens')->where('id', $existing->id)->update([
-                    'tenant_id' => $tenantId,
-                    'user_id' => (string) $user->id,
-                    'customer_id' => null,
-                    'platform' => $platform,
-                    'topics' => json_encode($topics),
-                    'is_active' => true,
-                    'last_seen_at' => $now,
-                    'updated_at' => $now,
-                ]);
+                DB::table('push_device_tokens')->where('id', $existing->id)->update($attrs);
 
                 return (string) $existing->id;
             }
 
             $id = (string) Str::uuid7();
-            DB::table('push_device_tokens')->insert([
+            DB::table('push_device_tokens')->insert(array_merge($attrs, [
                 'id' => $id,
-                'tenant_id' => $tenantId,
-                'user_id' => (string) $user->id,
-                'customer_id' => null,
-                'platform' => $platform,
                 'token' => $token,
-                'topics' => json_encode($topics),
-                'is_active' => true,
-                'last_seen_at' => $now,
                 'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            ]));
 
             return $id;
         });

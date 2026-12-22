@@ -109,7 +109,8 @@ export function OperatingProfilePanel({
       .finally(() => setLoading(false));
   }, []);
 
-  const hasEligibleWarehouse = warehouses.length > 0;
+  const onlineWarehouses = warehouses.filter((w) => w.accepts_online_orders !== false);
+  const hasEligibleWarehouse = onlineWarehouses.length > 0;
 
   async function saveRouting(): Promise<boolean> {
     if (source === "warehouses" && !hasEligibleWarehouse) {
@@ -332,65 +333,54 @@ export function OperatingProfilePanel({
             Smart Auto — Stores &amp; Warehouses
           </div>
           <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
-            Combines all eligible Stores &amp; Warehouses (<code className="rounded bg-bg px-1 py-0.5 text-[11px] text-ink">Accepts Online Orders = ON</code>) and automatically skips storage-only warehouses (<code className="rounded bg-bg px-1 py-0.5 text-[11px] text-ink">OFF</code>).
+            Combines all eligible Stores &amp; Warehouses (<code className="rounded bg-bg px-1 py-0.5 text-[11px] text-ink">Accepts Online Orders = ON</code>) and automatically picks the fastest nearest location, skipping storage-only warehouses (<code className="rounded bg-bg px-1 py-0.5 text-[11px] text-ink">OFF</code>).
           </p>
-
-          {/* Nested 2-Option Preference Selector inside Smart Auto */}
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`mt-3.5 space-y-2 rounded-xl border p-2.5 transition ${
-              source === "smart_auto"
-                ? "border-accent/30 bg-surface/90"
-                : "border-line bg-bg/50 opacity-85"
-            }`}
-          >
-            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted">
-              Smart Auto Preference
-            </div>
-            {(
-              [
-                {
-                  id: "nearest_wins" as const,
-                  label: "Nearest location wins (Default — Fastest delivery)",
-                },
-                {
-                  id: "warehouse_first" as const,
-                  label: "Prefer nearby Warehouse first, fall back to Retail Store",
-                },
-              ] as const
-            ).map((pref) => {
-              const prefActive = smartAutoPreference === pref.id;
-              return (
-                <label
-                  key={pref.id}
-                  onClick={() => {
-                    if (source !== "smart_auto") setSource("smart_auto");
-                    setSmartAutoPreference(pref.id);
-                  }}
-                  className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-[11.5px] leading-snug transition ${
-                    source === "smart_auto" && prefActive
-                      ? "border-accent bg-accent-soft/60 font-semibold text-ink"
-                      : "border-transparent bg-bg/60 font-medium text-muted hover:border-line hover:text-ink"
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="online_smart_auto_preference"
-                    value={pref.id}
-                    checked={prefActive}
-                    onChange={() => {
-                      if (source !== "smart_auto") setSource("smart_auto");
-                      setSmartAutoPreference(pref.id);
-                    }}
-                    className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
-                  />
-                  <span>{pref.label}</span>
-                </label>
-              );
-            })}
-          </div>
         </div>
       </div>
+
+      {source === "smart_auto" && onlineWarehouses.length > 0 && (
+        <div className="rounded-2xl border border-line bg-bg/40">
+          <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl border border-accent/25 bg-accent-soft text-accent">
+                <Warehouse size={16} />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13.5px] font-semibold text-ink">
+                    Prefer Dark Stores / Warehouses before Retail Stores
+                  </span>
+                  <Badge tone="neutral">Optional</Badge>
+                </div>
+                <p className="mt-1 text-[12px] leading-relaxed text-ink-3">
+                  Optional — routes online orders to your Dark Store / Warehouse first even if a Retail Store is slightly closer, falling back to Retail Stores only when closed or out of stock. Leave OFF for fastest nearest-location delivery.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={smartAutoPreference === "warehouse_first"}
+              aria-label="Prefer Dark Stores / Warehouses before Retail Stores"
+              disabled={loading}
+              onClick={() =>
+                setSmartAutoPreference((prev) =>
+                  prev === "warehouse_first" ? "nearest_wins" : "warehouse_first",
+                )
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+                smartAutoPreference === "warehouse_first" ? "bg-accent" : "bg-line"
+              }`}
+            >
+              <span
+                className={`inline-block size-4 transform rounded-full bg-surface shadow-xs transition-transform ${
+                  smartAutoPreference === "warehouse_first" ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!loading && !hasEligibleWarehouse && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
@@ -415,7 +405,7 @@ export function OperatingProfilePanel({
               className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] text-ink outline-none focus:border-accent"
             >
               <option value="">Auto-select by proximity, stock &amp; priority</option>
-              {warehouses.map((wh) => (
+              {onlineWarehouses.map((wh) => (
                 <option key={wh.id} value={wh.id}>
                   {wh.name} {wh.code ? `(${wh.code})` : ""}
                 </option>

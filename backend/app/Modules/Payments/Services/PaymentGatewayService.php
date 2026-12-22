@@ -2,10 +2,12 @@
 
 namespace App\Modules\Payments\Services;
 
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Orders\Actions\CancelUnpaidOrderAction;
 use App\Modules\Payments\Actions\CapturePrepaidPayment;
 use App\Modules\Payments\Support\PaytmChecksum;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\LocalizationHelper;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -616,19 +618,36 @@ class PaymentGatewayService
         }
         DB::table('payments')->insert($paymentRow);
 
+        $currencyCode = LocalizationHelper::resolveStoreLocalization($store)['currency_code'] ?? 'INR';
+        $orderIdStr = (string) ($order['id'] ?? '');
+        $trackingToken = (string) (
+            $order['tracking_token']
+            ?? ($orderIdStr !== ''
+                ? app(StorefrontCustomerAuthService::class)->makeOrderTrackingToken($orderIdStr, (string) $store->tenant_id)
+                : '')
+        );
+        $qrData = $checkoutQr ?: (is_string($upiIntentUrl) && str_starts_with($upiIntentUrl, 'upi://') ? $upiIntentUrl : null);
+
         $result = [
             'id' => $paymentId,
             'provider' => $provider,
             'mode' => $mode,
             'amount_paise' => $amountPaise,
+            'currency' => $currencyCode,
+            'order_id' => $orderIdStr,
+            'tracking_token' => $trackingToken !== '' ? $trackingToken : null,
             'transaction_id' => $txnId,
             'payment_url' => $paymentUrl,
+            'checkout_url' => $paymentUrl,
             'redirect_url' => $paymentUrl,
             'redirect_form' => $redirectForm,
             'qr_string' => $checkoutQr,
+            'qr_data' => $qrData,
             'app_url' => is_string($checkoutQr) ? $this->phonePeAppUrl($checkoutQr) : null,
             'upi_intent_url' => $upiIntentUrl,
             'upi_uris' => $allUpiUris,
+            'razorpay_order_id' => $provider === 'razorpay' ? $providerReference : null,
+            'key_id' => ($provider === 'razorpay' && is_array($creds) && ! empty($creds['key_id'])) ? (string) $creds['key_id'] : null,
             'vpa' => $this->validVpa($vpa) ? $vpa : null,
             'payee_name' => $payeeName,
             'error' => $gatewayError,

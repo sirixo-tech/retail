@@ -272,7 +272,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     status_reason?: string;
     closed_message?: string | null;
     next_open_label?: string | null;
+    hours_label?: string | null;
+    allow_scheduled_orders_when_closed?: boolean;
   } | null>(null);
+  const storeNextOpenLabel = availabilityInfo?.next_open_label?.trim() || null;
+  const storeHoursLabel = availabilityInfo?.hours_label?.trim() || null;
+  const storeClosedMessage = availabilityInfo?.closed_message?.trim() || null;
+  const allowScheduledWhenClosed = availabilityInfo?.allow_scheduled_orders_when_closed === true;
   const [onlineSettings, setOnlineSettings] = useState<OnlineStoreSettingsPayload | null>(null);
   const [popularItemsSettings, setPopularItemsSettings] = useState<{
     show_in_storefront?: boolean;
@@ -1830,6 +1836,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             open: string | null;
             close: string | null;
             open_now: boolean;
+            next_open_label?: string | null;
+            hours_label?: string | null;
+            closed_message?: string | null;
+            allow_scheduled_orders_when_closed?: boolean;
+            availability?: {
+              open_now?: boolean;
+              status_reason?: string;
+              closed_message?: string | null;
+              next_open_label?: string | null;
+              hours_label?: string | null;
+              allow_scheduled_orders_when_closed?: boolean;
+            } | null;
             categories?: string[];
             category_catalog?: { id?: string; name: string; image?: string | null }[];
             subcategory_catalog?: DefaultThemeSubcategory[];
@@ -1860,17 +1878,40 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         if (sData.data.pincode) {
           setPincode((prev) => prev || sData.data.pincode || "");
         }
-        setOpenNow(sData.data.open_now ?? true);
-        const avail = (sData.data as {
-          availability?: {
-            status_reason?: string;
-            closed_message?: string | null;
-            next_open_label?: string | null;
-          };
-        }).availability;
-        if (avail) setAvailabilityInfo(avail);
+        const avail = sData.data.availability ?? null;
+        const resolvedOpenNow =
+          typeof sData.data.open_now === "boolean"
+            ? sData.data.open_now
+            : typeof avail?.open_now === "boolean"
+              ? avail.open_now
+              : true;
+        setOpenNow(resolvedOpenNow);
+        const resolvedNextOpenLabel =
+          (typeof avail?.next_open_label === "string" && avail.next_open_label.trim()) ||
+          (typeof sData.data.next_open_label === "string" && sData.data.next_open_label.trim()) ||
+          null;
+        const resolvedHoursLabel =
+          (typeof avail?.hours_label === "string" && avail.hours_label.trim()) ||
+          (typeof sData.data.hours_label === "string" && sData.data.hours_label.trim()) ||
+          null;
+        const resolvedClosedMessage =
+          (typeof avail?.closed_message === "string" && avail.closed_message.trim()) ||
+          (typeof sData.data.closed_message === "string" && sData.data.closed_message.trim()) ||
+          null;
+        const resolvedAllowScheduledWhenClosed =
+          avail?.allow_scheduled_orders_when_closed === true ||
+          sData.data.allow_scheduled_orders_when_closed === true;
+        setAvailabilityInfo({
+          status_reason: avail?.status_reason,
+          closed_message: resolvedClosedMessage,
+          next_open_label: resolvedNextOpenLabel,
+          hours_label: resolvedHoursLabel,
+          allow_scheduled_orders_when_closed: resolvedAllowScheduledWhenClosed,
+        });
         if (sData.data.open && sData.data.close) {
           setHours(`${sData.data.open} - ${sData.data.close}`);
+        } else {
+          setHours(null);
         }
         if (Array.isArray(sData.data.categories)) {
           setStoreCategories(sData.data.categories);
@@ -2766,7 +2807,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         );
 
         if (payload?.all_closed_now === true) {
-          setPincodeClosedNotice("Store is currently closed — you can still schedule a delivery slot!");
+          setPincodeClosedNotice(
+            allowScheduledWhenClosed
+              ? "Store is currently closed — you can still schedule a delivery slot!"
+              : storeNextOpenLabel
+                ? `Store is currently closed · ${storeNextOpenLabel}`
+                : "Store is currently closed for online orders.",
+          );
         } else {
           setPincodeClosedNotice(null);
         }
@@ -3055,17 +3102,28 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const handleProceedToPayment = () => {
     setMessage(null);
     setPaymentErrorMsg(null);
-    if (!openNow && !selectedLiveSlotId) {
-      if (hasDeliverySlotsFlag) {
-        setMessage("Store is currently closed — pick a Scheduled Delivery Slot to continue.");
-        setScheduleOpenTrigger((t) => t + 1);
-      } else {
-        setMessage(
-          availabilityInfo?.closed_message ||
-            "This store is closed right now and temporarily paused online orders.",
-        );
+    if (!openNow) {
+      const closedNotice = [
+        storeClosedMessage || "This store is currently closed for online orders.",
+        storeNextOpenLabel,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      if (!allowScheduledWhenClosed) {
+        setMessage(closedNotice);
+        setPaymentErrorMsg(closedNotice);
+        return;
       }
-      return;
+      if (!selectedLiveSlotId) {
+        if (hasDeliverySlotsFlag) {
+          setMessage("Store is currently closed — pick a Scheduled Delivery Slot to continue.");
+          setScheduleOpenTrigger((t) => t + 1);
+        } else {
+          setMessage(closedNotice);
+          setPaymentErrorMsg(closedNotice);
+        }
+        return;
+      }
     }
     if (cartQuoteLoading) {
       setMessage("Verifying live cart prices and stock. Please wait a moment.");
@@ -3080,7 +3138,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       return;
     }
     if (cartQuote?.can_checkout === false) {
-      if (cartQuote.failure_code === "delivery.all_locations_closed" && hasDeliverySlotsFlag && !selectedLiveSlotId) {
+      if (
+        cartQuote.failure_code === "delivery.all_locations_closed" &&
+        allowScheduledWhenClosed &&
+        hasDeliverySlotsFlag &&
+        !selectedLiveSlotId
+      ) {
         setMessage("All nearby stores are currently closed — please pick a Scheduled Delivery Slot to continue.");
         setScheduleOpenTrigger((t) => t + 1);
         return;
@@ -3182,19 +3245,32 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
 
   // Unified Secure Checkout Action (Idempotency-Key + DB Address / Guest + Strictly Enabled Real Gateways)
   const handleUnifiedPay = async (method: PaymentMethodKey) => {
-    if (!openNow && !selectedLiveSlotId) {
-      if (hasDeliverySlotsFlag) {
+    if (!openNow) {
+      const closedNotice = [
+        storeClosedMessage || "This store is currently closed for online orders.",
+        storeNextOpenLabel,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      if (!allowScheduledWhenClosed) {
         setPaymentScreenOpen(false);
         setCartDrawerOpen(true);
-        setMessage("Store is currently closed — please pick a Scheduled Delivery Slot to place your order.");
-        setScheduleOpenTrigger((t) => t + 1);
-      } else {
-        setPaymentErrorMsg(
-          availabilityInfo?.closed_message ||
-            "This store is closed right now and temporarily paused online orders.",
-        );
+        setPaymentErrorMsg(closedNotice);
+        setMessage(closedNotice);
+        return;
       }
-      return;
+      if (!selectedLiveSlotId) {
+        if (hasDeliverySlotsFlag) {
+          setPaymentScreenOpen(false);
+          setCartDrawerOpen(true);
+          setMessage("Store is currently closed — please pick a Scheduled Delivery Slot to place your order.");
+          setScheduleOpenTrigger((t) => t + 1);
+        } else {
+          setPaymentErrorMsg(closedNotice);
+          setMessage(closedNotice);
+        }
+        return;
+      }
     }
     if (cartQuoteError || !quoteIsFresh) {
       setPaymentErrorMsg(
@@ -3351,7 +3427,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           setPaymentScreenOpen(false);
           setCartDrawerOpen(true);
           setCartQuoteRetryTick((n) => n + 1);
-          if (hasDeliverySlotsFlag) {
+          if (allowScheduledWhenClosed && hasDeliverySlotsFlag) {
             setMessage(
               "All nearby stores are currently closed — please pick a Scheduled Delivery Slot to place your order!",
             );
@@ -3359,7 +3435,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           } else {
             setMessage(
               errText ||
-                "All nearby stores are currently closed right now. Please try again during opening hours.",
+                [
+                  storeClosedMessage || "This store is currently closed for online orders.",
+                  storeNextOpenLabel,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
             );
           }
           return;
@@ -4686,28 +4767,42 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         );
       })()}
 
-      {/* Storefront Availability Closed Banner */}
-      {!openNow && !orderConfirmed && (
+      {/* Storefront Availability Closed Banner (Non-default themes; default theme renders its own Zepto/Blinkit banner inside DefaultStorefrontTheme) */}
+      {!openNow && !orderConfirmed && activeThemeVariant !== "default" && (
         <div className="mx-auto mt-3 max-w-7xl px-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3 text-amber-950 shadow-2xs">
-            <div className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
-                <Clock size={16} />
+          <div
+            role="status"
+            aria-live="polite"
+            className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-[0_6px_20px_-12px_rgba(15,23,42,0.45)] ${
+              darkMode
+                ? "border-amber-400/25 bg-[#181C26] text-[#F3F5F8]"
+                : "border-slate-800/80 bg-[#1C202B] text-white"
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+              <div className="mt-0.5 sm:mt-0 flex size-9 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/25">
+                <Moon size={16} />
               </div>
-              <div>
-                <p className="text-[13px] font-semibold">Closed right now</p>
-                <p className="text-[13px] text-amber-800">
-                  {availabilityInfo?.closed_message ||
-                    "Ordering is temporarily paused. You can browse the catalog and check back when we reopen."}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-[13.5px] font-bold text-white">Currently Closed</span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/30 bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">
+                    <Clock size={11} />
+                    <span>{storeNextOpenLabel || "Opens soon"}</span>
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-slate-300">
+                  {storeClosedMessage ||
+                    "Browse our catalog and come back during store hours."}
                 </p>
               </div>
             </div>
-            {availabilityInfo?.next_open_label && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-[12.5px] font-semibold text-amber-800">
-                <Clock size={12} />
-                {availabilityInfo.next_open_label}
+            {storeHoursLabel ? (
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1 text-[11.5px] font-medium text-slate-200">
+                <Clock size={12} className="text-amber-300/90" />
+                <span>{storeHoursLabel}</span>
               </span>
-            )}
+            ) : null}
           </div>
         </div>
       )}
@@ -5131,7 +5226,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             deliveryPromiseInfo?.badge_label || deliveryPromiseInfo?.summary_label || "Fast doorstep delivery"
           }
           storeOpenNow={openNow}
-          storeHoursText={hours || onlineSettings?.contact?.openingHoursText || "Open today"}
+          storeNextOpenLabel={storeNextOpenLabel}
+          storeHoursLabel={storeHoursLabel}
+          storeClosedMessage={storeClosedMessage}
+          allowScheduledWhenClosed={allowScheduledWhenClosed}
+          storeHoursText={storeHoursLabel || hours || onlineSettings?.contact?.openingHoursText || "Open today"}
           minOrderRupees={Number(onlineSettings?.basics?.minOrderAmount || 0)}
           showStoreNameInHeader={(onlineSettings?.basics as any)?.showStoreNameInHeader === true}
           topLeftDisplay={(onlineSettings?.basics as any)?.topLeftDisplay || (onlineSettings?.appearance as any)?.topLeftDisplay || "logo_only"}
@@ -5391,6 +5490,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         onProceedToPay={handleProceedToPayment}
         proceedingToPay={openingPaymentScreen}
         onClose={() => setCartDrawerOpen(false)}
+        storeOpenNow={openNow}
+        storeNextOpenLabel={storeNextOpenLabel}
+        storeHoursLabel={storeHoursLabel}
+        storeClosedMessage={storeClosedMessage}
+        allowScheduledWhenClosed={allowScheduledWhenClosed}
       />
 
       {/* Smooth Animated Transition Overlay when moving from Cart -> Payment Screen */}
@@ -5655,7 +5759,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         pincodeValid={pincodeValid}
         pincodeClosedNotice={pincodeClosedNotice}
         detectingLocation={detectingLocation}
-        hasDeliverySlotsFlag={hasDeliverySlotsFlag}
+        hasDeliverySlotsFlag={hasDeliverySlotsFlag && (openNow || allowScheduledWhenClosed)}
         formatStorePrice={formatStorePrice}
         onOpenCartDrawer={() => setCartDrawerOpen(true)}
         onDismissCartBar={() => setDismissedCartBar(true)}

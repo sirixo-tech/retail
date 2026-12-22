@@ -431,10 +431,26 @@ class KioskPublicController
 
             $rawCategories = DB::table('tenant_categories')
                 ->where('tenant_id', $store->tenant_id)
-                ->where('status', 'active')
+                ->where(function ($q): void {
+                    $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+                })
                 ->orderBy('sort_order')
                 ->orderBy('name')
                 ->get();
+
+            $inactiveCatIds = DB::table('tenant_categories')
+                ->where('tenant_id', $store->tenant_id)
+                ->where('status', 'inactive')
+                ->pluck('id')
+                ->map(static fn ($id): string => (string) $id)
+                ->all();
+
+            $inactiveBrandIds = DB::table('tenant_brands')
+                ->where('tenant_id', $store->tenant_id)
+                ->where('status', 'inactive')
+                ->pluck('id')
+                ->map(static fn ($id): string => (string) $id)
+                ->all();
 
             $catProductCounts = DB::table('store_items')
                 ->where('store_id', $store->id)
@@ -589,6 +605,7 @@ class KioskPublicController
                     'category_id' => $item->category_id,
                     'category_name' => $item->category_id ? ($categoryNames[$item->category_id] ?? null) : null,
                     'sub_category_id' => $item->sub_category_id,
+                    'brand_id' => $item->brand_id,
                     'image' => $item->image ?: ($item->image_url ?: ($details['image'] ?? ($masterRow?->image_url ?? null))),
                     'on_hand' => $isAvailable ? $onHand : 0.0,
                     'available_qty' => $isAvailable ? $onHand : 0.0,
@@ -608,14 +625,21 @@ class KioskPublicController
             })->filter(fn ($p) => (int) $p['selling_price_paise'] > 0)->values();
 
             $availableOnly = $request->boolean('available_only');
-            $visibleProducts = $allProducts->filter(function ($p) use ($hiddenCatIds, $availableOnly) {
+            $hiddenOrInactiveCatIds = array_values(array_unique(array_merge($hiddenCatIds, $inactiveCatIds)));
+            $visibleProducts = $allProducts->filter(function ($p) use ($hiddenOrInactiveCatIds, $inactiveBrandIds, $availableOnly) {
                 if ($availableOnly && ! $p['is_available']) {
                     return false;
                 }
                 if (! $p['kiosk_visible']) {
                     return false;
                 }
-                if ($p['category_id'] && in_array((string) $p['category_id'], $hiddenCatIds, true)) {
+                if ($p['category_id'] && in_array((string) $p['category_id'], $hiddenOrInactiveCatIds, true)) {
+                    return false;
+                }
+                if (! empty($p['sub_category_id']) && in_array((string) $p['sub_category_id'], $hiddenOrInactiveCatIds, true)) {
+                    return false;
+                }
+                if (! empty($p['brand_id']) && in_array((string) $p['brand_id'], $inactiveBrandIds, true)) {
                     return false;
                 }
 
@@ -742,6 +766,9 @@ class KioskPublicController
 
             $brands = DB::table('tenant_brands')
                 ->where('tenant_id', $store->tenant_id)
+                ->where(function ($q): void {
+                    $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+                })
                 ->pluck('name', 'id');
 
             $items = StoreItem::query()

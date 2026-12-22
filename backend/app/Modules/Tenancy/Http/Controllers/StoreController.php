@@ -193,8 +193,10 @@ class StoreController
                 'map_url' => ($store->lat !== null && $store->lng !== null)
                     ? "https://www.google.com/maps?q={$store->lat},{$store->lng}"
                     : ($store->settings['map_url'] ?? null),
-                'opening_time' => $store->settings['opening_time'] ?? '08:00',
-                'closing_time' => $store->settings['closing_time'] ?? '22:00',
+                'opening_time' => $store->settings['opening_time'] ?? ($store->settings['warehouse']['open_time'] ?? '08:00'),
+                'closing_time' => $store->settings['closing_time'] ?? ($store->settings['warehouse']['close_time'] ?? '22:00'),
+                'open_time' => $store->settings['warehouse']['open_time'] ?? ($store->settings['opening_time'] ?? '08:00'),
+                'close_time' => $store->settings['warehouse']['close_time'] ?? ($store->settings['closing_time'] ?? '22:00'),
                 'service_radius_km' => $resolvedRadiusKm,
                 'delivery_radius_km' => $resolvedRadiusKm,
                 'serviceable_pincodes' => $resolvedPincodes,
@@ -324,6 +326,9 @@ class StoreController
             'map_url' => ['nullable', 'string', 'max:500'],
             'opening_time' => ['nullable', 'string', 'max:10'],
             'closing_time' => ['nullable', 'string', 'max:10'],
+            'open_time' => ['nullable', 'string', 'max:10'],
+            'close_time' => ['nullable', 'string', 'max:10'],
+            'settings' => ['nullable', 'array'],
             'service_radius_km' => ['nullable', 'numeric', 'min:0', 'max:500'],
             'delivery_radius_km' => ['nullable', 'numeric', 'min:0', 'max:500'],
             'serviceable_pincodes' => [
@@ -476,6 +481,47 @@ class StoreController
                 : null;
             $routingPriority = isset($data['online_routing_priority']) ? (int) $data['online_routing_priority'] : 100;
 
+            $explicitOpen = $data['opening_time']
+                ?? ($data['open_time']
+                ?? (is_array($data['settings'] ?? null)
+                    ? ($data['settings']['warehouse']['open_time'] ?? ($data['settings']['opening_time'] ?? null))
+                    : null));
+            $explicitClose = $data['closing_time']
+                ?? ($data['close_time']
+                ?? (is_array($data['settings'] ?? null)
+                    ? ($data['settings']['warehouse']['close_time'] ?? ($data['settings']['closing_time'] ?? null))
+                    : null));
+
+            $warehouseSettings = [
+                'delivery_radius_km' => $radiusKm,
+                'serviceable_pincodes' => $normalizedPins,
+            ];
+            if (is_string($explicitOpen) && trim($explicitOpen) !== '') {
+                $warehouseSettings['open_time'] = trim($explicitOpen);
+            }
+            if (is_string($explicitClose) && trim($explicitClose) !== '') {
+                $warehouseSettings['close_time'] = trim($explicitClose);
+            }
+
+            $baseSettings = [
+                'contact_phone' => $data['contact_phone'] ?? null,
+                'contact_email' => $data['contact_email'] ?? null,
+                'capacity' => trim((string) ($data['capacity'] ?? '')) === '' ? null : $data['capacity'],
+                'format' => trim((string) ($data['format'] ?? '')) === '' ? null : $data['format'],
+                'manager' => trim((string) ($data['manager'] ?? '')) === '' ? null : $data['manager'],
+                'accepts_online_orders' => $acceptsOnline,
+                'auto_approve_transfers' => $role === 'warehouse' ? $autoApproveTransfers : false,
+                'opening_time' => (is_string($explicitOpen) && trim($explicitOpen) !== '') ? trim($explicitOpen) : '08:00',
+                'closing_time' => (is_string($explicitClose) && trim($explicitClose) !== '') ? trim($explicitClose) : '22:00',
+                'delivery_radius_km' => $radiusKm,
+                'serviceable_pincodes' => $normalizedPins !== null ? implode(', ', $normalizedPins) : null,
+                'warehouse' => $warehouseSettings,
+                'map_url' => trim((string) ($data['map_url'] ?? '')) === '' ? null : $data['map_url'],
+            ];
+            if (is_array($data['settings'] ?? null)) {
+                $baseSettings = $this->mergeSettingsSafely($baseSettings, $data['settings']);
+            }
+
             $store = Store::query()->create([
                 'tenant_id' => $tenantId,
                 'name' => $data['name'],
@@ -503,24 +549,7 @@ class StoreController
                 'round_to_rupee' => true,
                 'status' => 'active',
                 'is_default' => $isDefault,
-                'settings' => [
-                    'contact_phone' => $data['contact_phone'] ?? null,
-                    'contact_email' => $data['contact_email'] ?? null,
-                    'capacity' => trim((string) ($data['capacity'] ?? '')) === '' ? null : $data['capacity'],
-                    'format' => trim((string) ($data['format'] ?? '')) === '' ? null : $data['format'],
-                    'manager' => trim((string) ($data['manager'] ?? '')) === '' ? null : $data['manager'],
-                    'accepts_online_orders' => $acceptsOnline,
-                    'auto_approve_transfers' => $role === 'warehouse' ? $autoApproveTransfers : false,
-                    'opening_time' => $data['opening_time'] ?? '08:00',
-                    'closing_time' => $data['closing_time'] ?? '22:00',
-                    'delivery_radius_km' => $radiusKm,
-                    'serviceable_pincodes' => $normalizedPins !== null ? implode(', ', $normalizedPins) : null,
-                    'warehouse' => [
-                        'delivery_radius_km' => $radiusKm,
-                        'serviceable_pincodes' => $normalizedPins,
-                    ],
-                    'map_url' => trim((string) ($data['map_url'] ?? '')) === '' ? null : $data['map_url'],
-                ],
+                'settings' => $baseSettings,
             ]);
 
             if ($role === 'warehouse' && ! empty($linkedIds)) {
@@ -679,7 +708,12 @@ class StoreController
 
     public function update(Request $request, Store $store): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
         if ($store->tenant_id !== $tenantId) {
             return ApiResponse::error('auth.forbidden', 'Store does not belong to this tenant.', 403);
         }
@@ -698,6 +732,9 @@ class StoreController
             'map_url' => ['sometimes', 'nullable', 'string', 'max:500'],
             'opening_time' => ['sometimes', 'nullable', 'string', 'max:10'],
             'closing_time' => ['sometimes', 'nullable', 'string', 'max:10'],
+            'open_time' => ['sometimes', 'nullable', 'string', 'max:10'],
+            'close_time' => ['sometimes', 'nullable', 'string', 'max:10'],
+            'settings' => ['sometimes', 'nullable', 'array'],
             'service_radius_km' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:500'],
             'delivery_radius_km' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:500'],
             'serviceable_pincodes' => [
@@ -728,14 +765,14 @@ class StoreController
             'capacity' => ['sometimes', 'nullable', 'string', 'max:80'],
             'format' => ['sometimes', 'nullable', 'string', 'max:80'],
             'manager' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'linked_store_ids' => ['sometimes', 'array'],
+            'linked_store_ids' => ['sometimes', 'nullable', 'array'],
             'linked_store_ids.*' => ['uuid'],
             'accepts_online_orders' => ['sometimes', 'boolean'],
             'auto_approve_transfers' => ['sometimes', 'boolean'],
         ]);
 
         // A3 invariant: block disabling accepts_online_orders or deactivating the last eligible online warehouse
-        $isWarehouse = ($store->location_role === 'warehouse');
+        $isWarehouse = in_array($store->location_role, ['warehouse', 'dark_store'], true);
         $disablingOnline = array_key_exists('accepts_online_orders', $data) && ! (bool) $data['accepts_online_orders'];
         $deactivating = isset($data['status']) && $data['status'] !== 'active';
         if ($isWarehouse && ($disablingOnline || $deactivating) && $this->isLastOnlineFulfillmentWarehouse($tenantId, (string) $store->id)) {
@@ -822,7 +859,10 @@ class StoreController
             $store->legal_entity_id = $data['legal_entity_id'];
         }
 
-        $settings = $store->settings ?? [];
+        $settings = is_array($store->settings) ? $store->settings : [];
+        if (array_key_exists('settings', $data) && is_array($data['settings'])) {
+            $settings = $this->mergeSettingsSafely($settings, $data['settings']);
+        }
         if (isset($data['contact_phone'])) {
             $settings['contact_phone'] = $data['contact_phone'];
         }
@@ -846,11 +886,42 @@ class StoreController
             $settings['auto_approve_transfers'] = (bool) $data['auto_approve_transfers'];
             $store->auto_approve_transfers = (bool) $data['auto_approve_transfers'];
         }
-        if (array_key_exists('opening_time', $data)) {
-            $settings['opening_time'] = $data['opening_time'] ?: '08:00';
+        $incomingSettings = is_array($data['settings'] ?? null) ? $data['settings'] : [];
+        $hasOpenInput = array_key_exists('opening_time', $data)
+            || array_key_exists('open_time', $data)
+            || array_key_exists('opening_time', $incomingSettings)
+            || (is_array($incomingSettings['warehouse'] ?? null) && array_key_exists('open_time', $incomingSettings['warehouse']));
+        if ($hasOpenInput) {
+            $rawOpen = array_key_exists('opening_time', $data)
+                ? $data['opening_time']
+                : (array_key_exists('open_time', $data)
+                    ? $data['open_time']
+                    : (is_array($incomingSettings['warehouse'] ?? null) && array_key_exists('open_time', $incomingSettings['warehouse'])
+                        ? $incomingSettings['warehouse']['open_time']
+                        : ($incomingSettings['opening_time'] ?? null)));
+            $cleanOpen = is_string($rawOpen) && trim($rawOpen) !== '' ? trim($rawOpen) : '08:00';
+            $settings['opening_time'] = $cleanOpen;
+            $whSettings = is_array($settings['warehouse'] ?? null) ? $settings['warehouse'] : [];
+            $whSettings['open_time'] = $cleanOpen;
+            $settings['warehouse'] = $whSettings;
         }
-        if (array_key_exists('closing_time', $data)) {
-            $settings['closing_time'] = $data['closing_time'] ?: '22:00';
+        $hasCloseInput = array_key_exists('closing_time', $data)
+            || array_key_exists('close_time', $data)
+            || array_key_exists('closing_time', $incomingSettings)
+            || (is_array($incomingSettings['warehouse'] ?? null) && array_key_exists('close_time', $incomingSettings['warehouse']));
+        if ($hasCloseInput) {
+            $rawClose = array_key_exists('closing_time', $data)
+                ? $data['closing_time']
+                : (array_key_exists('close_time', $data)
+                    ? $data['close_time']
+                    : (is_array($incomingSettings['warehouse'] ?? null) && array_key_exists('close_time', $incomingSettings['warehouse'])
+                        ? $incomingSettings['warehouse']['close_time']
+                        : ($incomingSettings['closing_time'] ?? null)));
+            $cleanClose = is_string($rawClose) && trim($rawClose) !== '' ? trim($rawClose) : '22:00';
+            $settings['closing_time'] = $cleanClose;
+            $whSettings = is_array($settings['warehouse'] ?? null) ? $settings['warehouse'] : [];
+            $whSettings['close_time'] = $cleanClose;
+            $settings['warehouse'] = $whSettings;
         }
         if (array_key_exists('service_radius_km', $data) || array_key_exists('delivery_radius_km', $data)) {
             $rawRadius = array_key_exists('service_radius_km', $data) ? $data['service_radius_km'] : $data['delivery_radius_km'];
@@ -898,6 +969,33 @@ class StoreController
         }
 
         return ApiResponse::ok($store->fresh());
+    }
+
+    /**
+     * Recursively merge associative settings arrays without wiping sibling keys,
+     * while cleanly replacing indexed lists and scalar values.
+     *
+     * @param  array<string, mixed>  $base
+     * @param  array<string, mixed>  $incoming
+     * @return array<string, mixed>
+     */
+    private function mergeSettingsSafely(array $base, array $incoming): array
+    {
+        foreach ($incoming as $key => $value) {
+            if (
+                is_array($value)
+                && isset($base[$key])
+                && is_array($base[$key])
+                && ! array_is_list($value)
+                && ! array_is_list($base[$key])
+            ) {
+                $base[$key] = $this->mergeSettingsSafely($base[$key], $value);
+            } else {
+                $base[$key] = $value;
+            }
+        }
+
+        return $base;
     }
 
     /**

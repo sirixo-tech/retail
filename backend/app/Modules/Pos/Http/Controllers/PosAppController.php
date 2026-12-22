@@ -1135,6 +1135,9 @@ class PosAppController
 
         $categories = DB::table('tenant_categories')
             ->where('tenant_id', $store->tenant_id)
+            ->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+            })
             ->orderBy('name')
             ->get(['id', 'name', 'parent_id', 'image'])
             ->map(fn ($c) => [
@@ -1148,6 +1151,9 @@ class PosAppController
 
         $brands = DB::table('tenant_brands')
             ->where('tenant_id', $store->tenant_id)
+            ->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+            })
             ->orderBy('name')
             ->get(['id', 'name', 'image'])
             ->map(fn ($b) => [
@@ -2041,6 +2047,151 @@ class PosAppController
             'categories_created' => $categoriesCreated,
             'categories_total' => count($categoryIds),
         ];
+    }
+
+    /**
+     * POST /api/v1/pos-app/push-tokens
+     * Register an FCM device push token for a POS app / terminal so staff receive instant
+     * high-priority alerts whenever a new online order arrives for their branch.
+     */
+    public function registerPushToken(Request $request): JsonResponse
+    {
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: $this->tenantContext->id()
+            ?: ''
+        );
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
+        }
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'min:10', 'max:512'],
+            'platform' => ['nullable', 'string', 'in:android,ios,web,macos,windows,linux'],
+            'store_id' => ['nullable', 'uuid'],
+            'topics' => ['nullable', 'array', 'max:20'],
+            'topics.*' => ['string', 'max:64'],
+        ]);
+
+        $requestedStoreId = ! empty($data['store_id']) ? (string) $data['store_id'] : '';
+        $storeId = $requestedStoreId !== ''
+            ? $requestedStoreId
+            : (string) (
+                $request->attributes->get('token_store_id')
+                ?: ($request->hasSession() ? ($request->session()->get('active_store_id') ?: $request->session()->get('store_id')) : '')
+                ?: $this->tenantContext->storeId()
+                ?: ''
+            );
+
+        if ($storeId !== '') {
+            $storeValid = DB::table('stores')
+                ->where('id', $storeId)
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $storeValid) {
+                return ApiResponse::error('validation.failed', 'Selected store does not belong to this workspace.', 422);
+            }
+        } else {
+            $storeId = (string) (DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->orderByDesc('is_default')
+                ->value('id') ?? '');
+        }
+
+        $authActor = $request->user();
+        $userId = ($authActor && ! ($authActor instanceof TerminalDevice) && ! empty($authActor->id))
+            ? (string) $authActor->id
+            : null;
+
+        $token = trim((string) $data['token']);
+        $rawPlatform = strtolower(trim((string) ($data['platform'] ?? 'android')));
+        $platform = in_array($rawPlatform, ['android', 'ios', 'web'], true) ? $rawPlatform : 'web';
+        $topics = ! empty($data['topics'])
+            ? array_values(array_unique(array_map('strval', $data['topics'])))
+            : ['pos_orders', 'new_online_order'];
+        $now = now();
+
+        $recordId = $this->tenantContext->withoutTenantScope(function () use ($tenantId, $storeId, $userId, $token, $platform, $topics, $now): string {
+            $hasAppType = Schema::hasColumn('push_device_tokens', 'app_type');
+            $hasStoreId = Schema::hasColumn('push_device_tokens', 'store_id');
+
+            $attrs = [
+                'tenant_id' => $tenantId,
+                'user_id' => $userId,
+                'customer_id' => null,
+                'platform' => $platform,
+                'topics' => json_encode($topics),
+                'is_active' => true,
+                'last_seen_at' => $now,
+                'updated_at' => $now,
+            ];
+            if ($hasAppType) {
+                $attrs['app_type'] = 'pos';
+            }
+            if ($hasStoreId) {
+                $attrs['store_id'] = $storeId !== '' ? $storeId : null;
+            }
+
+            $existing = DB::table('push_device_tokens')->where('token', $token)->first();
+            if ($existing) {
+                DB::table('push_device_tokens')->where('id', $existing->id)->update($attrs);
+
+                return (string) $existing->id;
+            }
+
+            $id = (string) Str::uuid7();
+            DB::table('push_device_tokens')->insert(array_merge($attrs, [
+                'id' => $id,
+                'token' => $token,
+                'created_at' => $now,
+            ]));
+
+            return $id;
+        });
+
+        return ApiResponse::ok([
+            'id' => $recordId,
+            'app_type' => 'pos',
+            'store_id' => $storeId !== '' ? $storeId : null,
+            'platform' => $platform,
+            'topics' => $topics,
+            'is_active' => true,
+            'registered' => true,
+        ], 201);
+    }
+
+    /**
+     * DELETE /api/v1/pos-app/push-tokens
+     * Deactivate a POS device push token belonging to this tenant.
+     */
+    public function unregisterPushToken(Request $request): JsonResponse
+    {
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: $this->tenantContext->id()
+            ?: ''
+        );
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
+        }
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'max:512'],
+        ]);
+
+        DB::table('push_device_tokens')
+            ->where('tenant_id', $tenantId)
+            ->where('token', trim((string) $data['token']))
+            ->update([
+                'is_active' => false,
+                'updated_at' => now(),
+            ]);
+
+        return ApiResponse::ok(['unregistered' => true]);
     }
 
     /**

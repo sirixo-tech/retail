@@ -168,8 +168,17 @@ class PublicShopController
                 );
             }
 
-            $availabilityService = app(StoreAvailabilityService::class);
+            $fulfillmentRouter = app(FulfillmentRouter::class);
             $deliveryPromiseService = app(DeliveryPromiseService::class);
+
+            $tenantSettingsByTid = [];
+            foreach ($stores as $stRow) {
+                $rawTs = $stRow->getAttribute('tenant_settings_raw');
+                $tenantSettingsByTid[(string) $stRow->tenant_id] = ! empty($rawTs)
+                    ? (is_string($rawTs) ? (json_decode($rawTs, true) ?: []) : (array) $rawTs)
+                    : [];
+            }
+            $poolAvailabilityByStoreId = $fulfillmentRouter->evaluatePoolAvailabilityBatch($stores, $tenantSettingsByTid);
 
             $enriched = [];
             foreach ($stores as $store) {
@@ -216,7 +225,7 @@ class PublicShopController
                     }
                 }
 
-                $avail = $availabilityService->evaluate($store);
+                $avail = $poolAvailabilityByStoreId[(string) $store->id] ?? $fulfillmentRouter->evaluatePoolAvailability($store);
                 $isOpenNow = (bool) ($avail['open_now'] ?? true);
                 if ($openNowOnly && ! $isOpenNow) {
                     continue;
@@ -290,6 +299,10 @@ class PublicShopController
                     'open_now' => $isOpenNow,
                     'is_open' => $isOpenNow,
                     'open_status_label' => $openStatusLabel,
+                    'next_open_label' => $avail['next_open_label'] ?? null,
+                    'hours_label' => $avail['hours_label'] ?? null,
+                    'closed_message' => $avail['closed_message'] ?? null,
+                    'allow_scheduled_orders_when_closed' => (bool) ($avail['allow_scheduled_orders_when_closed'] ?? false),
                     'category' => $storeCategory,
                     'logo_url' => $logoUrl,
                     'banner_url' => $bannerUrl,
@@ -424,7 +437,15 @@ class PublicShopController
                 );
             }
 
-            $availabilityService = app(StoreAvailabilityService::class);
+            $fulfillmentRouter = app(FulfillmentRouter::class);
+            $searchTenantSettingsByTid = [];
+            foreach ($candidateStores as $csRow) {
+                $rawTs = $csRow->getAttribute('tenant_settings_raw');
+                $searchTenantSettingsByTid[(string) $csRow->tenant_id] = ! empty($rawTs)
+                    ? (is_string($rawTs) ? (json_decode($rawTs, true) ?: []) : (array) $rawTs)
+                    : [];
+            }
+            $searchPoolAvailByStoreId = $fulfillmentRouter->evaluatePoolAvailabilityBatch($candidateStores, $searchTenantSettingsByTid);
             $storeMetaById = [];
 
             foreach ($candidateStores as $store) {
@@ -465,7 +486,7 @@ class PublicShopController
                         : (array) $rawTenantSettings;
                 }
 
-                $avail = $availabilityService->evaluate($store);
+                $avail = $searchPoolAvailByStoreId[(string) $store->id] ?? $fulfillmentRouter->evaluatePoolAvailability($store);
                 $displayName = $onlineBasics['storeName']
                     ?? ($settings['tenant']['tradeName'] ?? $store->name);
                 $customPath = trim((string) ($onlineBasics['storeUrlPath'] ?? ''));
@@ -501,6 +522,7 @@ class PublicShopController
             $itemQuery = DB::table('store_items as si')
                 ->leftJoin($catalogProducts.' as mp', 'mp.id', '=', 'si.master_product_id')
                 ->leftJoin('tenant_categories as tc', 'tc.id', '=', 'si.category_id')
+                ->leftJoin('tenant_categories as tsc', 'tsc.id', '=', 'si.sub_category_id')
                 ->leftJoin('tenant_brands as tb', 'tb.id', '=', 'si.brand_id')
                 ->leftJoin('tenant_units as tu', 'tu.id', '=', 'si.unit_id')
                 ->whereIn('si.store_id', $eligibleStoreIds)
@@ -508,6 +530,31 @@ class PublicShopController
                 ->whereNull('si.deleted_at')
                 ->where(function ($qb): void {
                     $qb->whereNull('si.status')->orWhere('si.status', 'active');
+                })
+                ->where(function ($qb): void {
+                    $qb->whereNull('si.category_id')
+                        ->orWhere(function ($c): void {
+                            $c->where(function ($s): void {
+                                $s->whereNull('tc.status')->orWhere('tc.status', '!=', 'inactive');
+                            })->where(function ($v): void {
+                                $v->whereNull('tc.online_visible')->orWhere('tc.online_visible', true);
+                            });
+                        });
+                })
+                ->where(function ($qb): void {
+                    $qb->whereNull('si.sub_category_id')
+                        ->orWhere(function ($c): void {
+                            $c->where(function ($s): void {
+                                $s->whereNull('tsc.status')->orWhere('tsc.status', '!=', 'inactive');
+                            })->where(function ($v): void {
+                                $v->whereNull('tsc.online_visible')->orWhere('tsc.online_visible', true);
+                            });
+                        });
+                })
+                ->where(function ($qb): void {
+                    $qb->whereNull('si.brand_id')
+                        ->orWhereNull('tb.status')
+                        ->orWhere('tb.status', '!=', 'inactive');
                 });
 
             if (Schema::hasColumn('store_items', 'is_available')) {
@@ -1343,13 +1390,19 @@ class PublicShopController
             $rootLocationCounts = [];
             $openNowCount = 0;
 
+            $hubTenantSettingsByTid = [];
+            foreach ($memberTenants as $mt) {
+                $hubTenantSettingsByTid[(string) $mt->id] = is_array($mt->settings) ? $mt->settings : [];
+            }
+            $hubPoolAvailByStoreId = app(FulfillmentRouter::class)->evaluatePoolAvailabilityBatch($visibleStores, $hubTenantSettingsByTid);
+
             $memberStoreEntries = $visibleStores->map(function (Store $store) use (
                 $tenantById,
                 $placements,
                 $locById,
                 $locByName,
                 $itemsCountByStore,
-                $availabilityService,
+                $hubPoolAvailByStoreId,
                 $brandService,
                 &$rootLocationCounts,
                 &$openNowCount
@@ -1362,7 +1415,7 @@ class PublicShopController
                 $displayName = $storeSettings['online_store']['basics']['storeName']
                     ?? ($storeSettings['tenant']['tradeName'] ?? ($tenant?->name ?: ($store->name ?: 'Store')));
 
-                $avail = $availabilityService->evaluate($store);
+                $avail = $hubPoolAvailByStoreId[(string) $store->id] ?? app(FulfillmentRouter::class)->evaluatePoolAvailability($store);
                 $isOpenNow = (bool) ($avail['open_now'] ?? true);
                 if ($isOpenNow) {
                     $openNowCount++;
@@ -1464,8 +1517,12 @@ class PublicShopController
                     'logo_url' => $logoUrl,
                     'banner_url' => $storeSettings['online_store']['theme']['heroBannerUrl'] ?? null,
                     'open_now' => $isOpenNow,
+                    'is_open' => $isOpenNow,
                     'status_reason' => $avail['status_reason'] ?? ($isOpenNow ? 'open' : 'closed'),
                     'next_open_label' => $avail['next_open_label'] ?? null,
+                    'hours_label' => $avail['hours_label'] ?? null,
+                    'closed_message' => $avail['closed_message'] ?? null,
+                    'allow_scheduled_orders_when_closed' => (bool) ($avail['allow_scheduled_orders_when_closed'] ?? false),
                     'active_gateways' => $activeGateways,
                 ];
             });

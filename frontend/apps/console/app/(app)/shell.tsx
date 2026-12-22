@@ -192,6 +192,7 @@ const groups: NavGroup[] = [
         children: [
           { href: "/marketing", label: "Overview" },
           { href: "/marketing/campaigns", label: "Campaigns" },
+          { href: "/marketing/push", label: "Push Notifications" },
           { href: "/marketing/segments", label: "Segments" },
           { href: "/marketing/sms-templates", label: "SMS" },
           { href: "/marketing/whatsapp-templates", label: "WhatsApp" },
@@ -452,6 +453,7 @@ const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/suppliers/quotations": ["supplier.quotations", "purchases.view", "purchases.manage"],
   "/suppliers/new": ["purchases.manage"],
   "/barcode-generator": ["catalog.view", "catalog.manage"],
+  "/marketing/push": ["marketing.manage"],
   "/marketing": ["marketing.manage"],
   "/loyalty/members": ["loyalty.manage", "storefront.manage", "marketing.manage"],
   "/loyalty/ledger": ["loyalty.manage", "storefront.manage", "marketing.manage"],

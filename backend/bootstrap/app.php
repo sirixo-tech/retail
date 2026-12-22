@@ -23,15 +23,26 @@ use App\Support\ErrorCode;
 use App\Support\Observability\ErrorReporter;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Auth\Middleware\Authorize;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
+use Illuminate\Contracts\Session\Middleware\AuthenticatesSessions;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Routing\Middleware\ThrottleRequestsWithRedis;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\TokenMismatchException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -94,8 +105,30 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->append(EnforceLicenseValidity::class);
         $middleware->append(PerformanceMonitoring::class);
         $middleware->append(RecordApiResponse::class);
-        $middleware->appendToGroup('web', EnforceTenantContext::class);
-        $middleware->appendToGroup('web', EnforceSessionLifetime::class);
+        // Critical for PostgreSQL FORCE ROW LEVEL SECURITY: EnforceTenantContext MUST run
+        // strictly BEFORE SubstituteBindings so Eloquent route-model binding (e.g. Store::find)
+        // executes with app.current_tenant_id / app.bypass_rls already set on the connection.
+        $middleware->insertBeforeInGroup('web', SubstituteBindings::class, [
+            EnforceTenantContext::class,
+            EnforceSessionLifetime::class,
+        ]);
+        $middleware->priority([
+            HandlePrecognitiveRequests::class,
+            HydrateSessionFromHeader::class,
+            EncryptCookies::class,
+            AddQueuedCookiesToResponse::class,
+            StartSession::class,
+            ShareErrorsFromSession::class,
+            VerifyBrowserCsrf::class,
+            EnforceTenantContext::class,
+            EnforceSessionLifetime::class,
+            AuthenticatesRequests::class,
+            ThrottleRequests::class,
+            ThrottleRequestsWithRedis::class,
+            AuthenticatesSessions::class,
+            SubstituteBindings::class,
+            Authorize::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->report(function (Throwable $e) {

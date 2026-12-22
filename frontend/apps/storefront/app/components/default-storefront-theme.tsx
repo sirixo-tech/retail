@@ -193,6 +193,10 @@ export interface DefaultStorefrontThemeProps {
   deliveryAddressLabel: string;
   deliveryEtaLabel?: string;
   storeOpenNow?: boolean;
+  storeNextOpenLabel?: string | null;
+  storeHoursLabel?: string | null;
+  storeClosedMessage?: string | null;
+  allowScheduledWhenClosed?: boolean;
   storeHoursText?: string;
   minOrderRupees?: number;
   showStoreNameInHeader?: boolean;
@@ -896,6 +900,10 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
     onlineSettings,
     deliveryAddressLabel,
     storeOpenNow = true,
+    storeNextOpenLabel = null,
+    storeHoursLabel = null,
+    storeClosedMessage = null,
+    allowScheduledWhenClosed = false,
     showStoreNameInHeader = false,
     topLeftDisplay = "logo_only",
     searchPlaceholderTerms = "Milk, Atta, Rice, Snacks, Beverages",
@@ -1835,6 +1843,84 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
 
   const storeStatusBadgeEl = null;
 
+  const resolvedNextOpenLabel = storeNextOpenLabel?.trim() || "Opens soon";
+  const resolvedHoursLabel = storeHoursLabel?.trim() || null;
+  const resolvedClosedMessage =
+    storeClosedMessage?.trim() ||
+    (allowScheduledWhenClosed
+      ? "Browse our catalog or pick a scheduled delivery slot for when we reopen."
+      : "Browse our catalog and come back during store hours.");
+
+  const storeClosedBannerEl = !storeOpenNow ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className={
+        isCategorySplitLocked
+          ? `shrink-0 border-b ${
+              darkMode
+                ? "border-amber-400/20 bg-[#181C26] text-[#F3F5F8]"
+                : "border-slate-800/80 bg-[#1C202B] text-white"
+            }`
+          : `shrink-0 mx-auto ${containerWidthClass} px-3 sm:px-5 pt-3 sm:pt-3.5`
+      }
+    >
+      <div
+        className={
+          isCategorySplitLocked
+            ? `mx-auto ${containerWidthClass} flex items-center justify-between gap-2.5 sm:gap-4 px-3.5 sm:px-6 py-2 sm:py-2.5`
+            : `flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-4 rounded-2xl border px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[0_6px_20px_-12px_rgba(15,23,42,0.45)] ${
+                darkMode
+                  ? "border-amber-400/25 bg-[#181C26] text-[#F3F5F8]"
+                  : "border-slate-800/80 bg-[#1C202B] text-white"
+              }`
+        }
+      >
+        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div
+            className="mt-0.5 sm:mt-0 grid size-8.5 sm:size-9.5 shrink-0 place-items-center rounded-xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/25"
+            aria-hidden="true"
+          >
+            <Moon size={16} strokeWidth={2.2} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-[13px] sm:text-[14px] font-bold tracking-[-0.01em] text-white">
+                Currently Closed
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/30 bg-amber-400/15 px-2.5 py-0.5 text-[11px] sm:text-[11.5px] font-semibold text-amber-200">
+                <Clock size={11} className="shrink-0" />
+                <span>{resolvedNextOpenLabel}</span>
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <p
+                className={`text-[11.5px] sm:text-[12.5px] leading-snug text-slate-300 ${
+                  isCategorySplitLocked ? "line-clamp-1 sm:line-clamp-2" : ""
+                }`}
+              >
+                {resolvedClosedMessage}
+              </p>
+              {resolvedHoursLabel ? (
+                <span className="inline-flex md:hidden shrink-0 items-center gap-1 rounded-full border border-white/12 bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-medium text-slate-200">
+                  <Clock size={10} className="shrink-0 text-amber-300/90" />
+                  <span>{resolvedHoursLabel}</span>
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {resolvedHoursLabel ? (
+          <span className="hidden md:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1 text-[11.5px] font-medium text-slate-200">
+            <Clock size={12} className="shrink-0 text-amber-300/90" />
+            <span>{resolvedHoursLabel}</span>
+          </span>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       className={`relative ${
@@ -2438,6 +2524,9 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
           </nav>
         </div>
       </header>
+
+      {/* ZEPTO / BLINKIT-STYLE STORE CLOSED HOURS BANNER */}
+      {storeClosedBannerEl}
 
       {/* ================================================================= */}
       {/* MAIN CONTENT AREA                                                 */}

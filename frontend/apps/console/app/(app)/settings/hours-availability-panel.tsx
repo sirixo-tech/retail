@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { TimePicker, notify } from "@selfx/ui";
 import {
+  CalendarCheck,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -22,6 +24,7 @@ import {
   Smartphone,
   Store,
   Trash2,
+  Zap,
 } from "lucide-react";
 
 type ShiftWindow = { open: string; close: string };
@@ -76,6 +79,7 @@ function csrfToken(): string {
 type HoursPayload = {
   is_open?: boolean;
   enforce_weekly_schedule?: boolean;
+  allow_scheduled_orders_when_closed?: boolean;
   timezone?: string;
   weekly_schedule?: Partial<WeeklySchedule>;
   outside_hours_message?: string | null;
@@ -91,6 +95,7 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
 
   const [isOpen, setIsOpen] = useState(true);
   const [enforceWeekly, setEnforceWeekly] = useState(false);
+  const [allowScheduledWhenClosed, setAllowScheduledWhenClosed] = useState(false);
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [weeklySchedule, setWeeklySchedule] = useState<WeeklySchedule>(buildDefaultSchedule);
   const [outsideMsg, setOutsideMsg] = useState("");
@@ -102,6 +107,7 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
     (s: {
       isOpen: boolean;
       enforceWeekly: boolean;
+      allowScheduledWhenClosed: boolean;
       timezone: string;
       weeklySchedule: WeeklySchedule;
       outsideMsg: string;
@@ -135,12 +141,14 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
 
       const nextIsOpen = data?.is_open ?? true;
       const nextEnforce = data?.enforce_weekly_schedule ?? false;
+      const nextAllowScheduled = Boolean(data?.allow_scheduled_orders_when_closed ?? false);
       const nextTz = data?.timezone || "Asia/Kolkata";
       const nextOutside = data?.outside_hours_message ?? "";
       const nextManual = data?.manually_closed_message ?? "";
 
       setIsOpen(nextIsOpen);
       setEnforceWeekly(nextEnforce);
+      setAllowScheduledWhenClosed(nextAllowScheduled);
       setTimezone(nextTz);
       setWeeklySchedule(mergedSchedule);
       setOutsideMsg(nextOutside);
@@ -149,6 +157,7 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
         serializeState({
           isOpen: nextIsOpen,
           enforceWeekly: nextEnforce,
+          allowScheduledWhenClosed: nextAllowScheduled,
           timezone: nextTz,
           weeklySchedule: mergedSchedule,
           outsideMsg: nextOutside,
@@ -199,12 +208,13 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
       serializeState({
         isOpen,
         enforceWeekly,
+        allowScheduledWhenClosed,
         timezone,
         weeklySchedule,
         outsideMsg,
         manualMsg,
       }),
-    [isOpen, enforceWeekly, timezone, weeklySchedule, outsideMsg, manualMsg, serializeState],
+    [isOpen, enforceWeekly, allowScheduledWhenClosed, timezone, weeklySchedule, outsideMsg, manualMsg, serializeState],
   );
 
   const hasChanges = savedSnapshot !== "" && currentSnapshot !== savedSnapshot;
@@ -248,6 +258,7 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
           body: JSON.stringify({
             is_open: isOpen,
             enforce_weekly_schedule: enforceWeekly,
+            allow_scheduled_orders_when_closed: allowScheduledWhenClosed,
             timezone,
             weekly_schedule: weeklySchedule,
             outside_hours_message: outsideMsg.trim() || null,
@@ -268,7 +279,19 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
         setSaving(false);
       }
     },
-    [storeId, saving, scheduleError, isOpen, enforceWeekly, timezone, weeklySchedule, outsideMsg, manualMsg, applyServerPayload],
+    [
+      storeId,
+      saving,
+      scheduleError,
+      isOpen,
+      enforceWeekly,
+      allowScheduledWhenClosed,
+      timezone,
+      weeklySchedule,
+      outsideMsg,
+      manualMsg,
+      applyServerPayload,
+    ],
   );
 
   // Ctrl+S / Cmd+S shortcut
@@ -349,6 +372,20 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
     notify("Copied Monday schedule to all days.", "ok");
   }
 
+  function applySevenToTenAllDays() {
+    setWeeklySchedule({
+      mon: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      tue: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      wed: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      thu: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      fri: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      sat: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+      sun: { enabled: true, shifts: [{ open: "07:00", close: "22:00" }] },
+    });
+    setEnforceWeekly(true);
+    notify("Applied 7:00 AM – 10:00 PM for all days. Edit any day freely before saving.", "ok");
+  }
+
   const activeMessageValue = messageTab === "outside" ? outsideMsg : manualMsg;
   const activeDefaultMessage = messageTab === "outside" ? DEFAULT_OUTSIDE_MSG : DEFAULT_MANUAL_MSG;
   const previewText = activeMessageValue.trim() || activeDefaultMessage;
@@ -369,6 +406,16 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
         <h1 className="text-xl font-semibold tracking-tight text-ink">Hours &amp; availability</h1>
         <p className="mt-1 text-[14px] text-ink-3">
           Control when customers can order online and on kiosk. POS stays available for staff.
+        </p>
+        <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted">
+          <Info className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span>
+            Controls this Retail Store&apos;s operational hours. Individual Dark Store / Warehouse hours are set under{" "}
+            <Link href="/inventory/warehouses" className="font-semibold text-accent hover:underline">
+              Inventory &rarr; Warehouses
+            </Link>
+            .
+          </span>
         </p>
       </div>
 
@@ -488,35 +535,45 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
             </div>
           </div>
 
-          {enforceWeekly ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-bg px-2.5 py-1 text-[14px] text-ink">
-                <Globe className="h-3.5 w-3.5 text-ink-3" />
-                <select
-                  value={timezone}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  className="bg-transparent text-[14px] font-semibold text-ink outline-none cursor-pointer"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={applySevenToTenAllDays}
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent-soft px-3 text-[13px] font-semibold text-accent transition hover:bg-accent hover:text-accent-ink cursor-pointer"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              7:00 AM – 10:00 PM (All Days)
+            </button>
+            {enforceWeekly ? (
+              <>
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-bg px-2.5 py-1 text-[14px] text-ink">
+                  <Globe className="h-3.5 w-3.5 text-ink-3" />
+                  <select
+                    value={timezone}
+                    onChange={(e) => setTimezone(e.target.value)}
+                    className="bg-transparent text-[14px] font-semibold text-ink outline-none cursor-pointer"
+                  >
+                    {TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={copyMondayToAll}
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-line bg-surface px-2.5 text-[13px] font-semibold text-ink-2 transition hover:bg-bg hover:text-ink cursor-pointer"
                 >
-                  {TIMEZONES.map((tz) => (
-                    <option key={tz} value={tz}>
-                      {tz}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                onClick={copyMondayToAll}
-                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-line bg-surface px-2.5 text-[13.5px] font-semibold text-ink-2 transition hover:bg-bg hover:text-ink cursor-pointer"
-              >
-                <Copy className="h-3 w-3" />
-                Copy Mon to all
-              </button>
-            </div>
-          ) : null}
+                  <Copy className="h-3 w-3" />
+                  Copy Mon to all
+                </button>
+              </>
+            ) : null}
+          </div>
         </div>
 
-        {/* Toggle Card */}
+        {/* Toggle Card: Enforce weekly schedule */}
         <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-bg/50 px-4 py-3.5">
           <div className="flex items-start gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
@@ -542,6 +599,38 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
             <span
               className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform mt-0.5 ${
                 enforceWeekly ? "translate-x-5.5" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Toggle Card: Allow scheduled pre-orders while closed */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-bg/50 px-4 py-3.5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+              <CalendarCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[14px] font-semibold text-ink">Allow scheduled pre-orders while closed</p>
+              <p className="mt-0.5 text-[13.5px] text-ink-3">
+                When OFF, all online checkout is blocked outside operational hours. Turn ON if customers may pre-order for a future delivery slot while closed.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={allowScheduledWhenClosed}
+            aria-label="Allow scheduled pre-orders while closed"
+            onClick={() => setAllowScheduledWhenClosed((v) => !v)}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+              allowScheduledWhenClosed ? "bg-accent" : "bg-slate-300 dark:bg-slate-700"
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform mt-0.5 ${
+                allowScheduledWhenClosed ? "translate-x-5.5" : "translate-x-0.5"
               }`}
             />
           </button>

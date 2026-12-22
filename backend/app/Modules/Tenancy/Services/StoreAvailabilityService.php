@@ -60,27 +60,48 @@ class StoreAvailabilityService
         $weeklySchedule = $this->normalizeSchedule($rich['weekly_schedule'] ?? null);
         $outsideMessage = $this->nullableMessage($rich['outside_hours_message'] ?? null);
         $manualMessage = $this->nullableMessage($rich['manually_closed_message'] ?? null);
+        $allowScheduledWhenClosed = is_array($rich) && array_key_exists('allow_scheduled_orders_when_closed', $rich)
+            ? (bool) $rich['allow_scheduled_orders_when_closed']
+            : false;
 
-        // Legacy fallback: stores using simple { open, close } without rich hours_availability config
+        // Legacy fallback: stores using simple { open, close } or warehouse { open_time, close_time } without rich hours_availability config
         if ($rich === null) {
-            $open = is_string($legacy['open'] ?? null) ? $legacy['open'] : null;
-            $close = is_string($legacy['close'] ?? null) ? $legacy['close'] : null;
+            $wh = is_array($settings['warehouse'] ?? null) ? $settings['warehouse'] : null;
+            $open = is_string($legacy['open'] ?? null) && $this->isValidTime(trim($legacy['open']))
+                ? trim($legacy['open'])
+                : (is_string($wh['open_time'] ?? null) && $this->isValidTime(trim($wh['open_time'])) ? trim($wh['open_time']) : null);
+            $close = is_string($legacy['close'] ?? null) && $this->isValidTime(trim($legacy['close']))
+                ? trim($legacy['close'])
+                : (is_string($wh['close_time'] ?? null) && $this->isValidTime(trim($wh['close_time'])) ? trim($wh['close_time']) : null);
             $openNow = true;
             $statusReason = 'open';
             $closedMessage = null;
             $nextOpenAt = null;
             $nextOpenLabel = null;
 
+            $displayOpen = $open
+                ?? (is_string($settings['opening_time'] ?? null) && $this->isValidTime(trim($settings['opening_time'])) ? trim($settings['opening_time']) : null);
+            $displayClose = $close
+                ?? (is_string($settings['closing_time'] ?? null) && $this->isValidTime(trim($settings['closing_time'])) ? trim($settings['closing_time']) : null);
+            $hoursLabel = $this->formatHoursRange($displayOpen, $displayClose);
+
             if ($open !== null && $close !== null) {
                 $nowLocal = $this->nowIn($timezone, $at);
                 $clock = $nowLocal->format('H:i');
-                $openNow = $clock >= $open && $clock < $close;
+                if ($open === $close) {
+                    $openNow = true;
+                } elseif ($open < $close) {
+                    $openNow = $clock >= $open && $clock < $close;
+                } else {
+                    // Overnight span (e.g. 20:00..04:00)
+                    $openNow = $clock >= $open || $clock < $close;
+                }
                 if (! $openNow) {
                     $statusReason = 'outside_hours';
                     $closedMessage = self::DEFAULT_OUTSIDE_HOURS_MESSAGE;
                     [$h, $m] = array_map('intval', explode(':', $open));
                     $candidate = $nowLocal->setTime($h, $m, 0);
-                    if ($clock >= $close) {
+                    if ($candidate->lessThanOrEqualTo($nowLocal)) {
                         $candidate = $candidate->addDay();
                     }
                     $nextOpenAt = $candidate->toIso8601String();
@@ -95,12 +116,14 @@ class StoreAvailabilityService
                 'open_now' => $openNow,
                 'is_open' => true,
                 'enforce_weekly_schedule' => false,
+                'allow_scheduled_orders_when_closed' => false,
                 'timezone' => $timezone,
                 'weekly_schedule' => $weeklySchedule,
                 'outside_hours_message' => $outsideMessage,
                 'manually_closed_message' => $manualMessage,
                 'status_reason' => $statusReason,
                 'closed_message' => $closedMessage,
+                'hours_label' => $hoursLabel,
                 'next_open_at' => $nextOpenAt,
                 'next_open_label' => $nextOpenLabel,
             ];
@@ -111,9 +134,15 @@ class StoreAvailabilityService
 
         $nowLocal = $this->nowIn($timezone, $at);
         $todayKey = $this->dayKeyFor($nowLocal);
-        $todayShifts = $weeklySchedule[$todayKey]['shifts'] ?? [];
+        $todayConfig = $weeklySchedule[$todayKey];
+        $todayShifts = $todayConfig['shifts'] ?? [];
         $legacyOpen = is_string($legacy['open'] ?? null) ? $legacy['open'] : ($todayShifts[0]['open'] ?? null);
         $legacyClose = is_string($legacy['close'] ?? null) ? $legacy['close'] : ($todayShifts[0]['close'] ?? null);
+        $hoursLabel = $this->formatShiftsLabel(
+            $todayConfig['enabled'] ? $todayShifts : [],
+            $legacyOpen,
+            $legacyClose,
+        );
 
         if (! $isOpen) {
             return [
@@ -122,12 +151,14 @@ class StoreAvailabilityService
                 'open_now' => false,
                 'is_open' => false,
                 'enforce_weekly_schedule' => $enforceWeekly,
+                'allow_scheduled_orders_when_closed' => $allowScheduledWhenClosed,
                 'timezone' => $timezone,
                 'weekly_schedule' => $weeklySchedule,
                 'outside_hours_message' => $outsideMessage,
                 'manually_closed_message' => $manualMessage,
                 'status_reason' => 'manually_closed',
                 'closed_message' => $manualMessage ?: self::DEFAULT_MANUALLY_CLOSED_MESSAGE,
+                'hours_label' => $hoursLabel,
                 'next_open_at' => null,
                 'next_open_label' => null,
             ];
@@ -140,19 +171,20 @@ class StoreAvailabilityService
                 'open_now' => true,
                 'is_open' => true,
                 'enforce_weekly_schedule' => false,
+                'allow_scheduled_orders_when_closed' => $allowScheduledWhenClosed,
                 'timezone' => $timezone,
                 'weekly_schedule' => $weeklySchedule,
                 'outside_hours_message' => $outsideMessage,
                 'manually_closed_message' => $manualMessage,
                 'status_reason' => 'open',
                 'closed_message' => null,
+                'hours_label' => $hoursLabel,
                 'next_open_at' => null,
                 'next_open_label' => null,
             ];
         }
 
         $clock = $nowLocal->format('H:i');
-        $todayConfig = $weeklySchedule[$todayKey];
         if ($todayConfig['enabled']) {
             foreach ($todayConfig['shifts'] as $shift) {
                 if ($clock >= $shift['open'] && $clock < $shift['close']) {
@@ -162,12 +194,14 @@ class StoreAvailabilityService
                         'open_now' => true,
                         'is_open' => true,
                         'enforce_weekly_schedule' => true,
+                        'allow_scheduled_orders_when_closed' => $allowScheduledWhenClosed,
                         'timezone' => $timezone,
                         'weekly_schedule' => $weeklySchedule,
                         'outside_hours_message' => $outsideMessage,
                         'manually_closed_message' => $manualMessage,
                         'status_reason' => 'open',
                         'closed_message' => null,
+                        'hours_label' => $this->formatHoursRange($shift['open'], $shift['close']) ?? $hoursLabel,
                         'next_open_at' => null,
                         'next_open_label' => null,
                     ];
@@ -183,12 +217,14 @@ class StoreAvailabilityService
             'open_now' => false,
             'is_open' => true,
             'enforce_weekly_schedule' => true,
+            'allow_scheduled_orders_when_closed' => $allowScheduledWhenClosed,
             'timezone' => $timezone,
             'weekly_schedule' => $weeklySchedule,
             'outside_hours_message' => $outsideMessage,
             'manually_closed_message' => $manualMessage,
             'status_reason' => 'outside_hours',
             'closed_message' => $outsideMessage ?: self::DEFAULT_OUTSIDE_HOURS_MESSAGE,
+            'hours_label' => $hoursLabel,
             'next_open_at' => $nextOpenAt,
             'next_open_label' => $nextOpenLabel,
         ];
@@ -207,6 +243,7 @@ class StoreAvailabilityService
             && array_key_exists('close', $data)
             && ! array_key_exists('is_open', $data)
             && ! array_key_exists('enforce_weekly_schedule', $data)
+            && ! array_key_exists('allow_scheduled_orders_when_closed', $data)
             && ! array_key_exists('weekly_schedule', $data);
 
         if ($isLegacyOnly) {
@@ -240,6 +277,10 @@ class StoreAvailabilityService
             ? (bool) $data['enforce_weekly_schedule']
             : (bool) ($existing['enforce_weekly_schedule'] ?? false);
 
+        $allowScheduledWhenClosed = array_key_exists('allow_scheduled_orders_when_closed', $data)
+            ? (bool) $data['allow_scheduled_orders_when_closed']
+            : (bool) ($existing['allow_scheduled_orders_when_closed'] ?? false);
+
         $weeklySchedule = array_key_exists('weekly_schedule', $data)
             ? $this->validateAndNormalizeSchedule($data['weekly_schedule'])
             : $this->normalizeSchedule($existing['weekly_schedule'] ?? null);
@@ -255,6 +296,7 @@ class StoreAvailabilityService
         $settings['hours_availability'] = [
             'is_open' => $isOpen,
             'enforce_weekly_schedule' => $enforceWeekly,
+            'allow_scheduled_orders_when_closed' => $allowScheduledWhenClosed,
             'timezone' => $timezone,
             'weekly_schedule' => $weeklySchedule,
             'outside_hours_message' => $outsideMessage,
@@ -433,6 +475,51 @@ class StoreAvailabilityService
     private function isValidTime(string $value): bool
     {
         return (bool) preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $value);
+    }
+
+    public function formatHoursRange(?string $open, ?string $close): ?string
+    {
+        if (! is_string($open) || ! is_string($close)) {
+            return null;
+        }
+        $o = trim($open);
+        $c = trim($close);
+        if (! $this->isValidTime($o) || ! $this->isValidTime($c)) {
+            return null;
+        }
+
+        return $this->formatClock12h($o).' – '.$this->formatClock12h($c);
+    }
+
+    /**
+     * @param  list<array{open: string, close: string}>  $shifts
+     */
+    private function formatShiftsLabel(array $shifts, ?string $fallbackOpen, ?string $fallbackClose): ?string
+    {
+        $parts = [];
+        foreach ($shifts as $shift) {
+            $range = $this->formatHoursRange($shift['open'] ?? null, $shift['close'] ?? null);
+            if ($range !== null) {
+                $parts[] = $range;
+            }
+        }
+        if ($parts !== []) {
+            return implode(', ', $parts);
+        }
+
+        return $this->formatHoursRange($fallbackOpen, $fallbackClose);
+    }
+
+    private function formatClock12h(string $hhmm): string
+    {
+        [$h, $m] = array_map('intval', explode(':', $hhmm));
+        $suffix = $h >= 12 ? 'PM' : 'AM';
+        $hour12 = $h % 12;
+        if ($hour12 === 0) {
+            $hour12 = 12;
+        }
+
+        return sprintf('%d:%02d %s', $hour12, $m, $suffix);
     }
 
     private function nullableMessage(mixed $value): ?string

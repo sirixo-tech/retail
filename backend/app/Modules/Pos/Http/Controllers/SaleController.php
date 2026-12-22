@@ -40,6 +40,7 @@ use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BusinessModules;
+use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
@@ -1400,9 +1401,12 @@ class SaleController
                 }
             }
 
-            $modeCfg = app(FulfillmentRouter::class)->resolveModeAndPreference((string) $store->tenant_id);
+            $router = app(FulfillmentRouter::class);
+            $modeCfg = $router->resolveModeAndPreference((string) $store->tenant_id);
             $hasScheduledSlot = $request->filled('delivery_slot_id');
-            if (! $hasScheduledSlot && $modeCfg['mode'] === 'stores') {
+            $allowScheduledWhenClosed = $router->allowScheduledOrdersWhenClosed($store);
+            $bypassClosedForSlot = $hasScheduledSlot && $allowScheduledWhenClosed;
+            if (! $bypassClosedForSlot && $modeCfg['mode'] === 'stores') {
                 $otherOnlineStoreExists = Store::query()
                     ->where('tenant_id', $store->tenant_id)
                     ->where('id', '!=', $store->id)
@@ -1668,7 +1672,14 @@ class SaleController
                     return ApiResponse::error('delivery.out_of_service_area', 'Sorry, we do not currently deliver to your selected location.', 422);
                 }
                 if ($e->getMessage() === 'delivery.all_locations_closed') {
-                    return ApiResponse::error('delivery.all_locations_closed', 'All nearby fulfillment locations are currently closed. Please schedule a delivery slot or check back later.', 422);
+                    $poolAvail = $router->evaluatePoolAvailability($store);
+                    $closedMsg = is_string($poolAvail['closed_message'] ?? null) && trim($poolAvail['closed_message']) !== ''
+                        ? trim($poolAvail['closed_message'])
+                        : ($allowScheduledWhenClosed
+                            ? 'All nearby fulfillment locations are currently closed. Please schedule a delivery slot or check back later.'
+                            : 'Store is closed for now — browse the catalog and check back when we reopen.');
+
+                    return ApiResponse::error('delivery.all_locations_closed', $closedMsg, 422);
                 }
                 if ($e->getMessage() === 'delivery.all_locations_busy') {
                     return ApiResponse::error('delivery.all_locations_busy', 'All nearby fulfillment locations are currently at full capacity. Please try again shortly.', 422);
@@ -1692,6 +1703,12 @@ class SaleController
                 return ApiResponse::error('validation.failed', $e->getMessage(), 422);
             }
 
+            $orderTrackingToken = (string) (
+                $order['tracking_token']
+                ?? app(StorefrontCustomerAuthService::class)->makeOrderTrackingToken((string) $order['id'], (string) $store->tenant_id)
+            );
+            $order['tracking_token'] = $orderTrackingToken;
+
             if (in_array($method, GatewayController::PREPAID, true)) {
                 $returnUrl = $this->safeStorefrontReturnUrl($request, $store, $slug, (string) $order['id'], (string) $order['number']);
                 try {
@@ -1713,6 +1730,23 @@ class SaleController
 
                     return ApiResponse::error('payment.initiation_failed', (string) $paymentInit['error'], 422);
                 }
+
+                // Additive structured mobile in-app checkout fields (100% backward-compatible with Web Storefront)
+                $storeCurrency = LocalizationHelper::resolveStoreLocalization($store)['currency_code'] ?? 'INR';
+                $resolvedCheckoutUrl = $paymentInit['checkout_url'] ?? ($paymentInit['payment_url'] ?? ($paymentInit['redirect_url'] ?? null));
+                $resolvedQrData = $paymentInit['qr_data'] ?? ($paymentInit['qr_string'] ?? null);
+                $paymentInit['provider'] = (string) ($paymentInit['provider'] ?? $method);
+                $paymentInit['payment_url'] = $paymentInit['payment_url'] ?? $resolvedCheckoutUrl;
+                $paymentInit['checkout_url'] = $resolvedCheckoutUrl;
+                $paymentInit['upi_intent_url'] = $paymentInit['upi_intent_url'] ?? null;
+                $paymentInit['qr_data'] = $resolvedQrData;
+                $paymentInit['razorpay_order_id'] = $paymentInit['razorpay_order_id'] ?? null;
+                $paymentInit['key_id'] = $paymentInit['key_id'] ?? null;
+                $paymentInit['amount_paise'] = (int) ($paymentInit['amount_paise'] ?? ($order['total_paise'] ?? 0));
+                $paymentInit['currency'] = (string) ($paymentInit['currency'] ?? $storeCurrency);
+                $paymentInit['order_id'] = (string) $order['id'];
+                $paymentInit['tracking_token'] = $orderTrackingToken;
+
                 $order['payment'] = $paymentInit;
             }
 

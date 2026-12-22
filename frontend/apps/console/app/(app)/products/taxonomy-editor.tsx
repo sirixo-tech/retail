@@ -153,7 +153,12 @@ export function TaxonomyEditorPage({
               setParentId(found.parent_id || found.category_id || "");
               setWebsite(found.website || "");
               setDefaultTaxPct(found.default_tax_pct != null ? String(found.default_tax_pct) : "");
-              setVisible(found.is_visible !== false && found.online_visible !== false);
+              setVisible(
+                found.is_available !== false &&
+                  (found.status ?? "active") === "active" &&
+                  found.is_visible !== false &&
+                  found.online_visible !== false,
+              );
               setPosition(Number(found.sort_order ?? found.position ?? 0));
               setImageUrl(found.image || found.image_url || found.logo_url || "");
             }
@@ -187,8 +192,11 @@ export function TaxonomyEditorPage({
         name: name.trim(),
         slug: (slug.trim() || slugify(name)).slice(0, 120),
         description: description.trim() || null,
+        is_available: visible,
+        status: visible ? "active" : "inactive",
         is_visible: visible,
         online_visible: visible,
+        kiosk_visible: visible,
         sort_order: position,
         position,
         image: trimmedImage,
@@ -291,7 +299,7 @@ export function TaxonomyEditorPage({
                 }`}
               >
                 <Eye size={12} />
-                {visible ? "Visible in Online Store" : "Hidden from Online Store"}
+                {visible ? "Available (All Channels)" : "Hidden (All Channels)"}
               </span>
             </div>
           </div>
@@ -455,14 +463,14 @@ export function TaxonomyEditorPage({
               <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-bg/50 p-3">
                   <div>
-                    <p className="text-[12.5px] font-semibold text-ink">Online Store visibility</p>
-                    <p className="text-[11px] text-muted">Shown on your public storefront.</p>
+                    <p className="text-[12.5px] font-semibold text-ink">Available (All Channels)</p>
+                    <p className="text-[11px] text-muted">Controls availability across POS, Online Store, Kiosk &amp; App.</p>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={visible}
-                    aria-label="Toggle online store visibility"
+                    aria-label="Toggle availability across all channels"
                     onClick={() => {
                       setVisible((v) => !v);
                       setDirty(true);
@@ -632,7 +640,7 @@ export function TaxonomyEditorPage({
                 {[
                   { label: `${meta.singular} name set`, done: name.trim().length > 0 },
                   { label: kind === "brand" ? "Brand logo added" : "Cover image added", done: Boolean(imageUrl) },
-                  { label: "Visible in Online Store", done: visible },
+                  { label: "Available across all channels", done: visible },
                 ].map((c) => (
                   <div key={c.label} className="flex items-center gap-2 text-xs">
                     {c.done ? (

@@ -265,7 +265,7 @@ export default function WarehousePage() {
   const [whPincode, setWhPincode] = useState("");
   const [whLat, setWhLat] = useState(12.9716);
   const [whLng, setWhLng] = useState(77.5946);
-  const [whOpenTime, setWhOpenTime] = useState("08:00");
+  const [whOpenTime, setWhOpenTime] = useState("07:00");
   const [whCloseTime, setWhCloseTime] = useState("22:00");
   const [whRadiusKm, setWhRadiusKm] = useState("10");
   const [whPincodes, setWhPincodes] = useState("");
@@ -497,7 +497,7 @@ export default function WarehousePage() {
     setWhPincode(presetType === "in_store_hub" ? (firstRetail?.pincode || "") : "");
     setWhLat(typeof firstRetail?.lat === "number" && presetType === "in_store_hub" ? firstRetail.lat : 12.9716);
     setWhLng(typeof firstRetail?.lng === "number" && presetType === "in_store_hub" ? firstRetail.lng : 77.5946);
-    setWhOpenTime("08:00");
+    setWhOpenTime("07:00");
     setWhCloseTime("22:00");
     setWhRadiusKm("10");
     setWhPincodes("");
@@ -540,7 +540,7 @@ export default function WarehousePage() {
         wh.opening_time ||
         wh.settings?.warehouse?.open_time ||
         wh.settings?.opening_time ||
-        "08:00",
+        "07:00",
     );
     setWhCloseTime(
       wh.close_time ||
@@ -607,7 +607,7 @@ export default function WarehousePage() {
         whRoutingPriority.trim() !== "" && Number.isFinite(Number(whRoutingPriority))
           ? Math.min(999, Math.max(1, Math.floor(Number(whRoutingPriority))))
           : 100;
-      const cleanOpen = whOpenTime || "08:00";
+      const cleanOpen = whOpenTime || "07:00";
       const cleanClose = whCloseTime || "22:00";
 
       const payload = {
@@ -2757,6 +2757,22 @@ export default function WarehousePage() {
                   <span className="inline-flex items-center rounded-full border border-accent/30 bg-surface px-2.5 py-0.5 text-[10.5px] font-semibold text-accent">
                     Used by Proximity &amp; Smart Auto Routing
                   </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-muted">
+                    Operating hours for this Dark Store / Warehouse (editable freely)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWhOpenTime("07:00");
+                      setWhCloseTime("22:00");
+                    }}
+                    className="cursor-pointer text-[11px] font-semibold text-accent hover:underline"
+                  >
+                    Set 7:00 AM – 10:00 PM
+                  </button>
                 </div>
 
                 <div className="grid gap-3.5 sm:grid-cols-4">

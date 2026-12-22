@@ -741,10 +741,11 @@ class StoreReceiptSettingsController
             return $model;
         }
 
-        if ($request->hasAny(['is_open', 'enforce_weekly_schedule', 'weekly_schedule', 'outside_hours_message', 'manually_closed_message', 'timezone'])) {
+        if ($request->hasAny(['is_open', 'enforce_weekly_schedule', 'allow_scheduled_orders_when_closed', 'weekly_schedule', 'outside_hours_message', 'manually_closed_message', 'timezone'])) {
             $data = $request->validate([
                 'is_open' => ['sometimes', 'boolean'],
                 'enforce_weekly_schedule' => ['sometimes', 'boolean'],
+                'allow_scheduled_orders_when_closed' => ['sometimes', 'boolean'],
                 'timezone' => ['sometimes', 'string', 'max:80'],
                 'outside_hours_message' => ['nullable', 'string', 'max:500'],
                 'manually_closed_message' => ['nullable', 'string', 'max:500'],

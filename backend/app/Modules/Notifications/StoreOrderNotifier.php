@@ -2,6 +2,7 @@
 
 namespace App\Modules\Notifications;
 
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Platform\Http\Controllers\PlatformPushController;
@@ -126,11 +127,30 @@ class StoreOrderNotifier
             );
         }
 
-        // 4. Push notification status guard record (for Super Admin / Console push logs if configured)
+        // 4. Push notification status guard record + real FCM push dispatch (customer + POS app devices)
         $this->recordPushIfConfigured($store, $notif, 'staff_new_order', (string) $order->id, "New order #{$orderNumber}");
-        if (! empty($notif['push']['customer_order_confirmation'] ?? true)) {
+        if (($notif['push']['customer_order_confirmation'] ?? true) !== false) {
             $this->recordPushIfConfigured($store, $notif, 'customer_order_placed', (string) $order->id, "Confirmation for #{$orderNumber}");
+            $this->sendCustomerOrderPush(
+                $store,
+                $order,
+                "Order #{$orderNumber} Confirmed",
+                "Your order at {$store->name} ({$formattedTotal}) has been received.",
+                [
+                    'type' => 'order_status',
+                    'status' => (string) ($order->status ?? 'placed'),
+                    'order_id' => (string) $order->id,
+                    'order_number' => $orderNumber,
+                    'store_id' => (string) $store->id,
+                    'store_slug' => (string) ($store->public_slug ?? ''),
+                    'channel_id' => 'selfx_order_updates',
+                ],
+                $addressData,
+            );
         }
+
+        // 4b. High-priority FCM push to POS app devices registered for the fulfilling store
+        $this->notifyPosDevicesNewOrder($store, $order, $notif, $formattedTotal);
 
         // 5. B2-01: Notify fulfilling warehouse's assigned warehouse_manager / orders.manage staff
         $this->notifyFulfillingWarehouseManagers($store, $order, $notif, $formattedTotal);
@@ -468,12 +488,32 @@ class StoreOrderNotifier
         $shortMsg = "{$store->name}: Order #{$order->number} ({$formattedTotal}) is now {$friendlyStatus}. Track: {$trackingUrl}";
         $customerPhone = trim((string) ($order->customer_phone ?? ''));
 
-        // Push notifications status check
+        // Push notifications status check + real FCM delivery across push_device_tokens & global_shopper_push_tokens
         $pushCfg = is_array($notif['push'] ?? null) ? $notif['push'] : [];
         $pushMaster = ($pushCfg['customer_status_updates'] ?? true) !== false;
         $pushStatusOn = ($pushCfg['statuses'][$statusBucket] ?? true) !== false;
         if ($pushMaster && $pushStatusOn) {
             $this->recordPushIfConfigured($store, $notif, "status_{$toStatus}", (string) $order->id, "Order #{$order->number} -> {$friendlyStatus}");
+            $snapForPush = is_string($order->address_snapshot ?? null)
+                ? (json_decode($order->address_snapshot, true) ?: [])
+                : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+            $this->sendCustomerOrderPush(
+                $store,
+                $order,
+                "Order #{$order->number} — {$friendlyStatus}",
+                "{$store->name}: Your order #{$order->number} is now {$friendlyStatus}.",
+                [
+                    'type' => 'order_status',
+                    'status' => $toStatus,
+                    'status_label' => $friendlyStatus,
+                    'order_id' => (string) $order->id,
+                    'order_number' => (string) $order->number,
+                    'store_id' => (string) $store->id,
+                    'store_slug' => (string) ($store->public_slug ?? ''),
+                    'channel_id' => 'selfx_order_updates',
+                ],
+                is_array($snapForPush) ? $snapForPush : [],
+            );
         }
 
         // SMS channel check (uses Tenant SMS Integration)
@@ -650,6 +690,315 @@ class StoreOrderNotifier
         } catch (\Throwable) {
             // Never fail status transitions on dispatch alert failure
         }
+    }
+
+    /**
+     * Dispatch FCM HTTP v1 push notifications for an order's shopper by unifying BOTH
+     * `push_device_tokens` (storefront customer tokens) AND `global_shopper_push_tokens`
+     * (`user_app` tokens matched by customer_id, global_shopper_id, normalized phone, or email),
+     * strictly deduplicated by device token.
+     *
+     * @param  array<string, string>  $data
+     * @param  array<string, mixed>  $addressData
+     */
+    public function sendCustomerOrderPush(
+        Store $store,
+        object $order,
+        string $title,
+        string $body,
+        array $data = [],
+        array $addressData = [],
+    ): int {
+        try {
+            $sa = $this->loadActiveFirebaseServiceAccount();
+            if ($sa === null) {
+                return 0;
+            }
+
+            $tenantId = (string) $store->tenant_id;
+            $customerId = ! empty($order->customer_id) ? (string) $order->customer_id : null;
+            $globalShopperId = ! empty($order->global_shopper_id) ? (string) $order->global_shopper_id : null;
+            $rawPhone = trim((string) ($order->customer_phone ?? ($addressData['phone'] ?? '')));
+            $rawEmail = strtolower(trim((string) ($addressData['email'] ?? '')));
+
+            $authSvc = app(StorefrontCustomerAuthService::class);
+            $phoneVariants = $rawPhone !== '' ? $authSvc->phoneVariants($rawPhone) : [];
+
+            /** @var array<string, array{source: string, id: string}> $tokensByValue */
+            $tokensByValue = app(TenantContext::class)->withoutTenantScope(function () use (
+                $tenantId,
+                $customerId,
+                $globalShopperId,
+                $phoneVariants,
+                $rawEmail,
+                $authSvc,
+            ): array {
+                $customerIds = $customerId !== null ? [$customerId] : [];
+                $emails = $rawEmail !== '' ? [$rawEmail] : [];
+                $phones = $phoneVariants;
+
+                if (Schema::hasTable('customers')) {
+                    $custRows = DB::table('customers')
+                        ->where('tenant_id', $tenantId)
+                        ->whereNull('deleted_at')
+                        ->where(function ($q) use ($customerId, $phoneVariants, $rawEmail): void {
+                            $has = false;
+                            if ($customerId !== null) {
+                                $q->where('id', $customerId);
+                                $has = true;
+                            }
+                            if ($phoneVariants !== []) {
+                                $has ? $q->orWhereIn('phone_e164', $phoneVariants) : $q->whereIn('phone_e164', $phoneVariants);
+                                $has = true;
+                            }
+                            if ($rawEmail !== '') {
+                                $has ? $q->orWhereRaw('LOWER(email) = ?', [$rawEmail]) : $q->whereRaw('LOWER(email) = ?', [$rawEmail]);
+                                $has = true;
+                            }
+                            if (! $has) {
+                                $q->whereRaw('1 = 0');
+                            }
+                        })
+                        ->get(['id', 'phone_e164', 'email']);
+
+                    foreach ($custRows as $cr) {
+                        $customerIds[] = (string) $cr->id;
+                        if (! empty($cr->phone_e164)) {
+                            $phones = array_merge($phones, $authSvc->phoneVariants((string) $cr->phone_e164));
+                        }
+                        if (! empty($cr->email)) {
+                            $emails[] = strtolower(trim((string) $cr->email));
+                        }
+                    }
+                }
+
+                $customerIds = array_values(array_unique(array_filter($customerIds)));
+                $phones = array_values(array_unique(array_filter($phones)));
+                $emails = array_values(array_unique(array_filter($emails)));
+
+                $collected = [];
+
+                // Source A: Storefront tenant customer tokens (`push_device_tokens`)
+                if ($customerIds !== [] && Schema::hasTable('push_device_tokens')) {
+                    $pdtRows = DB::table('push_device_tokens')
+                        ->where('tenant_id', $tenantId)
+                        ->where('is_active', true)
+                        ->whereIn('customer_id', $customerIds)
+                        ->get(['id', 'token']);
+
+                    foreach ($pdtRows as $r) {
+                        $tok = trim((string) ($r->token ?? ''));
+                        if ($tok !== '' && ! isset($collected[$tok])) {
+                            $collected[$tok] = ['source' => 'push_device_tokens', 'id' => (string) $r->id];
+                        }
+                    }
+                }
+
+                // Source B: Global shopper app tokens (`global_shopper_push_tokens`)
+                if (
+                    Schema::hasTable('global_shoppers')
+                    && Schema::hasTable('global_shopper_push_tokens')
+                    && ($globalShopperId !== null || $phones !== [] || $emails !== [])
+                ) {
+                    $shopperIds = DB::table('global_shoppers')
+                        ->whereNull('deleted_at')
+                        ->where(function ($q) use ($globalShopperId, $phones, $emails): void {
+                            $has = false;
+                            if ($globalShopperId !== null) {
+                                $q->where('id', $globalShopperId);
+                                $has = true;
+                            }
+                            if ($phones !== []) {
+                                $has ? $q->orWhereIn('phone_e164', $phones) : $q->whereIn('phone_e164', $phones);
+                                $has = true;
+                            }
+                            if ($emails !== []) {
+                                foreach ($emails as $em) {
+                                    $has ? $q->orWhereRaw('LOWER(email) = ?', [$em]) : $q->whereRaw('LOWER(email) = ?', [$em]);
+                                    $has = true;
+                                }
+                            }
+                            if (! $has) {
+                                $q->whereRaw('1 = 0');
+                            }
+                        })
+                        ->pluck('id')
+                        ->map(static fn ($id): string => (string) $id)
+                        ->all();
+
+                    if ($shopperIds !== []) {
+                        $gsptRows = DB::table('global_shopper_push_tokens')
+                            ->whereIn('shopper_id', $shopperIds)
+                            ->get(['id', 'token']);
+
+                        foreach ($gsptRows as $r) {
+                            $tok = trim((string) ($r->token ?? ''));
+                            if ($tok !== '' && ! isset($collected[$tok])) {
+                                $collected[$tok] = ['source' => 'global_shopper_push_tokens', 'id' => (string) $r->id];
+                            }
+                        }
+                    }
+                }
+
+                return $collected;
+            });
+
+            if ($tokensByValue === []) {
+                return 0;
+            }
+
+            $fcm = app(FcmHttpV1Service::class);
+            $sentCount = 0;
+
+            foreach ($tokensByValue as $token => $meta) {
+                $res = $fcm->sendToToken($sa, $token, $title, $body, $data);
+                if (! empty($res['ok'])) {
+                    $sentCount++;
+                } elseif (! empty($res['unregistered'])) {
+                    app(TenantContext::class)->withoutTenantScope(function () use ($meta): void {
+                        if ($meta['source'] === 'push_device_tokens') {
+                            DB::table('push_device_tokens')
+                                ->where('id', $meta['id'])
+                                ->update(['is_active' => false, 'updated_at' => now()]);
+                        } elseif ($meta['source'] === 'global_shopper_push_tokens') {
+                            DB::table('global_shopper_push_tokens')
+                                ->where('id', $meta['id'])
+                                ->delete();
+                        }
+                    });
+                }
+            }
+
+            return $sentCount;
+        } catch (\Throwable) {
+            // Non-blocking: never break order placement or transitions on FCM failures
+            return 0;
+        }
+    }
+
+    /**
+     * Dispatch high-priority FCM push notifications to active POS app devices (`app_type = 'pos'`)
+     * registered for the order's fulfilling store whenever a new online order arrives.
+     *
+     * @param  array<string, mixed>  $notif
+     */
+    public function notifyPosDevicesNewOrder(Store $store, object $order, array $notif, string $formattedTotal): int
+    {
+        try {
+            if (($notif['push']['staff_new_order'] ?? true) === false) {
+                return 0;
+            }
+            if (! Schema::hasTable('push_device_tokens')) {
+                return 0;
+            }
+
+            $sa = $this->loadActiveFirebaseServiceAccount();
+            if ($sa === null) {
+                return 0;
+            }
+
+            $targetStoreId = ! empty($order->allocated_store_id)
+                ? (string) $order->allocated_store_id
+                : (string) $store->id;
+
+            $targetStore = $targetStoreId === (string) $store->id
+                ? $store
+                : Store::query()->withoutGlobalScopes()->where('id', $targetStoreId)->first();
+
+            $targetTenantId = (string) ($targetStore?->tenant_id ?: $store->tenant_id);
+            $hasAppType = Schema::hasColumn('push_device_tokens', 'app_type');
+            $hasStoreId = Schema::hasColumn('push_device_tokens', 'store_id');
+
+            $deviceRows = app(TenantContext::class)->withoutTenantScope(function () use ($targetTenantId, $targetStoreId, $hasAppType, $hasStoreId) {
+                $q = DB::table('push_device_tokens')
+                    ->where('tenant_id', $targetTenantId)
+                    ->where('is_active', true);
+
+                if ($hasAppType) {
+                    $q->where('app_type', 'pos');
+                }
+                if ($hasStoreId) {
+                    $q->where(function ($sub) use ($targetStoreId): void {
+                        $sub->where('store_id', $targetStoreId)->orWhereNull('store_id');
+                    });
+                }
+
+                return $q->get(['id', 'token', 'topics']);
+            });
+
+            if ($deviceRows->isEmpty()) {
+                return 0;
+            }
+
+            $orderNumber = (string) ($order->number ?? $order->id);
+            $customerName = (string) ($order->customer_name ?? 'Customer');
+            $title = "New Online Order #{$orderNumber}";
+            $body = "{$customerName} placed an online order for {$formattedTotal} at {$store->name}.";
+            $payloadData = [
+                'channel_id' => 'selfx_new_orders',
+                'type' => 'new_online_order',
+                'order_id' => (string) $order->id,
+                'order_number' => $orderNumber,
+                'store_id' => $targetStoreId,
+                'total_paise' => (string) ((int) ($order->total_paise ?? 0)),
+            ];
+
+            $fcm = app(FcmHttpV1Service::class);
+            $sentCount = 0;
+            $seenTokens = [];
+
+            foreach ($deviceRows as $row) {
+                $tok = trim((string) ($row->token ?? ''));
+                if ($tok === '' || isset($seenTokens[$tok])) {
+                    continue;
+                }
+                if (! $hasAppType) {
+                    $topics = is_string($row->topics ?? null) ? (json_decode($row->topics, true) ?: []) : [];
+                    if (! in_array('pos_orders', $topics, true) && ! in_array('new_online_order', $topics, true)) {
+                        continue;
+                    }
+                }
+                $seenTokens[$tok] = true;
+
+                $res = $fcm->sendToToken($sa, $tok, $title, $body, $payloadData);
+                if (! empty($res['ok'])) {
+                    $sentCount++;
+                } elseif (! empty($res['unregistered'])) {
+                    app(TenantContext::class)->withoutTenantScope(function () use ($row): void {
+                        DB::table('push_device_tokens')
+                            ->where('id', $row->id)
+                            ->update(['is_active' => false, 'updated_at' => now()]);
+                    });
+                }
+            }
+
+            return $sentCount;
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function loadActiveFirebaseServiceAccount(): ?array
+    {
+        if (! Schema::hasTable('platform_push_settings')) {
+            return null;
+        }
+
+        $pushSettings = DB::table('platform_push_settings')->where('status', 'ready')->first();
+        if (! $pushSettings || empty($pushSettings->service_account_json)) {
+            return null;
+        }
+
+        $saRaw = PlatformPushController::decryptServiceAccount($pushSettings->service_account_json);
+        $sa = $saRaw ? json_decode($saRaw, true) : null;
+        if (! is_array($sa) || empty($sa['project_id']) || empty($sa['private_key'])) {
+            return null;
+        }
+
+        return $sa;
     }
 
     /**

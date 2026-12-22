@@ -83,6 +83,7 @@ export type CategoryRow = {
   parent_id?: string | null;
   description?: string | null;
   image?: string | null;
+  is_available?: boolean;
   online_visible?: boolean;
   kiosk_visible?: boolean;
   status?: string;
@@ -96,6 +97,9 @@ export type BrandRow = {
   description?: string | null;
   image?: string | null;
   website?: string | null;
+  is_available?: boolean;
+  online_visible?: boolean;
+  kiosk_visible?: boolean;
   status?: string;
   is_featured?: boolean;
 };

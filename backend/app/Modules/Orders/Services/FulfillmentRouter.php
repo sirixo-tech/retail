@@ -13,6 +13,7 @@ use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantScope;
 use App\Support\TenantSettings;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -823,10 +824,17 @@ class FulfillmentRouter
             ];
         }
 
-        // STEP 3 — Operating Hours Filter (Express Orders Only)
+        // STEP 3 — Operating Hours Filter
+        // Q1 Option A: Scheduled slots only bypass operating hours when `allow_scheduled_orders_when_closed` is explicitly true.
+        // Non-checkout discovery passes (checkServiceability fallback / catalog browsing) explicitly pass `bypass_hours_check = true`.
+        $bypassHoursCheck = ! empty($context['bypass_hours_check']);
+        $allowScheduledWhenClosed = array_key_exists('allow_scheduled_orders_when_closed', $context)
+            ? (bool) $context['allow_scheduled_orders_when_closed']
+            : $this->allowScheduledOrdersWhenClosed($originStore);
+
         /** @var list<string> $afterHoursIds */
         $afterHoursIds = [];
-        if ($isScheduled) {
+        if ($bypassHoursCheck || ($isScheduled && $allowScheduledWhenClosed)) {
             $afterHoursIds = $afterGeoIds;
         } else {
             foreach ($afterGeoIds as $id) {
@@ -843,13 +851,21 @@ class FulfillmentRouter
         }
 
         if ($afterHoursIds === []) {
+            $originEval = app(StoreAvailabilityService::class)->evaluate($originStore);
+            $customClosedMsg = is_string($originEval['closed_message'] ?? null) && trim($originEval['closed_message']) !== ''
+                ? trim($originEval['closed_message'])
+                : null;
+            $closedFailureMsg = $allowScheduledWhenClosed
+                ? ($customClosedMsg ?: 'All nearby fulfillment locations are currently closed. Please schedule a delivery slot or check back later.')
+                : ($customClosedMsg ?: StoreAvailabilityService::DEFAULT_OUTSIDE_HOURS_MESSAGE);
+
             return [
                 'candidate_meta' => $candidateMeta,
                 'after_capacity_ids' => [],
                 'nearest_out_of_area_km' => $nearestOutOfAreaKm,
                 'any_geo_configured' => $anyGeoConfigured,
                 'failure_code' => 'delivery.all_locations_closed',
-                'failure_message' => 'All nearby fulfillment locations are currently closed. Please schedule a delivery slot or check back later.',
+                'failure_message' => $closedFailureMsg,
             ];
         }
 
@@ -1281,13 +1297,14 @@ class FulfillmentRouter
         $winnerDist = $res['decision_log']['winner_distance_km'] ?? null;
 
         // When all serviceable locations are closed right now, still identify the nearest serviceable location
-        // (for scheduled delivery) via a scheduled pass.
+        // for display / scheduled delivery via an hours-bypassed pass.
         if ($allClosedNow && $winner === null) {
             $scheduledRes = $this->resolve($originStore, [], [
                 'pincode' => $cleanPin !== '' ? $cleanPin : null,
                 'lat' => $lat,
                 'lng' => $lng,
                 'is_scheduled' => true,
+                'bypass_hours_check' => true,
                 'check_stock' => false,
                 'check_capacity' => false,
             ]);
@@ -1357,6 +1374,7 @@ class FulfillmentRouter
             'lat' => $lat,
             'lng' => $lng,
             'is_scheduled' => true,
+            'bypass_hours_check' => true,
             'check_stock' => false,
             'check_capacity' => false,
         ]);
@@ -1365,6 +1383,368 @@ class FulfillmentRouter
             static fn (Store $s): string => (string) $s->id,
             $res['ranked_candidates']
         ));
+    }
+
+    /**
+     * Determine whether the tenant/store explicitly opted into accepting scheduled delivery slots
+     * while outside operational hours (Q1 Option A: default false).
+     */
+    public function allowScheduledOrdersWhenClosed(Store $originStore): bool
+    {
+        $settings = is_array($originStore->settings) ? $originStore->settings : [];
+        $rich = is_array($settings['hours_availability'] ?? null) ? $settings['hours_availability'] : null;
+        if ($rich !== null && array_key_exists('allow_scheduled_orders_when_closed', $rich)) {
+            return (bool) $rich['allow_scheduled_orders_when_closed'];
+        }
+
+        $profile = TenantSettings::forTenant((string) $originStore->tenant_id);
+        if (array_key_exists('allow_scheduled_orders_when_closed', $profile)) {
+            return (bool) $profile['allow_scheduled_orders_when_closed'];
+        }
+
+        return false;
+    }
+
+    /**
+     * Evaluate effective storefront operational availability across the tenant's active fulfillment pool
+     * according to `resolveModeAndPreference($originStore->tenant_id)`.
+     *
+     * @return array<string, mixed>
+     */
+    public function evaluatePoolAvailability(Store $originStore, ?CarbonInterface $at = null): array
+    {
+        $availabilityService = app(StoreAvailabilityService::class);
+        $originEval = $availabilityService->evaluate($originStore, $at);
+        $allowScheduled = $this->allowScheduledOrdersWhenClosed($originStore);
+        $originEval['allow_scheduled_orders_when_closed'] = $allowScheduled;
+
+        $tenantId = (string) $originStore->tenant_id;
+        $cfg = $this->resolveModeAndPreference($tenantId);
+        $mode = $cfg['mode'];
+
+        $hasOnlineCol = Schema::hasColumn('stores', 'accepts_online_orders');
+        $hasTypeCol = Schema::hasColumn('stores', 'warehouse_type');
+
+        $linkedWarehouseIds = [];
+        if (Schema::hasTable('warehouse_store_links')) {
+            $linkedWarehouseIds = DB::table('warehouse_store_links')
+                ->where('tenant_id', $tenantId)
+                ->where('store_id', $originStore->id)
+                ->pluck('warehouse_id')
+                ->map(static fn ($id): string => (string) $id)
+                ->flip()
+                ->all();
+        }
+
+        $allOnlineLocations = Store::query()
+            ->withoutGlobalScope(TenantScope::class)
+            ->where('tenant_id', $tenantId)
+            ->where('status', 'active')
+            ->when($hasOnlineCol, fn ($q) => $q->where('accepts_online_orders', true))
+            ->orderBy('created_at')
+            ->get();
+
+        /** @var list<Store> $pool */
+        $pool = [];
+        foreach ($allOnlineLocations as $node) {
+            $role = $this->normalizeRole($node);
+            if ($mode === 'stores' && $role !== 'store') {
+                continue;
+            }
+            if ($mode === 'warehouses' && $role !== 'warehouse') {
+                continue;
+            }
+            if ($role === 'warehouse') {
+                $wType = $hasTypeCol ? (string) ($node->warehouse_type ?? 'warehouse') : 'warehouse';
+                if ($wType === 'in_store_hub' && ! isset($linkedWarehouseIds[(string) $node->id])) {
+                    continue;
+                }
+            }
+            $pool[] = $node;
+        }
+
+        // Single-store 'stores' mode (or empty pool fallback): return origin store's direct evaluation
+        if ($pool === [] || ($mode === 'stores' && count($pool) === 1 && (string) $pool[0]->id === (string) $originStore->id)) {
+            return $originEval;
+        }
+
+        $firstOpenEval = null;
+        $earliestClosedEval = null;
+        $earliestClosedTs = null;
+        $firstClosedEval = null;
+
+        foreach ($pool as $node) {
+            $nodeEval = (string) $node->id === (string) $originStore->id
+                ? $originEval
+                : $availabilityService->evaluate($node, $at);
+            $nodeOpen = $this->isNodeOpenNow($node, $at);
+
+            if ($nodeOpen) {
+                if ($firstOpenEval === null || (string) $node->id === (string) $originStore->id) {
+                    $firstOpenEval = $nodeEval;
+                }
+
+                continue;
+            }
+
+            if ($firstClosedEval === null) {
+                $firstClosedEval = $nodeEval;
+            }
+
+            $nextOpenAt = is_string($nodeEval['next_open_at'] ?? null) ? trim($nodeEval['next_open_at']) : '';
+            if ($nextOpenAt !== '') {
+                try {
+                    $ts = Carbon::parse($nextOpenAt)->getTimestamp();
+                    if ($earliestClosedTs === null || $ts < $earliestClosedTs) {
+                        $earliestClosedTs = $ts;
+                        $earliestClosedEval = $nodeEval;
+                    }
+                } catch (\Throwable) {
+                }
+            }
+        }
+
+        if ($firstOpenEval !== null) {
+            return array_merge($originEval, [
+                'open' => $firstOpenEval['open'] ?? $originEval['open'],
+                'close' => $firstOpenEval['close'] ?? $originEval['close'],
+                'open_now' => true,
+                'is_open' => true,
+                'status_reason' => 'open',
+                'closed_message' => null,
+                'hours_label' => $firstOpenEval['hours_label'] ?? $originEval['hours_label'] ?? null,
+                'next_open_at' => null,
+                'next_open_label' => null,
+                'allow_scheduled_orders_when_closed' => $allowScheduled,
+            ]);
+        }
+
+        $chosenClosed = $earliestClosedEval ?? $firstClosedEval ?? $originEval;
+        $closedMessage = (! empty($originEval['closed_message']) && ! ($originEval['open_now'] ?? true))
+            ? $originEval['closed_message']
+            : ($chosenClosed['closed_message'] ?? StoreAvailabilityService::DEFAULT_OUTSIDE_HOURS_MESSAGE);
+
+        return array_merge($originEval, [
+            'open' => $chosenClosed['open'] ?? $originEval['open'],
+            'close' => $chosenClosed['close'] ?? $originEval['close'],
+            'open_now' => false,
+            'is_open' => (bool) ($chosenClosed['is_open'] ?? false),
+            'status_reason' => (string) ($chosenClosed['status_reason'] ?? 'outside_hours'),
+            'closed_message' => $closedMessage,
+            'hours_label' => $chosenClosed['hours_label'] ?? $originEval['hours_label'] ?? null,
+            'next_open_at' => $chosenClosed['next_open_at'] ?? null,
+            'next_open_label' => $chosenClosed['next_open_label'] ?? null,
+            'allow_scheduled_orders_when_closed' => $allowScheduled,
+        ]);
+    }
+
+    /**
+     * Batched, zero-N+1 version of `evaluatePoolAvailability()` for public store listings and search.
+     *
+     * Executes at most 1 query for all active online locations across all supplied tenants (plus 1
+     * query for `warehouse_store_links` ONLY if an `in_store_hub` warehouse is present), and 0
+     * queries against `tenants` when `$tenantSettingsByTenantId` is provided.
+     *
+     * @param  iterable<int|string, Store>  $stores
+     * @param  array<string, array<string, mixed>>|null  $tenantSettingsByTenantId
+     * @return array<string, array<string, mixed>> Map of store_id => availability array
+     */
+    public function evaluatePoolAvailabilityBatch(
+        iterable $stores,
+        ?array $tenantSettingsByTenantId = null,
+        ?CarbonInterface $at = null,
+    ): array {
+        $storeList = [];
+        $tenantIds = [];
+        foreach ($stores as $s) {
+            $storeList[] = $s;
+            $tid = (string) $s->tenant_id;
+            if ($tid !== '') {
+                $tenantIds[$tid] = true;
+            }
+        }
+        if ($storeList === []) {
+            return [];
+        }
+
+        $tenantIdList = array_keys($tenantIds);
+        $availabilityService = app(StoreAvailabilityService::class);
+
+        if ($tenantSettingsByTenantId === null) {
+            $tenantSettingsByTenantId = [];
+            $tRows = DB::table('tenants')->whereIn('id', $tenantIdList)->get(['id', 'settings']);
+            foreach ($tRows as $tr) {
+                $decoded = is_string($tr->settings ?? null)
+                    ? (json_decode((string) $tr->settings, true) ?: [])
+                    : (is_array($tr->settings ?? null) ? $tr->settings : []);
+                $tenantSettingsByTenantId[(string) $tr->id] = $decoded;
+            }
+        }
+
+        $allOnlineLocations = Store::query()
+            ->withoutGlobalScope(TenantScope::class)
+            ->whereIn('tenant_id', $tenantIdList)
+            ->where('status', 'active')
+            ->where('accepts_online_orders', true)
+            ->orderBy('created_at')
+            ->get([
+                'id',
+                'tenant_id',
+                'location_role',
+                'warehouse_type',
+                'accepts_online_orders',
+                'timezone',
+                'settings',
+                'status',
+                'created_at',
+            ]);
+
+        /** @var array<string, list<Store>> $onlineByTenant */
+        $onlineByTenant = [];
+        $hasAnyInStoreHub = false;
+        foreach ($allOnlineLocations as $loc) {
+            $tid = (string) $loc->tenant_id;
+            $onlineByTenant[$tid][] = $loc;
+            if (
+                $this->normalizeRole($loc) === 'warehouse'
+                && (string) ($loc->warehouse_type ?? 'warehouse') === 'in_store_hub'
+            ) {
+                $hasAnyInStoreHub = true;
+            }
+        }
+
+        /** @var array<string, array<string, bool>> $linkedByStoreId */
+        $linkedByStoreId = [];
+        if ($hasAnyInStoreHub) {
+            $linkRows = DB::table('warehouse_store_links')
+                ->whereIn('tenant_id', $tenantIdList)
+                ->get(['store_id', 'warehouse_id']);
+            foreach ($linkRows as $lr) {
+                $linkedByStoreId[(string) $lr->store_id][(string) $lr->warehouse_id] = true;
+            }
+        }
+
+        $nodeEvalCache = [];
+        $nodeOpenCache = [];
+        $results = [];
+
+        foreach ($storeList as $originStore) {
+            $originId = (string) $originStore->id;
+            $tid = (string) $originStore->tenant_id;
+            $tSettings = $tenantSettingsByTenantId[$tid] ?? [];
+            $profile = is_array($tSettings['profile'] ?? null) ? $tSettings['profile'] : [];
+
+            $rawSource = strtolower(trim((string) ($profile['online_fulfillment_source'] ?? ($tSettings['online_fulfillment_source'] ?? 'stores'))));
+            $mode = match (true) {
+                in_array($rawSource, ['warehouses', 'dark_stores'], true) => 'warehouses',
+                in_array($rawSource, ['smart_auto', 'warehouse_then_store', 'dark_store_then_store'], true) => 'smart_auto',
+                default => 'stores',
+            };
+
+            $originEval = $nodeEvalCache[$originId] ??= $availabilityService->evaluate($originStore, $at);
+            $originSettings = is_array($originStore->settings) ? $originStore->settings : [];
+            $rich = is_array($originSettings['hours_availability'] ?? null) ? $originSettings['hours_availability'] : null;
+            $allowScheduled = ($rich !== null && array_key_exists('allow_scheduled_orders_when_closed', $rich))
+                ? (bool) $rich['allow_scheduled_orders_when_closed']
+                : (bool) ($profile['allow_scheduled_orders_when_closed'] ?? ($tSettings['allow_scheduled_orders_when_closed'] ?? false));
+            $originEval['allow_scheduled_orders_when_closed'] = $allowScheduled;
+
+            $pool = [];
+            foreach ($onlineByTenant[$tid] ?? [] as $node) {
+                $role = $this->normalizeRole($node);
+                if ($mode === 'stores' && $role !== 'store') {
+                    continue;
+                }
+                if ($mode === 'warehouses' && $role !== 'warehouse') {
+                    continue;
+                }
+                if ($role === 'warehouse') {
+                    $wType = (string) ($node->warehouse_type ?? 'warehouse');
+                    if ($wType === 'in_store_hub' && empty($linkedByStoreId[$originId][(string) $node->id])) {
+                        continue;
+                    }
+                }
+                $pool[] = $node;
+            }
+
+            if ($pool === [] || ($mode === 'stores' && count($pool) === 1 && (string) $pool[0]->id === $originId)) {
+                $results[$originId] = $originEval;
+
+                continue;
+            }
+
+            $firstOpenEval = null;
+            $earliestClosedEval = null;
+            $earliestClosedTs = null;
+            $firstClosedEval = null;
+
+            foreach ($pool as $node) {
+                $nid = (string) $node->id;
+                $nodeEval = $nodeEvalCache[$nid] ??= $availabilityService->evaluate($node, $at);
+                $nodeOpen = $nodeOpenCache[$nid] ??= $this->isNodeOpenNow($node, $at);
+
+                if ($nodeOpen) {
+                    if ($firstOpenEval === null || $nid === $originId) {
+                        $firstOpenEval = $nodeEval;
+                    }
+
+                    continue;
+                }
+
+                if ($firstClosedEval === null) {
+                    $firstClosedEval = $nodeEval;
+                }
+
+                $nextOpenAt = is_string($nodeEval['next_open_at'] ?? null) ? trim($nodeEval['next_open_at']) : '';
+                if ($nextOpenAt !== '') {
+                    try {
+                        $ts = Carbon::parse($nextOpenAt)->getTimestamp();
+                        if ($earliestClosedTs === null || $ts < $earliestClosedTs) {
+                            $earliestClosedTs = $ts;
+                            $earliestClosedEval = $nodeEval;
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+            }
+
+            if ($firstOpenEval !== null) {
+                $results[$originId] = array_merge($originEval, [
+                    'open' => $firstOpenEval['open'] ?? $originEval['open'],
+                    'close' => $firstOpenEval['close'] ?? $originEval['close'],
+                    'open_now' => true,
+                    'is_open' => true,
+                    'status_reason' => 'open',
+                    'closed_message' => null,
+                    'hours_label' => $firstOpenEval['hours_label'] ?? $originEval['hours_label'] ?? null,
+                    'next_open_at' => null,
+                    'next_open_label' => null,
+                    'allow_scheduled_orders_when_closed' => $allowScheduled,
+                ]);
+
+                continue;
+            }
+
+            $chosenClosed = $earliestClosedEval ?? $firstClosedEval ?? $originEval;
+            $closedMessage = (! empty($originEval['closed_message']) && ! ($originEval['open_now'] ?? true))
+                ? $originEval['closed_message']
+                : ($chosenClosed['closed_message'] ?? StoreAvailabilityService::DEFAULT_OUTSIDE_HOURS_MESSAGE);
+
+            $results[$originId] = array_merge($originEval, [
+                'open' => $chosenClosed['open'] ?? $originEval['open'],
+                'close' => $chosenClosed['close'] ?? $originEval['close'],
+                'open_now' => false,
+                'is_open' => (bool) ($chosenClosed['is_open'] ?? false),
+                'status_reason' => (string) ($chosenClosed['status_reason'] ?? 'outside_hours'),
+                'closed_message' => $closedMessage,
+                'hours_label' => $chosenClosed['hours_label'] ?? $originEval['hours_label'] ?? null,
+                'next_open_at' => $chosenClosed['next_open_at'] ?? null,
+                'next_open_label' => $chosenClosed['next_open_label'] ?? null,
+                'allow_scheduled_orders_when_closed' => $allowScheduled,
+            ]);
+        }
+
+        return $results;
     }
 
     /**
@@ -1485,14 +1865,15 @@ class FulfillmentRouter
         return round($this->haversineKm($customerLat, $customerLng, $coords['lat'], $coords['lng']), 2);
     }
 
-    private function isNodeOpenNow(Store $node): bool
+    public function isNodeOpenNow(Store $node, ?CarbonInterface $at = null): bool
     {
         $settings = is_array($node->settings) ? $node->settings : [];
         $tz = OrderNumberGenerator::sanitizeTimezone((string) ($node->timezone ?: 'Asia/Kolkata')) ?? 'Asia/Kolkata';
+        $now = $at ? Carbon::instance($at)->setTimezone($tz) : Carbon::now($tz);
 
         // 1. Rich hours_availability panel (manual closed toggle + weekly shifts)
         if (is_array($settings['hours_availability'] ?? null)) {
-            $eval = app(StoreAvailabilityService::class)->evaluate($node, Carbon::now($tz));
+            $eval = app(StoreAvailabilityService::class)->evaluate($node, $now);
             if (($eval['open_now'] ?? true) === false) {
                 return false;
             }
@@ -1504,7 +1885,7 @@ class FulfillmentRouter
             $open = trim((string) ($legacyHours['open'] ?? ''));
             $close = trim((string) ($legacyHours['close'] ?? ''));
             if ($this->isValidClock($open) && $this->isValidClock($close)) {
-                $clock = Carbon::now($tz)->format('H:i');
+                $clock = $now->format('H:i');
                 if (! $this->isClockWithinSpan($clock, $open, $close)) {
                     return false;
                 }
@@ -1517,7 +1898,7 @@ class FulfillmentRouter
             $whOpen = trim((string) ($whSettings['open_time'] ?? ''));
             $whClose = trim((string) ($whSettings['close_time'] ?? ''));
             if ($this->isValidClock($whOpen) && $this->isValidClock($whClose)) {
-                $clock = Carbon::now($tz)->format('H:i');
+                $clock = $now->format('H:i');
                 if (! $this->isClockWithinSpan($clock, $whOpen, $whClose)) {
                     return false;
                 }

@@ -122,6 +122,10 @@ export default function UnifiedStorefrontCartPage() {
   const [storeLng, setStoreLng] = useState<number | null>(null);
   const [openNow, setOpenNow] = useState<boolean>(true);
   const [closedMessage, setClosedMessage] = useState<string>("");
+  const [nextOpenLabel, setNextOpenLabel] = useState<string | null>(null);
+  const [hoursLabel, setHoursLabel] = useState<string | null>(null);
+  const [allowScheduledWhenClosed, setAllowScheduledWhenClosed] = useState<boolean>(false);
+  const [scheduleOpenTrigger, setScheduleOpenTrigger] = useState<number>(0);
   const [themeVariant, setThemeVariant] = useState<StorefrontThemeVariant>("default");
   const [customPrimary, setCustomPrimary] = useState<string>("");
   const [darkMode, setDarkMode] = useState<boolean>(false);
@@ -305,8 +309,33 @@ export default function UnifiedStorefrontCartPage() {
         setLogoUrl(os?.branding?.logoUrl || "");
         setStoreLat(d.lat ?? null);
         setStoreLng(d.lng ?? null);
-        setOpenNow(d.open_now !== false);
-        setClosedMessage(d.availability?.closed_message || "");
+        const avail = d.availability || {};
+        const resolvedOpenNow =
+          typeof d.open_now === "boolean"
+            ? d.open_now
+            : typeof avail.open_now === "boolean"
+              ? avail.open_now
+              : true;
+        setOpenNow(resolvedOpenNow);
+        setClosedMessage(
+          (typeof avail.closed_message === "string" && avail.closed_message.trim()) ||
+            (typeof d.closed_message === "string" && d.closed_message.trim()) ||
+            "",
+        );
+        setNextOpenLabel(
+          (typeof avail.next_open_label === "string" && avail.next_open_label.trim()) ||
+            (typeof d.next_open_label === "string" && d.next_open_label.trim()) ||
+            null,
+        );
+        setHoursLabel(
+          (typeof avail.hours_label === "string" && avail.hours_label.trim()) ||
+            (typeof d.hours_label === "string" && d.hours_label.trim()) ||
+            null,
+        );
+        setAllowScheduledWhenClosed(
+          avail.allow_scheduled_orders_when_closed === true ||
+            d.allow_scheduled_orders_when_closed === true,
+        );
         const resolvedVariant = resolveThemeVariant(os?.basics?.storeTheme || os?.themeConfig?.activeTheme);
         setThemeVariant(resolvedVariant);
         const savedColor = String(os?.basics?.primaryColor || os?.branding?.primaryColor || "").trim();
@@ -785,8 +814,14 @@ export default function UnifiedStorefrontCartPage() {
   };
 
   const handlePay = async (method: PaymentMethodKey) => {
-    if (!openNow) {
-      setPaymentError(closedMessage || "Store is currently closed for online orders.");
+    if (!openNow && !(allowScheduledWhenClosed && Boolean(selectedSlotId))) {
+      const closedNotice = [
+        closedMessage || "Store is currently closed for online orders.",
+        nextOpenLabel,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      setPaymentError(closedNotice);
       return;
     }
     if (quoteError || !quote || quoteSig !== cartSig) {
@@ -1343,6 +1378,7 @@ export default function UnifiedStorefrontCartPage() {
             setSelectedSlotId(slot?.id || null);
             setSelectedSlotLabel(slot?.label || "");
           }}
+          scheduleOpenTrigger={scheduleOpenTrigger}
           specialInstructions={specialInstructions}
           onSpecialInstructionsChange={setSpecialInstructions}
           gstin={gstin}
@@ -1373,7 +1409,23 @@ export default function UnifiedStorefrontCartPage() {
             setAuthGateMode(m || "login");
             setAuthGateOpen(true);
           }}
+          storeOpenNow={openNow}
+          storeNextOpenLabel={nextOpenLabel}
+          storeHoursLabel={hoursLabel}
+          storeClosedMessage={closedMessage || null}
+          allowScheduledWhenClosed={allowScheduledWhenClosed}
           onProceedToPay={() => {
+            if (!openNow) {
+              if (!allowScheduledWhenClosed) {
+                return;
+              }
+              if (!selectedSlotId) {
+                if (hasDeliverySlots) {
+                  setScheduleOpenTrigger((t) => t + 1);
+                }
+                return;
+              }
+            }
             if (!customer && !guestDetails) {
               setAuthGateMode(!phoneSignInEnabled && guestCheckoutEnabled ? "guest" : "login");
               setAuthGateOpen(true);

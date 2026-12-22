@@ -65,8 +65,12 @@ class TenantCatalogController
 
         return ApiResponse::ok($rows->map(function ($row) use ($counts, $subCounts, $hiddenCatIds) {
             $item = (array) $row;
-            $item['online_visible'] = (bool) ($row->online_visible ?? true);
+            $status = (string) ($row->status ?? 'active');
+            $onlineVisible = (bool) ($row->online_visible ?? true);
+            $item['status'] = $status;
+            $item['online_visible'] = $onlineVisible;
             $item['kiosk_visible'] = ! in_array((string) $row->id, $hiddenCatIds, true);
+            $item['is_available'] = ($status !== 'inactive') && $onlineVisible;
             $item['products_count'] = (int) (($counts[$row->id] ?? 0) + ($subCounts[$row->id] ?? 0));
             $rawTrans = $row->translations ?? null;
             $decodedTrans = is_string($rawTrans)
@@ -86,6 +90,7 @@ class TenantCatalogController
             'parent_id' => ['nullable', 'uuid'],
             'online_visible' => ['nullable', 'boolean'],
             'kiosk_visible' => ['nullable', 'boolean'],
+            'is_available' => ['nullable', 'boolean'],
             'description' => ['nullable', 'string', 'max:240'],
             'image' => ['nullable', 'string', 'max:200000'],
             'image_url' => ['nullable', 'string', 'max:200000'],
@@ -117,34 +122,52 @@ class TenantCatalogController
         }
         $id = (string) Str::uuid7();
         $resolvedImage = $data['image'] ?? ($data['image_url'] ?? null);
+        $hasIsAvailable = array_key_exists('is_available', $data) && $data['is_available'] !== null;
+        $resolvedStatus = $hasIsAvailable
+            ? ((bool) $data['is_available'] ? 'active' : 'inactive')
+            : ($data['status'] ?? 'active');
+        $resolvedOnlineVisible = $hasIsAvailable
+            ? (bool) $data['is_available']
+            : (bool) ($data['online_visible'] ?? true);
+        $resolvedKioskVisible = $hasIsAvailable
+            ? (bool) $data['is_available']
+            : (bool) ($data['kiosk_visible'] ?? true);
+
         $insertRow = [
             'id' => $id,
             'tenant_id' => $tenantId,
             'parent_id' => $data['parent_id'] ?? null,
             'code' => $code,
             'name' => $data['name'],
-            'online_visible' => $data['online_visible'] ?? true,
+            'online_visible' => $resolvedOnlineVisible,
             'description' => $data['description'] ?? null,
             'image' => $resolvedImage,
-            'status' => $data['status'] ?? 'active',
+            'status' => $resolvedStatus,
             'sort_order' => (int) ($data['sort_order'] ?? 0),
             'created_at' => now(),
             'updated_at' => now(),
         ];
+        if (Schema::hasColumn('tenant_categories', 'kiosk_visible')) {
+            $insertRow['kiosk_visible'] = $resolvedKioskVisible;
+        }
         if (Schema::hasColumn('tenant_categories', 'translations') && array_key_exists('translations', $data)) {
             $insertRow['translations'] = $data['translations'] !== null ? json_encode($data['translations']) : null;
         }
-        DB::table('tenant_categories')->insert($insertRow);
-
-        if (array_key_exists('kiosk_visible', $data) && $data['kiosk_visible'] === false) {
-            $this->setCategoryKioskVisible($tenantId, $id, false);
-        }
+        DB::transaction(function () use ($insertRow, $tenantId, $id, $resolvedKioskVisible): void {
+            DB::table('tenant_categories')->insert($insertRow);
+            if (! $resolvedKioskVisible) {
+                $this->setCategoryKioskVisible($tenantId, $id, false);
+            }
+        });
 
         return ApiResponse::ok([
             'id' => $id,
             'code' => $code,
             'name' => $data['name'],
-            'kiosk_visible' => (bool) ($data['kiosk_visible'] ?? true),
+            'status' => $resolvedStatus,
+            'online_visible' => $resolvedOnlineVisible,
+            'kiosk_visible' => $resolvedKioskVisible,
+            'is_available' => ($resolvedStatus !== 'inactive') && $resolvedOnlineVisible,
             'translations' => is_array($data['translations'] ?? null) && $data['translations'] !== [] ? $data['translations'] : (object) [],
         ], 201);
     }
@@ -162,6 +185,7 @@ class TenantCatalogController
             'parent_id' => ['nullable', 'uuid'],
             'online_visible' => ['nullable', 'boolean'],
             'kiosk_visible' => ['nullable', 'boolean'],
+            'is_available' => ['nullable', 'boolean'],
             'description' => ['nullable', 'string', 'max:240'],
             'image' => ['nullable', 'string', 'max:200000'],
             'image_url' => ['nullable', 'string', 'max:200000'],
@@ -189,29 +213,53 @@ class TenantCatalogController
         $nextImage = array_key_exists('image', $data)
             ? $data['image']
             : (array_key_exists('image_url', $data) ? $data['image_url'] : ($row->image ?? null));
+
+        $hasIsAvailable = array_key_exists('is_available', $data) && $data['is_available'] !== null;
+        $nextStatus = $hasIsAvailable
+            ? ((bool) $data['is_available'] ? 'active' : 'inactive')
+            : ($data['status'] ?? ($row->status ?? 'active'));
+        $nextOnlineVisible = $hasIsAvailable
+            ? (bool) $data['is_available']
+            : (array_key_exists('online_visible', $data) && $data['online_visible'] !== null
+                ? (bool) $data['online_visible']
+                : (bool) $row->online_visible);
+        $syncKioskVisible = $hasIsAvailable
+            ? (bool) $data['is_available']
+            : (array_key_exists('kiosk_visible', $data) && $data['kiosk_visible'] !== null
+                ? (bool) $data['kiosk_visible']
+                : null);
+
         $updateRow = [
             'name' => $data['name'] ?? $row->name,
             'code' => $code,
             'parent_id' => array_key_exists('parent_id', $data) ? $data['parent_id'] : $row->parent_id,
-            'online_visible' => $data['online_visible'] ?? (bool) $row->online_visible,
+            'online_visible' => $nextOnlineVisible,
             'description' => array_key_exists('description', $data) ? $data['description'] : ($row->description ?? null),
             'image' => $hasImageKey ? $nextImage : ($row->image ?? null),
-            'status' => $data['status'] ?? ($row->status ?? 'active'),
+            'status' => $nextStatus,
             'sort_order' => isset($data['sort_order']) ? (int) $data['sort_order'] : (int) ($row->sort_order ?? 0),
             'updated_at' => now(),
         ];
+        if ($syncKioskVisible !== null && Schema::hasColumn('tenant_categories', 'kiosk_visible')) {
+            $updateRow['kiosk_visible'] = $syncKioskVisible;
+        }
         if (Schema::hasColumn('tenant_categories', 'translations') && array_key_exists('translations', $data)) {
             $updateRow['translations'] = $data['translations'] !== null ? json_encode($data['translations']) : null;
         }
-        DB::table('tenant_categories')->where('id', $category)->update($updateRow);
 
-        if (array_key_exists('kiosk_visible', $data)) {
-            $this->setCategoryKioskVisible($tenantId, $category, (bool) $data['kiosk_visible']);
-        }
+        DB::transaction(function () use ($category, $updateRow, $tenantId, $syncKioskVisible): void {
+            DB::table('tenant_categories')->where('id', $category)->update($updateRow);
+            if ($syncKioskVisible !== null) {
+                $this->setCategoryKioskVisible($tenantId, $category, $syncKioskVisible);
+            }
+        });
 
         return ApiResponse::ok([
             'id' => $category,
+            'status' => $nextStatus,
+            'online_visible' => $nextOnlineVisible,
             'kiosk_visible' => $this->isCategoryKioskVisible($tenantId, $category),
+            'is_available' => ($nextStatus !== 'inactive') && $nextOnlineVisible,
         ]);
     }
 
@@ -251,6 +299,9 @@ class TenantCatalogController
 
         return ApiResponse::ok($rows->map(function ($row) use ($counts) {
             $item = (array) $row;
+            $status = (string) ($row->status ?? 'active');
+            $item['status'] = $status;
+            $item['is_available'] = $status !== 'inactive';
             $item['is_featured'] = (bool) ($row->is_featured ?? false);
             $item['products_count'] = (int) ($counts[$row->id] ?? 0);
 
@@ -269,6 +320,9 @@ class TenantCatalogController
             'logo_url' => ['nullable', 'string', 'max:200000'],
             'website' => ['nullable', 'string', 'max:180'],
             'status' => ['nullable', 'string', 'max:24'],
+            'is_available' => ['nullable', 'boolean'],
+            'online_visible' => ['nullable', 'boolean'],
+            'kiosk_visible' => ['nullable', 'boolean'],
             'is_featured' => ['nullable', 'boolean'],
         ]);
         $tenantId = $this->tenant($request);
@@ -278,7 +332,13 @@ class TenantCatalogController
         $id = (string) Str::uuid7();
         $code = trim((string) ($data['code'] ?? '')) ?: Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $data['name']) ?: 'BRD', 0, 8));
         $brandImage = $data['image'] ?? ($data['logo_url'] ?? ($data['image_url'] ?? null));
-        DB::table('tenant_brands')->insert([
+        $hasIsAvailable = array_key_exists('is_available', $data) && $data['is_available'] !== null;
+        $resolvedStatus = $hasIsAvailable
+            ? ((bool) $data['is_available'] ? 'active' : 'inactive')
+            : ($data['status'] ?? 'active');
+        $isAvailable = $resolvedStatus !== 'inactive';
+
+        $insertRow = [
             'id' => $id,
             'tenant_id' => $tenantId,
             'name' => $data['name'],
@@ -286,13 +346,26 @@ class TenantCatalogController
             'description' => $data['description'] ?? null,
             'image' => $brandImage,
             'website' => $data['website'] ?? null,
-            'status' => $data['status'] ?? 'active',
+            'status' => $resolvedStatus,
             'is_featured' => (bool) ($data['is_featured'] ?? false),
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('tenant_brands', 'online_visible')) {
+            $insertRow['online_visible'] = $hasIsAvailable ? $isAvailable : (bool) ($data['online_visible'] ?? $isAvailable);
+        }
+        if (Schema::hasColumn('tenant_brands', 'kiosk_visible')) {
+            $insertRow['kiosk_visible'] = $hasIsAvailable ? $isAvailable : (bool) ($data['kiosk_visible'] ?? $isAvailable);
+        }
+        DB::table('tenant_brands')->insert($insertRow);
 
-        return ApiResponse::ok(['id' => $id, 'name' => $data['name'], 'code' => $code], 201);
+        return ApiResponse::ok([
+            'id' => $id,
+            'name' => $data['name'],
+            'code' => $code,
+            'status' => $resolvedStatus,
+            'is_available' => $isAvailable,
+        ], 201);
     }
 
     public function updateBrand(Request $request, string $brand): JsonResponse
@@ -303,7 +376,7 @@ class TenantCatalogController
             return ApiResponse::error('resource.not_found', 'Brand not found.', 404);
         }
         $data = $request->validate([
-            'name' => ['required', 'string', 'max:80'],
+            'name' => ['sometimes', 'required', 'string', 'max:80'],
             'code' => ['nullable', 'string', 'max:32'],
             'description' => ['nullable', 'string', 'max:240'],
             'image' => ['nullable', 'string', 'max:200000'],
@@ -311,27 +384,57 @@ class TenantCatalogController
             'logo_url' => ['nullable', 'string', 'max:200000'],
             'website' => ['nullable', 'string', 'max:180'],
             'status' => ['nullable', 'string', 'max:24'],
+            'is_available' => ['nullable', 'boolean'],
+            'online_visible' => ['nullable', 'boolean'],
+            'kiosk_visible' => ['nullable', 'boolean'],
             'is_featured' => ['nullable', 'boolean'],
         ]);
-        if ($data['name'] !== $row->name && DB::table('tenant_brands')->where('tenant_id', $tenantId)->where('name', $data['name'])->where('id', '!=', $brand)->exists()) {
+        $nextName = $data['name'] ?? $row->name;
+        if ($nextName !== $row->name && DB::table('tenant_brands')->where('tenant_id', $tenantId)->where('name', $nextName)->where('id', '!=', $brand)->exists()) {
             return ApiResponse::error('conflict.duplicate', 'That brand already exists.', 422);
         }
         $hasBrandImg = array_key_exists('image', $data) || array_key_exists('logo_url', $data) || array_key_exists('image_url', $data);
         $nextBrandImg = array_key_exists('image', $data)
             ? $data['image']
             : (array_key_exists('logo_url', $data) ? $data['logo_url'] : (array_key_exists('image_url', $data) ? $data['image_url'] : ($row->image ?? null)));
-        DB::table('tenant_brands')->where('id', $brand)->update([
-            'name' => $data['name'],
+
+        $hasIsAvailable = array_key_exists('is_available', $data) && $data['is_available'] !== null;
+        $nextStatus = $hasIsAvailable
+            ? ((bool) $data['is_available'] ? 'active' : 'inactive')
+            : ($data['status'] ?? ($row->status ?? 'active'));
+        $isAvailable = $nextStatus !== 'inactive';
+
+        $updateRow = [
+            'name' => $nextName,
             'code' => $data['code'] ?? ($row->code ?? null),
             'description' => array_key_exists('description', $data) ? $data['description'] : $row->description,
             'image' => $hasBrandImg ? $nextBrandImg : ($row->image ?? null),
             'website' => array_key_exists('website', $data) ? $data['website'] : ($row->website ?? null),
-            'status' => $data['status'] ?? ($row->status ?? 'active'),
+            'status' => $nextStatus,
             'is_featured' => isset($data['is_featured']) ? (bool) $data['is_featured'] : (bool) ($row->is_featured ?? false),
             'updated_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('tenant_brands', 'online_visible')) {
+            if ($hasIsAvailable) {
+                $updateRow['online_visible'] = $isAvailable;
+            } elseif (array_key_exists('online_visible', $data) && $data['online_visible'] !== null) {
+                $updateRow['online_visible'] = (bool) $data['online_visible'];
+            }
+        }
+        if (Schema::hasColumn('tenant_brands', 'kiosk_visible')) {
+            if ($hasIsAvailable) {
+                $updateRow['kiosk_visible'] = $isAvailable;
+            } elseif (array_key_exists('kiosk_visible', $data) && $data['kiosk_visible'] !== null) {
+                $updateRow['kiosk_visible'] = (bool) $data['kiosk_visible'];
+            }
+        }
+        DB::table('tenant_brands')->where('id', $brand)->update($updateRow);
 
-        return ApiResponse::ok(['id' => $brand]);
+        return ApiResponse::ok([
+            'id' => $brand,
+            'status' => $nextStatus,
+            'is_available' => $isAvailable,
+        ]);
     }
 
     public function destroyBrand(Request $request, string $brand): JsonResponse

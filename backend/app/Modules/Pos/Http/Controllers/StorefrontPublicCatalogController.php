@@ -50,10 +50,36 @@ class StorefrontPublicCatalogController
         $base = DB::table('store_items as si')
             ->leftJoin($catalogProductsTable.' as mp', 'mp.id', '=', 'si.master_product_id')
             ->leftJoin('tenant_categories as tc', 'tc.id', '=', 'si.category_id')
+            ->leftJoin('tenant_categories as tsc', 'tsc.id', '=', 'si.sub_category_id')
             ->leftJoin('tenant_brands as tb', 'tb.id', '=', 'si.brand_id')
             ->where('si.store_id', $store->id)
             ->where('si.online_visible', true)
-            ->whereNull('si.deleted_at');
+            ->whereNull('si.deleted_at')
+            ->where(function ($q): void {
+                $q->whereNull('si.category_id')
+                    ->orWhere(function ($c): void {
+                        $c->where(function ($s): void {
+                            $s->whereNull('tc.status')->orWhere('tc.status', '!=', 'inactive');
+                        })->where(function ($v): void {
+                            $v->whereNull('tc.online_visible')->orWhere('tc.online_visible', true);
+                        });
+                    });
+            })
+            ->where(function ($q): void {
+                $q->whereNull('si.sub_category_id')
+                    ->orWhere(function ($c): void {
+                        $c->where(function ($s): void {
+                            $s->whereNull('tsc.status')->orWhere('tsc.status', '!=', 'inactive');
+                        })->where(function ($v): void {
+                            $v->whereNull('tsc.online_visible')->orWhere('tsc.online_visible', true);
+                        });
+                    });
+            })
+            ->where(function ($q): void {
+                $q->whereNull('si.brand_id')
+                    ->orWhereNull('tb.status')
+                    ->orWhere('tb.status', '!=', 'inactive');
+            });
 
         if ($categoryId !== '') {
             $base->where('si.category_id', $categoryId);
@@ -94,9 +120,37 @@ class StorefrontPublicCatalogController
         if ($needle !== '' && $items->isEmpty() && mb_strlen($needle) >= 4) {
             $fuzzyCandidates = DB::table('store_items as si')
                 ->leftJoin($catalogProductsTable.' as mp', 'mp.id', '=', 'si.master_product_id')
+                ->leftJoin('tenant_categories as tc', 'tc.id', '=', 'si.category_id')
+                ->leftJoin('tenant_categories as tsc', 'tsc.id', '=', 'si.sub_category_id')
+                ->leftJoin('tenant_brands as tb', 'tb.id', '=', 'si.brand_id')
                 ->where('si.store_id', $store->id)
                 ->where('si.online_visible', true)
                 ->whereNull('si.deleted_at')
+                ->where(function ($q): void {
+                    $q->whereNull('si.category_id')
+                        ->orWhere(function ($c): void {
+                            $c->where(function ($s): void {
+                                $s->whereNull('tc.status')->orWhere('tc.status', '!=', 'inactive');
+                            })->where(function ($v): void {
+                                $v->whereNull('tc.online_visible')->orWhere('tc.online_visible', true);
+                            });
+                        });
+                })
+                ->where(function ($q): void {
+                    $q->whereNull('si.sub_category_id')
+                        ->orWhere(function ($c): void {
+                            $c->where(function ($s): void {
+                                $s->whereNull('tsc.status')->orWhere('tsc.status', '!=', 'inactive');
+                            })->where(function ($v): void {
+                                $v->whereNull('tsc.online_visible')->orWhere('tsc.online_visible', true);
+                            });
+                        });
+                })
+                ->where(function ($q): void {
+                    $q->whereNull('si.brand_id')
+                        ->orWhereNull('tb.status')
+                        ->orWhere('tb.status', '!=', 'inactive');
+                })
                 ->orderBy('si.sku')
                 ->limit(200)
                 ->get(['si.id', 'si.name_override', 'si.sku', 'mp.name as master_name']);
@@ -682,11 +736,14 @@ class StorefrontPublicCatalogController
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
-        $hours = $this->hoursFor($store);
+        $hours = app(FulfillmentRouter::class)->evaluatePoolAvailability($store);
         $categoryRows = DB::table('tenant_categories')
             ->where('tenant_id', $store->tenant_id)
             ->whereNull('parent_id')
             ->where('online_visible', true)
+            ->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+            })
             ->orderBy('sort_order')
             ->orderBy('name')
             ->get(['id', 'name', 'image', 'description']);
@@ -694,6 +751,9 @@ class StorefrontPublicCatalogController
             ->where('tenant_id', $store->tenant_id)
             ->whereNotNull('parent_id')
             ->where('online_visible', true)
+            ->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+            })
             ->orderBy('sort_order')
             ->orderBy('name')
             ->get(['id', 'parent_id', 'name', 'image', 'description']);
@@ -868,7 +928,12 @@ class StorefrontPublicCatalogController
             'lng' => $store->lng ? (float) $store->lng : null,
             'open' => $hours['open'],
             'close' => $hours['close'],
-            'open_now' => $hours['open_now'],
+            'open_now' => (bool) ($hours['open_now'] ?? true),
+            'is_open' => (bool) ($hours['open_now'] ?? true),
+            'next_open_label' => $hours['next_open_label'] ?? null,
+            'hours_label' => $hours['hours_label'] ?? null,
+            'closed_message' => $hours['closed_message'] ?? null,
+            'allow_scheduled_orders_when_closed' => (bool) ($hours['allow_scheduled_orders_when_closed'] ?? false),
             'availability' => $hours,
             'categories' => $categories,
             'category_catalog' => $categoryCatalog,

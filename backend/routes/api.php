@@ -50,6 +50,7 @@ use App\Modules\Inventory\Http\Controllers\TenantCatalogController;
 use App\Modules\Inventory\Http\Controllers\TimeSlotController;
 use App\Modules\Loyalty\Http\Controllers\LoyaltyController;
 use App\Modules\Marketing\Http\Controllers\MarketingController;
+use App\Modules\Marketing\Http\Controllers\TenantPushController;
 use App\Modules\Notifications\Http\Controllers\NotificationController;
 use App\Modules\Orders\Http\Controllers\DeliveryTimeSlotController;
 use App\Modules\Orders\Http\Controllers\OrderReturnController;
@@ -783,6 +784,11 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('marketing/settings/test-connection', [MarketingController::class, 'testConnection'])->middleware('perm:marketing.manage');
     });
 
+    // Tenant Admin Push Notification Broadcast API (FCM HTTP v1)
+    Route::get('marketing/push/stats', [TenantPushController::class, 'stats'])->middleware('perm:marketing.manage,notifications.manage,settings.manage');
+    Route::get('marketing/push/campaigns', [TenantPushController::class, 'campaigns'])->middleware('perm:marketing.manage,notifications.manage,settings.manage');
+    Route::post('marketing/push/campaigns', [TenantPushController::class, 'sendCampaign'])->middleware('perm:marketing.manage,notifications.manage,settings.manage');
+
     // Dedicated Loyalty Suite Routes (Tenant — Online Store & POS Rewards)
     Route::middleware(['module:loyalty', 'entitlement:module.loyalty'])->group(function () {
         Route::get('loyalty/overview', [LoyaltyController::class, 'overview'])->middleware('perm:loyalty.manage,customers.view,reports.view,storefront.manage');
@@ -919,6 +925,8 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('pos/terminals/{terminal}/security', [PosAppController::class, 'getTerminalSecurity'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.manage');
         Route::patch('pos/terminals/{terminal}/security', [PosAppController::class, 'updateTerminalSecurity'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.manage');
         Route::post('pos/terminals/{terminal}/unpair-device', [PosAppController::class, 'unpairTerminalFromDevice'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.printer,settings.manage');
+        Route::post('pos-app/push-tokens', [PosAppController::class, 'registerPushToken'])->middleware('throttle:60,1');
+        Route::delete('pos-app/push-tokens', [PosAppController::class, 'unregisterPushToken'])->middleware('throttle:60,1');
     });
     Route::post('stores/{store}/demo-seed', [PosAppController::class, 'seedDemoCatalog'])->middleware('perm:catalog.manage,settings.manage,pos.sell');
     Route::get('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'receiptSettings']);
@@ -928,6 +936,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('stores/{store}/pos/dynamic-qr/{transactionId}/status', [SaleController::class, 'posDynamicQrStatus'])->middleware(['perm:pos.sell', 'module:pos']);
     Route::get('stores/{store}/hours', [StoreReceiptSettingsController::class, 'hours']);
     Route::put('stores/{store}/hours', [StoreReceiptSettingsController::class, 'updateHours'])->middleware('perm:settings.hours,settings.manage');
+    Route::put('stores/{store}/availability', [StoreReceiptSettingsController::class, 'updateOrderingStatus'])->middleware('perm:settings.hours,settings.manage');
     Route::patch('stores/{store}/ordering-status', [StoreReceiptSettingsController::class, 'updateOrderingStatus'])->middleware('perm:settings.hours,settings.manage');
     Route::middleware('module:pos')->group(function () {
         Route::post('stores/{store}/shifts/close', [PosShiftController::class, 'closeShift'])->middleware('perm:pos.shift,pos.sell');

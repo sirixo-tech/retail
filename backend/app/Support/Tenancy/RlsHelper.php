@@ -139,6 +139,7 @@ class RlsHelper
         'purchase_order_status_logs',
         'purchase_rfq_suppliers',
         'purchase_rfqs',
+        'push_campaigns',
         'push_device_tokens',
         'rider_earnings_ledger',
         'selfx_hardware_orders',
@@ -192,6 +193,7 @@ class RlsHelper
         'support_ticket_messages',
         'ai_usage_logs',
         'email_suppressions',
+        'push_campaigns',
         'push_device_tokens',
     ];
 

@@ -1165,6 +1165,7 @@ export default function OrdersPage() {
                 !["cancelled", "rejected", "voided", "delivered", "picked_up", "completed"].includes(
                   (order.status || "").toLowerCase(),
                 );
+              const canAccept = order.channel !== "counter" && order.status === "placed";
               return (
                 <div key={`${order.channel ?? "ord"}-${order.id}`} className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3 last:border-0">
                   <span className={`h-10 w-1 rounded-full ${look.bar}`} />
@@ -1224,7 +1225,7 @@ export default function OrdersPage() {
                         onClick={() => setRoutingLogOrder(order)}
                         title="Why this location?"
                         aria-label={`Why this location for ${order.number}`}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-accent/25 bg-accent-soft px-2 text-[11.5px] font-semibold text-accent transition hover:bg-accent hover:text-accent-ink"
+                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-accent/25 bg-accent-soft px-2 text-[11.5px] font-semibold text-accent transition hover:bg-accent hover:text-accent-ink"
                       >
                         <Route size={12.5} />
                         <span className="hidden xl:inline">Why?</span>
@@ -1236,7 +1237,8 @@ export default function OrdersPage() {
                           type="button"
                           onClick={() => setReassignOrder(order)}
                           title="Reassign fulfillment location"
-                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                          aria-label="Reassign fulfillment location"
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                         >
                           <ArrowLeftRight size={12} />
                           <span>Reassign</span>
@@ -1262,14 +1264,20 @@ export default function OrdersPage() {
                               }
                             })
                           }
-                          className="h-8 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
+                          className="h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
                         >
                           Reserve stock
                         </button>
                       </>
                     ) : null}
-                    {order.channel !== "counter" && order.status === "placed" ? (
-                      <button type="button" onClick={() => void move(order.id, "accepted")} className="h-8 rounded-lg bg-emerald-600 px-2.5 text-[12px] font-semibold text-white">Confirm</button>
+                    {canAccept ? (
+                      <button
+                        type="button"
+                        onClick={() => void move(order.id, "accepted")}
+                        className="h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-emerald-600 px-3 text-[12px] font-semibold text-white transition hover:bg-emerald-700"
+                      >
+                        Accept order
+                      </button>
                     ) : null}
                     {!["cancelled", "rejected", "voided", "delivered", "picked_up"].includes(order.status) ? (
                       <button
@@ -1283,15 +1291,31 @@ export default function OrdersPage() {
                           })
                         }
                         title="Cancel order"
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 px-2 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                        aria-label="Cancel order"
+                        className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300"
                       >
-                        <X size={13} />
-                        Cancel
+                        <X size={14} />
                       </button>
                     ) : null}
-                    <button type="button" onClick={() => { window.location.href = `/orders/${order.id}`; }} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-indigo-600"><Eye size={14} /></button>
+                    <button
+                      type="button"
+                      onClick={() => { window.location.href = `/orders/${order.id}`; }}
+                      title="View order"
+                      aria-label={`View ${order.number}`}
+                      className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line text-indigo-600 transition hover:bg-surface-muted"
+                    >
+                      <Eye size={14} />
+                    </button>
                     {hasReceipt ? (
-                      <button type="button" onClick={() => void openReceipt(order)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 text-emerald-700"><Printer size={14} /></button>
+                      <button
+                        type="button"
+                        onClick={() => void openReceipt(order)}
+                        title="Print receipt"
+                        aria-label={`Print receipt for ${order.number}`}
+                        className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-emerald-200 text-emerald-700 transition hover:bg-emerald-50"
+                      >
+                        <Printer size={14} />
+                      </button>
                     ) : null}
                   </div>
                 </div>
@@ -1325,6 +1349,7 @@ export default function OrdersPage() {
                 !["cancelled", "rejected", "voided", "delivered", "picked_up", "completed"].includes(
                   (order.status || "").toLowerCase(),
                 );
+              const canAccept = order.channel !== "counter" && order.status === "placed";
 
               return (
                 <article key={`${order.channel ?? "ord"}-${order.id}`} className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-[0_10px_28px_rgba(15,23,42,0.05)]">
@@ -1406,13 +1431,23 @@ export default function OrdersPage() {
                     </span>
                   </div>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2 px-3.5 pb-3.5">
-                    {order.channel !== "counter" && order.status === "placed" ? (
-                      <button type="button" onClick={() => void move(order.id, "accepted")} className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent text-[12.5px] font-semibold text-accent-ink hover:opacity-95">
+                  <div className="mt-3 flex flex-nowrap items-center gap-1.5 px-3.5 pb-3.5">
+                    {canAccept ? (
+                      <button
+                        type="button"
+                        onClick={() => void move(order.id, "accepted")}
+                        className="inline-flex h-9 flex-1 min-w-[112px] cursor-pointer items-center justify-center whitespace-nowrap rounded-xl bg-accent px-3.5 text-[12.5px] font-semibold text-accent-ink transition hover:opacity-95"
+                      >
                         Accept order
                       </button>
                     ) : null}
-                    <button type="button" onClick={() => { window.location.href = `/orders/${order.id}`; }} className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line bg-bg text-[12.5px] font-semibold text-ink hover:bg-surface-muted">
+                    <button
+                      type="button"
+                      onClick={() => { window.location.href = `/orders/${order.id}`; }}
+                      className={`inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink transition hover:bg-surface-muted ${
+                        canAccept ? "shrink-0" : "flex-1"
+                      }`}
+                    >
                       View
                     </button>
                     {!isPos ? (
@@ -1421,7 +1456,7 @@ export default function OrdersPage() {
                         onClick={() => setRoutingLogOrder(order)}
                         title="Why this location?"
                         aria-label={`Why this location for ${order.number}`}
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
                       >
                         <Route size={14} />
                       </button>
@@ -1431,10 +1466,10 @@ export default function OrdersPage() {
                         type="button"
                         onClick={() => setReassignOrder(order)}
                         title="Reassign fulfillment location"
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-xl border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                        aria-label="Reassign fulfillment location"
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                       >
-                        <ArrowLeftRight size={13} />
-                        <span>Reassign</span>
+                        <ArrowLeftRight size={14} />
                       </button>
                     ) : null}
                     {!["cancelled", "rejected", "voided", "delivered", "picked_up"].includes(order.status) ? (
@@ -1449,14 +1484,20 @@ export default function OrdersPage() {
                           })
                         }
                         title="Cancel order"
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-3 text-[12px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300"
+                        aria-label="Cancel order"
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 transition hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
                       >
-                        <X size={14} />
-                        Cancel
+                        <X size={15} />
                       </button>
                     ) : null}
                     {hasReceipt ? (
-                      <button type="button" onClick={() => void openReceipt(order)} title="Print receipt" className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted hover:text-ink">
+                      <button
+                        type="button"
+                        onClick={() => void openReceipt(order)}
+                        title="Print receipt"
+                        aria-label={`Print receipt for ${order.number}`}
+                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:text-ink"
+                      >
                         <Printer size={15} />
                       </button>
                     ) : null}

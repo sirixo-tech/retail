@@ -601,7 +601,35 @@ class ProximityFulfillmentRouterTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        // Scheduled order with valid delivery_slot_id -> ALLOWED (201 Created)!
+        // Q1 Option A default (allow_scheduled_orders_when_closed = false): scheduled slot does NOT bypass closed hours
+        $this->postJson("/api/v1/public/stores/{$slug}/checkout", [
+            'customer_name' => 'Late Night Scheduled Blocked',
+            'customer_phone' => '9876546002',
+            'fulfillment' => 'delivery',
+            'payment_method' => 'cod',
+            'address' => '100 Feet Road Indiranagar',
+            'pincode' => '560038',
+            'latitude' => 12.9784,
+            'longitude' => 77.6224,
+            'delivery_slot_id' => $slotId,
+            'delivery_slot_date' => $tomorrow,
+            'lines' => [['store_item_id' => $env['indiranagarItem']->id, 'qty' => 1]],
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'delivery.all_locations_closed');
+
+        // Opt-in allow_scheduled_orders_when_closed = true -> scheduled order with valid delivery_slot_id -> ALLOWED (201 Created)!
+        $env['indiranagar']->update([
+            'settings' => array_merge($env['indiranagar']->settings ?? [], [
+                'hours_availability' => [
+                    'is_open' => true,
+                    'enforce_weekly_schedule' => true,
+                    'allow_scheduled_orders_when_closed' => true,
+                    'timezone' => 'Asia/Kolkata',
+                ],
+            ]),
+        ]);
+
         $scheduledRes = $this->postJson("/api/v1/public/stores/{$slug}/checkout", [
             'customer_name' => 'Late Night Scheduled Buyer',
             'customer_phone' => '9876546002',

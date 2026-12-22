@@ -3652,6 +3652,9 @@
             "name": "Pick-list"
         },
         {
+            "name": "Pos-app"
+        },
+        {
             "name": "Print Agent"
         },
         {
@@ -11544,6 +11547,24 @@
                                         ],
                                         "maxLength": 24
                                     },
+                                    "is_available": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "online_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "kiosk_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
                                     "is_featured": {
                                         "type": [
                                             "boolean",
@@ -11688,6 +11709,24 @@
                                             "null"
                                         ],
                                         "maxLength": 24
+                                    },
+                                    "is_available": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "online_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "kiosk_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
                                     },
                                     "is_featured": {
                                         "type": [
@@ -11840,6 +11879,24 @@
                                             "null"
                                         ],
                                         "maxLength": 24
+                                    },
+                                    "is_available": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "online_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "kiosk_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
                                     },
                                     "is_featured": {
                                         "type": [
@@ -12118,6 +12175,12 @@
                                         ]
                                     },
                                     "kiosk_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "is_available": {
                                         "type": [
                                             "boolean",
                                             "null"
@@ -12411,6 +12474,12 @@
                                             "null"
                                         ]
                                     },
+                                    "is_available": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
                                     "description": {
                                         "type": [
                                             "string",
@@ -12571,6 +12640,12 @@
                                         ]
                                     },
                                     "kiosk_visible": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "is_available": {
                                         "type": [
                                             "boolean",
                                             "null"
@@ -39294,6 +39369,278 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/marketing/push/campaigns": {
+            "get": {
+                "operationId": "get_marketing_push_campaigns",
+                "tags": [
+                    "Marketing"
+                ],
+                "summary": "Campaigns (Tenant Push)",
+                "description": "Retrieves `/api/v1/marketing/push/campaigns` under Marketing (`TenantPushController@campaigns`). Requires authenticated Bearer token or session cookie. Required tenant permissions: marketing.manage, notifications.manage, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "marketing.manage",
+                    "notifications.manage",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            },
+            "post": {
+                "operationId": "post_marketing_push_campaigns",
+                "tags": [
+                    "Marketing"
+                ],
+                "summary": "Send campaign (Tenant Push)",
+                "description": "Processes or creates `/api/v1/marketing/push/campaigns` under Marketing (`TenantPushController@sendCampaign`). Requires authenticated Bearer token or session cookie. Required tenant permissions: marketing.manage, notifications.manage, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Send campaign (Tenant Push).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {
+                                        "type": "string",
+                                        "maxLength": 180
+                                    },
+                                    "body": {
+                                        "type": "string",
+                                        "maxLength": 1000
+                                    },
+                                    "audience": {
+                                        "type": "string",
+                                        "enum": [
+                                            "customers",
+                                            "drivers",
+                                            "pos",
+                                            "all"
+                                        ]
+                                    },
+                                    "image_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
+                                    "deep_link": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
+                                    "target_platform": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "android",
+                                            "ios",
+                                            "web"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "title",
+                                    "body",
+                                    "audience"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "marketing.manage",
+                    "notifications.manage",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/marketing/push/stats": {
+            "get": {
+                "operationId": "get_marketing_push_stats",
+                "tags": [
+                    "Marketing"
+                ],
+                "summary": "Stats (Tenant Push)",
+                "description": "Retrieves `/api/v1/marketing/push/stats` under Marketing (`TenantPushController@stats`). Requires authenticated Bearer token or session cookie. Required tenant permissions: marketing.manage, notifications.manage, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "marketing.manage",
+                    "notifications.manage",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/marketing/segments": {
             "get": {
                 "operationId": "get_marketing_segments",
@@ -63706,6 +64053,185 @@
                 ]
             }
         },
+        "/api/v1/pos-app/push-tokens": {
+            "post": {
+                "operationId": "post_pos_app_push_tokens",
+                "tags": [
+                    "Pos-app"
+                ],
+                "summary": "Register push token (Pos App)",
+                "description": "Processes or creates `/api/v1/pos-app/push-tokens` under Pos-app (`PosAppController@registerPushToken`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Register push token (Pos App).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "token": {
+                                        "type": "string",
+                                        "minLength": 10,
+                                        "maxLength": 512
+                                    },
+                                    "platform": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "android",
+                                            "ios",
+                                            "web",
+                                            "macos",
+                                            "windows",
+                                            "linux"
+                                        ]
+                                    },
+                                    "store_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "topics": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "token"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "60,1"
+            },
+            "delete": {
+                "operationId": "delete_pos_app_push_tokens",
+                "tags": [
+                    "Pos-app"
+                ],
+                "summary": "Unregister push token (Pos App)",
+                "description": "Removes or revokes `/api/v1/pos-app/push-tokens` under Pos-app (`PosAppController@unregisterPushToken`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "60,1"
+            }
+        },
         "/api/v1/pos/kiosk-orders": {
             "post": {
                 "operationId": "post_pos_kiosk_orders",
@@ -87128,6 +87654,26 @@
                                         ],
                                         "maxLength": 10
                                     },
+                                    "open_time": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 10
+                                    },
+                                    "close_time": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 10
+                                    },
+                                    "settings": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
                                     "service_radius_km": {
                                         "type": [
                                             "number",
@@ -87620,6 +88166,26 @@
                                         ],
                                         "maxLength": 10
                                     },
+                                    "open_time": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 10
+                                    },
+                                    "close_time": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 10
+                                    },
+                                    "settings": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
                                     "service_radius_km": {
                                         "type": [
                                             "number",
@@ -87752,7 +88318,10 @@
                                         "maxLength": 120
                                     },
                                     "linked_store_ids": {
-                                        "type": "array"
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
                                     },
                                     "accepts_online_orders": {
                                         "type": "boolean"
@@ -88048,6 +88617,106 @@
                 ],
                 "x-rate-limit": "api",
                 "x-idempotent": true
+            }
+        },
+        "/api/v1/stores/{store}/availability": {
+            "put": {
+                "operationId": "put_stores_by_store_availability",
+                "tags": [
+                    "Stores & Warehouses"
+                ],
+                "summary": "Update ordering status (Store Receipt Settings)",
+                "description": "Updates `/api/v1/stores/{store}/availability` under Stores & Warehouses (`StoreReceiptSettingsController@updateOrderingStatus`). Requires authenticated Bearer token or session cookie. Required tenant permissions: settings.hours, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update ordering status (Store Receipt Settings).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "is_open": {
+                                        "type": "boolean"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "is_open"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "store",
+                        "in": "path",
+                        "required": true,
+                        "description": "Store or branch UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "settings.hours",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
             }
         },
         "/api/v1/stores/{store}/bins": {
@@ -89434,6 +90103,9 @@
                                         "type": "boolean"
                                     },
                                     "enforce_weekly_schedule": {
+                                        "type": "boolean"
+                                    },
+                                    "allow_scheduled_orders_when_closed": {
                                         "type": "boolean"
                                     },
                                     "timezone": {
@@ -107112,7 +107784,7 @@
             }
         }
     },
-    "x-total-endpoints": 899,
-    "x-total-paths": 899,
-    "x-total-operations": 1112
+    "x-total-endpoints": 903,
+    "x-total-paths": 903,
+    "x-total-operations": 1118
 }

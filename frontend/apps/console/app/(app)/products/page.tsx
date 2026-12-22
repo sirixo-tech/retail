@@ -878,6 +878,117 @@ export function ProductWorkspace({
     }
   }
 
+  function isCategoryAvailable(cat: CategoryRow): boolean {
+    if (typeof cat.is_available === "boolean") return cat.is_available;
+    if ((cat.status ?? "active").toLowerCase() !== "active") return false;
+    return cat.online_visible !== false;
+  }
+
+  function isBrandAvailable(brand: BrandRow): boolean {
+    if (typeof brand.is_available === "boolean") return brand.is_available;
+    if ((brand.status ?? "active").toLowerCase() !== "active") return false;
+    return brand.online_visible !== false;
+  }
+
+  async function handleToggleCategoryAvailability(cat: CategoryRow) {
+    const prevAvail = isCategoryAvailable(cat);
+    const next = !prevAvail;
+    const nextStatus = next ? "active" : "inactive";
+    setCategories((prev) =>
+      prev.map((c) =>
+        c.id === cat.id
+          ? {
+              ...c,
+              is_available: next,
+              status: nextStatus,
+              online_visible: next,
+              kiosk_visible: next,
+            }
+          : c,
+      ),
+    );
+    const response = await fetch(`/api/v1/catalog/own/categories/${cat.id}`, {
+      method: "PUT",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": token(),
+      },
+      body: JSON.stringify({
+        is_available: next,
+        status: nextStatus,
+        online_visible: next,
+        kiosk_visible: next,
+      }),
+    });
+    if (response.ok) {
+      notify(
+        next
+          ? `"${cat.name}" is now Available across all channels.`
+          : `"${cat.name}" hidden across all channels.`,
+        "ok",
+      );
+    } else {
+      setCategories((prev) => prev.map((c) => (c.id === cat.id ? cat : c)));
+      const err = (await response.json().catch(() => ({}))) as {
+        error?: { message?: string };
+        message?: string;
+      };
+      notify(err.error?.message ?? err.message ?? "Could not update availability.", "error");
+    }
+  }
+
+  async function handleToggleBrandAvailability(brand: BrandRow) {
+    const prevAvail = isBrandAvailable(brand);
+    const next = !prevAvail;
+    const nextStatus = next ? "active" : "inactive";
+    setBrands((prev) =>
+      prev.map((b) =>
+        b.id === brand.id
+          ? {
+              ...b,
+              is_available: next,
+              status: nextStatus,
+              online_visible: next,
+              kiosk_visible: next,
+            }
+          : b,
+      ),
+    );
+    const response = await fetch(`/api/v1/catalog/own/brands/${brand.id}`, {
+      method: "PUT",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": token(),
+      },
+      body: JSON.stringify({
+        name: brand.name,
+        is_available: next,
+        status: nextStatus,
+        online_visible: next,
+        kiosk_visible: next,
+      }),
+    });
+    if (response.ok) {
+      notify(
+        next
+          ? `"${brand.name}" is now Available across all channels.`
+          : `"${brand.name}" hidden across all channels.`,
+        "ok",
+      );
+    } else {
+      setBrands((prev) => prev.map((b) => (b.id === brand.id ? brand : b)));
+      const err = (await response.json().catch(() => ({}))) as {
+        error?: { message?: string };
+        message?: string;
+      };
+      notify(err.error?.message ?? err.message ?? "Could not update availability.", "error");
+    }
+  }
+
   async function handleDuplicateProduct(item: Item) {
     setOpenActionMenuId(null);
     const response = await fetch(`/api/v1/catalog/own/products/${item.id}/duplicate`, {
@@ -2107,8 +2218,10 @@ export function ProductWorkspace({
         cat.name.toLowerCase().includes(q) ||
         (cat.code ?? "").toLowerCase().includes(q) ||
         (cat.description ?? "").toLowerCase().includes(q);
-      const st = (cat.status ?? "active").toLowerCase();
-      const matchS = catStatusFilter === "all" || st === catStatusFilter;
+      const avail = isCategoryAvailable(cat);
+      const matchS =
+        catStatusFilter === "all" ||
+        (catStatusFilter === "active" ? avail : !avail);
       return matchQ && matchS;
     });
   }, [parents, catQuery, catStatusFilter]);
@@ -2136,7 +2249,7 @@ export function ProductWorkspace({
         (b.description ?? "").toLowerCase().includes(q);
       const matchS =
         brandStatusFilter === "all" ||
-        (brandStatusFilter === "featured" ? Boolean(b.is_featured) : (b.status ?? "active") === "active");
+        (brandStatusFilter === "featured" ? Boolean(b.is_featured) : isBrandAvailable(b));
       return matchQ && matchS;
     });
   }, [brands, brandQuery, brandStatusFilter]);
@@ -2250,9 +2363,9 @@ export function ProductWorkspace({
                       <FolderTree size={12} className="text-muted" />
                       {parents.length} categories
                     </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700">
-                      <Globe size={12} />
-                      {parents.filter((c) => c.online_visible !== false).length} online visible
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      <CheckCircle2 size={12} />
+                      {parents.filter((c) => isCategoryAvailable(c)).length} available
                     </span>
                   </>
                 ) : view === "subcategories" ? (
@@ -2260,6 +2373,10 @@ export function ProductWorkspace({
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-2.5 py-1 text-[12px] font-medium text-ink">
                       <Layers size={12} className="text-muted" />
                       {children.length} sub-categories
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      <CheckCircle2 size={12} />
+                      {children.filter((c) => isCategoryAvailable(c)).length} available
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-2.5 py-1 text-[12px] font-medium text-ink">
                       <FolderTree size={12} className="text-muted" />
@@ -2272,7 +2389,11 @@ export function ProductWorkspace({
                       <Tag size={12} className="text-muted" />
                       {brands.length} brands
                     </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-800">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      <CheckCircle2 size={12} />
+                      {brands.filter((b) => isBrandAvailable(b)).length} available
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
                       <Star size={12} />
                       {brands.filter((b) => Boolean(b.is_featured)).length} featured
                     </span>
@@ -4541,13 +4662,13 @@ export function ProductWorkspace({
                 { value: filteredCategoriesView.length, label: "shown" },
                 { value: parents.length, label: "total" },
                 {
-                  value: parents.filter((c) => (c.status ?? "active") === "active").length,
-                  label: "active",
+                  value: parents.filter((c) => isCategoryAvailable(c)).length,
+                  label: "available",
                   highlight: true,
                 },
                 {
-                  value: parents.filter((c) => c.online_visible !== false).length,
-                  label: "storefront",
+                  value: parents.filter((c) => !isCategoryAvailable(c)).length,
+                  label: "hidden",
                 },
                 { value: children.length, label: "sub-categories" },
               ]}
@@ -4592,13 +4713,13 @@ export function ProductWorkspace({
                 { id: "all", label: "All", count: parents.length },
                 {
                   id: "active",
-                  label: "Active",
-                  count: parents.filter((c) => (c.status ?? "active") === "active").length,
+                  label: "Available",
+                  count: parents.filter((c) => isCategoryAvailable(c)).length,
                 },
                 {
                   id: "inactive",
-                  label: "Inactive",
-                  count: parents.filter((c) => (c.status ?? "active") !== "active").length,
+                  label: "Hidden",
+                  count: parents.filter((c) => !isCategoryAvailable(c)).length,
                 },
               ]}
             />
@@ -4614,8 +4735,20 @@ export function ProductWorkspace({
                     <th className="py-3 pr-4">Category Name</th>
                     <th className="py-3 pr-4">Description</th>
                     <th className="py-3 pr-4">Sub Categories</th>
-                    <th className="py-3 pr-4">Online</th>
-                    <th className="py-3 pr-4">Kiosk Visible</th>
+                    <th
+                      className="py-3 pr-4"
+                      title="Controls availability across POS, Online Store, Kiosk & App"
+                    >
+                      <span className="inline-flex items-center">
+                        Available
+                        <InfoTooltip
+                          side="bottom"
+                          title="Channel Availability"
+                          content="Controls availability across POS, Online Store, Kiosk & App"
+                          className="normal-case tracking-normal"
+                        />
+                      </span>
+                    </th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="px-5 py-3 text-right">Actions</th>
                   </tr>
@@ -4623,6 +4756,7 @@ export function ProductWorkspace({
                 <tbody className="divide-y divide-line">
                   {filteredCategoriesView.map((cat) => {
                     const subCount = children.filter((c) => c.parent_id === cat.id).length;
+                    const isAvail = isCategoryAvailable(cat);
                     return (
                       <tr key={cat.id} className="transition hover:bg-bg/70">
                         <td className="num px-5 py-3.5 font-mono font-semibold text-accent">{cat.code}</td>
@@ -4649,56 +4783,48 @@ export function ProductWorkspace({
                           </span>
                         </td>
                         <td className="py-3.5 pr-4">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                              cat.online_visible !== false
-                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                                : "bg-surface-muted text-muted"
-                            }`}
-                          >
-                            {cat.online_visible !== false ? "Visible" : "Hidden"}
-                          </span>
-                        </td>
-                        <td className="py-3.5 pr-4">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={cat.kiosk_visible !== false}
-                            title={
-                              cat.kiosk_visible !== false
-                                ? "Visible on Kiosk — click to turn OFF"
-                                : "Hidden from Kiosk — click to turn ON"
-                            }
-                            onClick={() =>
-                              void send(
-                                `/api/v1/catalog/own/categories/${cat.id}`,
-                                { kiosk_visible: cat.kiosk_visible === false },
-                                "PATCH",
-                              )
-                            }
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                              cat.kiosk_visible !== false
-                                ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300"
-                                : "border-line bg-surface-muted text-muted hover:text-ink"
-                            }`}
-                          >
-                            <span
-                              className={`h-2 w-2 rounded-full ${
-                                cat.kiosk_visible !== false ? "bg-amber-500" : "bg-slate-400"
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isAvail}
+                              aria-label={`Toggle availability for ${cat.name}`}
+                              title={
+                                isAvail
+                                  ? "Controls availability across POS, Online Store, Kiosk & App — click to mark Unavailable"
+                                  : "Controls availability across POS, Online Store, Kiosk & App — click to mark Available"
+                              }
+                              onClick={() => void handleToggleCategoryAvailability(cat)}
+                              className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                                isAvail ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
                               }`}
-                            />
-                            {cat.kiosk_visible !== false ? "ON" : "OFF"}
-                          </button>
+                            >
+                              <span
+                                className={`inline-block size-4 rounded-full bg-white shadow-xs transition-transform ${
+                                  isAvail
+                                    ? "translate-x-5 rtl:-translate-x-5"
+                                    : "translate-x-0.5 rtl:-translate-x-0.5"
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isAvail ? "text-emerald-700 dark:text-emerald-300" : "text-muted"
+                              }`}
+                            >
+                              {isAvail ? "ON" : "OFF"}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3.5 pr-4">
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                              (cat.status ?? "active") === "active"
+                              isAvail
                                 ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
                                 : "bg-surface-muted text-muted"
                             }`}
                           >
-                            {cat.status ?? "active"}
+                            {isAvail ? "active" : "inactive"}
                           </span>
                         </td>
                         <td className="px-5 py-3.5 text-right">
@@ -4725,7 +4851,7 @@ export function ProductWorkspace({
                   })}
                   {filteredCategoriesView.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-muted">
+                      <td colSpan={7} className="py-12 text-center text-muted">
                         No matching categories found.
                       </td>
                     </tr>
@@ -4750,13 +4876,13 @@ export function ProductWorkspace({
                 { value: children.length, label: "total" },
                 { value: parents.length, label: "parents" },
                 {
-                  value: children.filter((c) => c.online_visible !== false).length,
-                  label: "online",
+                  value: children.filter((c) => isCategoryAvailable(c)).length,
+                  label: "available",
                   highlight: true,
                 },
                 {
-                  value: children.filter((c) => c.kiosk_visible !== false).length,
-                  label: "kiosk",
+                  value: children.filter((c) => !isCategoryAvailable(c)).length,
+                  label: "hidden",
                 },
               ]}
               hasActiveFilters={Boolean(subCatQuery.trim() || subCatParentFilter)}
@@ -4812,6 +4938,20 @@ export function ProductWorkspace({
                     <th className="py-3 pr-4">Sub Category</th>
                     <th className="py-3 pr-4">Parent Category</th>
                     <th className="py-3 pr-4">Description</th>
+                    <th
+                      className="py-3 pr-4"
+                      title="Controls availability across POS, Online Store, Kiosk & App"
+                    >
+                      <span className="inline-flex items-center">
+                        Available
+                        <InfoTooltip
+                          side="bottom"
+                          title="Channel Availability"
+                          content="Controls availability across POS, Online Store, Kiosk & App"
+                          className="normal-case tracking-normal"
+                        />
+                      </span>
+                    </th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="px-5 py-3 text-right">Actions</th>
                   </tr>
@@ -4819,6 +4959,7 @@ export function ProductWorkspace({
                 <tbody className="divide-y divide-line">
                   {filteredSubCategoriesView.map((sub) => {
                     const parentName = categories.find((c) => c.id === sub.parent_id)?.name ?? "—";
+                    const isAvail = isCategoryAvailable(sub);
                     return (
                       <tr key={sub.id} className="transition hover:bg-bg/70">
                         <td className="num px-5 py-3.5 font-mono font-semibold text-accent">{sub.code}</td>
@@ -4845,14 +4986,48 @@ export function ProductWorkspace({
                         </td>
                         <td className="max-w-xs truncate py-3.5 pr-4 text-muted">{sub.description || "—"}</td>
                         <td className="py-3.5 pr-4">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isAvail}
+                              aria-label={`Toggle availability for ${sub.name}`}
+                              title={
+                                isAvail
+                                  ? "Controls availability across POS, Online Store, Kiosk & App — click to mark Unavailable"
+                                  : "Controls availability across POS, Online Store, Kiosk & App — click to mark Available"
+                              }
+                              onClick={() => void handleToggleCategoryAvailability(sub)}
+                              className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                                isAvail ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block size-4 rounded-full bg-white shadow-xs transition-transform ${
+                                  isAvail
+                                    ? "translate-x-5 rtl:-translate-x-5"
+                                    : "translate-x-0.5 rtl:-translate-x-0.5"
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isAvail ? "text-emerald-700 dark:text-emerald-300" : "text-muted"
+                              }`}
+                            >
+                              {isAvail ? "ON" : "OFF"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 pr-4">
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                              (sub.status ?? "active") === "active"
+                              isAvail
                                 ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
                                 : "bg-surface-muted text-muted"
                             }`}
                           >
-                            {sub.status ?? "active"}
+                            {isAvail ? "active" : "inactive"}
                           </span>
                         </td>
                         <td className="px-5 py-3.5 text-right">
@@ -4879,7 +5054,7 @@ export function ProductWorkspace({
                   })}
                   {filteredSubCategoriesView.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-muted">
+                      <td colSpan={7} className="py-12 text-center text-muted">
                         No matching sub categories found.
                       </td>
                     </tr>
@@ -4904,9 +5079,13 @@ export function ProductWorkspace({
                 { value: filteredBrandsView.length, label: "shown" },
                 { value: brands.length, label: "total" },
                 {
-                  value: brands.filter((b) => (b.status ?? "active") === "active").length,
-                  label: "active",
+                  value: brands.filter((b) => isBrandAvailable(b)).length,
+                  label: "available",
                   highlight: true,
+                },
+                {
+                  value: brands.filter((b) => !isBrandAvailable(b)).length,
+                  label: "hidden",
                 },
                 {
                   value: brands.filter((b) => Boolean(b.is_featured)).length,
@@ -4949,8 +5128,8 @@ export function ProductWorkspace({
                 },
                 {
                   id: "active",
-                  label: "Active",
-                  count: brands.filter((b) => (b.status ?? "active") === "active").length,
+                  label: "Available",
+                  count: brands.filter((b) => isBrandAvailable(b)).length,
                 },
               ]}
             />
@@ -4966,82 +5145,133 @@ export function ProductWorkspace({
                     <th className="py-3 pr-4">Code</th>
                     <th className="py-3 pr-4">Description</th>
                     <th className="py-3 pr-4">Featured</th>
+                    <th
+                      className="py-3 pr-4"
+                      title="Controls availability across POS, Online Store, Kiosk & App"
+                    >
+                      <span className="inline-flex items-center">
+                        Available
+                        <InfoTooltip
+                          side="bottom"
+                          title="Channel Availability"
+                          content="Controls availability across POS, Online Store, Kiosk & App"
+                          className="normal-case tracking-normal"
+                        />
+                      </span>
+                    </th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="px-5 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {filteredBrandsView.map((brand) => (
-                    <tr key={brand.id} className="transition hover:bg-bg/70">
-                      <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-3">
-                          {brand.image ? (
-                            <img
-                              src={brand.image}
-                              alt={brand.name}
-                              className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
-                            />
-                          ) : (
-                            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-xs font-semibold text-accent">
-                              {brand.name.slice(0, 2).toUpperCase()}
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-ink">{brand.name}</p>
-                            {brand.website ? (
-                              <span className="block truncate text-[11px] text-muted">{brand.website}</span>
-                            ) : null}
+                  {filteredBrandsView.map((brand) => {
+                    const isAvail = isBrandAvailable(brand);
+                    return (
+                      <tr key={brand.id} className="transition hover:bg-bg/70">
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-3">
+                            {brand.image ? (
+                              <img
+                                src={brand.image}
+                                alt={brand.name}
+                                className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
+                              />
+                            ) : (
+                              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-xs font-semibold text-accent">
+                                {brand.name.slice(0, 2).toUpperCase()}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-ink">{brand.name}</p>
+                              {brand.website ? (
+                                <span className="block truncate text-[11px] text-muted">{brand.website}</span>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="num py-3.5 pr-4 font-mono text-xs font-semibold text-accent">
-                        {brand.code || "—"}
-                      </td>
-                      <td className="max-w-xs truncate py-3.5 pr-4 text-muted">{brand.description || "—"}</td>
-                      <td className="py-3.5 pr-4">
-                        {brand.is_featured ? (
-                          <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-                            Featured
+                        </td>
+                        <td className="num py-3.5 pr-4 font-mono text-xs font-semibold text-accent">
+                          {brand.code || "—"}
+                        </td>
+                        <td className="max-w-xs truncate py-3.5 pr-4 text-muted">{brand.description || "—"}</td>
+                        <td className="py-3.5 pr-4">
+                          {brand.is_featured ? (
+                            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                              Featured
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted">Standard</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isAvail}
+                              aria-label={`Toggle availability for ${brand.name}`}
+                              title={
+                                isAvail
+                                  ? "Controls availability across POS, Online Store, Kiosk & App — click to mark Unavailable"
+                                  : "Controls availability across POS, Online Store, Kiosk & App — click to mark Available"
+                              }
+                              onClick={() => void handleToggleBrandAvailability(brand)}
+                              className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                                isAvail ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block size-4 rounded-full bg-white shadow-xs transition-transform ${
+                                  isAvail
+                                    ? "translate-x-5 rtl:-translate-x-5"
+                                    : "translate-x-0.5 rtl:-translate-x-0.5"
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isAvail ? "text-emerald-700 dark:text-emerald-300" : "text-muted"
+                              }`}
+                            >
+                              {isAvail ? "ON" : "OFF"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
+                              isAvail
+                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                : "bg-surface-muted text-muted"
+                            }`}
+                          >
+                            {isAvail ? "active" : "inactive"}
                           </span>
-                        ) : (
-                          <span className="text-xs text-muted">Standard</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 pr-4">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                            (brand.status ?? "active") === "active"
-                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                              : "bg-surface-muted text-muted"
-                          }`}
-                        >
-                          {brand.status ?? "active"}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3.5 text-right">
-                        <div className="inline-flex gap-1.5">
-                          <Link
-                            href={`/products/brands/${brand.id}/edit`}
-                            aria-label={`Edit ${brand.name}`}
-                            className="inline-flex items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent"
-                          >
-                            <Edit3 size={14} />
-                          </Link>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${brand.name}`}
-                            onClick={() => void remove(`/api/v1/catalog/own/brands/${brand.id}`)}
-                            className="cursor-pointer rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="inline-flex gap-1.5">
+                            <Link
+                              href={`/products/brands/${brand.id}/edit`}
+                              aria-label={`Edit ${brand.name}`}
+                              className="inline-flex items-center justify-center rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent"
+                            >
+                              <Edit3 size={14} />
+                            </Link>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${brand.name}`}
+                              onClick={() => void remove(`/api/v1/catalog/own/brands/${brand.id}`)}
+                              className="cursor-pointer rounded-lg border border-line bg-surface p-1.5 text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {filteredBrandsView.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-muted">
+                      <td colSpan={7} className="py-12 text-center text-muted">
                         No matching brands found.
                       </td>
                     </tr>
