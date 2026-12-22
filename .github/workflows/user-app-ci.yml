@@ -1,0 +1,177 @@
+name: SelfX Shop User App CI/CD (Android & iOS)
+
+on:
+  push:
+    branches: [user-app]
+  pull_request:
+    branches: [user-app]
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: Android build flavor
+        required: true
+        default: prod
+        type: choice
+        options:
+          - prod
+          - staging
+          - dev
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: "3.44.0"
+  FLAVOR: ${{ github.event.inputs.flavor || 'prod' }}
+
+jobs:
+  analyze-and-test:
+    name: Analyze & Unit/Widget Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout user-app
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        run: flutter test -r expanded
+
+  build-android:
+    name: Build Android APK & AAB (${{ github.event.inputs.flavor || 'prod' }})
+    needs: analyze-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout user-app
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Configure optional Android signing & Firebase secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.USER_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.USER_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.USER_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.USER_ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_B64: ${{ secrets.USER_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/upload-keystore.jks
+            cat <<EOF > android/key.properties
+          storeFile=app/upload-keystore.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_MODE=debug-fallback" >> "$GITHUB_ENV"
+            echo "⚠️ USER_ANDROID_KEYSTORE_BASE64 secret not set — building with fallback signing (see SECRETS_SETUP.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 --decode > android/app/google-services.json
+          fi
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Android release APK (obfuscated)
+        run: |
+          flutter build apk --release \
+            --flavor "$FLAVOR" \
+            --obfuscate \
+            --split-debug-info=build/symbols/android
+
+      - name: Build Android release App Bundle (AAB, obfuscated)
+        run: |
+          flutter build appbundle --release \
+            --flavor "$FLAVOR" \
+            --obfuscate \
+            --split-debug-info=build/symbols/android
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfx-shop-android-${{ env.FLAVOR }}-${{ env.SIGNING_MODE }}
+          retention-days: 14
+          path: |
+            build/app/outputs/flutter-apk/app-${{ env.FLAVOR }}-release.apk
+            build/app/outputs/bundle/${{ env.FLAVOR }}Release/app-${{ env.FLAVOR }}-release.aab
+            build/symbols/android/**
+
+  build-ios:
+    name: Build iOS Release (macOS Runner — Unsigned Verification)
+    needs: analyze-and-test
+    runs-on: macos-15
+    steps:
+      - name: Checkout user-app
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Configure optional iOS Firebase config
+        env:
+          GOOGLE_PLIST_B64: ${{ secrets.USER_GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_PLIST_B64" ]; then
+            echo "$GOOGLE_PLIST_B64" | base64 --decode > ios/Runner/GoogleService-Info.plist
+          else
+            echo "ℹ️ USER_GOOGLE_SERVICE_INFO_PLIST_BASE64 secret not set — building without Firebase plist (see SECRETS_SETUP.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install dependencies & CocoaPods
+        run: |
+          flutter pub get
+          flutter precache --ios
+          cd ios && pod install --repo-update
+
+      - name: Build iOS release (--no-codesign, obfuscated)
+        run: |
+          flutter build ios --release --no-codesign \
+            --obfuscate \
+            --split-debug-info=build/symbols/ios
+
+      - name: Package Runner.app artifact
+        run: |
+          mkdir -p build/ios-artifacts
+          ditto -c -k --sequesterRsrc --keepParent build/ios/iphoneos/Runner.app build/ios-artifacts/SelfX-Shop-iOS-unsigned.app.zip
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfx-shop-ios-unsigned
+          retention-days: 14
+          path: |
+            build/ios-artifacts/SelfX-Shop-iOS-unsigned.app.zip
+            build/symbols/ios/**
