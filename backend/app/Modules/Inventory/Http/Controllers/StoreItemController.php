@@ -8,6 +8,7 @@ use App\Modules\Inventory\Actions\AddStoreItems;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\OpeningStockService;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
@@ -201,7 +202,19 @@ class StoreItemController
             $perPage = max(1, min(200, $total));
         }
 
-        $names = Product::query()->whereIn('id', $rows->pluck('master_product_id')->filter())->pluck('name', 'id');
+        $mastersById = Product::query()
+            ->whereIn('id', $rows->pluck('master_product_id')->filter())
+            ->get(['id', 'name', 'tax_class_id'])
+            ->keyBy('id');
+        $taxClassIds = $mastersById->pluck('tax_class_id')->filter()->unique()->values()->all();
+        $taxClassTable = DB::getDriverName() === 'pgsql' ? 'catalog.tax_classes' : 'catalog_tax_classes';
+        $taxClassesById = ($taxClassIds !== [] && Schema::hasTable($taxClassTable))
+            ? DB::table($taxClassTable)->whereIn('id', $taxClassIds)->get(['id', 'hsn', 'gst_bps', 'cess_bps'])->keyBy('id')
+            : collect();
+        $taxCalculator = app(OrderTaxCalculator::class);
+        $storeSettingsArr = is_array($model->settings) ? $model->settings : [];
+        $isCompositionDealer = (bool) ($model->is_composition_dealer ?? false)
+            || (bool) ($storeSettingsArr['tenant']['isCompositionDealer'] ?? false);
 
         $categories = DB::table('tenant_categories')->where('tenant_id', $model->tenant_id)->pluck('name', 'id');
         $brands = DB::table('tenant_brands')->where('tenant_id', $model->tenant_id)->pluck('name', 'id');
@@ -227,7 +240,10 @@ class StoreItemController
             ->keyBy('store_item_id');
         $pricesByItem = ActiveItemPrice::forItems($itemIds);
 
-        $mapped = $rows->map(function (StoreItem $item) use ($names, $categories, $brands, $units, $suppliersById, $mappedSuppliersByItem, $inTransit, $balancesByItem, $pricesByItem) {
+        $mapped = $rows->map(function (StoreItem $item) use ($model, $mastersById, $taxClassesById, $taxCalculator, $isCompositionDealer, $categories, $brands, $units, $suppliersById, $mappedSuppliersByItem, $inTransit, $balancesByItem, $pricesByItem) {
+            $master = $item->master_product_id ? $mastersById->get((string) $item->master_product_id) : null;
+            $taxClass = ($master && $master->tax_class_id) ? $taxClassesById->get((string) $master->tax_class_id) : null;
+            $resolvedTax = $taxCalculator->resolveLineRates($model, $item, $taxClass, $isCompositionDealer);
             $price = $pricesByItem[(string) $item->id] ?? null;
             $balRow = $balancesByItem[$item->id] ?? null;
             $rawOnHand = $balRow !== null ? (float) $balRow->on_hand : 0.0;
@@ -247,7 +263,7 @@ class StoreItemController
             return [
                 'id' => $item->id,
                 'sku' => $item->sku,
-                'name' => $item->name_override ?: ($names[$item->master_product_id] ?? $item->sku),
+                'name' => $item->name_override ?: ($master->name ?? $item->sku),
                 'master_product_id' => $item->master_product_id,
                 'mrp_paise' => $price ? (int) $price->mrp_paise : null,
                 'selling_price_paise' => $price ? (int) $price->selling_price_paise : null,
@@ -259,6 +275,10 @@ class StoreItemController
                 'wholesale_paise' => isset($details['wholesale_paise']) ? (int) $details['wholesale_paise'] : 0,
                 'min_price_paise' => isset($details['min_price_paise']) ? (int) $details['min_price_paise'] : 0,
                 'gst_bps' => (int) ($item->gst_bps ?? 0),
+                'cess_bps' => (int) ($item->cess_bps ?? ($taxClass->cess_bps ?? 0)),
+                'effective_gst_bps' => (int) $resolvedTax['gst_bps'],
+                'effective_cess_bps' => (int) $resolvedTax['cess_bps'],
+                'hsn_code' => ($taxClass && ! empty($taxClass->hsn)) ? (string) $taxClass->hsn : ($item->hsn_code ?? null),
                 'category_id' => $item->category_id,
                 'sub_category_id' => $item->sub_category_id ?? ($details['sub_category_id'] ?? null),
                 'brand_id' => $item->brand_id,

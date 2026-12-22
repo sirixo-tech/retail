@@ -96,7 +96,7 @@ class AuthController
             }
             $expected = hash_hmac('sha256', (string) $data['otp'], (string) config('app.key'));
             if (! hash_equals((string) $row->code_hash, $expected)) {
-                DB::table('phone_otps')->where('id', $row->id)->update(['attempts' => (int) ($row->attempts ?? 0) + 1]);
+                DB::table('phone_otps')->where('id', $row->id)->increment('attempts');
 
                 return ApiResponse::error('auth.invalid_code', 'That mobile code is not valid.', 422);
             }
@@ -1371,7 +1371,7 @@ class AuthController
         }
         $expected = hash_hmac('sha256', $code, (string) config('app.key'));
         if (! hash_equals((string) $row->code_hash, $expected)) {
-            DB::table('phone_otps')->where('id', $row->id)->update(['attempts' => (int) $row->attempts + 1]);
+            DB::table('phone_otps')->where('id', $row->id)->increment('attempts');
 
             return false;
         }

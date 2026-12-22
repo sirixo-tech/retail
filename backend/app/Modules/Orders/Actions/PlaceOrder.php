@@ -27,6 +27,7 @@ use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
+use App\Support\AuditLog;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Support\Carbon;
@@ -56,7 +57,7 @@ class PlaceOrder
         'partner_assigned' => ['packing', 'ready', 'out_for_delivery', 'arrived', 'cancelled'],
         'arrived' => ['delivered', 'cancelled'],
         'ready' => ['partner_assigned', 'out_for_delivery', 'arrived', 'ready_for_pickup', 'picked_up', 'packing', 'cancelled'],
-        'out_for_delivery' => ['arrived', 'delivered', 'cancelled'],
+        'out_for_delivery' => ['ready', 'arrived', 'delivered', 'cancelled'],
         'ready_for_pickup' => ['picked_up', 'packing', 'cancelled'],
     ];
 
@@ -380,10 +381,10 @@ class PlaceOrder
                 }
             }
 
-            // Packaging / carry bag fee if configured by tenant
+            // Packaging / carry bag fee if configured by tenant (F-32: use round() instead of float truncation)
             $packagingFee = 0;
             if ($fulfillment === 'delivery' && ! empty($shippingSettings['enablePackagingFee'])) {
-                $packagingFee = (int) (($shippingSettings['packagingFee'] ?? ($checkoutSettings['packagingFee'] ?? 0)) * 100);
+                $packagingFee = (int) round(((float) ($shippingSettings['packagingFee'] ?? ($checkoutSettings['packagingFee'] ?? 0))) * 100);
             } elseif (! empty($addressData['carry_bag_fee_paise'])) {
                 $packagingFee = max(0, (int) $addressData['carry_bag_fee_paise']);
             }
@@ -888,22 +889,58 @@ class PlaceOrder
             }
 
             if (! $isPrepaid) {
-                try {
-                    $etaPart = ! empty($deliveryPromise['estimated_delivery_label'])
-                        ? ' '.$deliveryPromise['estimated_delivery_label'].'.'
-                        : '';
-                    app(TenantNotificationService::class)->sendSms(
-                        (string) $store->tenant_id,
-                        (string) $phone,
-                        'Your order '.$orderNumber.' at '.$store->name.' is placed.'.$etaPart,
-                        [
-                            'store_id' => (string) $store->id,
-                            'event_key' => 'order.placed',
-                            'reference_id' => $orderId,
-                        ],
-                    );
-                } catch (\Throwable) {
-                }
+                $etaPart = ! empty($deliveryPromise['estimated_delivery_label'])
+                    ? ' '.$deliveryPromise['estimated_delivery_label'].'.'
+                    : '';
+                $smsTenantId = (string) $store->tenant_id;
+                $smsStoreId = (string) $store->id;
+                $smsStoreName = (string) $store->name;
+                $smsPhone = (string) $phone;
+                $notifyCreated = $created ? clone $created : null;
+                $notifyAddress = array_merge($addressData ?? [], ['estimated_delivery_label' => $deliveryPromise['estimated_delivery_label']]);
+
+                // F-31: Defer outbound SMS & FCM/Email notifications strictly until AFTER DB commit
+                DB::afterCommit(static function () use (
+                    $smsTenantId,
+                    $smsStoreId,
+                    $smsStoreName,
+                    $smsPhone,
+                    $orderNumber,
+                    $etaPart,
+                    $orderId,
+                    $notifyCreated,
+                    $isSplitOrder,
+                    $store,
+                    $built,
+                    $notifyAddress,
+                    $resolvedPaymentMethod
+                ): void {
+                    try {
+                        app(TenantNotificationService::class)->sendSms(
+                            $smsTenantId,
+                            $smsPhone,
+                            'Your order '.$orderNumber.' at '.$smsStoreName.' is placed.'.$etaPart,
+                            [
+                                'store_id' => $smsStoreId,
+                                'event_key' => 'order.placed',
+                                'reference_id' => $orderId,
+                            ],
+                        );
+                    } catch (\Throwable) {
+                    }
+                    if ($notifyCreated && ! $isSplitOrder) {
+                        try {
+                            app(StoreOrderNotifier::class)->onOrderPlaced(
+                                $store,
+                                $notifyCreated,
+                                $built,
+                                $notifyAddress,
+                                $resolvedPaymentMethod
+                            );
+                        } catch (\Throwable) {
+                        }
+                    }
+                });
                 try {
                     DispatchIntegrationNotificationsJob::dispatchFor((string) $store->id, 'order_placed', [
                         'number' => $orderNumber,
@@ -932,18 +969,6 @@ class PlaceOrder
                         PushExternalStockJob::dispatchFor((string) $fulfillingStore->id, $skus);
                     }
                 } catch (\Throwable) {
-                }
-                if ($created && ! $isSplitOrder) {
-                    try {
-                        app(StoreOrderNotifier::class)->onOrderPlaced(
-                            $store,
-                            $created,
-                            $built,
-                            array_merge($addressData ?? [], ['estimated_delivery_label' => $deliveryPromise['estimated_delivery_label']]),
-                            $resolvedPaymentMethod
-                        );
-                    } catch (\Throwable) {
-                    }
                 }
             }
 
@@ -1282,10 +1307,40 @@ class PlaceOrder
         return 'placed';
     }
 
-    public function transition(string $tenantId, string $orderId, string $to, ?string $actorId, ?string $otp = null): array
+    public function transition(string $tenantId, string $orderId, string $to, ?string $actorId, ?string $otp = null, ?string $reason = null): array
     {
         // DB-29: Never run global releaseExpired() synchronously on order transitions;
         // scheduled `stock:release-reservations` handles expired holds using SKIP LOCKED.
+
+        // F-11: Delegate ALL 'cancelled' and 'rejected' transitions through CancelOrderOrSale so prepaid/wallet
+        // refunds, loyalty reversals, coupon release, and stock restock ALWAYS execute consistently!
+        if (in_array($to, ['cancelled', 'rejected'], true)) {
+            $preOrder = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
+            if (! $preOrder) {
+                throw new RuntimeException('resource.not_found');
+            }
+            if (! in_array($to, self::EDGES[$preOrder->status] ?? [], true)) {
+                throw new RuntimeException('conflict.transition');
+            }
+            $cancelRes = app(CancelOrderOrSale::class)->handle($tenantId, $orderId, $actorId, [
+                'target_status' => $to,
+                'reason' => ($reason !== null && trim($reason) !== '')
+                    ? trim($reason)
+                    : ($to === 'rejected' ? 'Rejected by store' : 'Cancelled'),
+                'refund' => true,
+            ]);
+            $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+
+            return array_merge(
+                $this->present($freshOrder ?? $preOrder),
+                [
+                    'refund_status' => $cancelRes['refund_status'] ?? ($freshOrder->refund_status ?? 'none'),
+                    'refunded_paise' => (int) ($cancelRes['refunded_paise'] ?? ($freshOrder->refunded_paise ?? 0)),
+                    'refund_reference' => $cancelRes['refund_reference'] ?? null,
+                    'refund_error' => $cancelRes['refund_error'] ?? null,
+                ],
+            );
+        }
 
         // DB-20: Validate & increment deliveries.otp_attempts BEFORE entering DB::transaction()
         // so failed OTP guesses persist even when the transition throws and rolls back!
@@ -1296,7 +1351,7 @@ class PlaceOrder
             }
         }
 
-        return DB::transaction(function () use ($tenantId, $orderId, $to, $actorId, $otp) {
+        $txResult = DB::transaction(function () use ($tenantId, $orderId, $to, $actorId, $otp, $reason) {
             $order = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->lockForUpdate()->first();
             if (! $order) {
                 throw new RuntimeException('resource.not_found');
@@ -1314,13 +1369,11 @@ class PlaceOrder
             if ($to === 'accepted' || ($to === 'packing' && in_array($order->status, ['placed', 'accepted'], true))) {
                 $this->reservations->reserve($order);
             }
-            if (in_array($to, ['rejected', 'cancelled'], true)) {
-                $this->reservations->release($order->id);
-            }
             if ($to === 'delivered') {
                 $this->checkOtp($order->id, (string) $otp, persistFailure: false);
             }
 
+            $isRecallFromDispatch = ((string) $order->status === 'out_for_delivery' && $to === 'ready');
             $packingStatus = $order->packing_status ?? 'new';
             $deliveryStatus = $order->delivery_status ?? ($order->fulfillment === 'delivery' ? 'unassigned' : 'not_applicable');
             $orderUpdates = [
@@ -1334,6 +1387,19 @@ class PlaceOrder
                 $packingStatus = 'packing';
             } elseif ($to === 'ready') {
                 $packingStatus = 'completed';
+                if ($isRecallFromDispatch) {
+                    // F-29: Audited Store Display recall clears active driver assignment and OTP
+                    $deliveryStatus = 'unassigned';
+                    if (Schema::hasColumn('orders', 'delivery_staff_id')) {
+                        $orderUpdates['delivery_staff_id'] = null;
+                    }
+                    if (Schema::hasColumn('orders', 'delivery_staff_name')) {
+                        $orderUpdates['delivery_staff_name'] = null;
+                    }
+                    if (Schema::hasColumn('orders', 'delivery_staff_phone')) {
+                        $orderUpdates['delivery_staff_phone'] = null;
+                    }
+                }
             } elseif ($to === 'ready_for_pickup') {
                 $packingStatus = 'ready';
             } elseif ($to === 'partner_assigned') {
@@ -1355,18 +1421,63 @@ class PlaceOrder
                 if (Schema::hasColumn('orders', 'delivered_at') && empty($order->delivered_at)) {
                     $orderUpdates['delivered_at'] = now();
                 }
-            } elseif (in_array($to, ['cancelled', 'rejected'], true)) {
-                $packingStatus = 'cancelled';
             }
 
             $orderUpdates['packing_status'] = $packingStatus;
             $orderUpdates['delivery_status'] = $deliveryStatus;
 
             DB::table('orders')->where('id', $order->id)->update($orderUpdates);
-            $this->event($order->id, $order->status, $to, $actorId, null);
+
+            // F-58: Keep order_fulfillments.status synchronized on split-order leg transitions
+            if (Schema::hasTable('order_fulfillments')) {
+                $legStatus = match ($to) {
+                    'accepted' => 'accepted',
+                    'packing' => 'packing',
+                    'ready', 'ready_for_pickup' => 'ready',
+                    'partner_assigned' => 'partner_assigned',
+                    'out_for_delivery', 'arrived' => 'dispatched',
+                    'delivered', 'picked_up', 'completed' => 'completed',
+                    default => null,
+                };
+                if ($legStatus !== null) {
+                    DB::table('order_fulfillments')
+                        ->where('order_id', $order->id)
+                        ->whereNotIn('status', ['cancelled', 'rejected', 'completed'])
+                        ->update([
+                            'status' => $legStatus,
+                            'updated_at' => now(),
+                        ]);
+                }
+            }
+
+            $eventNote = $isRecallFromDispatch
+                ? ('Order recalled to ready'.($reason ? ": {$reason}" : ''))
+                : ($reason !== null && trim($reason) !== '' ? trim($reason) : null);
+            $this->event($order->id, $order->status, $to, $actorId, $eventNote);
+
+            if ($isRecallFromDispatch) {
+                Cache::forget("delivery_otp:{$order->id}");
+                if (Schema::hasTable('deliveries')) {
+                    $recallDelUpdate = [
+                        'status' => 'unassigned',
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'updated_at' => now(),
+                    ];
+                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
+                        $recallDelUpdate['otp_encrypted'] = null;
+                    }
+                    DB::table('deliveries')->where('order_id', $order->id)->update($recallDelUpdate);
+                }
+                AuditLog::write($tenantId, $actorId, 'order.recalled', (string) $order->id, [
+                    'from' => 'out_for_delivery',
+                    'to' => 'ready',
+                    'previous_driver_id' => $order->delivery_staff_id ?? null,
+                    'reason' => $reason,
+                ]);
+            }
 
             $oneTimeCode = null;
-            $otpSent = false;
             if ($to === 'out_for_delivery') {
                 $oneTimeCode = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
                 $encryptedOtp = Crypt::encryptString($oneTimeCode);
@@ -1399,21 +1510,6 @@ class PlaceOrder
                     }
                     DB::table('deliveries')->insert($delInsert);
                 }
-                try {
-                    $smsResult = app(TenantNotificationService::class)->sendSms(
-                        (string) $tenantId,
-                        (string) ($order->customer_phone ?? ''),
-                        'Your delivery code for order '.$order->number.' is '.$oneTimeCode.'.',
-                        [
-                            'store_id' => (string) $order->store_id,
-                            'event_key' => 'delivery.otp',
-                            'reference_id' => (string) $order->id,
-                        ],
-                    );
-                    $otpSent = ($smsResult['status'] ?? null) === 'sent';
-                } catch (\Throwable) {
-                    $otpSent = false;
-                }
             } elseif ($to === 'partner_assigned') {
                 DB::table('deliveries')->where('order_id', $order->id)->update(['status' => 'assigned', 'updated_at' => now()]);
             } elseif ($to === 'arrived') {
@@ -1428,50 +1524,77 @@ class PlaceOrder
                 $freshOrder = DB::table('orders')->where('id', $order->id)->first();
             }
 
-            $payload = $this->present($freshOrder ?? $order);
-            if ($oneTimeCode !== null) {
-                $payload['delivery_otp_sent'] = $otpSent;
-            }
-
-            // Transition Email & Push Dispatch + Driver Ready Notification
-            try {
-                $notifier = app(StoreOrderNotifier::class);
-                $notifier->onStatusChanged(
-                    $tenantId,
-                    $freshOrder ?? $order,
-                    $to,
-                    $oneTimeCode
-                );
-                if ($to === 'ready' && ($order->fulfillment ?? '') === 'delivery') {
-                    $storeModel = Store::query()->withoutGlobalScopes()->where('id', $order->store_id)->where('tenant_id', $tenantId)->first();
-                    if ($storeModel) {
-                        $notifier->notifyDriversOrderReady($storeModel, $freshOrder ?? $order);
-                    }
-                }
-            } catch (\Throwable) {
-                // Non-blocking notification dispatch
-            }
-
-            return $payload;
+            return [
+                'payload' => $this->present($freshOrder ?? $order),
+                'order' => $freshOrder ?? $order,
+                'one_time_code' => $oneTimeCode,
+                'store_id' => (string) $order->store_id,
+                'fulfillment' => (string) ($order->fulfillment ?? ''),
+            ];
         });
+
+        // F-31: Dispatch outbound OTP SMS, Email, and FCM Push strictly OUTSIDE DB::transaction() so locks are never held on HTTP I/O
+        $payload = $txResult['payload'];
+        $freshOrder = $txResult['order'];
+        $oneTimeCode = $txResult['one_time_code'];
+
+        if ($oneTimeCode !== null) {
+            $otpSent = false;
+            try {
+                $smsResult = app(TenantNotificationService::class)->sendSms(
+                    $tenantId,
+                    (string) ($freshOrder->customer_phone ?? ''),
+                    'Your delivery code for order '.$freshOrder->number.' is '.$oneTimeCode.'.',
+                    [
+                        'store_id' => $txResult['store_id'],
+                        'event_key' => 'delivery.otp',
+                        'reference_id' => (string) $freshOrder->id,
+                    ],
+                );
+                $otpSent = ($smsResult['status'] ?? null) === 'sent';
+            } catch (\Throwable) {
+                $otpSent = false;
+            }
+            $payload['delivery_otp_sent'] = $otpSent;
+        }
+
+        try {
+            $notifier = app(StoreOrderNotifier::class);
+            $notifier->onStatusChanged(
+                $tenantId,
+                $freshOrder,
+                $to,
+                $oneTimeCode
+            );
+            if ($to === 'ready' && $txResult['fulfillment'] === 'delivery') {
+                $storeModel = Store::query()->withoutGlobalScopes()->where('id', $txResult['store_id'])->where('tenant_id', $tenantId)->first();
+                if ($storeModel) {
+                    $notifier->notifyDriversOrderReady($storeModel, $freshOrder);
+                }
+            }
+        } catch (\Throwable) {
+            // Non-blocking notification dispatch
+        }
+
+        return $payload;
     }
 
     private function checkOtp(string $orderId, string $otp, bool $persistFailure = true): void
     {
         $delivery = DB::table('deliveries')->where('order_id', $orderId)->first();
-        if (! $delivery) {
+        if (! $delivery || empty($delivery->otp_hash)) {
             throw new RuntimeException('conflict.transition');
         }
         if ((int) $delivery->otp_attempts >= 5) {
             throw new RuntimeException('auth.locked');
         }
         $hash = hash_hmac('sha256', $otp, (string) config('app.key'));
-        if (! hash_equals($delivery->otp_hash, $hash)) {
+        if (! hash_equals((string) $delivery->otp_hash, $hash)) {
             if ($persistFailure) {
-                DB::table('deliveries')->where('order_id', $orderId)->update([
-                    'otp_attempts' => (int) $delivery->otp_attempts + 1,
-                    'updated_at' => now(),
-                ]);
+                // F-49: Atomic SQL increment to prevent concurrent OTP brute-force race
+                DB::table('deliveries')
+                    ->where('order_id', $orderId)
+                    ->increment('otp_attempts', 1, ['updated_at' => now()]);
             }
             throw new RuntimeException('auth.invalid_code');
         }

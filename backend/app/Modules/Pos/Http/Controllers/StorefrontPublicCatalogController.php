@@ -776,6 +776,8 @@ class StorefrontPublicCatalogController
                 'id' => $row->id,
                 'parent_id' => $row->parent_id,
                 'parent_name' => $parentNameById[$row->parent_id] ?? null,
+                'category_id' => $row->parent_id,
+                'category_name' => $parentNameById[$row->parent_id] ?? null,
                 'name' => $row->name,
                 'image' => $image !== '' ? $image : null,
                 'description' => $row->description,
@@ -949,7 +951,8 @@ class StorefrontPublicCatalogController
             'show_tracking_live_map' => $showLiveMap,
             'has_active_coupons' => $hasActiveCoupons,
             'has_delivery_slots' => $hasDeliverySlots,
-            'enable_store_pickup' => (bool) ($themeConfig['enableStorePickupToggle'] ?? true),
+            // F-27: Consumer storefront is doorstep delivery-only (Store Pickup disabled)
+            'enable_store_pickup' => false,
             'cart_view_mode' => $cartViewMode,
             'delivery_promise' => array_merge($deliveryPromiseCfg, $computedPromise),
             'tryon_config' => [

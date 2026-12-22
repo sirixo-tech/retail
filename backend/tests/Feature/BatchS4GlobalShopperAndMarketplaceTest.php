@@ -602,12 +602,19 @@ class BatchS4GlobalShopperAndMarketplaceTest extends TestCase
         ])->assertCreated();
         $guestOrderId = (string) $guestOrderRes->json('data.id');
 
-        // Register Global Shopper with same phone 9988776655
+        // Request SMS OTP first so phone 9988776655 is verified on register (SEC F-01: unverified phones cannot auto-link prior orders)
+        $otpRes = $this->postJson('/api/v1/public/shopper/otp/request', [
+            'phone' => '9988776655',
+        ])->assertOk();
+        $devOtp = (string) $otpRes->json('data.dev_otp');
+
+        // Register Global Shopper with verified phone 9988776655
         $regRes = $this->postJson('/api/v1/public/shopper/register', [
             'name' => 'Rohan Verma',
             'email' => 'rohan.verma@example.com',
             'password' => 'SecurePass#2026',
             'phone' => '9988776655',
+            'otp' => $devOtp,
         ])->assertCreated();
 
         $gssToken = (string) $regRes->json('data.token');

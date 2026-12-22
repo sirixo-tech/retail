@@ -5,6 +5,7 @@ namespace App\Modules\Platform\Http\Controllers;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Identity\Actions\LoginUser;
 use App\Modules\Identity\Models\User;
+use App\Modules\Storefront\Http\Controllers\GlobalShopperController;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -107,9 +108,11 @@ class PlatformGoogleAuthController
         $effectiveStaffId = $staffId !== '' ? $staffId : $webId;
         $customersEnabled = (bool) ($cfg['enable_customers'] ?? false) && $webId !== '';
         $staffEnabled = (bool) ($cfg['enable_staff'] ?? false) && $effectiveStaffId !== '';
+        [$appleEnabled] = GlobalShopperController::resolveAppleAuthConfig();
 
         return ApiResponse::ok([
             'enabled_for_customers' => $customersEnabled,
+            'apple_login_enabled' => $appleEnabled,
             'one_tap_enabled' => $customersEnabled && (bool) ($cfg['one_tap_enabled'] ?? false),
             'enabled_for_staff' => $staffEnabled,
             'web_client_id' => $webId !== '' ? $webId : null,

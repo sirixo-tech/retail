@@ -123,22 +123,35 @@ class FcmHttpV1Service
             $notification['image'] = trim($data['image_url']);
         }
 
+        // F-31: Always include Android high-priority notification channel + APNs sound & content-available
+        $channelId = (! empty($data['channel_id']) && is_string($data['channel_id']))
+            ? trim($data['channel_id'])
+            : 'selfx_general';
         $payload = [
             'validate_only' => $validateOnly,
             'message' => [
                 'token' => $deviceToken,
                 'notification' => $notification,
+                'android' => [
+                    'priority' => 'HIGH',
+                    'notification' => [
+                        'channel_id' => $channelId,
+                        'sound' => 'default',
+                    ],
+                ],
+                'apns' => [
+                    'headers' => [
+                        'apns-priority' => '10',
+                    ],
+                    'payload' => [
+                        'aps' => [
+                            'sound' => 'default',
+                            'content-available' => 1,
+                        ],
+                    ],
+                ],
             ],
         ];
-        if (! empty($data['channel_id']) && is_string($data['channel_id'])) {
-            $payload['message']['android'] = [
-                'priority' => 'HIGH',
-                'notification' => [
-                    'channel_id' => trim($data['channel_id']),
-                    'sound' => 'default',
-                ],
-            ];
-        }
         if ($data !== []) {
             $payload['message']['data'] = array_map('strval', $data);
         }

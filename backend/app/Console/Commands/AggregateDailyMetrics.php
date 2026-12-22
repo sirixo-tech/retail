@@ -6,6 +6,7 @@ use App\Support\Tenancy\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class AggregateDailyMetrics extends Command
@@ -17,29 +18,30 @@ class AggregateDailyMetrics extends Command
     public function handle(TenantContext $tenantContext): int
     {
         $dateOption = trim((string) ($this->option('date') ?? ''));
-        $explicitDate = $dateOption !== '' ? Carbon::parse($dateOption) : null;
+        $hasStoreTz = Schema::hasColumn('stores', 'timezone');
 
         $stores = $tenantContext->withoutTenantScope(fn () => DB::table('stores')
             ->whereNull('deleted_at')
-            ->get(['id', 'tenant_id']));
+            ->get($hasStoreTz ? ['id', 'tenant_id', 'timezone'] : ['id', 'tenant_id']));
 
         foreach ($stores as $store) {
-            $tenantContext->actingAsTenant((string) $store->tenant_id, function () use ($store, $explicitDate): void {
-                if ($explicitDate !== null) {
-                    $this->aggregateDateForStore($store, $explicitDate);
+            $storeTz = $this->resolveStoreTimezone($store->timezone ?? null);
+            $tenantContext->actingAsTenant((string) $store->tenant_id, function () use ($store, $dateOption, $storeTz): void {
+                if ($dateOption !== '') {
+                    $explicitDate = Carbon::parse($dateOption, $storeTz);
+                    $this->aggregateDateForStore($store, $explicitDate, $storeTz);
 
                     return;
                 }
 
-                // When invoked manually mid-day with active today sales (e.g., smoke/manual runs),
-                // refresh today's snapshot if bills exist, and always finalize yesterday's full day.
-                $today = now();
-                $todayStats = $this->queryDayStats($store, $today);
+                // F-30: Bucket daily sales strictly in the store's local timezone (default Asia/Kolkata) converted to UTC
+                $today = now($storeTz);
+                $todayStats = $this->queryDayStats($store, $today, $storeTz);
                 if ($todayStats['bills'] > 0) {
                     $this->upsertMetric($store, $today->toDateString(), $todayStats['bills'], $todayStats['sales_paise']);
                 }
 
-                $this->aggregateDateForStore($store, now()->subDay());
+                $this->aggregateDateForStore($store, $today->copy()->subDay(), $storeTz);
             });
         }
 
@@ -48,30 +50,45 @@ class AggregateDailyMetrics extends Command
         return self::SUCCESS;
     }
 
-    private function aggregateDateForStore(object $store, Carbon $day): void
+    private function aggregateDateForStore(object $store, Carbon $day, string $storeTz): void
     {
-        $stats = $this->queryDayStats($store, $day);
+        $stats = $this->queryDayStats($store, $day, $storeTz);
         $this->upsertMetric($store, $day->toDateString(), $stats['bills'], $stats['sales_paise']);
     }
 
     /**
      * @return array{bills: int, sales_paise: int}
      */
-    private function queryDayStats(object $store, Carbon $day): array
+    private function queryDayStats(object $store, Carbon $day, string $storeTz): array
     {
-        $start = $day->copy()->startOfDay();
-        $end = $day->copy()->endOfDay();
+        $startUtc = $day->copy()->timezone($storeTz)->startOfDay()->utc();
+        $endUtc = $day->copy()->timezone($storeTz)->endOfDay()->utc();
 
         $query = DB::table('sales')
             ->where('tenant_id', $store->tenant_id)
             ->where('store_id', $store->id)
             ->where('status', '!=', 'voided')
-            ->whereBetween('created_at', [$start, $end]);
+            ->whereBetween('created_at', [$startUtc, $endUtc]);
 
         return [
             'bills' => (clone $query)->count(),
             'sales_paise' => (int) (clone $query)->sum('total_paise'),
         ];
+    }
+
+    private function resolveStoreTimezone(?string $raw): string
+    {
+        $tz = trim((string) ($raw ?? ''));
+        if ($tz === '') {
+            return 'Asia/Kolkata';
+        }
+        try {
+            new \DateTimeZone($tz);
+
+            return $tz;
+        } catch (\Throwable) {
+            return 'Asia/Kolkata';
+        }
     }
 
     private function upsertMetric(object $store, string $metricDate, int $bills, int $salesPaise): void

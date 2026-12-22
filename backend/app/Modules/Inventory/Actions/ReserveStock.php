@@ -66,10 +66,10 @@ class ReserveStock
                         $oq->where(function ($awaiting): void {
                             $awaiting->where('orders.status', 'awaiting_payment')
                                 ->whereNotIn('orders.payment_status', ['captured', 'paid']);
-                        })->orWhereIn('orders.status', ['cancelled', 'rejected', 'failed'])
+                        })->orWhereIn('orders.status', ['cancelled', 'rejected'])
                             ->orWhere(function ($failedPay): void {
                                 $failedPay->whereIn('orders.payment_status', ['failed', 'cancelled'])
-                                    ->whereNotIn('orders.status', ['delivered', 'completed']);
+                                    ->whereNotIn('orders.status', ['delivered', 'picked_up']);
                             });
                     });
             });

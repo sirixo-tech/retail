@@ -708,7 +708,19 @@ class StoreOrderNotifier
         string $body,
         array $data = [],
         array $addressData = [],
+        bool $allowDefer = true,
     ): int {
+        // F-31: Never block an open DB transaction on outbound FCM HTTP calls
+        if ($allowDefer && DB::transactionLevel() > 0) {
+            $sent = 0;
+            $clonedOrder = clone $order;
+            DB::afterCommit(function () use ($store, $clonedOrder, $title, $body, $data, $addressData, &$sent): void {
+                $sent = $this->sendCustomerOrderPush($store, $clonedOrder, $title, $body, $data, $addressData, false);
+            });
+
+            return $sent;
+        }
+
         try {
             $sa = $this->loadActiveFirebaseServiceAccount();
             if ($sa === null) {
@@ -882,8 +894,19 @@ class StoreOrderNotifier
      *
      * @param  array<string, mixed>  $notif
      */
-    public function notifyPosDevicesNewOrder(Store $store, object $order, array $notif, string $formattedTotal): int
+    public function notifyPosDevicesNewOrder(Store $store, object $order, array $notif, string $formattedTotal, bool $allowDefer = true): int
     {
+        // F-31: Never block an open DB transaction on outbound FCM HTTP calls
+        if ($allowDefer && DB::transactionLevel() > 0) {
+            $sent = 0;
+            $clonedOrder = clone $order;
+            DB::afterCommit(function () use ($store, $clonedOrder, $notif, $formattedTotal, &$sent): void {
+                $sent = $this->notifyPosDevicesNewOrder($store, $clonedOrder, $notif, $formattedTotal, false);
+            });
+
+            return $sent;
+        }
+
         try {
             if (($notif['push']['staff_new_order'] ?? true) === false) {
                 return 0;
@@ -1015,7 +1038,18 @@ class StoreOrderNotifier
         string $title,
         string $body,
         array $data = [],
+        bool $allowDefer = true,
     ): int {
+        // F-31: Never block an open DB transaction on outbound FCM HTTP calls
+        if ($allowDefer && DB::transactionLevel() > 0) {
+            $sent = 0;
+            DB::afterCommit(function () use ($tenantId, $driverUserIds, $topic, $title, $body, $data, &$sent): void {
+                $sent = $this->sendDriverPush($tenantId, $driverUserIds, $topic, $title, $body, $data, false);
+            });
+
+            return $sent;
+        }
+
         try {
             $cleanUserIds = array_values(array_unique(array_filter(
                 array_map('strval', $driverUserIds),

@@ -20,6 +20,7 @@ use App\Modules\Orders\Actions\PlaceOrder;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
 use App\Modules\Orders\Support\OrderNumberGenerator;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Plans\Support\Entitlement;
@@ -28,9 +29,11 @@ use App\Modules\Pos\Actions\ReturnSale;
 use App\Modules\Pos\Actions\VoidSale;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
+use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Services\PinPolicyService;
 use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Pos\Support\Gst;
+use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Support\FranchiseAccess;
@@ -114,9 +117,11 @@ class SaleController
             'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
             'drug_license' => (string) ($store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
             'state_code' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
-            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? $tenantCfg['isCompositionDealer'] ?? false),
+            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
             'city' => $store->city ?? '',
-            'created_at' => $row->created_at,
+            'created_at' => ! empty($row->created_at)
+                ? Carbon::parse((string) $row->created_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
             'lines' => $lines->map(fn ($line) => [
                 'id' => $line->id,
                 'name' => $line->description_snapshot,
@@ -470,7 +475,8 @@ class SaleController
         }
 
         $interstate = $storeState !== '' && $buyerState !== '' && $storeState !== $buyerState;
-        $isComposition = (bool) ($model->is_composition_dealer ?? ($model->settings['tenant']['isCompositionDealer'] ?? false));
+        $isComposition = (bool) ($model->is_composition_dealer ?? false)
+            || (bool) ($model->settings['tenant']['isCompositionDealer'] ?? false);
 
         $lineItemIds = array_values(array_unique(array_map(
             static fn (array $l): string => (string) $l['store_item_id'],
@@ -521,19 +527,13 @@ class SaleController
             $master = $item->master_product_id ? $mastersById->get((string) $item->master_product_id) : null;
             $tax = ($master && $master->tax_class_id) ? $taxClassesById->get((string) $master->tax_class_id) : null;
 
-            $gstBps = 0;
-            if (! $isComposition) {
-                $gstBps = (int) ($tax->gst_bps ?? 0);
-                if ($gstBps === 0) {
-                    $gstBps = (int) ($item->gst_bps ?? 0);
-                }
-                if ($gstBps === 0) {
-                    $gstBps = (int) ($model->default_gst_bps ?? 0);
-                }
-            }
+            $taxCalculator ??= app(OrderTaxCalculator::class);
+            $rates = $taxCalculator->resolveLineRates($model, $item, $tax, $isComposition);
+            $gstBps = $rates['gst_bps'];
+            $cessBps = $rates['cess_bps'];
 
             $gross = (int) round($unit * $qty);
-            $split = Gst::split($gross, $gstBps, $inclusive, $interstate);
+            $split = $taxCalculator->splitAmount($gross, $gstBps, $cessBps, $inclusive, $interstate);
             $name = $item->name_override ?: ($master->name ?? $item->sku);
 
             $built[] = [
@@ -543,17 +543,17 @@ class SaleController
                 'unit' => $unit,
                 'gross' => $gross,
                 'gst_bps' => $gstBps,
+                'cess_bps' => $cessBps,
                 'interstate' => $interstate,
                 'discount_paise' => 0,
                 'split' => $split,
-                'cess_bps' => 0,
-                'cess_paise' => 0,
+                'cess_paise' => $split['cess_paise'],
             ];
 
-            $taxableTotal += $split['taxable'];
-            $cgst += $split['cgst'];
-            $sgst += $split['sgst'];
-            $igst += $split['igst'];
+            $taxableTotal += $split['taxable_paise'];
+            $cgst += $split['cgst_paise'];
+            $sgst += $split['sgst_paise'];
+            $igst += $split['igst_paise'];
         }
 
         $totalGross = array_sum(array_column($built, 'gross'));
@@ -649,6 +649,7 @@ class SaleController
         // Section 15(3) CGST Act: distribute commercial discounts (manual + coupon) proportionally across lines
         // BEFORE GST calculation — penny-identical to CompleteCashSale::handle().
         $commercialDiscount = min($manualDiscount + $couponDiscount, $totalGross);
+        $taxCalculator ??= app(OrderTaxCalculator::class);
         if ($commercialDiscount > 0 && $totalGross > 0) {
             $taxableTotal = 0;
             $cgst = 0;
@@ -667,24 +668,20 @@ class SaleController
                 $remainingDiscount -= $lineDiscount;
                 $netGross = max(0, (int) $row['gross'] - $lineDiscount);
                 $row['discount_paise'] = $lineDiscount;
-                $row['split'] = Gst::split($netGross, (int) $row['gst_bps'], $inclusive, (bool) $row['interstate']);
-                $taxableTotal += $row['split']['taxable'];
-                $cgst += $row['split']['cgst'];
-                $sgst += $row['split']['sgst'];
-                $igst += $row['split']['igst'];
+                $row['split'] = $taxCalculator->splitAmount($netGross, (int) $row['gst_bps'], (int) ($row['cess_bps'] ?? 0), $inclusive, (bool) $row['interstate']);
+                $row['cess_paise'] = $row['split']['cess_paise'];
+                $taxableTotal += $row['split']['taxable_paise'];
+                $cgst += $row['split']['cgst_paise'];
+                $sgst += $row['split']['sgst_paise'];
+                $igst += $row['split']['igst_paise'];
             }
             unset($row);
         }
 
         $cessTotal = 0;
-        foreach ($built as &$row) {
-            $rowCessBps = (int) ($row['item']->cess_bps ?? 0);
-            $rowCessPaise = $rowCessBps > 0 ? (int) round(((int) $row['split']['taxable']) * $rowCessBps / 10000) : 0;
-            $row['cess_bps'] = $rowCessBps;
-            $row['cess_paise'] = $rowCessPaise;
-            $cessTotal += $rowCessPaise;
+        foreach ($built as $row) {
+            $cessTotal += (int) ($row['split']['cess_paise'] ?? 0);
         }
-        unset($row);
 
         // Post-tax loyalty redemption preview — penny-identical to CompleteCashSale + PostLoyalty::redeem().
         $postTaxTotal = $taxableTotal + $cgst + $sgst + $igst + $cessTotal;
@@ -729,13 +726,14 @@ class SaleController
             'qty' => (float) $row['qty'],
             'unit_price_paise' => (int) $row['unit'],
             'discount_paise' => (int) $row['discount_paise'],
-            'line_total_paise' => (int) $row['split']['total'] + (int) $row['cess_paise'],
-            'taxable_paise' => (int) $row['split']['taxable'],
+            'line_total_paise' => (int) $row['split']['line_total_paise'],
+            'taxable_paise' => (int) $row['split']['taxable_paise'],
             'gst_bps' => (int) $row['gst_bps'],
-            'cgst_paise' => (int) $row['split']['cgst'],
-            'sgst_paise' => (int) $row['split']['sgst'],
-            'igst_paise' => (int) $row['split']['igst'],
-            'cess_paise' => (int) $row['cess_paise'],
+            'cess_bps' => (int) ($row['cess_bps'] ?? 0),
+            'cgst_paise' => (int) $row['split']['cgst_paise'],
+            'sgst_paise' => (int) $row['split']['sgst_paise'],
+            'igst_paise' => (int) $row['split']['igst_paise'],
+            'cess_paise' => (int) $row['split']['cess_paise'],
         ], $built);
 
         return ApiResponse::ok([
@@ -982,8 +980,9 @@ class SaleController
             'sales.*.oversell' => ['nullable', 'boolean'],
             'sales.*.skip_cloud_customer_receipt' => ['nullable', 'boolean'],
             'sales.*.payments' => ['nullable', 'array'],
-            'sales.*.payments.*.method' => ['required_with:sales.*.payments', 'string', 'in:cash,upi,card,khata,gift_voucher,wallet'],
+            'sales.*.payments.*.method' => ['required_with:sales.*.payments', 'string', 'in:cash,upi,card,khata,gift_voucher,wallet,other'],
             'sales.*.payments.*.amount_paise' => ['required_with:sales.*.payments', 'integer', 'min:0'],
+            'sales.*.pin' => ['nullable', 'string', 'max:12'],
             'sales.*.lines' => ['required', 'array', 'min:1'],
             'sales.*.lines.*.store_item_id' => ['required', 'uuid'],
             'sales.*.lines.*.qty' => ['required', 'numeric', 'gt:0'],
@@ -1098,6 +1097,85 @@ class SaleController
 
                     continue;
                 }
+            }
+
+            // SEC (F-03): Enforce pos.price_override / catalog.manage or verified supervisor PIN on offline synced lines
+            $priceOverrides = [];
+            foreach ($sale['lines'] as $lineIn) {
+                if (! isset($lineIn['unit_price_paise']) || $lineIn['unit_price_paise'] === null) {
+                    continue;
+                }
+                $submittedPrice = (int) $lineIn['unit_price_paise'];
+                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id']);
+                $catalogPrice = $activePrice ? (int) $activePrice->selling_price_paise : null;
+                if ($catalogPrice !== null && $submittedPrice !== $catalogPrice) {
+                    $matchesTier = false;
+                    $itemDetailsRaw = DB::table('store_items')->where('id', $lineIn['store_item_id'])->value('details');
+                    $itemDetails = is_string($itemDetailsRaw)
+                        ? (json_decode($itemDetailsRaw, true) ?: [])
+                        : (is_array($itemDetailsRaw) ? $itemDetailsRaw : []);
+                    $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
+                    if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
+                        $matchesTier = true;
+                    }
+                    if (! $matchesTier && Schema::hasTable('price_list_items')) {
+                        $matchesTier = DB::table('price_list_items')
+                            ->where('store_item_id', $lineIn['store_item_id'])
+                            ->where('price_paise', $submittedPrice)
+                            ->exists();
+                    }
+                    if (! $matchesTier) {
+                        $priceOverrides[] = [
+                            'store_item_id' => (string) $lineIn['store_item_id'],
+                            'catalog_price_paise' => $catalogPrice,
+                            'override_price_paise' => $submittedPrice,
+                            'reason' => trim((string) ($lineIn['price_reason'] ?? '')),
+                        ];
+                    }
+                }
+            }
+            if ($priceOverrides !== []) {
+                $isImpersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+                $canOverridePrice = ! ($user instanceof TerminalDevice) && app(PermissionResolver::class)->hasAny(
+                    (string) $user->id,
+                    (string) $model->tenant_id,
+                    ['pos.price_override', 'catalog.manage'],
+                    (string) $model->id,
+                    $isImpersonating,
+                );
+                $overridePin = trim((string) ($sale['pin'] ?? ($request->header('X-Cashier-Pin') ?: $request->input('pin', ''))));
+                $pinVerified = $overridePin !== '' && app(PinPolicyService::class)
+                    ->verify($model, $overridePin, (string) $user->id);
+
+                if (! $canOverridePrice && ! $pinVerified) {
+                    $rejCode = $overridePin !== '' ? 'auth.invalid_pin' : 'permission.price_override_denied';
+                    $rejMsg = $overridePin !== ''
+                        ? 'Invalid supervisor PIN for manual price override in offline sync.'
+                        : 'Manual price override requires pos.price_override permission or a verified supervisor PIN.';
+                    $rejectedCount++;
+                    $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, $rejCode, $rejMsg);
+                    $results[] = [
+                        'client_uuid' => $clientUuid,
+                        'status' => 'rejected',
+                        'rejection_code' => $rejCode,
+                        'rejection_reason' => $rejMsg,
+                    ];
+
+                    continue;
+                }
+
+                AuditLog::write(
+                    (string) $model->tenant_id,
+                    (string) $user->id,
+                    'pos.price_override',
+                    $clientUuid,
+                    [
+                        'store_id' => (string) $model->id,
+                        'source' => 'offline_sync',
+                        'authorized_by' => $pinVerified ? 'supervisor_pin' : 'permission',
+                        'overrides' => $priceOverrides,
+                    ],
+                );
             }
 
             // Verify customer_id belongs to this tenant (prevent cross-tenant customer attachment)
@@ -2891,76 +2969,55 @@ class SaleController
                     return $denied;
                 }
                 $previousStatus = (string) $orderRow->status;
+                $effectiveTenantId = (string) $orderRow->tenant_id;
+                $actorId = $request->user()?->id ? (string) $request->user()->id : null;
                 $nextOrderStatus = $previousStatus;
-                $updates = [
-                    'packing_status' => $nextStatus,
-                    'updated_at' => now(),
-                ];
+                $finalPackingStatus = $nextStatus;
 
-                if ($nextStatus === 'packing' && in_array($previousStatus, ['placed', 'accepted'], true)) {
-                    $nextOrderStatus = 'packing';
-                    $updates['status'] = 'packing';
-                    try {
-                        $this->reservations->reserve($orderRow);
-                    } catch (\Throwable) {
-                    }
-                } elseif (in_array($nextStatus, ['ready', 'completed'], true) && in_array($previousStatus, ['accepted', 'packing'], true)) {
-                    $nextOrderStatus = $orderRow->fulfillment === 'pickup' ? 'ready_for_pickup' : 'ready';
-                    $updates['status'] = $nextOrderStatus;
-                    if ($nextOrderStatus === 'ready') {
-                        $updates['packing_status'] = 'completed';
-                    }
-                } elseif ($nextStatus === 'collected' && $orderRow->fulfillment === 'pickup' && in_array($previousStatus, ['ready', 'ready_for_pickup'], true)) {
-                    $nextOrderStatus = 'picked_up';
-                    $updates['status'] = 'picked_up';
-                    if (Schema::hasColumn('orders', 'delivered_at') && empty($orderRow->delivered_at)) {
-                        $updates['delivered_at'] = now();
-                    }
-                    if (in_array((string) ($orderRow->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
-                        $updates['payment_status'] = 'captured';
-                    }
-                }
-
-                DB::table('orders')->where('id', $orderRow->id)->update($updates);
-
-                $freshOrder = DB::table('orders')->where('id', $orderRow->id)->first();
-                if ($nextOrderStatus !== $previousStatus) {
-                    DB::table('order_status_events')->insert([
-                        'id' => (string) Str::uuid7(),
-                        'order_id' => $orderRow->id,
-                        'from_status' => $previousStatus,
-                        'to_status' => $nextOrderStatus,
-                        'actor_id' => $request->user()?->id,
-                        'note' => "Packing status updated to {$nextStatus}",
-                        'created_at' => now(),
-                    ]);
-
-                    if ($nextOrderStatus === 'picked_up' && $freshOrder && empty($freshOrder->sale_id) && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
-                        try {
-                            app(TenantContext::class)->actingAsTenant($tenantId, function () use ($freshOrder): void {
-                                app(InvoiceOrder::class)->create($freshOrder);
-                            });
-                            $freshOrder = DB::table('orders')->where('id', $orderRow->id)->first();
-                        } catch (\Throwable) {
+                // F-49: Route online order status jumps through PlaceOrder::transition() so PlaceOrder::EDGES,
+                // reservations, InvoiceOrder (for prepaid/wallet), order_fulfillments, and notifications always fire cleanly.
+                try {
+                    if ($nextStatus === 'packing' && in_array($previousStatus, ['placed', 'accepted'], true)) {
+                        if ($previousStatus === 'placed') {
+                            $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'accepted', $actorId);
                         }
-                    }
-
-                    try {
-                        $notifier = app(StoreOrderNotifier::class);
-                        $notifier->onStatusChanged($tenantId, $freshOrder ?? $orderRow, $nextOrderStatus);
-                        if ($nextOrderStatus === 'ready' && ($orderRow->fulfillment ?? '') === 'delivery') {
-                            $branch = Store::query()->withoutGlobalScopes()->where('id', $orderRow->store_id)->where('tenant_id', $tenantId)->first();
-                            if ($branch) {
-                                $notifier->notifyDriversOrderReady($branch, $freshOrder ?? $orderRow);
-                            }
+                        $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'packing', $actorId);
+                        $nextOrderStatus = 'packing';
+                    } elseif (in_array($nextStatus, ['ready', 'completed'], true) && in_array($previousStatus, ['placed', 'accepted', 'packing'], true)) {
+                        if ($previousStatus === 'placed') {
+                            $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'accepted', $actorId);
+                            $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'packing', $actorId);
+                        } elseif ($previousStatus === 'accepted') {
+                            $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'packing', $actorId);
                         }
-                    } catch (\Throwable) {
+                        $targetReady = $orderRow->fulfillment === 'pickup' ? 'ready_for_pickup' : 'ready';
+                        $this->orders->transition($effectiveTenantId, (string) $orderRow->id, $targetReady, $actorId);
+                        $nextOrderStatus = $targetReady;
+                        if ($targetReady === 'ready') {
+                            $finalPackingStatus = 'completed';
+                        }
+                    } elseif ($nextStatus === 'collected' && $orderRow->fulfillment === 'pickup' && in_array($previousStatus, ['ready', 'ready_for_pickup'], true)) {
+                        $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'picked_up', $actorId);
+                        $nextOrderStatus = 'picked_up';
+                    } else {
+                        DB::table('orders')->where('id', $orderRow->id)->update([
+                            'packing_status' => $nextStatus,
+                            'updated_at' => now(),
+                        ]);
                     }
+                } catch (RuntimeException $e) {
+                    return ApiResponse::error(
+                        $e->getMessage(),
+                        $e->getMessage() === 'conflict.insufficient_stock'
+                            ? 'Not enough stock is available for this order.'
+                            : 'That packing status transition is not allowed.',
+                        409,
+                    );
                 }
 
                 return ApiResponse::ok([
                     'id' => $sale,
-                    'packing_status' => $updates['packing_status'],
+                    'packing_status' => $finalPackingStatus,
                     'status' => $nextOrderStatus,
                 ]);
             }
@@ -2976,6 +3033,7 @@ class SaleController
         $data = $request->validate([
             'to' => ['required', 'string'],
             'otp' => ['nullable', 'string', 'max:8'],
+            'reason' => ['nullable', 'string', 'max:160'],
         ]);
         $tenantId = $this->resolveTenantId($request);
 
@@ -2994,6 +3052,7 @@ class SaleController
                 $data['to'],
                 $request->user()->id,
                 $data['otp'] ?? null,
+                $data['reason'] ?? null,
             );
         } catch (RuntimeException $e) {
             $status = match ($e->getMessage()) {
@@ -3022,6 +3081,8 @@ class SaleController
             'reason' => ['nullable', 'string', 'max:160'],
             'comments' => ['nullable', 'string', 'max:500'],
             'refund' => ['sometimes', 'boolean'],
+            'target_status' => ['nullable', 'in:cancelled,rejected'],
+            'pin' => ['nullable', 'string', 'max:12'],
         ]);
         $tenantId = $this->resolveTenantId($request);
 
@@ -3033,8 +3094,41 @@ class SaleController
         } else {
             $saleRow = DB::table('sales')->where('id', $order)->where('tenant_id', $tenantId)->first(['id', 'store_id']);
             if ($saleRow) {
-                if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $saleRow->store_id, $tenantId)) {
+                $resolver = app(PermissionResolver::class);
+                if ($denied = $resolver->assertStoreAllowed($request, (string) $saleRow->store_id, $tenantId)) {
                     return $denied;
+                }
+
+                // SEC (F-04): Cancelling a counter Sale via /orders/{id}/cancel MUST enforce pos.void AND Supervisor PIN policy!
+                $actor = $request->user();
+                if (! $actor || $actor instanceof TerminalDevice) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'Counter sales can only be cancelled/voided by staff with pos.void permission.',
+                        403,
+                        ['required' => ['pos.void']],
+                    );
+                }
+                $isImpersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+                $canVoid = $resolver->hasAny(
+                    (string) $actor->id,
+                    $tenantId,
+                    ['pos.void'],
+                    (string) $saleRow->store_id,
+                    $isImpersonating,
+                );
+                if (! $canVoid) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'Your assigned role does not have permission (pos.void) to cancel or void counter sales.',
+                        403,
+                        ['required' => ['pos.void']],
+                    );
+                }
+
+                $storeModel = Store::query()->withoutGlobalScopes()->where('id', $saleRow->store_id)->where('tenant_id', $tenantId)->first();
+                if ($storeModel && ($pinDenied = $this->assertPolicyPin($request, $storeModel, 'void'))) {
+                    return $pinDenied;
                 }
             }
         }
@@ -3561,10 +3655,14 @@ class SaleController
 
         $resolvedAuth = $customerAuth->resolveForTenant($request, (string) $row->tenant_id, (string) $row->store_id);
         $tokenVerified = $presentedToken !== ''
-            && $customerAuth->verifyOrderTrackingToken((string) $row->id, (string) $row->tenant_id, $presentedToken);
+            && (
+                $customerAuth->verifyOrderTrackingToken((string) $row->id, (string) $row->tenant_id, $presentedToken)
+                || hash_equals(InvoicePdfController::trackingTokenForOrder((string) $row->id, (string) $row->number), $presentedToken)
+            );
         $sessionVerified = $resolvedAuth && (string) $resolvedAuth['session']->tenant_id === (string) $row->tenant_id
             && (! empty($row->customer_id) && (string) $row->customer_id === (string) $resolvedAuth['customer']->id);
-        $piiUnlocked = $phoneProvided || $tokenVerified || $sessionVerified;
+        $strongVerified = $tokenVerified || $sessionVerified;
+        $piiUnlocked = $phoneProvided || $strongVerified;
 
         $events = DB::table('order_status_events')
             ->where('order_id', $row->id)
@@ -3605,8 +3703,9 @@ class SaleController
         $staffName = $driverMeta['delivery_staff_name'];
         $staffPhone = $driverMeta['delivery_staff_phone'];
 
+        // SEC (F-35): Never expose raw delivery OTP from bare phone/order-number lookup — require signed tracking token or authenticated session!
         $deliveryOtpHint = null;
-        if ($piiUnlocked && ($row->fulfillment ?? '') === 'delivery' && ! in_array((string) $row->status, ['delivered', 'cancelled', 'rejected', 'voided'], true)) {
+        if ($strongVerified && ($row->fulfillment ?? '') === 'delivery' && ! in_array((string) $row->status, ['delivered', 'cancelled', 'rejected', 'voided'], true)) {
             $deliveryRow = Schema::hasTable('deliveries') ? DB::table('deliveries')->where('order_id', $row->id)->first() : null;
             if ($deliveryRow && ! empty($deliveryRow->otp_hash)) {
                 $encryptedOtp = Cache::get("delivery_otp:{$row->id}");
@@ -3636,6 +3735,17 @@ class SaleController
         $maskedPhone = ! empty($row->customer_phone)
             ? '******'.substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -4)
             : null;
+        $resolvedStoreSlug = (string) ($store?->public_slug ?? ($store?->slug ?? 'bangalore'));
+        $invoiceUrl = $strongVerified
+            ? "/api/v1/public/stores/{$resolvedStoreSlug}/orders/{$row->id}/invoice-pdf?tracking_token=".InvoicePdfController::trackingTokenForOrder((string) $row->id, (string) $row->number)
+            : null;
+        $timelineFormatted = $events->map(static fn ($ev): array => [
+            'from_status' => $ev->from_status,
+            'to_status' => $ev->to_status,
+            'created_at' => ! empty($ev->created_at)
+                ? Carbon::parse((string) $ev->created_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
+        ])->values();
 
         return ApiResponse::ok([
             // SEC-04: Never expose internal order UUID when PII is not unlocked
@@ -3665,25 +3775,30 @@ class SaleController
             'estimated_delivery_date' => $row->estimated_delivery_date ?? null,
             'estimated_delivery_label' => $row->estimated_delivery_label ?? ($addressData['estimated_delivery_label'] ?? null),
             'estimated_delivery_note' => $row->estimated_delivery_note ?? null,
-            'pickup_qr' => $piiUnlocked ? ($row->pickup_qr ?: ('SELFX-ORD-'.$row->number)) : null,
-            'qr_validated_at' => $row->qr_validated_at ?? null,
-            'created_at' => $row->created_at,
+            'pickup_qr' => $strongVerified ? ($row->pickup_qr ?: ('SELFX-ORD-'.$row->number)) : null,
+            'invoice_url' => $invoiceUrl,
+            'qr_validated_at' => ! empty($row->qr_validated_at)
+                ? Carbon::parse((string) $row->qr_validated_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
+            'created_at' => ! empty($row->created_at)
+                ? Carbon::parse((string) $row->created_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
             'latitude' => ($piiUnlocked && $custLat) ? (float) $custLat : null,
             'longitude' => ($piiUnlocked && $custLng) ? (float) $custLng : null,
             'live_location_url' => $piiUnlocked ? $liveLocUrl : null,
-            'delivery_staff_id' => $row->delivery_staff_id ?? null,
+            'delivery_staff_id' => $strongVerified ? ($row->delivery_staff_id ?? null) : null,
             'delivery_staff_name' => $staffName,
-            'delivery_staff_phone' => $piiUnlocked ? $staffPhone : null,
-            'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'],
-            'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'],
-            'driver_lat' => $driverMeta['driver_lat'],
-            'driver_lng' => $driverMeta['driver_lng'],
+            'delivery_staff_phone' => $strongVerified ? $staffPhone : null,
+            'delivery_vehicle_type' => $strongVerified ? $driverMeta['delivery_vehicle_type'] : null,
+            'delivery_vehicle_number' => $strongVerified ? $driverMeta['delivery_vehicle_number'] : null,
+            'driver_lat' => $strongVerified ? $driverMeta['driver_lat'] : null,
+            'driver_lng' => $strongVerified ? $driverMeta['driver_lng'] : null,
             'delivery_otp_hint' => $deliveryOtpHint,
             'delivery_status' => $driverMeta['delivery_status'],
             'delivery_rating' => $deliveryRating,
             'store' => [
                 'name' => $store?->name ?? 'Retail Store',
-                'slug' => $store?->public_slug ?? ($store?->slug ?? 'bangalore'),
+                'slug' => $resolvedStoreSlug,
                 'phone' => $store?->phone ?? null,
                 'address' => $store?->address_line ?? ($store?->address ?? null),
                 'city' => $store?->city ?? null,
@@ -3709,7 +3824,7 @@ class SaleController
                     'substitution_decision' => $l->substitution_decision ?? null,
                 ];
             }),
-            'timeline' => $events,
+            'timeline' => $timelineFormatted,
         ]);
     }
 
@@ -4276,11 +4391,10 @@ class SaleController
                 }
                 $computedHash = hash_hmac('sha256', $providedOtp, (string) config('app.key'));
                 if (! hash_equals((string) $deliveryRow->otp_hash, $computedHash)) {
-                    // Persist attempt count outside the delivery tx so failed guesses aren't rolled back
-                    DB::table('deliveries')->where('order_id', $orderId)->update([
-                        'otp_attempts' => (int) ($deliveryRow->otp_attempts ?? 0) + 1,
-                        'updated_at' => now(),
-                    ]);
+                    // F-49: Atomic SQL increment outside tx so concurrent failed guesses cannot race
+                    DB::table('deliveries')
+                        ->where('order_id', $orderId)
+                        ->increment('otp_attempts', 1, ['updated_at' => now()]);
 
                     return ApiResponse::error('validation.invalid_otp', 'Invalid delivery verification OTP. Please check the verification code on the customer tracking screen.', 422);
                 }

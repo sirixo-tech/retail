@@ -870,7 +870,7 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.driver.id', $driverAStaffId);
 
-        // B4: Token refresh rotates token and revokes previous token cleanly
+        // B4 + F-18: Token refresh rotates token with a 60s grace window for in-flight polling, then revokes cleanly
         $refreshRes = $this->flushHeaders()->withHeader('Authorization', 'Bearer '.$tokenA)
             ->postJson('/api/v1/driver-pwa/token/refresh')
             ->assertOk();
@@ -879,6 +879,10 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $this->assertNotSame($tokenA, $freshTokenA);
         $this->assertNotEmpty($refreshRes->json('data.expires_at'));
 
+        // Within 60s grace window, in-flight poll with superseded token succeeds (no spurious 401 logout)
+        $this->flushHeaders()->withHeader('X-Driver-Token', $tokenA)->getJson('/api/v1/driver-pwa/me')->assertOk();
+        // After 60s grace window expires, superseded token is strictly rejected with 401
+        $this->travel(61)->seconds();
         $this->flushHeaders()->withHeader('X-Driver-Token', $tokenA)->getJson('/api/v1/driver-pwa/me')->assertStatus(401);
         $this->flushHeaders()->withHeader('Authorization', 'Bearer '.$freshTokenA)->getJson('/api/v1/driver-pwa/me')->assertOk();
         $tokenA = $freshTokenA;
@@ -1414,14 +1418,14 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $store = $ctx['store'];
         $slug = $ctx['slug'];
 
-        // 1. publicStore exposes enable_store_pickup (default true, honors themeConfig.enableStorePickupToggle)
+        // 1. publicStore always exposes enable_store_pickup = false (F-27: consumer storefront is delivery-only)
         $this->getJson("/api/v1/public/stores/{$slug}")
             ->assertOk()
-            ->assertJsonPath('data.enable_store_pickup', true)
+            ->assertJsonPath('data.enable_store_pickup', false)
             ->assertJsonPath('data.wallet_tender_enabled', true);
 
         $settings = is_array($store->settings) ? $store->settings : [];
-        $settings['online_store']['themeConfig']['enableStorePickupToggle'] = false;
+        $settings['online_store']['themeConfig']['enableStorePickupToggle'] = true;
         $store->update(['settings' => $settings]);
 
         $this->getJson("/api/v1/public/stores/{$slug}")

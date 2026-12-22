@@ -19,7 +19,7 @@ class PortalTokenRevocation
 {
     private static ?bool $tableExists = null;
 
-    public static function revoke(string $portalType, string $rawToken, ?CarbonInterface $expiresAt = null): void
+    public static function revoke(string $portalType, string $rawToken, ?CarbonInterface $expiresAt = null, int $graceSeconds = 0): void
     {
         if ($rawToken === '') {
             return;
@@ -27,22 +27,25 @@ class PortalTokenRevocation
 
         $hash = hash('sha256', $rawToken);
         $cacheKey = self::cacheKey($portalType, $hash);
+        $effectiveAt = $graceSeconds > 0 ? now()->addSeconds($graceSeconds) : now();
+        $cacheVal = $graceSeconds > 0 ? ['revoke_at' => $effectiveAt->timestamp] : true;
+
         if ($expiresAt !== null) {
-            Cache::put($cacheKey, true, $expiresAt);
+            Cache::put($cacheKey, $cacheVal, $expiresAt);
         } else {
-            Cache::forever($cacheKey, true);
+            Cache::forever($cacheKey, $cacheVal);
         }
 
         if (! self::hasTable()) {
             return;
         }
 
-        app(TenantContext::class)->withoutTenantScope(function () use ($hash, $portalType, $expiresAt): void {
+        app(TenantContext::class)->withoutTenantScope(function () use ($hash, $portalType, $effectiveAt, $expiresAt): void {
             DB::table('revoked_portal_tokens')->upsert(
                 [[
                     'token_hash' => $hash,
                     'portal_type' => $portalType,
-                    'revoked_at' => now(),
+                    'revoked_at' => $effectiveAt,
                     'expires_at' => $expiresAt,
                 ]],
                 ['token_hash'],
@@ -59,29 +62,42 @@ class PortalTokenRevocation
 
         $hash = hash('sha256', $rawToken);
         $cacheKey = self::cacheKey($portalType, $hash);
-        if (Cache::get($cacheKey)) {
+        $cached = Cache::get($cacheKey);
+        if ($cached === true) {
             return true;
+        }
+        if (is_array($cached) && isset($cached['revoke_at'])) {
+            return now()->timestamp >= (int) $cached['revoke_at'];
         }
 
         if (! self::hasTable()) {
             return false;
         }
 
-        $exists = app(TenantContext::class)->withoutTenantScope(function () use ($hash, $portalType): bool {
+        $row = app(TenantContext::class)->withoutTenantScope(function () use ($hash, $portalType): ?object {
             return DB::table('revoked_portal_tokens')
                 ->where('token_hash', $hash)
                 ->where('portal_type', $portalType)
                 ->where(function ($q): void {
                     $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
                 })
-                ->exists();
+                ->first(['revoked_at']);
         });
 
-        if ($exists) {
-            Cache::put($cacheKey, true, now()->addHours(24));
+        if (! $row) {
+            return false;
         }
 
-        return $exists;
+        $revokeAtTs = \Illuminate\Support\Carbon::parse((string) $row->revoked_at)->timestamp;
+        if (now()->timestamp >= $revokeAtTs) {
+            Cache::put($cacheKey, true, now()->addHours(24));
+
+            return true;
+        }
+
+        Cache::put($cacheKey, ['revoke_at' => $revokeAtTs], now()->addHours(24));
+
+        return false;
     }
 
     public static function pruneExpired(): int

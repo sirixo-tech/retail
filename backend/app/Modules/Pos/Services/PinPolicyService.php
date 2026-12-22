@@ -6,6 +6,7 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 
 /**
  * Verifies the Web POS PIN (configured in POS General Settings — separate from
@@ -18,10 +19,37 @@ use Illuminate\Support\Facades\Hash;
  */
 class PinPolicyService
 {
+    private const MAX_ATTEMPTS = 5;
+
+    private const DECAY_SECONDS = 900;
+
+    public function isLocked(Store $store): bool
+    {
+        return RateLimiter::tooManyAttempts($this->rateLimitKey($store), self::MAX_ATTEMPTS);
+    }
+
+    public function lockoutSeconds(Store $store): int
+    {
+        return RateLimiter::availableIn($this->rateLimitKey($store));
+    }
+
+    private function rateLimitKey(Store $store): string
+    {
+        return 'pos_supervisor_pin:'.$store->tenant_id.':'.$store->id;
+    }
+
     public function verify(Store $store, ?string $pin, ?string $actorUserId = null): bool
     {
+        $lockKey = $this->rateLimitKey($store);
+        // SEC (F-49): Enforce 5-attempt supervisor PIN lockout (15 min) to prevent 4-digit PIN brute-force
+        if (RateLimiter::tooManyAttempts($lockKey, self::MAX_ATTEMPTS)) {
+            return false;
+        }
+
         $clean = trim((string) $pin);
         if ($clean === '' || ! preg_match('/^\d{4}$/', $clean)) {
+            RateLimiter::hit($lockKey, self::DECAY_SECONDS);
+
             return false;
         }
 
@@ -29,6 +57,8 @@ class PinPolicyService
         $posPinHash = (string) ($settings['pos']['supervisor_pin_hash'] ?? '');
 
         if ($posPinHash !== '' && Hash::check($clean, $posPinHash)) {
+            RateLimiter::clear($lockKey);
+
             return true;
         }
 
@@ -64,9 +94,13 @@ class PinPolicyService
             }
 
             if (Hash::check($clean, (string) $candidate->pin_hash)) {
+                RateLimiter::clear($lockKey);
+
                 return true;
             }
         }
+
+        RateLimiter::hit($lockKey, self::DECAY_SECONDS);
 
         return false;
     }

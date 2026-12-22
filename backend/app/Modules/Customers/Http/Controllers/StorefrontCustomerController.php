@@ -187,7 +187,7 @@ class StorefrontCustomerController extends Controller
                 }
                 $expectedHash = hash_hmac('sha256', $otpCode, (string) config('app.key'));
                 if (! hash_equals((string) $otpRow->code_hash, $expectedHash)) {
-                    DB::table('phone_otps')->where('id', $otpRow->id)->update(['attempts' => (int) ($otpRow->attempts ?? 0) + 1]);
+                    DB::table('phone_otps')->where('id', $otpRow->id)->increment('attempts');
 
                     return ApiResponse::error('auth.invalid_code', 'That verification code is invalid.', 422);
                 }

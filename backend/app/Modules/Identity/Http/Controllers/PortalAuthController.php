@@ -17,6 +17,7 @@ use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 /**
@@ -87,6 +88,19 @@ final class PortalAuthController extends Controller
             );
         }
 
+        // SEC (F-49): Per-phone SMS pumping rate limit (5 OTP requests per 10 minutes per portal+phone)
+        $rateKey = "portal_otp_req:{$data['portal']}:{$phone['last10']}";
+        if (RateLimiter::tooManyAttempts($rateKey, 5)) {
+            $retryAfter = RateLimiter::availableIn($rateKey);
+
+            return ApiResponse::error(
+                'rate_limit.exceeded',
+                "Too many OTP requests for this mobile number. Please wait {$retryAfter} seconds.",
+                429,
+            );
+        }
+        RateLimiter::hit($rateKey, 600);
+
         $resolvedTenantId = $this->resolveTenantIdFromHints($data['store_slug'] ?? null, $data['tenant_id'] ?? null);
         if ($data['portal'] === 'franchise' && $resolvedTenantId !== null && ! BusinessModules::isEnabledForTenant($resolvedTenantId, 'franchise')) {
             return ApiResponse::error(
@@ -105,6 +119,16 @@ final class PortalAuthController extends Controller
 
         $resolved = $this->resolvePortalAccountByPhone($data['portal'], $phone, $resolvedTenantId);
         if (isset($resolved['error'])) {
+            // SEC (F-49): Return uniform 200 OK on unknown phone to prevent account enumeration
+            if (($resolved['code'] ?? '') === 'auth.not_found') {
+                return ApiResponse::ok([
+                    'sent' => true,
+                    'portal' => $data['portal'],
+                    'channel' => 'none',
+                    'masked_identifier' => '******'.substr($phone['last10'], -4),
+                ]);
+            }
+
             return ApiResponse::error($resolved['code'], $resolved['message'], $resolved['status']);
         }
         $account = $resolved['account'];
@@ -837,11 +861,13 @@ final class PortalAuthController extends Controller
                 (string) $account['profile_id'],
                 (string) $account['id']
             );
+            $lifetime = max(60, min(43200, (int) config('session.driver_token_lifetime_minutes', 43200)));
 
             return [
                 'portal' => 'driver',
                 'token' => $token,
                 'driver_token' => $token,
+                'expires_at' => now()->addMinutes($lifetime)->utc()->toIso8601String(),
                 'account' => $account,
             ];
         }

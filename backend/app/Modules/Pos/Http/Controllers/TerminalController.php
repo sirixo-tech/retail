@@ -11,11 +11,13 @@ use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class TerminalController
 {
@@ -1107,7 +1109,8 @@ class TerminalController
                     ],
                 )));
             }
-            $sanctum = $terminalDevice->createToken($tokenName, $abilities, now()->addDays(30));
+            $tokenExpiresAt = now()->addDays(30);
+            $sanctum = $terminalDevice->createToken($tokenName, $abilities, $tokenExpiresAt);
 
             // Burn pairing code + cache session atomically so it can never be claimed twice
             $counterUpdate = [
@@ -1159,6 +1162,7 @@ class TerminalController
             return ApiResponse::ok([
                 'paired' => true,
                 'token' => $sanctum->plainTextToken,
+                'expires_at' => $tokenExpiresAt->copy()->utc()->toIso8601String(),
                 'counter' => [
                     'counter_id' => $counter->counter_id,
                     'terminal_id' => $counter->counter_id,
@@ -1193,6 +1197,80 @@ class TerminalController
                 ],
             ]);
         });
+    }
+
+    /**
+     * POST /api/v1/pos/terminal/token/refresh
+     * F-20: Rotate a paired POS / Kiosk TerminalDevice Sanctum token with an atomic lock and a 60-second grace window
+     * on the superseded token so in-flight heartbeat / sync / checkout calls never fail with spurious 401 logouts.
+     */
+    public function refreshTerminalToken(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        if (! $actor instanceof TerminalDevice) {
+            return ApiResponse::error(
+                'auth.terminal_required',
+                'Terminal token refresh is only available for paired POS or Kiosk terminal devices.',
+                403,
+            );
+        }
+
+        if (! $actor->isActivelyPaired()) {
+            return ApiResponse::error(
+                'auth.terminal_unpaired',
+                'This terminal device is unpaired or inactive.',
+                401,
+            );
+        }
+
+        $currentToken = $request->attributes->get('sanctum_token');
+        if (! $currentToken instanceof PersonalAccessToken) {
+            return ApiResponse::error('auth.unauthorized', 'Active Sanctum bearer token required.', 401);
+        }
+
+        $tokenId = (string) $currentToken->id;
+        $rotatedCacheKey = 'terminal_token_rotated:'.$tokenId;
+
+        $payload = Cache::lock('terminal_token_refresh:'.$tokenId, 10)->block(5, function () use ($actor, $currentToken, $rotatedCacheKey): array {
+            $cached = Cache::get($rotatedCacheKey);
+            if (is_array($cached) && ! empty($cached['token']) && ! empty($cached['expires_at'])) {
+                return $cached;
+            }
+
+            $abilities = is_array($currentToken->abilities) && $currentToken->abilities !== []
+                ? $currentToken->abilities
+                : ['*'];
+            $newExpiresAt = now()->addDays(30);
+            $newToken = $actor->createToken((string) $currentToken->name, $abilities, $newExpiresAt);
+
+            // 60-second grace window on superseded token so concurrent requests don't 401
+            $graceUntil = now()->addSeconds(60);
+            if ($currentToken->expires_at === null || $currentToken->expires_at->greaterThan($graceUntil)) {
+                $currentToken->forceFill(['expires_at' => $graceUntil])->save();
+            }
+
+            $counterUpdate = ['updated_at' => now()];
+            if (Schema::hasColumn('counters', 'device_token_hash')) {
+                $counterUpdate['device_token_hash'] = hash('sha256', $newToken->plainTextToken);
+            }
+            if (Schema::hasColumn('counters', 'last_seen_at')) {
+                $counterUpdate['last_seen_at'] = now();
+            }
+            DB::table('counters')->where('id', $actor->id)->update($counterUpdate);
+
+            $result = [
+                'token' => $newToken->plainTextToken,
+                'expires_at' => $newExpiresAt->copy()->utc()->toIso8601String(),
+                'terminal_id' => (string) $actor->id,
+                'grace_seconds' => 60,
+            ];
+
+            Cache::put($rotatedCacheKey, $result, now()->addSeconds(60));
+
+            return $result;
+        });
+
+        return ApiResponse::ok($payload);
     }
 
     private function presentTerminal(object $row, Store $store, $printersById = null, ?string $lastEventSummary = null): array

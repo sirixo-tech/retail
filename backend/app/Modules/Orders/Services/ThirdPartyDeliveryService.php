@@ -62,8 +62,10 @@ final class ThirdPartyDeliveryService
             $body = $resp->json() ?? [];
             $trackingId = (string) ($body['tracking_id'] ?? $body['awb'] ?? $body['order_id'] ?? $payload['idempotency_key']);
 
+            // F-49: Canonical orders.status='partner_assigned' & delivery_status='assigned'
             DB::table('orders')->where('id', $order->id)->update([
-                'delivery_status' => 'partner_assigned',
+                'status' => 'partner_assigned',
+                'delivery_status' => 'assigned',
                 'delivery_staff_name' => strtoupper($providerKey).' · '.$trackingId,
                 'updated_at' => now(),
             ]);

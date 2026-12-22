@@ -46,4 +46,13 @@ return [
         'environment' => env('GST_ENVIRONMENT', 'sandbox'),
     ],
 
+    'apple' => [
+        'enabled' => (bool) env('APPLE_LOGIN_ENABLED', false),
+        'client_id' => (string) env('APPLE_CLIENT_ID', env('IOS_CUSTOMER_BUNDLE_ID', 'com.selfx.shop.user_app')),
+        'allowed_client_ids' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('APPLE_ALLOWED_CLIENT_IDS', ''))
+        ))),
+    ],
+
 ];

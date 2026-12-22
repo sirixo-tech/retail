@@ -344,6 +344,7 @@ class HydrateSessionFromHeader
             || $path === 'api/v1/kiosk'
             || str_starts_with($path, 'api/v1/org-kiosk/')
             || $path === 'api/v1/org-kiosk'
+            || $path === 'api/v1/pos/terminal/token/refresh'
             || str_starts_with($path, 'api/v1/public/');
     }
 

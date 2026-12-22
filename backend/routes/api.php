@@ -127,9 +127,11 @@ Route::get('public/marketplace/items', [PublicShopController::class, 'marketplac
 Route::prefix('public/shopper')->group(function (): void {
     Route::post('otp/request', [GlobalShopperController::class, 'requestOtp'])->middleware('throttle:login');
     Route::post('otp/verify', [GlobalShopperController::class, 'verifyOtp'])->middleware('throttle:login');
+    Route::get('auth/config', [GlobalShopperController::class, 'authConfig'])->middleware('throttle:60,1');
     Route::post('register', [GlobalShopperController::class, 'register'])->middleware('throttle:login');
     Route::post('login', [GlobalShopperController::class, 'login'])->middleware('throttle:login');
     Route::post('auth/google', [GlobalShopperController::class, 'googleAuth'])->middleware('throttle:login');
+    Route::post('auth/apple', [GlobalShopperController::class, 'appleAuth'])->middleware('throttle:login');
     Route::post('logout', [GlobalShopperController::class, 'logout'])->middleware('throttle:30,1');
     Route::get('me', [GlobalShopperController::class, 'me'])->middleware('throttle:60,1');
     Route::put('me', [GlobalShopperController::class, 'updateMe'])->middleware('throttle:30,1');
@@ -393,6 +395,7 @@ Route::post('public/payment-links/{token}/confirm', [PaymentLinkController::clas
 Route::post('public/payment-links/{token}/submit-utr', [PaymentLinkController::class, 'publicSubmitUtr'])->middleware(['throttle:20,1', 'idempotent:billing.payment_link_utr']);
 
 Route::middleware('auth')->group(function () {
+    Route::post('auth/logout', [AuthController::class, 'logout']);
     Route::post('auth/platform/logout', [AuthController::class, 'logout']);
     Route::post('auth/staff/logout', [AuthController::class, 'logout']);
     Route::post('auth/logout-everywhere', [AuthController::class, 'logoutEverywhere']);
@@ -928,6 +931,8 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('pos-app/push-tokens', [PosAppController::class, 'registerPushToken'])->middleware('throttle:60,1');
         Route::delete('pos-app/push-tokens', [PosAppController::class, 'unregisterPushToken'])->middleware('throttle:60,1');
     });
+    // F-20: Paired POS/Kiosk TerminalDevice Sanctum token refresh with 60s grace window
+    Route::post('pos/terminal/token/refresh', [TerminalController::class, 'refreshTerminalToken'])->middleware('throttle:30,1');
     Route::post('stores/{store}/demo-seed', [PosAppController::class, 'seedDemoCatalog'])->middleware('perm:catalog.manage,settings.manage,pos.sell');
     Route::get('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'receiptSettings']);
     Route::put('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'updateReceiptSettings'])->middleware('perm:settings.manage,settings.printer,storefront.manage,fashion.manage,loyalty.manage');
@@ -1172,7 +1177,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::put('stores/{store}/service-area', [ProjectFlowController::class, 'updateServiceArea'])->middleware('perm:settings.manage');
     Route::post('orders/{order}/allocate', [ProjectFlowController::class, 'allocate'])->middleware(['perm:orders.allocate', 'module:orders']);
     Route::post('orders/{order}/reserve', [ProjectFlowController::class, 'reserve'])->middleware(['perm:orders.allocate', 'module:orders']);
-    Route::post('orders/{order}/lines/{line}/pick', [ProjectFlowController::class, 'pick'])->middleware(['perm:orders.pick', 'module:orders']);
+    Route::post('orders/{order}/lines/{line}/pick', [ProjectFlowController::class, 'pick'])->middleware(['perm:orders.pick,orders.manage,pos.sell', 'module:orders']);
     Route::get('reports/ledgers/customer-sales', [ProjectFlowController::class, 'customerSales'])->middleware(['perm:finance.ledger.customer_sales', 'module:reports']);
     Route::get('reports/ledgers/supplier-payables', [ProjectFlowController::class, 'supplierPayables'])->middleware(['perm:finance.ledger.supplier_payable', 'module:reports']);
     Route::get('reports/accounting-export', [ProjectOpsController::class, 'accountingExport'])->middleware(['perm:finance.accounting_export,reports.export', 'module:reports']);

@@ -288,8 +288,9 @@ class SupportTicketController
 
         $data = $request->validate([
             'requester_name' => ['required', 'string', 'max:140'],
-            'requester_phone' => ['required', 'string', 'max:32'],
-            'requester_email' => ['nullable', 'email', 'max:180'],
+            // F-43: Allow email/Google/Apple shoppers without a phone number to open support tickets
+            'requester_phone' => ['nullable', 'required_without:requester_email', 'string', 'max:32'],
+            'requester_email' => ['nullable', 'required_without:requester_phone', 'email', 'max:180'],
             'category' => ['required', 'string', Rule::in(array_keys(self::CUSTOMER_CATEGORIES))],
             'sub_category' => ['nullable', 'string', 'max:120'],
             'order_number' => ['nullable', 'string', 'max:64'],
@@ -329,7 +330,7 @@ class SupportTicketController
                 'status' => 'open',
                 'requester_name' => trim($data['requester_name']),
                 'requester_email' => ! empty($data['requester_email']) ? trim((string) $data['requester_email']) : null,
-                'requester_phone' => trim($data['requester_phone']),
+                'requester_phone' => ! empty($data['requester_phone']) ? trim((string) $data['requester_phone']) : null,
                 'order_number' => ! empty($data['order_number']) ? strtoupper(trim((string) $data['order_number'])) : null,
                 'public_tracking_token' => $token,
                 'metadata' => json_encode(['store_slug' => $store->public_slug, 'store_name' => $store->name]),

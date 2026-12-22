@@ -40,12 +40,23 @@ class IdempotencyMiddleware
         $resolvedScope = $scope !== '' ? $scope : ($request->method().':'.$request->path());
         $requestHash = hash('sha256', $request->method().'|'.$request->path().'|'.$request->getContent());
 
+        // PG FORCE RLS (F-21): pre-tenant / public routes execute with tenant_id = NULL, so wrap DB ops in withoutTenantScope
+        $runDb = static function (callable $fn) use ($tenantId) {
+            if ($tenantId === null) {
+                return app(TenantContext::class)->withoutTenantScope($fn);
+            }
+
+            return $fn();
+        };
+
         // Purge expired entry or stale in-flight lock (> 60s without response_status)
-        DB::table('idempotency_keys')
-            ->where('tenant_id', $tenantId)
-            ->where('scope', $resolvedScope)
-            ->where('idempotency_key', $rawKey)
-            ->where(function ($query) {
+        $runDb(static function () use ($tenantId, $resolvedScope, $rawKey): void {
+            $q = DB::table('idempotency_keys')
+                ->where('scope', $resolvedScope)
+                ->where('idempotency_key', $rawKey);
+            $tenantId === null ? $q->whereNull('tenant_id') : $q->where('tenant_id', $tenantId);
+
+            $q->where(function ($query) {
                 $staleCutoff = now()->subSeconds(60);
                 $query->where('expires_at', '<', now())
                     ->orWhere(function ($stale) use ($staleCutoff) {
@@ -58,14 +69,17 @@ class IdempotencyMiddleware
                                     });
                             });
                     });
-            })
-            ->delete();
+            })->delete();
+        });
 
-        $existing = DB::table('idempotency_keys')
-            ->where('tenant_id', $tenantId)
-            ->where('scope', $resolvedScope)
-            ->where('idempotency_key', $rawKey)
-            ->first();
+        $existing = $runDb(static function () use ($tenantId, $resolvedScope, $rawKey): ?object {
+            $q = DB::table('idempotency_keys')
+                ->where('scope', $resolvedScope)
+                ->where('idempotency_key', $rawKey);
+            $tenantId === null ? $q->whereNull('tenant_id') : $q->where('tenant_id', $tenantId);
+
+            return $q->first();
+        });
 
         if ($existing) {
             if ((string) $existing->request_hash !== $requestHash) {
@@ -94,20 +108,22 @@ class IdempotencyMiddleware
 
         $recordId = (string) Str::uuid7();
         try {
-            DB::table('idempotency_keys')->insert([
-                'id' => $recordId,
-                'tenant_id' => $tenantId,
-                'actor_id' => $actorId,
-                'scope' => $resolvedScope,
-                'idempotency_key' => $rawKey,
-                'request_hash' => $requestHash,
-                'response_status' => null,
-                'response_body' => null,
-                'locked_at' => now(),
-                'expires_at' => now()->addHours(24),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            $runDb(static function () use ($recordId, $tenantId, $actorId, $resolvedScope, $rawKey, $requestHash): void {
+                DB::table('idempotency_keys')->insert([
+                    'id' => $recordId,
+                    'tenant_id' => $tenantId,
+                    'actor_id' => $actorId,
+                    'scope' => $resolvedScope,
+                    'idempotency_key' => $rawKey,
+                    'request_hash' => $requestHash,
+                    'response_status' => null,
+                    'response_body' => null,
+                    'locked_at' => now(),
+                    'expires_at' => now()->addHours(24),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            });
         } catch (\Throwable) {
             // Concurrent race on unique (tenant_id, scope, idempotency_key)
             return ApiResponse::error(
@@ -120,20 +136,23 @@ class IdempotencyMiddleware
         try {
             $response = $next($request);
         } catch (\Throwable $e) {
-            DB::table('idempotency_keys')->where('id', $recordId)->delete();
+            $runDb(static fn () => DB::table('idempotency_keys')->where('id', $recordId)->delete());
             throw $e;
         }
 
         $status = $response->getStatusCode();
-        if ($status >= 500) {
-            DB::table('idempotency_keys')->where('id', $recordId)->delete();
+        // SEC/UX (F-09): Never cache/replay 5xx, 401 (e.g. auth.pin_required), or 403 so Supervisor PIN / auth retries succeed cleanly
+        if ($status >= 500 || in_array($status, [401, 403], true)) {
+            $runDb(static fn () => DB::table('idempotency_keys')->where('id', $recordId)->delete());
         } else {
-            DB::table('idempotency_keys')->where('id', $recordId)->update([
-                'response_status' => $status,
-                'response_body' => (string) $response->getContent(),
-                'locked_at' => null,
-                'updated_at' => now(),
-            ]);
+            $runDb(static function () use ($recordId, $status, $response): void {
+                DB::table('idempotency_keys')->where('id', $recordId)->update([
+                    'response_status' => $status,
+                    'response_body' => (string) $response->getContent(),
+                    'locked_at' => null,
+                    'updated_at' => now(),
+                ]);
+            });
         }
 
         return $response;

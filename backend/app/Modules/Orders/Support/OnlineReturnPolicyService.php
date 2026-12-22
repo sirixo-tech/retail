@@ -32,7 +32,7 @@ class OnlineReturnPolicyService
             'returnWindowDays' => 7,
             'allowedRequestTypes' => ['return_refund', 'refund_only'],
             'allowedRefundMethods' => ['original_gateway', 'store_wallet'],
-            'eligibleOrderStatuses' => ['delivered', 'completed'],
+            'eligibleOrderStatuses' => ['delivered', 'picked_up', 'completed'],
             'requirePhotoEvidence' => false,
             'requireCustomerNote' => true,
             'autoRestockOnApprove' => true,

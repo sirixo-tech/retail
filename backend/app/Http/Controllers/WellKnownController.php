@@ -12,10 +12,11 @@ class WellKnownController extends Controller
      */
     public function appleAppSiteAssociation(): JsonResponse
     {
-        $teamId = trim((string) env('IOS_TEAM_ID', 'SELFXTEAM1')) ?: 'SELFXTEAM1';
-        $customerBundle = trim((string) env('IOS_CUSTOMER_BUNDLE_ID', 'com.selfx.customer')) ?: 'com.selfx.customer';
-        $driverBundle = trim((string) env('IOS_DRIVER_BUNDLE_ID', 'com.selfx.driver')) ?: 'com.selfx.driver';
-        $posBundle = trim((string) env('IOS_POS_BUNDLE_ID', 'com.selfx.pos')) ?: 'com.selfx.pos';
+        // F-48: Align Universal Links defaults with actual signed iOS bundle IDs & Apple Team ID
+        $teamId = trim((string) env('IOS_TEAM_ID', '6CDZAGS37C')) ?: '6CDZAGS37C';
+        $customerBundle = trim((string) env('IOS_CUSTOMER_BUNDLE_ID', 'com.selfx.shop.user_app')) ?: 'com.selfx.shop.user_app';
+        $driverBundle = trim((string) env('IOS_DRIVER_BUNDLE_ID', 'com.selfx.retail.driver_app')) ?: 'com.selfx.retail.driver_app';
+        $posBundle = trim((string) env('IOS_POS_BUNDLE_ID', 'com.selfx.pos.pos_app')) ?: 'com.selfx.pos.pos_app';
 
         $paths = ['/track*', '/store/*', '/org/*', '/pay/*', '/driver-app*'];
         $appIds = array_values(array_unique([
@@ -60,9 +61,9 @@ class WellKnownController extends Controller
             : [];
 
         $packages = array_values(array_unique(array_filter([
-            trim((string) env('ANDROID_CUSTOMER_PACKAGE', 'com.selfx.customer')),
-            trim((string) env('ANDROID_DRIVER_PACKAGE', 'com.selfx.driver')),
-            trim((string) env('ANDROID_POS_PACKAGE', 'com.selfx.pos')),
+            trim((string) env('ANDROID_CUSTOMER_PACKAGE', 'com.selfx.shop.user_app')),
+            trim((string) env('ANDROID_DRIVER_PACKAGE', 'com.selfx.retail.driver_app')),
+            trim((string) env('ANDROID_POS_PACKAGE', 'com.selfx.pos.pos_app')),
             trim((string) env('ANDROID_KIOSK_PACKAGE', 'com.selfx.kiosk')),
         ])));
 

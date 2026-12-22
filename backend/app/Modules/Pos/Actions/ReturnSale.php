@@ -55,18 +55,44 @@ class ReturnSale
                 $soldById[$lineId] = $sold;
             }
 
+            // F-21: Cap total credit-note refunds strictly at ($sale->total_paise - $alreadyRefundedPaise)
+            // and prorate post-tax loyalty redemption / negative round-off across lines so returns never over-refund.
+            $alreadyRefundedPaise = (int) DB::table('sale_credit_notes')
+                ->where('sale_id', $sale->id)
+                ->where('status', '!=', 'voided')
+                ->sum('total_paise');
+            $maxRemainingRefundable = max(0, (int) ($sale->total_paise ?? 0) - $alreadyRefundedPaise);
+            $saleLinesGrossTotal = (int) DB::table('sale_lines')
+                ->where('sale_id', $sale->id)
+                ->sum('line_total_paise');
+            $saleNetGoodsPayable = max(0, (int) ($sale->total_paise ?? 0) - (int) ($sale->shipping_paise ?? 0));
+            $needsProration = $saleLinesGrossTotal > 0 && $saleNetGoodsPayable < $saleLinesGrossTotal;
+
             $noteLines = [];
             $total = 0;
             foreach ($lines as $line) {
                 $sold = $soldById[(string) $line['sale_line_id']];
                 $qty = (float) $line['qty'];
-                $refund = (int) round(((int) $sold->line_total_paise) * $qty / (float) $sold->qty);
+                $rawLineRefund = (int) round(((int) $sold->line_total_paise) * $qty / (float) $sold->qty);
+                $refund = $needsProration
+                    ? (int) round($rawLineRefund * ($saleNetGoodsPayable / $saleLinesGrossTotal))
+                    : $rawLineRefund;
                 $total += $refund;
                 $condition = (string) ($line['condition'] ?? 'saleable');
                 if (! in_array($condition, ['saleable', 'quarantined', 'damaged', 'write_off'], true)) {
                     $condition = 'saleable';
                 }
                 $noteLines[] = [$sold, $qty, $refund, $condition];
+            }
+
+            if ($total > $maxRemainingRefundable) {
+                $excess = $total - $maxRemainingRefundable;
+                for ($i = count($noteLines) - 1; $i >= 0 && $excess > 0; $i--) {
+                    $deduct = min($noteLines[$i][2], $excess);
+                    $noteLines[$i][2] -= $deduct;
+                    $excess -= $deduct;
+                }
+                $total = $maxRemainingRefundable;
             }
 
             // DB-30: Serialize credit note sequence generation per tenant by locking the tenant row.

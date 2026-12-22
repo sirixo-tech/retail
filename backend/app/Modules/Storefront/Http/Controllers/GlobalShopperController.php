@@ -14,6 +14,7 @@ use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Pos\Support\DriverTelemetryResolver;
+use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\PlatformConfig;
@@ -188,10 +189,9 @@ class GlobalShopperController extends Controller
 
             $expectedHash = hash_hmac('sha256', $rawCode, (string) config('app.key'));
             if (! hash_equals((string) $otpRow->code_hash, $expectedHash)) {
-                DB::table('global_shopper_otps')->where('id', $otpRow->id)->update([
-                    'attempts' => (int) $otpRow->attempts + 1,
-                    'updated_at' => now(),
-                ]);
+                DB::table('global_shopper_otps')
+                    ->where('id', $otpRow->id)
+                    ->increment('attempts', 1, ['updated_at' => now()]);
 
                 return ApiResponse::error('auth.invalid_code', 'That OTP code is not valid.', 422);
             }
@@ -211,6 +211,7 @@ class GlobalShopperController extends Controller
             ->first();
 
         $now = now();
+        $hasPhoneVerifiedCol = Schema::hasColumn('global_shoppers', 'phone_verified_at');
         if ($shopper) {
             $updates = [];
             if ($providedName !== '' && (empty($shopper->name) || $shopper->name === 'Shopper')) {
@@ -219,6 +220,9 @@ class GlobalShopperController extends Controller
             if ($shopper->phone_e164 !== $phoneE164) {
                 $updates['phone_e164'] = $phoneE164;
             }
+            if ($hasPhoneVerifiedCol && empty($shopper->phone_verified_at)) {
+                $updates['phone_verified_at'] = $now;
+            }
             if ($updates !== []) {
                 $updates['updated_at'] = $now;
                 DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
@@ -226,7 +230,7 @@ class GlobalShopperController extends Controller
             }
         } else {
             $shopperId = (string) Str::uuid7();
-            DB::table('global_shoppers')->insert([
+            $insert = [
                 'id' => $shopperId,
                 'name' => $providedName !== '' ? $providedName : 'Shopper',
                 'phone_e164' => $phoneE164,
@@ -236,7 +240,11 @@ class GlobalShopperController extends Controller
                 'avatar_url' => null,
                 'created_at' => $now,
                 'updated_at' => $now,
-            ]);
+            ];
+            if ($hasPhoneVerifiedCol) {
+                $insert['phone_verified_at'] = $now;
+            }
+            DB::table('global_shoppers')->insert($insert);
             $shopper = DB::table('global_shoppers')->where('id', $shopperId)->first();
         }
 
@@ -257,10 +265,13 @@ class GlobalShopperController extends Controller
             'email' => ['required', 'email', 'max:191'],
             'password' => ['required', 'string', 'min:8', 'max:128'],
             'phone' => ['nullable', 'string', 'max:24'],
+            'otp' => ['nullable', 'string', 'max:12'],
+            'phone_otp' => ['nullable', 'string', 'max:12'],
         ]);
 
         $email = strtolower(trim($data['email']));
         $phoneE164 = null;
+        $phoneVerifiedAt = null;
         if (! empty($data['phone'])) {
             $phoneE164 = $this->auth->normalizePhoneE164($data['phone']);
             if (! $phoneE164) {
@@ -284,11 +295,20 @@ class GlobalShopperController extends Controller
             if ($phoneExists) {
                 return ApiResponse::error('conflict.phone_in_use', 'An account with this mobile number already exists.', 409);
             }
+
+            $providedOtp = trim((string) ($data['phone_otp'] ?? $data['otp'] ?? ''));
+            if ($providedOtp !== '') {
+                $otpCheck = $this->verifyAndConsumePhoneOtp($phoneE164, $providedOtp);
+                if ($otpCheck !== null) {
+                    return $otpCheck;
+                }
+                $phoneVerifiedAt = now();
+            }
         }
 
         $now = now();
         $shopperId = (string) Str::uuid7();
-        DB::table('global_shoppers')->insert([
+        $insert = [
             'id' => $shopperId,
             'name' => trim($data['name']),
             'email' => $email,
@@ -298,7 +318,14 @@ class GlobalShopperController extends Controller
             'avatar_url' => null,
             'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ];
+        if (Schema::hasColumn('global_shoppers', 'phone_verified_at')) {
+            $insert['phone_verified_at'] = $phoneVerifiedAt;
+        }
+        if (Schema::hasColumn('global_shoppers', 'email_verified_at')) {
+            $insert['email_verified_at'] = null;
+        }
+        DB::table('global_shoppers')->insert($insert);
 
         $shopper = DB::table('global_shoppers')->where('id', $shopperId)->first();
         $token = $this->auth->issueGlobalSession($shopperId, 'password', $request);
@@ -391,6 +418,7 @@ class GlobalShopperController extends Controller
             ->first();
 
         $now = now();
+        $hasEmailVerifiedCol = Schema::hasColumn('global_shoppers', 'email_verified_at');
         if ($shopper) {
             if (! empty($shopper->google_sub) && $shopper->google_sub !== $sub) {
                 return ApiResponse::error('auth.google_mismatch', 'This email is already linked to a different Google account.', 403);
@@ -402,6 +430,9 @@ class GlobalShopperController extends Controller
             if (empty($shopper->email)) {
                 $updates['email'] = $email;
             }
+            if ($hasEmailVerifiedCol && empty($shopper->email_verified_at)) {
+                $updates['email_verified_at'] = $now;
+            }
             if ((empty($shopper->name) || $shopper->name === 'Shopper') && $displayName !== '') {
                 $updates['name'] = $displayName;
             }
@@ -412,7 +443,7 @@ class GlobalShopperController extends Controller
             $shopper = DB::table('global_shoppers')->where('id', $shopper->id)->first();
         } else {
             $shopperId = (string) Str::uuid7();
-            DB::table('global_shoppers')->insert([
+            $insert = [
                 'id' => $shopperId,
                 'name' => $displayName !== '' ? $displayName : explode('@', $email)[0],
                 'email' => $email,
@@ -422,7 +453,11 @@ class GlobalShopperController extends Controller
                 'avatar_url' => $picture !== '' ? Str::limit($picture, 500, '') : null,
                 'created_at' => $now,
                 'updated_at' => $now,
-            ]);
+            ];
+            if ($hasEmailVerifiedCol) {
+                $insert['email_verified_at'] = $now;
+            }
+            DB::table('global_shoppers')->insert($insert);
             $shopper = DB::table('global_shoppers')->where('id', $shopperId)->first();
         }
 
@@ -434,6 +469,164 @@ class GlobalShopperController extends Controller
             'expires_at' => $now->copy()->addDays(StorefrontCustomerAuthService::GLOBAL_SESSION_TTL_DAYS)->toIso8601String(),
             'shopper' => $this->formatShopper($shopper),
         ]);
+    }
+
+    /**
+     * GET /api/v1/public/shopper/auth/config
+     * Public shopper auth feature flags (SMS OTP, Google Sign-In, Sign in with Apple).
+     */
+    public function authConfig(): JsonResponse
+    {
+        $allCfg = PlatformConfig::all();
+        $googleCfg = is_array($allCfg['google_auth'] ?? null) ? $allCfg['google_auth'] : [];
+        $googleAudiences = array_values(array_filter([
+            trim((string) ($googleCfg['web_client_id'] ?? '')),
+            trim((string) ($googleCfg['android_client_id'] ?? '')),
+            trim((string) ($googleCfg['ios_client_id'] ?? '')),
+        ]));
+        $googleEnabled = ! empty($googleCfg['enable_customers']) && $googleAudiences !== [];
+
+        [$appleEnabled, $appleAudiences] = self::resolveAppleAuthConfig();
+        $smsGatewayActive = app(SmsGateway::class)->active() !== null;
+
+        return ApiResponse::ok([
+            'sms_otp_enabled' => $smsGatewayActive || app()->environment(['local', 'testing']),
+            'email_login_enabled' => true,
+            'google_login_enabled' => $googleEnabled,
+            'apple_login_enabled' => $appleEnabled,
+            'apple_client_id' => $appleEnabled ? ($appleAudiences[0] ?? null) : null,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/public/shopper/auth/apple
+     * Sign in with Apple ID token (RS256 JWT verified against Apple JWKS) for iOS Guideline 4.8 compliance (F-23).
+     */
+    public function appleAuth(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'identity_token' => ['required', 'string', 'min:20', 'max:8192'],
+            'authorization_code' => ['nullable', 'string', 'max:1024'],
+            'name' => ['nullable', 'string', 'max:120'],
+            'email' => ['nullable', 'email', 'max:191'],
+        ]);
+
+        [$appleEnabled, $allowedAudiences] = self::resolveAppleAuthConfig();
+        if (! $appleEnabled || $allowedAudiences === []) {
+            return ApiResponse::error('auth.apple_disabled', 'Sign in with Apple is not enabled.', 403);
+        }
+
+        $claims = $this->verifyAppleIdentityToken($data['identity_token'], $allowedAudiences);
+        if (isset($claims['error'])) {
+            return ApiResponse::error($claims['error'], $claims['message'], 401);
+        }
+
+        $sub = trim((string) ($claims['sub'] ?? ''));
+        $tokenEmail = strtolower(trim((string) ($claims['email'] ?? '')));
+        $emailVerified = filter_var($claims['email_verified'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $resolvedEmail = $tokenEmail !== '' ? $tokenEmail : strtolower(trim((string) ($data['email'] ?? '')));
+        $isVerifiedEmail = $tokenEmail !== '' && ($emailVerified || str_ends_with($tokenEmail, '@privaterelay.appleid.com'));
+        $providedName = trim((string) ($data['name'] ?? ''));
+
+        $hasAppleSubCol = Schema::hasColumn('global_shoppers', 'apple_sub');
+        $hasEmailVerifiedCol = Schema::hasColumn('global_shoppers', 'email_verified_at');
+
+        $shopper = DB::table('global_shoppers')
+            ->whereNull('deleted_at')
+            ->where(function ($q) use ($sub, $resolvedEmail, $isVerifiedEmail, $hasAppleSubCol): void {
+                if ($hasAppleSubCol) {
+                    $q->where('apple_sub', $sub);
+                    if ($isVerifiedEmail && $resolvedEmail !== '') {
+                        $q->orWhereRaw('LOWER(email) = ?', [$resolvedEmail]);
+                    }
+                } elseif ($resolvedEmail !== '') {
+                    $q->whereRaw('LOWER(email) = ?', [$resolvedEmail]);
+                } else {
+                    $q->whereRaw('1 = 0');
+                }
+            })
+            ->first();
+
+        $now = now();
+        if ($shopper) {
+            if ($hasAppleSubCol && ! empty($shopper->apple_sub) && (string) $shopper->apple_sub !== $sub) {
+                return ApiResponse::error('auth.apple_mismatch', 'This email is already linked to a different Apple account.', 403);
+            }
+            $updates = ['updated_at' => $now];
+            if ($hasAppleSubCol && empty($shopper->apple_sub)) {
+                $updates['apple_sub'] = $sub;
+            }
+            if (empty($shopper->email) && $resolvedEmail !== '') {
+                $updates['email'] = $resolvedEmail;
+            }
+            if ($hasEmailVerifiedCol && $isVerifiedEmail && empty($shopper->email_verified_at)) {
+                $updates['email_verified_at'] = $now;
+            }
+            if ((empty($shopper->name) || $shopper->name === 'Shopper') && $providedName !== '') {
+                $updates['name'] = $providedName;
+            }
+            DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
+            $shopper = DB::table('global_shoppers')->where('id', $shopper->id)->first();
+        } else {
+            $shopperId = (string) Str::uuid7();
+            $fallbackName = $providedName !== ''
+                ? $providedName
+                : ($resolvedEmail !== '' ? explode('@', $resolvedEmail)[0] : 'Apple Shopper');
+            $insert = [
+                'id' => $shopperId,
+                'name' => Str::limit($fallbackName, 120, ''),
+                'email' => $resolvedEmail !== '' ? $resolvedEmail : null,
+                'phone_e164' => null,
+                'password_hash' => null,
+                'google_sub' => null,
+                'avatar_url' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+            if ($hasAppleSubCol) {
+                $insert['apple_sub'] = $sub;
+            }
+            if ($hasEmailVerifiedCol) {
+                $insert['email_verified_at'] = $isVerifiedEmail ? $now : null;
+            }
+            DB::table('global_shoppers')->insert($insert);
+            $shopper = DB::table('global_shoppers')->where('id', $shopperId)->first();
+        }
+
+        $token = $this->auth->issueGlobalSession((string) $shopper->id, 'apple', $request);
+
+        return ApiResponse::ok([
+            'token' => $token,
+            'session_token' => $token,
+            'expires_at' => $now->copy()->addDays(StorefrontCustomerAuthService::GLOBAL_SESSION_TTL_DAYS)->toIso8601String(),
+            'shopper' => $this->formatShopper($shopper),
+        ]);
+    }
+
+    /**
+     * @return array{0: bool, 1: list<string>}
+     */
+    public static function resolveAppleAuthConfig(): array
+    {
+        $cfg = PlatformConfig::all()['apple_auth'] ?? [];
+        $cfg = is_array($cfg) ? $cfg : [];
+        $audiences = array_values(array_unique(array_filter(array_merge(
+            [
+                trim((string) ($cfg['client_id'] ?? '')),
+                trim((string) ($cfg['service_id'] ?? '')),
+                trim((string) ($cfg['bundle_id'] ?? '')),
+                trim((string) config('services.apple.client_id', '')),
+            ],
+            is_array(config('services.apple.allowed_client_ids')) ? config('services.apple.allowed_client_ids') : [],
+        ))));
+
+        $explicitEnabled = array_key_exists('enabled', $cfg)
+            ? (bool) $cfg['enabled']
+            : (array_key_exists('enable_customers', $cfg)
+                ? (bool) $cfg['enable_customers']
+                : (bool) config('services.apple.enabled', false));
+
+        return [$explicitEnabled && $audiences !== [], $audiences];
     }
 
     public function logout(Request $request): JsonResponse
@@ -472,6 +665,8 @@ class GlobalShopperController extends Controller
             'name' => ['required', 'string', 'min:1', 'max:120'],
             'email' => ['nullable', 'email', 'max:191'],
             'phone' => ['nullable', 'string', 'max:24'],
+            'otp' => ['nullable', 'string', 'max:12'],
+            'phone_otp' => ['nullable', 'string', 'max:12'],
             'avatar_url' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -485,15 +680,44 @@ class GlobalShopperController extends Controller
             $cleanEmail = trim((string) ($data['email'] ?? ''));
             if ($cleanEmail !== '') {
                 $lowerEmail = strtolower($cleanEmail);
-                $conflict = DB::table('global_shoppers')
-                    ->whereNull('deleted_at')
-                    ->where('id', '!=', $shopper->id)
-                    ->whereRaw('LOWER(email) = ?', [$lowerEmail])
-                    ->exists();
-                if ($conflict) {
-                    return ApiResponse::error('conflict.email_in_use', 'This email address is already linked to another account.', 409);
+                $currentEmail = strtolower(trim((string) ($shopper->email ?? '')));
+                if ($lowerEmail !== $currentEmail) {
+                    $conflict = DB::table('global_shoppers')
+                        ->whereNull('deleted_at')
+                        ->where('id', '!=', $shopper->id)
+                        ->whereRaw('LOWER(email) = ?', [$lowerEmail])
+                        ->exists();
+                    if ($conflict) {
+                        return ApiResponse::error('conflict.email_in_use', 'This email address is already linked to another account.', 409);
+                    }
+
+                    // SEC (F-01): Reject unverified takeover of any existing tenant customer's email address
+                    $tenantEmailTaken = app(TenantContext::class)->withoutTenantScope(function () use ($lowerEmail, $shopper): bool {
+                        $q = DB::table('customers')
+                            ->whereNull('deleted_at')
+                            ->whereRaw('LOWER(email) = ?', [$lowerEmail]);
+                        if (Schema::hasColumn('customers', 'global_shopper_id')) {
+                            $q->where(function ($sub) use ($shopper): void {
+                                $sub->whereNull('global_shopper_id')
+                                    ->orWhere('global_shopper_id', '!=', (string) $shopper->id);
+                            });
+                        }
+
+                        return $q->exists();
+                    });
+                    if ($tenantEmailTaken) {
+                        return ApiResponse::error(
+                            'conflict.email_in_use',
+                            'This email address is already associated with an existing store customer account.',
+                            409,
+                        );
+                    }
+
+                    $updates['email'] = $lowerEmail;
+                    if (Schema::hasColumn('global_shoppers', 'email_verified_at')) {
+                        $updates['email_verified_at'] = null;
+                    }
                 }
-                $updates['email'] = $lowerEmail;
             }
         }
 
@@ -504,15 +728,41 @@ class GlobalShopperController extends Controller
                 if (! $phoneE164) {
                     return ApiResponse::error('validation.failed', 'Enter a valid mobile number.', 422);
                 }
-                $conflict = DB::table('global_shoppers')
-                    ->whereNull('deleted_at')
-                    ->where('id', '!=', $shopper->id)
-                    ->whereIn('phone_e164', $this->auth->phoneVariants($phoneE164))
-                    ->exists();
-                if ($conflict) {
-                    return ApiResponse::error('conflict.phone_in_use', 'This mobile number is already linked to another account.', 409);
+                $currentPhone = $this->auth->normalizePhoneE164($shopper->phone_e164 ?? null);
+                $isPhoneChanged = $currentPhone === null || $phoneE164 !== $currentPhone;
+                $otpCode = trim((string) ($data['phone_otp'] ?? $data['otp'] ?? ''));
+                $needsPhoneVerification = $isPhoneChanged
+                    || ($otpCode !== '' && Schema::hasColumn('global_shoppers', 'phone_verified_at') && empty($shopper->phone_verified_at));
+
+                if ($isPhoneChanged) {
+                    $conflict = DB::table('global_shoppers')
+                        ->whereNull('deleted_at')
+                        ->where('id', '!=', $shopper->id)
+                        ->whereIn('phone_e164', $this->auth->phoneVariants($phoneE164))
+                        ->exists();
+                    if ($conflict) {
+                        return ApiResponse::error('conflict.phone_in_use', 'This mobile number is already linked to another account.', 409);
+                    }
                 }
-                $updates['phone_e164'] = $phoneE164;
+
+                if ($needsPhoneVerification) {
+                    // SEC (F-01): Changing or verifying mobile number requires a fresh SMS OTP matching StorefrontCustomerController::updateProfile
+                    if ($otpCode === '') {
+                        return ApiResponse::error(
+                            'auth.otp_required',
+                            'A fresh OTP sent to the new mobile number is required to change your phone number.',
+                            422,
+                        );
+                    }
+                    $otpCheck = $this->verifyAndConsumePhoneOtp($phoneE164, $otpCode);
+                    if ($otpCheck !== null) {
+                        return $otpCheck;
+                    }
+                    $updates['phone_e164'] = $phoneE164;
+                    if (Schema::hasColumn('global_shoppers', 'phone_verified_at')) {
+                        $updates['phone_verified_at'] = now();
+                    }
+                }
             }
         }
 
@@ -706,7 +956,11 @@ class GlobalShopperController extends Controller
         $out = app(TenantContext::class)->withoutTenantScope(function () use ($shopper, $statusFilter, $limit): array {
             $linkedCustomers = $this->auth->findLinkedTenantCustomersForGlobalShopper($shopper);
             $customerIds = $linkedCustomers->pluck('id')->map(static fn ($id): string => (string) $id)->all();
-            $phoneVariants = $this->auth->phoneVariants($shopper->phone_e164 ?? null);
+            $phoneVerified = ! Schema::hasColumn('global_shoppers', 'phone_verified_at')
+                || ! empty($shopper->phone_verified_at);
+            $phoneVariants = $phoneVerified
+                ? $this->auth->phoneVariants($shopper->phone_e164 ?? null)
+                : [];
 
             if ($customerIds === [] && $phoneVariants === []) {
                 return [];
@@ -865,6 +1119,7 @@ class GlobalShopperController extends Controller
 
                 $driverMeta = $telemetryByOrder[$orderId] ?? null;
                 $trackingToken = $this->auth->makeOrderTrackingToken($orderId, $tenantId);
+                $invoiceTrackingToken = InvoicePdfController::trackingTokenForOrder($orderId, (string) $order->number);
                 $rawToken = isset($order->token_number) && $order->token_number !== null ? (int) $order->token_number : null;
                 $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, (string) $order->number);
 
@@ -906,7 +1161,7 @@ class GlobalShopperController extends Controller
                     'delivery_otp' => $deliveryOtp,
                     'delivery_otp_hint' => $deliveryOtp,
                     'tracking_token' => $trackingToken,
-                    'invoice_url' => "/api/v1/public/stores/{$storeSlug}/orders/{$orderId}/invoice-pdf?tracking_token={$trackingToken}",
+                    'invoice_url' => "/api/v1/public/stores/{$storeSlug}/orders/{$orderId}/invoice-pdf?tracking_token={$invoiceTrackingToken}",
                     'delivery_status' => $driverMeta['delivery_status'] ?? ($order->delivery_status ?? (($order->fulfillment ?? 'delivery') === 'delivery' ? 'unassigned' : 'not_applicable')),
                     'delivery_staff_name' => $driverMeta['delivery_staff_name'] ?? ($order->delivery_staff_name ?? null),
                     'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : ($order->delivery_staff_phone ?? null),
@@ -918,7 +1173,9 @@ class GlobalShopperController extends Controller
                     'delivery_rating' => $ratingsByOrder[$orderId] ?? null,
                     'items' => $items,
                     'lines' => $items,
-                    'created_at' => $order->created_at,
+                    'created_at' => $order->created_at
+                        ? Carbon::parse((string) $order->created_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                        : null,
                 ];
             })->values()->all();
         });
@@ -1338,11 +1595,215 @@ class GlobalShopperController extends Controller
             'phone_e164' => $shopper->phone_e164 ? (string) $shopper->phone_e164 : null,
             'avatar_url' => $shopper->avatar_url ? (string) $shopper->avatar_url : null,
             'google_linked' => ! empty($shopper->google_sub),
+            'apple_linked' => property_exists($shopper, 'apple_sub') && ! empty($shopper->apple_sub),
+            'phone_verified' => property_exists($shopper, 'phone_verified_at') && ! empty($shopper->phone_verified_at),
+            'email_verified' => property_exists($shopper, 'email_verified_at') && ! empty($shopper->email_verified_at),
             'has_password' => ! empty($shopper->password_hash),
             'deletion_pending' => $deletionPending,
             'deletion_scheduled_for' => $deletionScheduledFor,
-            'created_at' => $shopper->created_at ?? null,
+            'created_at' => ! empty($shopper->created_at)
+                ? Carbon::parse((string) $shopper->created_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
         ];
+    }
+
+    private function verifyAndConsumePhoneOtp(string $phoneE164, string $rawCode): ?JsonResponse
+    {
+        $cleanCode = trim($rawCode);
+        if (strlen($cleanCode) !== 6) {
+            return ApiResponse::error('validation.failed', 'Enter a 6-digit OTP code.', 422);
+        }
+
+        $row = DB::table('global_shopper_otps')
+            ->where('phone_e164', $phoneE164)
+            ->whereNull('consumed_at')
+            ->orderByDesc('created_at')
+            ->first();
+
+        if (! $row || Carbon::parse((string) $row->expires_at)->isPast()) {
+            return ApiResponse::error('auth.otp_expired', 'OTP expired or not found. Please request a new code.', 422);
+        }
+
+        if ((int) $row->attempts >= 5) {
+            return ApiResponse::error('auth.otp_locked', 'Too many wrong attempts. Please request a new OTP.', 423);
+        }
+
+        $expectedHash = hash_hmac('sha256', $cleanCode, (string) config('app.key'));
+        if (! hash_equals((string) $row->code_hash, $expectedHash)) {
+            DB::table('global_shopper_otps')
+                ->where('id', $row->id)
+                ->increment('attempts', 1, ['updated_at' => now()]);
+
+            return ApiResponse::error('auth.otp_invalid', 'Incorrect OTP. Please try again.', 422);
+        }
+
+        DB::table('global_shopper_otps')->where('id', $row->id)->update([
+            'consumed_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return null;
+    }
+
+    /**
+     * Verify an Apple Sign-In identity JWT against Apple's published JWKS (RS256).
+     *
+     * @param  list<string>  $allowedAudiences
+     * @return array<string, mixed>
+     */
+    private function verifyAppleIdentityToken(string $jwt, array $allowedAudiences): array
+    {
+        $parts = explode('.', trim($jwt));
+        if (count($parts) !== 3) {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Malformed Apple identity token.'];
+        }
+
+        [$headerB64, $payloadB64, $sigB64] = $parts;
+        $headerJson = $this->base64UrlDecode($headerB64);
+        $payloadJson = $this->base64UrlDecode($payloadB64);
+        $sigBytes = $this->base64UrlDecode($sigB64);
+
+        $header = is_string($headerJson) ? json_decode($headerJson, true) : null;
+        $payload = is_string($payloadJson) ? json_decode($payloadJson, true) : null;
+
+        if (! is_array($header) || ! is_array($payload) || ! is_string($sigBytes) || $sigBytes === '') {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Invalid Apple identity token encoding.'];
+        }
+
+        $alg = (string) ($header['alg'] ?? '');
+        $kid = trim((string) ($header['kid'] ?? ''));
+        if ($alg !== 'RS256' || $kid === '') {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Unsupported Apple identity token signature algorithm.'];
+        }
+
+        $jwk = $this->findAppleJwk($kid, false) ?? $this->findAppleJwk($kid, true);
+        if (! $jwk) {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Unable to match Apple signing key.'];
+        }
+
+        $pem = $this->rsaJwkToPem((string) ($jwk['n'] ?? ''), (string) ($jwk['e'] ?? ''));
+        if ($pem === null) {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Invalid Apple signing key material.'];
+        }
+
+        $verified = openssl_verify("{$headerB64}.{$payloadB64}", $sigBytes, $pem, OPENSSL_ALGO_SHA256);
+        if ($verified !== 1) {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Apple identity token signature verification failed.'];
+        }
+
+        if ((string) ($payload['iss'] ?? '') !== 'https://appleid.apple.com') {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Apple token issuer mismatch.'];
+        }
+
+        $aud = $payload['aud'] ?? null;
+        $audList = is_array($aud) ? array_map('strval', $aud) : (is_string($aud) ? [$aud] : []);
+        if (array_intersect($audList, $allowedAudiences) === []) {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Apple token audience mismatch.'];
+        }
+
+        $exp = (int) ($payload['exp'] ?? 0);
+        if ($exp <= (time() - 60)) {
+            return ['error' => 'auth.apple_expired', 'message' => 'Apple identity token has expired.'];
+        }
+
+        if (trim((string) ($payload['sub'] ?? '')) === '') {
+            return ['error' => 'auth.apple_invalid', 'message' => 'Apple identity token missing subject.'];
+        }
+
+        return $payload;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function findAppleJwk(string $kid, bool $forceRefresh): ?array
+    {
+        $cacheKey = 'apple_auth_jwks:v1';
+        $keys = $forceRefresh ? null : Cache::get($cacheKey);
+
+        if (! is_array($keys)) {
+            $resp = Http::timeout(8)->get('https://appleid.apple.com/auth/keys');
+            if (! $resp->ok()) {
+                return null;
+            }
+            $json = $resp->json();
+            $keys = is_array($json['keys'] ?? null) ? $json['keys'] : [];
+            if ($keys !== []) {
+                Cache::put($cacheKey, $keys, now()->addHours(6));
+            }
+        }
+
+        foreach ($keys as $key) {
+            if (is_array($key) && (string) ($key['kid'] ?? '') === $kid && (string) ($key['kty'] ?? '') === 'RSA') {
+                return $key;
+            }
+        }
+
+        return null;
+    }
+
+    private function rsaJwkToPem(string $nB64, string $eB64): ?string
+    {
+        $modulus = $this->base64UrlDecode($nB64);
+        $exponent = $this->base64UrlDecode($eB64);
+        if (! is_string($modulus) || $modulus === '' || ! is_string($exponent) || $exponent === '') {
+            return null;
+        }
+
+        $rsaPublicKey = $this->derSequence(
+            $this->derInteger($modulus).$this->derInteger($exponent)
+        );
+        // AlgorithmIdentifier: OID 1.2.840.113549.1.1.1 (rsaEncryption) + NULL
+        $algorithmId = hex2bin('300d06092a864886f70d0101010500');
+        $bitString = "\x03".$this->derLength(strlen($rsaPublicKey) + 1)."\x00".$rsaPublicKey;
+        $spki = $this->derSequence($algorithmId.$bitString);
+
+        return "-----BEGIN PUBLIC KEY-----\n"
+            .chunk_split(base64_encode($spki), 64, "\n")
+            ."-----END PUBLIC KEY-----\n";
+    }
+
+    private function derSequence(string $content): string
+    {
+        return "\x30".$this->derLength(strlen($content)).$content;
+    }
+
+    private function derInteger(string $bytes): string
+    {
+        $bytes = ltrim($bytes, "\x00");
+        if ($bytes === '') {
+            $bytes = "\x00";
+        }
+        if ((ord($bytes[0]) & 0x80) !== 0) {
+            $bytes = "\x00".$bytes;
+        }
+
+        return "\x02".$this->derLength(strlen($bytes)).$bytes;
+    }
+
+    private function derLength(int $length): string
+    {
+        if ($length < 0x80) {
+            return chr($length);
+        }
+        $encoded = '';
+        $n = $length;
+        while ($n > 0) {
+            $encoded = chr($n & 0xFF).$encoded;
+            $n >>= 8;
+        }
+
+        return chr(0x80 | strlen($encoded)).$encoded;
+    }
+
+    private function base64UrlDecode(string $data): string|false
+    {
+        $remainder = strlen($data) % 4;
+        if ($remainder !== 0) {
+            $data .= str_repeat('=', 4 - $remainder);
+        }
+
+        return base64_decode(strtr($data, '-_', '+/'), true);
     }
 
     /**

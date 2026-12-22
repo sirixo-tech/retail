@@ -59,14 +59,15 @@ return Application::configure(basePath: dirname(__DIR__))
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $defaultTrustedProxies = '127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16';
         $trustedProxies = app()->bound('config')
-            ? config('app.trusted_proxies', '*')
-            : (env('TRUSTED_PROXIES', '*') ?: '*');
+            ? config('app.trusted_proxies', $defaultTrustedProxies)
+            : (env('TRUSTED_PROXIES', $defaultTrustedProxies) ?: $defaultTrustedProxies);
         if (is_string($trustedProxies) && $trustedProxies !== '*' && $trustedProxies !== '**') {
             $trustedProxies = array_values(array_filter(array_map('trim', explode(',', $trustedProxies))));
         }
         $middleware->trustProxies(
-            at: $trustedProxies ?: '*',
+            at: $trustedProxies ?: ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
             headers: Request::HEADER_X_FORWARDED_FOR
                 | Request::HEADER_X_FORWARDED_HOST
                 | Request::HEADER_X_FORWARDED_PORT

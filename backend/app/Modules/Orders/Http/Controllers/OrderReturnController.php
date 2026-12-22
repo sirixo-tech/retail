@@ -201,6 +201,7 @@ class OrderReturnController
                 $orderGrossSubtotal = max(1, (int) $orderLinesAll->sum(static fn ($l): int => (int) round((float) $l->qty * (int) $l->unit_price_paise)));
             }
             $orderDiscountPaise = max(0, (int) ($order->discount_paise ?? 0));
+            $orderExclusiveTaxPaise = self::resolveExclusiveTaxPaise($order, $orderGrossSubtotal, $orderDiscountPaise);
 
             $returnId = (string) Str::uuid7();
             $rmaNumber = self::nextRmaNumberForTenant((string) $order->tenant_id);
@@ -257,14 +258,19 @@ class OrderReturnController
                 }
 
                 $unitPricePaise = (int) $ol->unit_price_paise;
-                $grossLinePaise = (int) round($qtyReq * $unitPricePaise);
-                $proratedDiscountPaise = $orderDiscountPaise > 0
-                    ? (int) round($orderDiscountPaise * ($grossLinePaise / $orderGrossSubtotal))
-                    : 0;
-                $lineRefund = $requestType === 'replacement' ? 0 : max(0, $grossLinePaise - $proratedDiscountPaise);
+                $sl = $saleLines->get($itemId);
+                $lineRefund = $requestType === 'replacement'
+                    ? 0
+                    : self::computeTaxAwareLineRefundPaise(
+                        $sl,
+                        $unitPricePaise,
+                        $qtyReq,
+                        $orderGrossSubtotal,
+                        $orderDiscountPaise,
+                        $orderExclusiveTaxPaise,
+                    );
                 $refundTotalPaise += $lineRefund;
 
-                $sl = $saleLines->get($itemId);
                 $lineRows[] = [
                     'id' => (string) Str::uuid7(),
                     'tenant_id' => $order->tenant_id,
@@ -983,6 +989,15 @@ class OrderReturnController
                 if (! $alreadyRestocked) {
                     $orderGrossSubtotal = max(1, (int) ($order->subtotal_paise ?? 0));
                     $orderDiscountPaise = max(0, (int) ($order->discount_paise ?? 0));
+                    $orderExclusiveTaxPaise = $order
+                        ? self::resolveExclusiveTaxPaise($order, $orderGrossSubtotal, $orderDiscountPaise)
+                        : 0;
+                    $saleLinesById = ($order && ! empty($order->sale_id))
+                        ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()->keyBy('id')
+                        : collect();
+                    $saleLinesByItem = ($order && ! empty($order->sale_id))
+                        ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()->keyBy('store_item_id')
+                        : collect();
 
                     foreach ($dbLines as $line) {
                         $in = $inputByLine->get($line->id);
@@ -1022,11 +1037,18 @@ class OrderReturnController
                         $billableQty = ($qtyRestocked + $qtyDamaged) > 0
                             ? ($qtyRestocked + $qtyDamaged)
                             : (float) ($line->qty_approved ?: $line->qty_requested);
-                        $grossLine = (int) round($billableQty * (int) $line->unit_price_paise);
-                        $proratedDisc = $orderDiscountPaise > 0
-                            ? (int) round($orderDiscountPaise * ($grossLine / $orderGrossSubtotal))
-                            : 0;
-                        $lineRefund = $requestType === 'replacement' ? 0 : max(0, $grossLine - $proratedDisc);
+                        $sl = (! empty($line->sale_line_id) ? $saleLinesById->get((string) $line->sale_line_id) : null)
+                            ?? $saleLinesByItem->get((string) $line->store_item_id);
+                        $lineRefund = $requestType === 'replacement'
+                            ? 0
+                            : self::computeTaxAwareLineRefundPaise(
+                                $sl,
+                                (int) $line->unit_price_paise,
+                                $billableQty,
+                                $orderGrossSubtotal,
+                                $orderDiscountPaise,
+                                $orderExclusiveTaxPaise,
+                            );
                         $computedRefund += $lineRefund;
 
                         DB::table('order_return_lines')->where('id', $line->id)->update([
@@ -1617,5 +1639,58 @@ class OrderReturnController
             ->orderByDesc('is_default')
             ->orderBy('created_at')
             ->first();
+    }
+
+    /**
+     * F-21: Compute total exclusive GST + Cess on an order (0 when tax-inclusive).
+     */
+    private static function resolveExclusiveTaxPaise(object $order, int $orderGrossSubtotal, int $orderDiscountPaise): int
+    {
+        $snapshot = is_string($order->address_snapshot ?? null)
+            ? (json_decode($order->address_snapshot, true) ?: [])
+            : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+
+        if (($snapshot['is_tax_inclusive'] ?? true) !== false) {
+            return 0;
+        }
+
+        $snapTax = (int) ($snapshot['cgst_paise'] ?? 0)
+            + (int) ($snapshot['sgst_paise'] ?? 0)
+            + (int) ($snapshot['igst_paise'] ?? 0)
+            + (int) ($snapshot['cess_paise'] ?? 0);
+        if ($snapTax > 0) {
+            return $snapTax;
+        }
+
+        $deliveryFee = max(0, (int) ($order->delivery_fee_paise ?? 0));
+        $packagingFee = max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0));
+        $tipPaise = max(0, (int) ($order->tip_paise ?? ($snapshot['tip_paise'] ?? 0)));
+        $goodsPaid = max(0, (int) ($order->total_paise ?? 0) - $deliveryFee - $packagingFee - $tipPaise);
+        $netGoodsPreTax = max(0, $orderGrossSubtotal - $orderDiscountPaise);
+
+        return max(0, $goodsPaid - $netGoodsPreTax);
+    }
+
+    /**
+     * F-21: Compute line refund including prorated exclusive GST + Cess (using invoiced sale_line_total_paise when present).
+     */
+    private static function computeTaxAwareLineRefundPaise(
+        ?object $saleLine,
+        int $unitPricePaise,
+        float $qty,
+        int $orderGrossSubtotal,
+        int $orderDiscountPaise,
+        int $orderExclusiveTaxPaise,
+    ): int {
+        if ($saleLine !== null && (float) ($saleLine->qty ?? 0) > 0 && (int) ($saleLine->line_total_paise ?? 0) > 0) {
+            return max(0, (int) round(((int) $saleLine->line_total_paise) * ($qty / (float) $saleLine->qty)));
+        }
+
+        $grossLinePaise = (int) round($qty * $unitPricePaise);
+        $share = $orderGrossSubtotal > 0 ? ($grossLinePaise / $orderGrossSubtotal) : 0.0;
+        $proratedDiscount = $orderDiscountPaise > 0 ? (int) round($orderDiscountPaise * $share) : 0;
+        $proratedExclusiveTax = $orderExclusiveTaxPaise > 0 ? (int) round($orderExclusiveTaxPaise * $share) : 0;
+
+        return max(0, $grossLinePaise - $proratedDiscount + $proratedExclusiveTax);
     }
 }

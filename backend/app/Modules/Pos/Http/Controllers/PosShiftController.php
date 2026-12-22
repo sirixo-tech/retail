@@ -7,6 +7,7 @@ use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -131,11 +132,11 @@ class PosShiftController
             'actual_cash_paise' => ['required', 'integer', 'min:0'],
             'terminal_id' => ['nullable', 'uuid'],
             'counter_id' => ['nullable', 'uuid'],
-            'denominations' => ['nullable', 'array', 'min:1'],
+            'denominations' => ['nullable', 'array'],
             'denominations.*.value_paise' => ['required', 'integer', 'in:200000,50000,20000,10000,5000,2000,1000,500,200,100'],
             'denominations.*.count' => ['required', 'integer', 'min:0', 'max:10000'],
         ]);
-        if (isset($data['denominations'])) {
+        if (! empty($data['denominations'])) {
             $counted = 0;
             foreach ($data['denominations'] as $note) {
                 $counted += (int) $note['value_paise'] * (int) $note['count'];
@@ -198,9 +199,14 @@ class PosShiftController
         $expected = $closed['expected'];
         $closedAt = $closed['closed_at'];
 
+        $storeTz = $this->resolveStoreTimezone((string) $model->id, $model->timezone ?? null);
         $closePayload = [
             'id' => $open->id,
             'status' => 'closed',
+            'opened_at' => ! empty($open->opened_at)
+                ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
+            'closed_at' => $closedAt->copy()->utc()->toIso8601String(),
             'opening_cash_paise' => (int) $open->opening_cash_paise,
             'cash_sales_paise' => $expected['sales_paise'],
             'expected_cash_paise' => $expected['expected_paise'],
@@ -211,8 +217,10 @@ class PosShiftController
         try {
             $zJobs = app(ReceiptDispatch::class)->forShiftClose((string) $model->id, array_merge($closePayload, [
                 'counter_id' => $open->counter_id ?? null,
-                'opened_at' => (string) ($open->opened_at ?? ''),
-                'closed_at' => $closedAt->format('d M Y, h:i A'),
+                'opened_at' => ! empty($open->opened_at)
+                    ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->timezone($storeTz)->format('d M Y, h:i A')
+                    : '',
+                'closed_at' => $closedAt->copy()->timezone($storeTz)->format('d M Y, h:i A'),
                 'cashier_name' => $summaryBeforeClose['opened_by_name'] ?? ($request->user()?->name ?? 'Staff'),
                 'paid_in_paise' => $expected['paid_in_paise'],
                 'paid_out_paise' => $expected['paid_out_paise'],
@@ -443,18 +451,23 @@ class PosShiftController
 
         $expectedCash = (int) $open->opening_cash_paise + $cashSalesPaise + $in - $out - $cashRefundsPaise;
 
-        // Unpaid / hold tickets for this store
+        // Unpaid / hold tickets for this store in the store's local calendar day (F-30)
+        $storeTz = $this->resolveStoreTimezone((string) $open->store_id);
+        $dayStartUtc = now($storeTz)->startOfDay()->utc();
+        $dayEndUtc = now($storeTz)->endOfDay()->utc();
         $unpaidCount = Schema::hasTable('orders')
-            ? DB::table('orders')->where('store_id', $open->store_id)->where('payment_status', 'unpaid')->whereDate('created_at', now()->toDateString())->count()
+            ? DB::table('orders')->where('store_id', $open->store_id)->where('payment_status', 'unpaid')->whereBetween('created_at', [$dayStartUtc, $dayEndUtc])->count()
             : 0;
         $unpaidPaise = Schema::hasTable('orders')
-            ? (int) DB::table('orders')->where('store_id', $open->store_id)->where('payment_status', 'unpaid')->whereDate('created_at', now()->toDateString())->sum('total_paise')
+            ? (int) DB::table('orders')->where('store_id', $open->store_id)->where('payment_status', 'unpaid')->whereBetween('created_at', [$dayStartUtc, $dayEndUtc])->sum('total_paise')
             : 0;
 
         return [
             'id' => $open->id,
             'status' => $open->status,
-            'opened_at' => $open->opened_at,
+            'opened_at' => ! empty($open->opened_at)
+                ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                : null,
             'opened_by_name' => $cashier,
             'opening_cash_paise' => (int) $open->opening_cash_paise,
             'sales_this_shift_paise' => $totalSalesPaise,
@@ -529,5 +542,23 @@ class PosShiftController
             'paid_out_paise' => $out,
             'expected_paise' => (int) $open->opening_cash_paise + $sales + $in - $out - $cashRefunds,
         ];
+    }
+
+    private function resolveStoreTimezone(string $storeId, ?string $knownTimezone = null): string
+    {
+        $tz = trim((string) ($knownTimezone ?? ''));
+        if ($tz === '' && Schema::hasColumn('stores', 'timezone')) {
+            $tz = trim((string) (DB::table('stores')->where('id', $storeId)->value('timezone') ?? ''));
+        }
+        if ($tz === '') {
+            return 'Asia/Kolkata';
+        }
+        try {
+            new \DateTimeZone($tz);
+
+            return $tz;
+        } catch (\Throwable) {
+            return 'Asia/Kolkata';
+        }
     }
 }

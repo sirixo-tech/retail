@@ -16,6 +16,7 @@ use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Marketing\Services\MarketingDispatchService;
 use App\Modules\Notifications\Services\SaleNotificationDispatcher;
 use App\Modules\Orders\Support\OrderNumberGenerator;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Pos\Support\Gst;
@@ -99,6 +100,8 @@ class CompleteCashSale
             $cgst = 0;
             $sgst = 0;
             $igst = 0;
+            $cessTotal = 0;
+            $taxCalculator = app(OrderTaxCalculator::class);
             $storeState = substr(preg_replace('/\D+/', '', (string) ($store->state_code ?? ($store->settings['tenant']['stateCode'] ?? ''))) ?? '', 0, 2);
             $buyerState = '';
             $customerPhone = null;
@@ -111,7 +114,8 @@ class CompleteCashSale
                 $customerPhone = $customerRow?->phone_e164 ? (string) $customerRow->phone_e164 : null;
             }
             $interstate = $storeState !== '' && $buyerState !== '' && $storeState !== $buyerState;
-            $isComposition = (bool) ($store->is_composition_dealer ?? ($store->settings['tenant']['isCompositionDealer'] ?? false));
+            $isComposition = (bool) ($store->is_composition_dealer ?? false)
+                || (bool) ($store->settings['tenant']['isCompositionDealer'] ?? false);
 
             $lineItemIds = array_values(array_unique(array_filter(array_map(
                 static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
@@ -164,18 +168,13 @@ class CompleteCashSale
                 $tax = $master?->tax_class_id
                     ? DB::table($this->catalog('tax_classes'))->where('id', $master->tax_class_id)->first()
                     : null;
-                $gstBps = 0;
-                if (! $isComposition) {
-                    $gstBps = (int) ($tax->gst_bps ?? 0);
-                    if ($gstBps === 0) {
-                        $gstBps = (int) ($item->gst_bps ?? 0);
-                    }
-                    if ($gstBps === 0) {
-                        $gstBps = (int) ($store->default_gst_bps ?? 0);
-                    }
-                }
+                // F-32: Use canonical OrderTaxCalculator so explicit 0% GST items are never overridden to default_gst_bps,
+                // inclusive Cess is extracted inside MRP rather than stacked on top, and composition dealers have 0 GST + 0 Cess.
+                $rates = $taxCalculator->resolveLineRates($store, $item, $tax, $isComposition);
+                $gstBps = $rates['gst_bps'];
+                $cessBps = $rates['cess_bps'];
                 $gross = (int) round($unit * $qty);
-                $split = Gst::split($gross, $gstBps, $inclusive, $interstate);
+                $split = $taxCalculator->splitAmount($gross, $gstBps, $cessBps, $inclusive, $interstate);
                 $serial = trim((string) ($line['serial'] ?? ''));
                 if ($serial !== '') {
                     $taken = DB::table('sale_lines')
@@ -192,23 +191,26 @@ class CompleteCashSale
                 $built[] = [
                     'item' => $item,
                     'name' => $name,
-                    'hsn' => $tax->hsn ?? null,
+                    'hsn' => $tax->hsn ?? ($item->hsn_code ?? null),
                     'qty' => $qty,
                     'unit' => $unit,
                     'gross' => $gross,
                     'gst_bps' => $gstBps,
+                    'cess_bps' => $cessBps,
                     'interstate' => $interstate,
                     'discount_paise' => 0,
                     'split' => $split,
+                    'cess_paise' => $split['cess_paise'],
                     'serial' => $serial !== '' ? $serial : null,
                 ];
-                $subtotal += $split['taxable'];
-                $cgst += $split['cgst'];
-                $sgst += $split['sgst'];
-                $igst += $split['igst'];
+                $subtotal += $split['taxable_paise'];
+                $cgst += $split['cgst_paise'];
+                $sgst += $split['sgst_paise'];
+                $igst += $split['igst_paise'];
+                $cessTotal += $split['cess_paise'];
             }
 
-            $preDiscountTotal = $subtotal + $cgst + $sgst + $igst;
+            $preDiscountTotal = $subtotal + $cgst + $sgst + $igst + $cessTotal;
             $totalGross = array_sum(array_column($built, 'gross'));
             $saleId = (string) Str::uuid7();
             $billDiscount = max(0, $discountPaise);
@@ -306,13 +308,14 @@ class CompleteCashSale
             }
 
             // Section 15(3) CGST Act: distribute commercial discounts (bill + coupon) proportionally across lines
-            // BEFORE GST calculation; clamp to $totalGross so header & line discounts never desync (FLOW-18).
+            // BEFORE GST + Cess calculation; clamp to $totalGross so header & line discounts never desync (FLOW-18 + F-32).
             $commercialDiscount = min($billDiscount + $couponDiscount, $totalGross);
             if ($commercialDiscount > 0 && $totalGross > 0) {
                 $subtotal = 0;
                 $cgst = 0;
                 $sgst = 0;
                 $igst = 0;
+                $cessTotal = 0;
                 $remainingDiscount = $commercialDiscount;
                 $lastIndex = count($built) - 1;
 
@@ -326,24 +329,16 @@ class CompleteCashSale
                     $remainingDiscount -= $lineDiscount;
                     $netGross = max(0, (int) $row['gross'] - $lineDiscount);
                     $row['discount_paise'] = $lineDiscount;
-                    $row['split'] = Gst::split($netGross, (int) $row['gst_bps'], $inclusive, (bool) $row['interstate']);
-                    $subtotal += $row['split']['taxable'];
-                    $cgst += $row['split']['cgst'];
-                    $sgst += $row['split']['sgst'];
-                    $igst += $row['split']['igst'];
+                    $row['split'] = $taxCalculator->splitAmount($netGross, (int) $row['gst_bps'], (int) ($row['cess_bps'] ?? 0), $inclusive, (bool) $row['interstate']);
+                    $row['cess_paise'] = $row['split']['cess_paise'];
+                    $subtotal += $row['split']['taxable_paise'];
+                    $cgst += $row['split']['cgst_paise'];
+                    $sgst += $row['split']['sgst_paise'];
+                    $igst += $row['split']['igst_paise'];
+                    $cessTotal += $row['split']['cess_paise'];
                 }
                 unset($row);
             }
-
-            $cessTotal = 0;
-            foreach ($built as &$row) {
-                $rowCessBps = (int) ($row['item']->cess_bps ?? 0);
-                $rowCessPaise = $rowCessBps > 0 ? (int) round(((int) $row['split']['taxable']) * $rowCessBps / 10000) : 0;
-                $row['cess_bps'] = $rowCessBps;
-                $row['cess_paise'] = $rowCessPaise;
-                $cessTotal += $rowCessPaise;
-            }
-            unset($row);
 
             // FLOW-18: Apply loyalty redemption post-tax as a tender/credit (never pre-tax under exclusive GST).
             $postTaxTotal = $subtotal + $cgst + $sgst + $igst + $cessTotal;
@@ -433,14 +428,14 @@ class CompleteCashSale
                     'qty' => $row['qty'],
                     'unit_price_paise' => $row['unit'],
                     'discount_paise' => $row['discount_paise'] ?? 0,
-                    'taxable_paise' => $row['split']['taxable'],
+                    'taxable_paise' => $row['split']['taxable_paise'],
                     'gst_bps' => $row['gst_bps'],
                     'cess_bps' => (int) ($row['cess_bps'] ?? 0),
-                    'cgst_paise' => $row['split']['cgst'],
-                    'sgst_paise' => $row['split']['sgst'],
-                    'igst_paise' => $row['split']['igst'],
-                    'cess_paise' => (int) ($row['cess_paise'] ?? 0),
-                    'line_total_paise' => $row['split']['total'] + (int) ($row['cess_paise'] ?? 0),
+                    'cgst_paise' => $row['split']['cgst_paise'],
+                    'sgst_paise' => $row['split']['sgst_paise'],
+                    'igst_paise' => $row['split']['igst_paise'],
+                    'cess_paise' => (int) ($row['split']['cess_paise'] ?? 0),
+                    'line_total_paise' => $row['split']['line_total_paise'],
                     'serial' => $row['serial'],
                     'created_at' => now(),
                     'updated_at' => now(),

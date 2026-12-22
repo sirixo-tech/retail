@@ -345,7 +345,7 @@ class DeliveryTimeSlotController extends Controller
 
         $promiseSvc = app(DeliveryPromiseService::class);
         $promiseCfg = $promiseSvc->configForStore($store);
-        $computedPromise = $promiseSvc->computeForOrder($store);
+        $computedPromise = $promiseSvc->computeForOrder($store, $requestedDate);
 
         return ApiResponse::ok([
             'date' => $requestedDate,

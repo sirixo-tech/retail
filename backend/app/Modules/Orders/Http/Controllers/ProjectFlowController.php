@@ -370,7 +370,11 @@ class ProjectFlowController
 
     public function pick(Request $request, string $order, string $line): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
+            ?: (app(\App\Support\Tenancy\TenantContext::class)->id() ?? '')
+        );
         $data = $request->validate([
             'result' => ['required', 'string', 'in:picked,unavailable,substituted,damaged'],
             'substitute_item_id' => ['nullable', 'uuid'],

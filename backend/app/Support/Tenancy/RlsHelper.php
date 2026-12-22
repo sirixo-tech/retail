@@ -195,6 +195,7 @@ class RlsHelper
         'email_suppressions',
         'push_campaigns',
         'push_device_tokens',
+        'idempotency_keys',
     ];
 
     public static function enableRls(string $table, bool $allowNullTenant = false): void

@@ -7,6 +7,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -242,14 +243,17 @@ class StorefrontCustomerAuthService
             return null;
         }
 
-        // Sliding 90-day touch at most every 5 minutes to avoid write amplification.
-        if (! $session->last_used_at || now()->diffInMinutes($session->last_used_at) >= 5) {
+        // Sliding 90-day touch at most every 5 minutes to avoid write amplification (Carbon 3 safe).
+        if (! $session->last_used_at || Carbon::parse((string) $session->last_used_at)->lte(now()->subMinutes(5))) {
             $now = now();
+            $nextExpiresAt = $now->copy()->addDays(self::GLOBAL_SESSION_TTL_DAYS);
             DB::table('global_shopper_sessions')->where('id', $session->id)->update([
                 'last_used_at' => $now,
-                'expires_at' => $now->copy()->addDays(self::GLOBAL_SESSION_TTL_DAYS),
+                'expires_at' => $nextExpiresAt,
                 'updated_at' => $now,
             ]);
+            $session->last_used_at = $now->toDateTimeString();
+            $session->expires_at = $nextExpiresAt->toDateTimeString();
         }
 
         return [
@@ -282,22 +286,49 @@ class StorefrontCustomerAuthService
 
     /**
      * Transparently JIT-resolve or create an isolated tenant `customers` row for a Global Shopper
-     * safely inside TenantContext (PostgreSQL RLS compatible), linking any prior guest orders.
+     * safely inside TenantContext (PostgreSQL RLS compatible).
+     *
+     * SEC (F-01): NEVER auto-link to pre-existing tenant `customers` or guest orders using an
+     * unverified email or phone number. Only verified phone OTP, verified email, Google sub,
+     * Apple sub, or an explicit `customers.global_shopper_id` link may bind an existing customer row.
      */
     public function findOrCreateTenantCustomerForGlobalShopper(string $tenantId, object $shopper): object
     {
         return app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $shopper): object {
+            $hasGlobalShopperCol = Schema::hasColumn('customers', 'global_shopper_id');
             $hasGoogleSubCol = Schema::hasColumn('customers', 'google_sub');
-            $phoneVariants = $this->phoneVariants($shopper->phone_e164 ?? null);
-            $email = ! empty($shopper->email) ? strtolower(trim((string) $shopper->email)) : '';
+            $hasAppleSubCol = Schema::hasColumn('customers', 'apple_sub');
+
+            $shopperId = (string) $shopper->id;
+            $phoneVerified = property_exists($shopper, 'phone_verified_at') && ! empty($shopper->phone_verified_at);
             $googleSub = ! empty($shopper->google_sub) ? trim((string) $shopper->google_sub) : '';
+            $appleSub = property_exists($shopper, 'apple_sub') && ! empty($shopper->apple_sub)
+                ? trim((string) $shopper->apple_sub)
+                : '';
+            $emailVerified = (property_exists($shopper, 'email_verified_at') && ! empty($shopper->email_verified_at))
+                || $googleSub !== '';
+
+            $phoneVariants = $phoneVerified ? $this->phoneVariants($shopper->phone_e164 ?? null) : [];
+            $email = ! empty($shopper->email) ? strtolower(trim((string) $shopper->email)) : '';
 
             $existing = null;
-            if ($phoneVariants !== []) {
+            if ($hasGlobalShopperCol) {
+                $existing = DB::table('customers')
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->where('global_shopper_id', $shopperId)
+                    ->orderByDesc('updated_at')
+                    ->first();
+            }
+
+            if (! $existing && $phoneVerified && $phoneVariants !== []) {
                 $existing = DB::table('customers')
                     ->where('tenant_id', $tenantId)
                     ->whereNull('deleted_at')
                     ->whereIn('phone_e164', $phoneVariants)
+                    ->when($hasGlobalShopperCol, fn ($q) => $q->where(function ($sub) use ($shopperId): void {
+                        $sub->whereNull('global_shopper_id')->orWhere('global_shopper_id', $shopperId);
+                    }))
                     ->orderByDesc('updated_at')
                     ->first();
             }
@@ -311,18 +342,30 @@ class StorefrontCustomerAuthService
                     ->first();
             }
 
-            if (! $existing && $email !== '') {
+            if (! $existing && $hasAppleSubCol && $appleSub !== '') {
+                $existing = DB::table('customers')
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->where('apple_sub', $appleSub)
+                    ->orderByDesc('updated_at')
+                    ->first();
+            }
+
+            if (! $existing && $emailVerified && $email !== '') {
                 $existing = DB::table('customers')
                     ->where('tenant_id', $tenantId)
                     ->whereNull('deleted_at')
                     ->whereRaw('LOWER(email) = ?', [$email])
+                    ->when($hasGlobalShopperCol, fn ($q) => $q->where(function ($sub) use ($shopperId): void {
+                        $sub->whereNull('global_shopper_id')->orWhere('global_shopper_id', $shopperId);
+                    }))
                     ->orderByDesc('updated_at')
                     ->first();
             }
 
             // Compute preferred tenant phone representation (10-digit for Indian numbers to stay consistent with POS/storefront).
             $storedPhone = null;
-            if (! empty($shopper->phone_e164)) {
+            if ($phoneVerified && ! empty($shopper->phone_e164)) {
                 $digits = preg_replace('/\D+/', '', (string) $shopper->phone_e164) ?? '';
                 if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
                     $storedPhone = substr($digits, -10);
@@ -340,19 +383,25 @@ class StorefrontCustomerAuthService
 
             if ($existing) {
                 $updates = [];
+                if ($hasGlobalShopperCol && empty($existing->global_shopper_id)) {
+                    $updates['global_shopper_id'] = $shopperId;
+                }
                 if (
                     $shopperName !== ''
                     && (empty($existing->name) || in_array($existing->name, ['Customer', 'Store Guest', 'Shopper'], true))
                 ) {
                     $updates['name'] = $shopperName;
                 }
-                if ($email !== '' && empty($existing->email)) {
+                if ($emailVerified && $email !== '' && empty($existing->email)) {
                     $updates['email'] = $email;
                 }
                 if ($hasGoogleSubCol && $googleSub !== '' && empty($existing->google_sub)) {
                     $updates['google_sub'] = $googleSub;
                 }
-                if ($storedPhone !== null && empty($existing->phone_e164)) {
+                if ($hasAppleSubCol && $appleSub !== '' && empty($existing->apple_sub)) {
+                    $updates['apple_sub'] = $appleSub;
+                }
+                if ($phoneVerified && $storedPhone !== null && empty($existing->phone_e164)) {
                     $phoneConflict = DB::table('customers')
                         ->where('tenant_id', $tenantId)
                         ->where('id', '!=', $existing->id)
@@ -369,11 +418,28 @@ class StorefrontCustomerAuthService
                     $existing = DB::table('customers')->where('id', $existing->id)->first();
                 }
 
-                if (! empty($existing->phone_e164)) {
+                if ($phoneVerified && ! empty($existing->phone_e164)) {
                     $this->linkGuestOrdersToCustomer($tenantId, $existing);
                 }
 
                 return $existing;
+            }
+
+            // Avoid stamping an unverified email onto a brand-new row if another customer already owns that email in this tenant.
+            $safeEmail = null;
+            if ($email !== '') {
+                if ($emailVerified) {
+                    $safeEmail = $email;
+                } else {
+                    $emailTakenInTenant = DB::table('customers')
+                        ->where('tenant_id', $tenantId)
+                        ->whereNull('deleted_at')
+                        ->whereRaw('LOWER(email) = ?', [$email])
+                        ->exists();
+                    if (! $emailTakenInTenant) {
+                        $safeEmail = $email;
+                    }
+                }
             }
 
             $id = (string) Str::uuid7();
@@ -383,29 +449,42 @@ class StorefrontCustomerAuthService
                 'tenant_id' => $tenantId,
                 'name' => $shopperName !== '' ? $shopperName : 'Shopper',
                 'phone_e164' => $storedPhone,
-                'email' => $email !== '' ? $email : null,
+                'email' => $safeEmail,
                 'loyalty_points' => 0,
                 'created_at' => $now,
                 'updated_at' => $now,
             ];
+            if ($hasGlobalShopperCol) {
+                $insert['global_shopper_id'] = $shopperId;
+            }
             if ($hasGoogleSubCol && $googleSub !== '') {
                 $insert['google_sub'] = $googleSub;
+            }
+            if ($hasAppleSubCol && $appleSub !== '') {
+                $insert['apple_sub'] = $appleSub;
             }
 
             try {
                 DB::table('customers')->insert($insert);
                 $created = DB::table('customers')->where('id', $id)->first();
             } catch (QueryException) {
-                // Handle rare concurrent JIT creation race gracefully by re-querying
+                // Handle rare concurrent JIT creation race gracefully by re-querying ONLY verified/owned keys
                 $created = null;
-                if ($phoneVariants !== []) {
+                if ($hasGlobalShopperCol) {
+                    $created = DB::table('customers')
+                        ->where('tenant_id', $tenantId)
+                        ->whereNull('deleted_at')
+                        ->where('global_shopper_id', $shopperId)
+                        ->first();
+                }
+                if (! $created && $phoneVerified && $phoneVariants !== []) {
                     $created = DB::table('customers')
                         ->where('tenant_id', $tenantId)
                         ->whereNull('deleted_at')
                         ->whereIn('phone_e164', $phoneVariants)
                         ->first();
                 }
-                if (! $created && $email !== '') {
+                if (! $created && $emailVerified && $email !== '') {
                     $created = DB::table('customers')
                         ->where('tenant_id', $tenantId)
                         ->whereNull('deleted_at')
@@ -417,7 +496,7 @@ class StorefrontCustomerAuthService
                 }
             }
 
-            if ($created && ! empty($created->phone_e164)) {
+            if ($created && $phoneVerified && ! empty($created->phone_e164)) {
                 $this->linkGuestOrdersToCustomer($tenantId, $created);
             }
 
@@ -428,36 +507,67 @@ class StorefrontCustomerAuthService
     /**
      * Find all linked non-deleted tenant `customers` rows across active tenants for a Global Shopper.
      *
+     * SEC (F-01): Only matches by explicit `global_shopper_id`, verified `phone_e164`,
+     * verified `email`, `google_sub`, or `apple_sub` — NEVER unverified email/phone!
+     *
      * @return Collection<int, object>
      */
     public function findLinkedTenantCustomersForGlobalShopper(object $shopper): Collection
     {
-        $phoneVariants = $this->phoneVariants($shopper->phone_e164 ?? null);
-        $email = ! empty($shopper->email) ? strtolower(trim((string) $shopper->email)) : '';
+        $shopperId = (string) ($shopper->id ?? '');
+        $phoneVerified = property_exists($shopper, 'phone_verified_at') && ! empty($shopper->phone_verified_at);
         $googleSub = ! empty($shopper->google_sub) ? trim((string) $shopper->google_sub) : '';
+        $appleSub = property_exists($shopper, 'apple_sub') && ! empty($shopper->apple_sub)
+            ? trim((string) $shopper->apple_sub)
+            : '';
+        $emailVerified = (property_exists($shopper, 'email_verified_at') && ! empty($shopper->email_verified_at))
+            || $googleSub !== '';
 
-        if ($phoneVariants === [] && $email === '' && $googleSub === '') {
-            return collect();
-        }
+        $phoneVariants = $phoneVerified ? $this->phoneVariants($shopper->phone_e164 ?? null) : [];
+        $email = ($emailVerified && ! empty($shopper->email)) ? strtolower(trim((string) $shopper->email)) : '';
 
-        return app(TenantContext::class)->withoutTenantScope(function () use ($phoneVariants, $email, $googleSub): Collection {
+        return app(TenantContext::class)->withoutTenantScope(function () use ($shopperId, $phoneVariants, $email, $googleSub, $appleSub): Collection {
+            $hasGlobalShopperCol = Schema::hasColumn('customers', 'global_shopper_id');
             $hasGoogleSubCol = Schema::hasColumn('customers', 'google_sub');
+            $hasAppleSubCol = Schema::hasColumn('customers', 'apple_sub');
+
+            if (
+                (! $hasGlobalShopperCol || $shopperId === '')
+                && $phoneVariants === []
+                && $email === ''
+                && (! $hasGoogleSubCol || $googleSub === '')
+                && (! $hasAppleSubCol || $appleSub === '')
+            ) {
+                return collect();
+            }
 
             $rows = DB::table('customers')
                 ->join('tenants', 'tenants.id', '=', 'customers.tenant_id')
                 ->where('tenants.status', 'active')
                 ->whereNull('tenants.deleted_at')
                 ->whereNull('customers.deleted_at')
-                ->where(function ($q) use ($phoneVariants, $email, $googleSub, $hasGoogleSubCol): void {
+                ->where(function ($q) use ($shopperId, $phoneVariants, $email, $googleSub, $appleSub, $hasGlobalShopperCol, $hasGoogleSubCol, $hasAppleSubCol): void {
                     $added = false;
+                    if ($hasGlobalShopperCol && $shopperId !== '') {
+                        $q->where('customers.global_shopper_id', $shopperId);
+                        $added = true;
+                    }
                     if ($phoneVariants !== []) {
-                        $q->whereIn('customers.phone_e164', $phoneVariants);
+                        $added
+                            ? $q->orWhereIn('customers.phone_e164', $phoneVariants)
+                            : $q->whereIn('customers.phone_e164', $phoneVariants);
                         $added = true;
                     }
                     if ($hasGoogleSubCol && $googleSub !== '') {
                         $added
                             ? $q->orWhere('customers.google_sub', $googleSub)
                             : $q->where('customers.google_sub', $googleSub);
+                        $added = true;
+                    }
+                    if ($hasAppleSubCol && $appleSub !== '') {
+                        $added
+                            ? $q->orWhere('customers.apple_sub', $appleSub)
+                            : $q->where('customers.apple_sub', $appleSub);
                         $added = true;
                     }
                     if ($email !== '') {
@@ -576,12 +686,17 @@ class StorefrontCustomerAuthService
             return null;
         }
 
-        // Sliding touch at most every 5 minutes to avoid write amplification.
-        if (! $session->last_used_at || now()->diffInMinutes($session->last_used_at) >= 5) {
+        // Sliding 30-day touch at most every 5 minutes to avoid write amplification (Carbon 3 safe).
+        if (! $session->last_used_at || Carbon::parse((string) $session->last_used_at)->lte(now()->subMinutes(5))) {
+            $now = now();
+            $nextExpiresAt = $now->copy()->addDays(self::SESSION_TTL_DAYS);
             DB::table('customer_sessions')->where('id', $session->id)->update([
-                'last_used_at' => now(),
-                'updated_at' => now(),
+                'last_used_at' => $now,
+                'expires_at' => $nextExpiresAt,
+                'updated_at' => $now,
             ]);
+            $session->last_used_at = $now->toDateTimeString();
+            $session->expires_at = $nextExpiresAt->toDateTimeString();
         }
 
         return [

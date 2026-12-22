@@ -7795,6 +7795,77 @@
                 }
             }
         },
+        "/api/v1/auth/logout": {
+            "post": {
+                "operationId": "post_auth_logout",
+                "tags": [
+                    "Authentication"
+                ],
+                "summary": "Logout (Auth)",
+                "description": "Processes or creates `/api/v1/auth/logout` under Authentication (`AuthController@logout`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Logout (Auth).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/auth/logout-everywhere": {
             "post": {
                 "operationId": "post_auth_logout_everywhere",
@@ -42688,6 +42759,23 @@
                                     },
                                     "refund": {
                                         "type": "boolean"
+                                    },
+                                    "target_status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "cancelled",
+                                            "rejected"
+                                        ]
+                                    },
+                                    "pin": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 12
                                     }
                                 },
                                 "additionalProperties": true
@@ -42834,7 +42922,7 @@
                     "Orders"
                 ],
                 "summary": "Pick (Project Flow)",
-                "description": "Processes or creates `/api/v1/orders/{order}/lines/{line}/pick` under Orders (`ProjectFlowController@pick`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.pick.",
+                "description": "Processes or creates `/api/v1/orders/{order}/lines/{line}/pick` under Orders (`ProjectFlowController@pick`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.pick, orders.manage, pos.sell.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -42950,7 +43038,9 @@
                     }
                 ],
                 "x-permissions": [
-                    "orders.pick"
+                    "orders.pick",
+                    "orders.manage",
+                    "pos.sell"
                 ],
                 "x-rate-limit": "api"
             }
@@ -43238,6 +43328,13 @@
                                             "null"
                                         ],
                                         "maxLength": 8
+                                    },
+                                    "reason": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
                                     }
                                 },
                                 "additionalProperties": true,
@@ -64880,6 +64977,83 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/pos/terminal/token/refresh": {
+            "post": {
+                "operationId": "post_pos_terminal_token_refresh",
+                "tags": [
+                    "POS & Reports"
+                ],
+                "summary": "Refresh terminal token (Terminal)",
+                "description": "Processes or creates `/api/v1/pos/terminal/token/refresh` under POS & Reports (`TerminalController@refreshTerminalToken`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Refresh terminal token (Terminal).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "30,1"
+            }
+        },
         "/api/v1/pos/terminals/{terminal}/heartbeat": {
             "post": {
                 "operationId": "post_pos_terminals_by_terminal_heartbeat",
@@ -72287,6 +72461,118 @@
                 "x-rate-limit": "30,1"
             }
         },
+        "/api/v1/public/shopper/auth/apple": {
+            "post": {
+                "operationId": "post_public_shopper_auth_apple",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Apple auth (Global Shopper)",
+                "description": "Processes or creates `/api/v1/public/shopper/auth/apple` under Public & Storefront (`GlobalShopperController@appleAuth`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Apple auth (Global Shopper).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "identity_token": {
+                                        "type": "string",
+                                        "minLength": 20,
+                                        "maxLength": 8192
+                                    },
+                                    "authorization_code": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 1024
+                                    },
+                                    "name": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "email": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "email",
+                                        "maxLength": 191
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "identity_token"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "login"
+            }
+        },
+        "/api/v1/public/shopper/auth/config": {
+            "get": {
+                "operationId": "get_public_shopper_auth_config",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Auth config (Global Shopper)",
+                "description": "Retrieves `/api/v1/public/shopper/auth/config` under Public & Storefront (`GlobalShopperController@authConfig`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "60,1"
+            }
+        },
         "/api/v1/public/shopper/auth/google": {
             "post": {
                 "operationId": "post_public_shopper_auth_google",
@@ -72667,6 +72953,20 @@
                                         ],
                                         "maxLength": 24
                                     },
+                                    "otp": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 12
+                                    },
+                                    "phone_otp": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 12
+                                    },
                                     "avatar_url": {
                                         "type": [
                                             "string",
@@ -73022,6 +73322,20 @@
                                             "null"
                                         ],
                                         "maxLength": 24
+                                    },
+                                    "otp": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 12
+                                    },
+                                    "phone_otp": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 12
                                     }
                                 },
                                 "additionalProperties": true,
@@ -76265,7 +76579,10 @@
                                         "maxLength": 140
                                     },
                                     "requester_phone": {
-                                        "type": "string",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
                                         "maxLength": 32
                                     },
                                     "requester_email": {
@@ -76313,7 +76630,6 @@
                                 "additionalProperties": true,
                                 "required": [
                                     "requester_name",
-                                    "requester_phone",
                                     "category",
                                     "subject",
                                     "description"
@@ -107784,7 +108100,7 @@
             }
         }
     },
-    "x-total-endpoints": 903,
-    "x-total-paths": 903,
-    "x-total-operations": 1118
+    "x-total-endpoints": 907,
+    "x-total-paths": 907,
+    "x-total-operations": 1122
 }

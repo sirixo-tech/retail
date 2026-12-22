@@ -177,7 +177,7 @@ class PosAppController
                 }
                 $expected = hash_hmac('sha256', trim((string) $data['otp']), (string) config('app.key'));
                 if (! hash_equals((string) $otpRow->code_hash, $expected)) {
-                    DB::table('phone_otps')->where('id', $otpRow->id)->update(['attempts' => (int) ($otpRow->attempts ?? 0) + 1]);
+                    DB::table('phone_otps')->where('id', $otpRow->id)->increment('attempts');
 
                     return ApiResponse::error('auth.invalid_code', 'That mobile code is not valid.', 422);
                 }
@@ -463,7 +463,7 @@ class PosAppController
 
             $expected = hash_hmac('sha256', (string) $data['code'], (string) config('app.key'));
             if (! hash_equals((string) $row->code_hash, $expected)) {
-                DB::table('phone_otps')->where('id', $row->id)->update(['attempts' => (int) $row->attempts + 1]);
+                DB::table('phone_otps')->where('id', $row->id)->increment('attempts');
 
                 return ApiResponse::error('auth.invalid_code', 'That code is not valid.', 422);
             }
@@ -566,6 +566,20 @@ class PosAppController
             ->first();
         if (! $counter) {
             return ApiResponse::error('resource.not_found', 'Terminal not found.', 404);
+        }
+
+        // SEC (F-35): Enforce self-terminal isolation for paired TerminalDevices & branch scope for human staff
+        $actor = $request->user();
+        if ($actor instanceof TerminalDevice) {
+            if ((string) $actor->id !== (string) $counter->id) {
+                return ApiResponse::error(
+                    'permission.device_scope_denied',
+                    'A paired terminal device can only send heartbeats for itself.',
+                    403,
+                );
+            }
+        } elseif ($denied = $this->permissions->assertStoreAllowed($request, (string) $counter->store_id, $tenantId)) {
+            return $denied;
         }
 
         $data = $request->validate([
@@ -717,7 +731,17 @@ class PosAppController
             'clear_pin' => ['sometimes', 'boolean'],
         ]);
 
-        if (! empty($data['current_pin']) && ! empty($counter->pin_hash)) {
+        $wantsPinMutation = ! empty($data['clear_pin'])
+            || (isset($data['pin']) && $data['pin'] !== null && trim((string) $data['pin']) !== '');
+        if (! empty($counter->pin_hash) && $wantsPinMutation) {
+            $currentPin = trim((string) ($data['current_pin'] ?? ''));
+            if ($currentPin === '') {
+                return ApiResponse::error('auth.pin_required', 'Current terminal PIN is required to change or clear the terminal PIN.', 401);
+            }
+            if (! Hash::check($currentPin, (string) $counter->pin_hash)) {
+                return ApiResponse::error('auth.invalid_pin', 'Current terminal PIN is incorrect.', 401);
+            }
+        } elseif (! empty($data['current_pin']) && ! empty($counter->pin_hash)) {
             if (! Hash::check((string) $data['current_pin'], (string) $counter->pin_hash)) {
                 return ApiResponse::error('auth.invalid_pin', 'Current terminal PIN is incorrect.', 401);
             }
@@ -803,6 +827,20 @@ class PosAppController
             ->first();
         if (! $counter) {
             return ApiResponse::error('resource.not_found', 'Terminal not found.', 404);
+        }
+
+        // SEC (F-35): Enforce self-terminal isolation for paired TerminalDevices & branch scope for human staff
+        $actor = $request->user();
+        if ($actor instanceof TerminalDevice) {
+            if ((string) $actor->id !== (string) $counter->id) {
+                return ApiResponse::error(
+                    'permission.device_scope_denied',
+                    'A paired terminal device can only unpair itself.',
+                    403,
+                );
+            }
+        } elseif ($denied = $this->permissions->assertStoreAllowed($request, (string) $counter->store_id, $tenantId)) {
+            return $denied;
         }
 
         $data = $request->validate([
@@ -1006,10 +1044,12 @@ class PosAppController
         )));
 
         $tokenName = $terminalId !== '' ? "terminal:{$terminalId}:staff:{$staffUser->id}" : "pos-staff:{$staffUser->id}";
-        $newToken = $staffUser->createToken($tokenName, $abilities, now()->addHours(12));
+        $pinExpiresAt = now()->addHours(12);
+        $newToken = $staffUser->createToken($tokenName, $abilities, $pinExpiresAt);
 
         return ApiResponse::ok([
             'token' => $newToken->plainTextToken,
+            'expires_at' => $pinExpiresAt->copy()->utc()->toIso8601String(),
             'user' => [
                 'id' => (string) $staffUser->id,
                 'name' => (string) $staffUser->name,
@@ -1176,38 +1216,85 @@ class PosAppController
 
         $shiftPayload = null;
         if ($openShift) {
-            $cashSales = (int) DB::table('sale_payments')
+            // F-32: Net cash sales = cash tender minus change given on non-voided sales (matching PosShiftController::expectedCash)
+            $cashPayments = DB::table('sale_payments')
                 ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
                 ->where('sales.shift_id', $openShift->id)
-                ->where('sales.status', 'completed')
+                ->where('sales.status', '!=', 'voided')
                 ->where('sale_payments.method', 'cash')
-                ->sum('sale_payments.amount_paise');
+                ->get(['sale_payments.amount_paise', 'sale_payments.change_paise']);
+            $cashSales = (int) $cashPayments->sum(static fn ($row): int => max(0, (int) $row->amount_paise - (int) ($row->change_paise ?? 0)));
             $totalSales = (int) DB::table('sales')
                 ->where('shift_id', $openShift->id)
-                ->where('status', 'completed')
+                ->where('status', '!=', 'voided')
                 ->sum('total_paise');
             $salesCount = (int) DB::table('sales')
                 ->where('shift_id', $openShift->id)
-                ->where('status', 'completed')
+                ->where('status', '!=', 'voided')
                 ->count();
             $cashIn = Schema::hasTable('shift_cash_movements')
                 ? (int) DB::table('shift_cash_movements')->where('shift_id', $openShift->id)->where('direction', 'in')->sum('amount_paise')
                 : 0;
+            $khataCashIn = (Schema::hasTable('khata_entries') && Schema::hasColumn('khata_entries', 'payment_method'))
+                ? (int) DB::table('khata_entries')
+                    ->where('tenant_id', $openShift->tenant_id)
+                    ->where('direction', 'collect')
+                    ->where('payment_method', 'cash')
+                    ->where(function ($q) use ($openShift): void {
+                        $q->where('shift_id', $openShift->id)
+                            ->orWhere(function ($sub) use ($openShift): void {
+                                $sub->whereNull('shift_id')
+                                    ->where('store_id', $openShift->store_id)
+                                    ->where('created_at', '>=', $openShift->opened_at);
+                            });
+                    })
+                    ->sum('amount_paise')
+                : 0;
+            $cashIn += $khataCashIn;
             $cashOut = Schema::hasTable('shift_cash_movements')
                 ? (int) DB::table('shift_cash_movements')->where('shift_id', $openShift->id)->where('direction', 'out')->sum('amount_paise')
                 : 0;
 
+            $cashRefunds = 0;
+            if (Schema::hasTable('sale_credit_notes')) {
+                $notes = DB::table('sale_credit_notes as cn')
+                    ->join('sales as s', 's.id', '=', 'cn.sale_id')
+                    ->where('cn.tenant_id', $openShift->tenant_id)
+                    ->where('s.store_id', $openShift->store_id)
+                    ->where(function ($w) use ($openShift): void {
+                        $w->where('s.shift_id', $openShift->id)
+                            ->orWhere('cn.created_at', '>=', $openShift->opened_at);
+                    })
+                    ->get(['cn.sale_id', 'cn.total_paise']);
+                if ($notes->isNotEmpty()) {
+                    $cashSaleIds = DB::table('sale_payments')
+                        ->whereIn('sale_id', $notes->pluck('sale_id')->unique()->values()->all())
+                        ->where('method', 'cash')
+                        ->pluck('sale_id')
+                        ->flip()
+                        ->all();
+                    foreach ($notes as $n) {
+                        if (isset($cashSaleIds[$n->sale_id])) {
+                            $cashRefunds += (int) ($n->total_paise ?? 0);
+                        }
+                    }
+                }
+            }
+
             $shiftPayload = [
                 'id' => (string) $openShift->id,
                 'counter_id' => (string) $openShift->counter_id,
-                'opened_at' => (string) $openShift->opened_at,
+                'opened_at' => ! empty($openShift->opened_at)
+                    ? \Illuminate\Support\Carbon::parse((string) $openShift->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                    : null,
                 'opening_cash_paise' => (int) $openShift->opening_cash_paise,
                 'cash_sales_paise' => $cashSales,
+                'cash_refunds_paise' => $cashRefunds,
                 'total_sales_paise' => $totalSales,
                 'sales_count' => $salesCount,
                 'cash_in_paise' => $cashIn,
                 'cash_out_paise' => $cashOut,
-                'expected_cash_paise' => (int) $openShift->opening_cash_paise + $cashSales + $cashIn - $cashOut,
+                'expected_cash_paise' => (int) $openShift->opening_cash_paise + $cashSales + $cashIn - $cashOut - $cashRefunds,
                 'status' => (string) $openShift->status,
             ];
         }
@@ -1476,8 +1563,9 @@ class PosAppController
             ->selectRaw('COUNT(*) as cnt, MAX(updated_at) as max_at')
             ->first();
 
-        $holdsStats = Schema::hasTable('held_carts')
-            ? DB::table('held_carts')->where('store_id', $store->id)->selectRaw('COUNT(*) as cnt, MAX(updated_at) as max_at')->first()
+        // F-40: Query actual `pos_holds` table (legacy `held_carts` does not exist)
+        $holdsStats = Schema::hasTable('pos_holds')
+            ? DB::table('pos_holds')->where('store_id', $store->id)->selectRaw('COUNT(*) as cnt, MAX(updated_at) as max_at')->first()
             : null;
 
         $shiftRow = DB::table('shifts')
@@ -1768,7 +1856,8 @@ class PosAppController
             $baseAbilities,
             $scopeAbilities,
         )));
-        $token = $user->createToken($tokenPrefix.':'.$safeDevice, $abilities, now()->addDays(30));
+        $tokenExpiresAt = now()->addDays(30);
+        $token = $user->createToken($tokenPrefix.':'.$safeDevice, $abilities, $tokenExpiresAt);
 
         AuditLog::write((string) $tenant->id, (string) $user->id, $auditAction, $safeDevice, ['store_id' => (string) $activeStore->id]);
 
@@ -1778,6 +1867,7 @@ class PosAppController
 
         return ApiResponse::ok(array_merge([
             'token' => $token->plainTextToken,
+            'expires_at' => $tokenExpiresAt->copy()->utc()->toIso8601String(),
             'must_change_password' => (bool) ($user->must_change_password ?? false),
             'active_store_id' => (string) $activeStore->id,
             'user' => [

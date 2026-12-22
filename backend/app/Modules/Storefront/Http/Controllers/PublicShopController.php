@@ -1139,7 +1139,7 @@ class PublicShopController
             }
             $expected = hash_hmac('sha256', $rawCode, (string) config('app.key'));
             if (! hash_equals($row->code_hash, $expected)) {
-                DB::table('customer_otps')->where('id', $row->id)->update(['attempts' => (int) $row->attempts + 1]);
+                DB::table('customer_otps')->where('id', $row->id)->increment('attempts');
 
                 return ApiResponse::error('auth.invalid_code', 'That code is not valid.', 422);
             }

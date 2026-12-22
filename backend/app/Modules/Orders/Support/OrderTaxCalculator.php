@@ -76,7 +76,8 @@ class OrderTaxCalculator
     ): array {
         $effectiveDispatch = $dispatchStore ?? $store;
         $storeSettings = is_array($store->settings) ? $store->settings : [];
-        $isComposition = (bool) ($store->is_composition_dealer ?? ($storeSettings['tenant']['isCompositionDealer'] ?? false));
+        $isComposition = (bool) ($store->is_composition_dealer ?? false)
+            || (bool) ($storeSettings['tenant']['isCompositionDealer'] ?? false);
         $inclusive = $this->isTaxInclusive($store, $addressSnapshot);
 
         $dispatchState = $this->normalizeStateCode(

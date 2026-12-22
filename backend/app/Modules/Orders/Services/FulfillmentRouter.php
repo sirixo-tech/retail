@@ -30,10 +30,9 @@ use Illuminate\Support\Facades\Schema;
  */
 class FulfillmentRouter
 {
+    // F-58: Canonical active load statuses (removed ghost 'new' and 'confirmed')
     public const ACTIVE_LOAD_STATUSES = [
-        'new',
         'placed',
-        'confirmed',
         'accepted',
         'packing',
     ];

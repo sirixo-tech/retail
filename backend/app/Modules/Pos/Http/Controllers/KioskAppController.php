@@ -1446,11 +1446,11 @@ class KioskAppController extends Controller
         $activeStoreOrders = DB::table('orders')
             ->where('tenant_id', $ctx['tenant_id'])
             ->where('store_id', $ctx['store_id'])
-            ->whereNotIn('status', ['delivered', 'picked_up', 'completed', 'collected', 'cancelled', 'rejected', 'voided'])
+            ->whereNotIn('status', ['delivered', 'picked_up', 'cancelled', 'rejected', 'voided'])
             ->get(['id', 'status', 'payment_status']);
 
         $needsAttention = [
-            'pending' => $activeStoreOrders->filter(fn ($o) => in_array((string) $o->status, ['pending', 'placed', 'accepted'], true))->count(),
+            'pending' => $activeStoreOrders->filter(fn ($o) => in_array((string) $o->status, ['placed', 'accepted'], true))->count(),
             'packing' => $activeStoreOrders->filter(fn ($o) => (string) $o->status === 'packing')->count(),
             'ready' => $activeStoreOrders->filter(fn ($o) => in_array((string) $o->status, ['ready', 'ready_for_pickup', 'partner_assigned'], true))->count(),
             'unpaid' => $activeStoreOrders->filter(fn ($o) => (string) $o->status === 'awaiting_payment' || in_array((string) $o->payment_status, ['unpaid', 'pending'], true))->count(),
@@ -1584,11 +1584,11 @@ class KioskAppController extends Controller
             if ($statusFilter !== '' && $statusFilter !== 'all') {
                 match ($statusFilter) {
                     'pending' => $query->whereIn('status', [
-                        'pending', 'placed', 'accepted', 'awaiting_payment', 'packing', 'ready', 'ready_for_pickup', 'partner_assigned',
+                        'placed', 'accepted', 'awaiting_payment', 'packing', 'ready', 'ready_for_pickup', 'partner_assigned',
                     ]),
                     'paid' => $query->whereIn('payment_status', ['paid', 'captured'])
                         ->whereNotIn('status', ['cancelled', 'rejected', 'voided']),
-                    'completed' => $query->whereIn('status', ['completed', 'picked_up', 'delivered', 'collected']),
+                    'completed' => $query->whereIn('status', ['picked_up', 'delivered']),
                     'cancelled' => $query->whereIn('status', ['cancelled', 'rejected', 'voided']),
                     default => $query->where('status', $statusFilter),
                 };

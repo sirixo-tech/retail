@@ -198,23 +198,33 @@ class PlatformPushController
             'topics.*' => ['string', 'max:64'],
         ]);
 
-        $tenantId = $request->session()->get('tenant_id') ?: $request->user()?->tenant_id;
+        $tenantId = $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: $request->user()?->tenant_id;
         $userId = $request->user()?->id;
+        $now = now();
 
-        DB::table('push_device_tokens')->updateOrInsert(
-            ['token' => $data['token']],
-            [
+        // F-31/F-58: Preserve existing primary key UUID & created_at when re-registering an existing push token
+        $existing = DB::table('push_device_tokens')->where('token', $data['token'])->first(['id']);
+        $mutable = [
+            'tenant_id' => $tenantId ? (string) $tenantId : null,
+            'user_id' => $userId ? (string) $userId : null,
+            'platform' => $data['platform'] ?? 'web',
+            'topics' => json_encode($data['topics'] ?? ['all']),
+            'is_active' => true,
+            'last_seen_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        if ($existing) {
+            DB::table('push_device_tokens')->where('id', $existing->id)->update($mutable);
+        } else {
+            DB::table('push_device_tokens')->insert(array_merge($mutable, [
                 'id' => (string) Str::uuid7(),
-                'tenant_id' => $tenantId ? (string) $tenantId : null,
-                'user_id' => $userId ? (string) $userId : null,
-                'platform' => $data['platform'] ?? 'web',
-                'topics' => json_encode($data['topics'] ?? ['all']),
-                'is_active' => true,
-                'last_seen_at' => now(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]
-        );
+                'token' => $data['token'],
+                'created_at' => $now,
+            ]));
+        }
 
         return ApiResponse::ok(['registered' => true], 201);
     }

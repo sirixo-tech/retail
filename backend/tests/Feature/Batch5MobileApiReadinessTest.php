@@ -728,9 +728,9 @@ class Batch5MobileApiReadinessTest extends TestCase
         $this->assertNotEmpty($details);
 
         $appIds = array_column($details, 'appID');
-        $this->assertContains('SELFXTEAM1.com.selfx.customer', $appIds);
-        $this->assertContains('SELFXTEAM1.com.selfx.driver', $appIds);
-        $this->assertContains('SELFXTEAM1.com.selfx.pos', $appIds);
+        $this->assertContains('6CDZAGS37C.com.selfx.shop.user_app', $appIds);
+        $this->assertContains('6CDZAGS37C.com.selfx.retail.driver_app', $appIds);
+        $this->assertContains('6CDZAGS37C.com.selfx.pos.pos_app', $appIds);
         $this->assertSame(
             ['/track*', '/store/*', '/org/*', '/pay/*', '/driver-app*'],
             $details[0]['paths']
@@ -747,7 +747,7 @@ class Batch5MobileApiReadinessTest extends TestCase
         $this->assertCount(4, $entries);
 
         $packages = array_map(static fn (array $e): string => (string) ($e['target']['package_name'] ?? ''), $entries);
-        $this->assertSame(['com.selfx.customer', 'com.selfx.driver', 'com.selfx.pos', 'com.selfx.kiosk'], $packages);
+        $this->assertSame(['com.selfx.shop.user_app', 'com.selfx.retail.driver_app', 'com.selfx.pos.pos_app', 'com.selfx.kiosk'], $packages);
 
         foreach ($entries as $entry) {
             $this->assertSame(['delegate_permission/common.handle_all_urls'], $entry['relation']);

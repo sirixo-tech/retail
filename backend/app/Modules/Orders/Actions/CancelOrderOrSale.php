@@ -29,7 +29,7 @@ class CancelOrderOrSale
     ) {}
 
     /**
-     * @param  array{reason?: string|null, comments?: string|null, refund?: bool}  $input
+     * @param  array{reason?: string|null, comments?: string|null, refund?: bool, target_status?: string|null}  $input
      * @return array<string, mixed>
      */
     public function handle(string $tenantId, string $targetId, ?string $actorId, array $input): array
@@ -43,8 +43,10 @@ class CancelOrderOrSale
             $comments = null;
         }
         $refundRequested = (bool) ($input['refund'] ?? false);
+        $rawTargetStatus = strtolower(trim((string) ($input['target_status'] ?? 'cancelled')));
+        $targetStatus = in_array($rawTargetStatus, ['cancelled', 'rejected'], true) ? $rawTargetStatus : 'cancelled';
 
-        $phase1 = DB::transaction(function () use ($tenantId, $targetId, $actorId, $reason, $comments, $refundRequested): array {
+        $phase1 = DB::transaction(function () use ($tenantId, $targetId, $actorId, $reason, $comments, $refundRequested, $targetStatus): array {
             $order = DB::table('orders')
                 ->where('id', $targetId)
                 ->where('tenant_id', $tenantId)
@@ -52,7 +54,7 @@ class CancelOrderOrSale
                 ->first();
 
             if ($order) {
-                return $this->cancelOrder($order, $actorId, $reason, $comments, $refundRequested);
+                return $this->cancelOrder($order, $actorId, $reason, $comments, $refundRequested, $targetStatus);
             }
 
             $sale = DB::table('sales')
@@ -151,11 +153,12 @@ class CancelOrderOrSale
                 'updated_at' => now(),
             ]);
 
+            $finalStatus = (string) ($phase1['target_status'] ?? 'cancelled');
             DB::table('order_status_events')->insert([
                 'id' => (string) Str::uuid7(),
                 'order_id' => $lockedOrder->id,
-                'from_status' => 'cancelled',
-                'to_status' => 'cancelled',
+                'from_status' => $finalStatus,
+                'to_status' => $finalStatus,
                 'actor_id' => $actorId,
                 'note' => mb_substr($eventNote, 0, 250),
                 'created_at' => now(),
@@ -185,7 +188,7 @@ class CancelOrderOrSale
     /**
      * @return array<string, mixed>
      */
-    private function cancelOrder(object $order, ?string $actorId, ?string $reason, ?string $comments, bool $refundRequested): array
+    private function cancelOrder(object $order, ?string $actorId, ?string $reason, ?string $comments, bool $refundRequested, string $targetStatus = 'cancelled'): array
     {
         if (in_array((string) $order->status, ['cancelled', 'rejected'], true)) {
             throw new RuntimeException('conflict.already_cancelled');
@@ -372,7 +375,7 @@ class CancelOrderOrSale
         }
 
         $update = [
-            'status' => 'cancelled',
+            'status' => $targetStatus,
             'packing_status' => 'cancelled',
             'payment_status' => $nextPaymentStatus,
             'cancel_reason' => $reason,
@@ -387,31 +390,48 @@ class CancelOrderOrSale
         ];
         DB::table('orders')->where('id', $order->id)->update($update);
 
+        if (Schema::hasTable('order_fulfillments')) {
+            DB::table('order_fulfillments')
+                ->where('order_id', $order->id)
+                ->update([
+                    'status' => $targetStatus,
+                    'updated_at' => now(),
+                ]);
+        }
+
         $noteParts = array_values(array_filter([$reason, $comments, $refundError ? "Refund error: {$refundError}" : null]));
+        $defaultNote = $targetStatus === 'rejected' ? 'Order rejected' : 'Order cancelled';
         DB::table('order_status_events')->insert([
             'id' => (string) Str::uuid7(),
             'order_id' => $order->id,
             'from_status' => $order->status,
-            'to_status' => 'cancelled',
+            'to_status' => $targetStatus,
             'actor_id' => $actorId,
-            'note' => mb_substr($noteParts !== [] ? implode(' — ', $noteParts) : 'Order cancelled', 0, 250),
+            'note' => mb_substr($noteParts !== [] ? implode(' — ', $noteParts) : $defaultNote, 0, 250),
             'created_at' => now(),
         ]);
 
-        try {
-            app(StoreOrderNotifier::class)->onStatusChanged(
-                (string) $order->tenant_id,
-                $order,
-                'cancelled',
-                null,
-            );
-        } catch (\Throwable) {
-            // Non-blocking notification dispatch
-        }
+        // F-31: Dispatch FCM/email notifications strictly AFTER DB transaction commits
+        $notifyTenantId = (string) $order->tenant_id;
+        $notifyOrder = clone $order;
+        $notifyOrder->status = $targetStatus;
+        DB::afterCommit(static function () use ($notifyTenantId, $notifyOrder, $targetStatus): void {
+            try {
+                app(StoreOrderNotifier::class)->onStatusChanged(
+                    $notifyTenantId,
+                    $notifyOrder,
+                    $targetStatus,
+                    null,
+                );
+            } catch (\Throwable) {
+                // Non-blocking notification dispatch
+            }
+        });
 
         if ($needsGatewayRefund) {
             return [
                 'needs_gateway_refund' => true,
+                'target_status' => $targetStatus,
                 'order_id' => (string) $order->id,
                 'store_id' => (string) $order->store_id,
                 'tenant_id' => (string) $order->tenant_id,

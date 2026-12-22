@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Documents\Services\DocumentPdfService;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
@@ -81,7 +82,11 @@ class InvoicePdfController extends Controller
             $attemptedAuth = true;
             $expectedHmac = self::trackingTokenForOrder((string) $order->id, (string) $order->number);
             $pickupQr = trim((string) ($order->pickup_qr ?? ''));
-            if (hash_equals($expectedHmac, $providedToken) || ($pickupQr !== '' && hash_equals($pickupQr, $providedToken))) {
+            if (
+                hash_equals($expectedHmac, $providedToken)
+                || $this->storefrontAuth->verifyOrderTrackingToken((string) $order->id, (string) $order->tenant_id, $providedToken)
+                || ($pickupQr !== '' && hash_equals($pickupQr, $providedToken))
+            ) {
                 $authorized = true;
             }
         }
@@ -140,6 +145,10 @@ class InvoicePdfController extends Controller
 
         if (! $sale) {
             return ApiResponse::error('resource.not_found', 'Sale not found.', 404);
+        }
+
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $sale->store_id, $tenantId)) {
+            return $denied;
         }
 
         $store = Store::query()->withoutGlobalScopes()->where('id', $sale->store_id)->where('tenant_id', $tenantId)->first();
@@ -348,7 +357,7 @@ class InvoicePdfController extends Controller
             'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
             'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
             'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
-            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? $tenantCfg['isCompositionDealer'] ?? false),
+            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
             'invoice_number' => (string) ($sale->number ?? $sale->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $sale->created_at ?? now()),
             'payment_mode' => $paymentMode,
@@ -475,7 +484,7 @@ class InvoicePdfController extends Controller
             'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
             'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
             'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
-            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? $tenantCfg['isCompositionDealer'] ?? false),
+            'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
             'invoice_number' => (string) ($order->number ?? $order->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $order->created_at ?? now()),
             'payment_mode' => strtoupper(str_replace('_', ' ', (string) ($order->payment_method ?? 'COD'))).' ('.strtoupper((string) ($order->payment_status ?? 'UNPAID')).')',

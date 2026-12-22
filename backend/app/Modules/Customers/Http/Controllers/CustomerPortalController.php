@@ -65,13 +65,7 @@ class CustomerPortalController
         }
 
         $tenantIdHint = $this->resolveTenantIdHint($data['tenant_id'] ?? null, $data['store_slug'] ?? null);
-        $accounts = $this->findCustomerAccountsByPhone($last10, $e164);
-        if ($tenantIdHint !== null) {
-            $accounts = array_values(array_filter(
-                $accounts,
-                static fn (array $acc): bool => (string) ($acc['tenant_id'] ?? '') === $tenantIdHint,
-            ));
-        }
+        $accounts = $this->findCustomerAccountsByPhone($last10, $e164, $tenantIdHint);
 
         if (empty($accounts)) {
             return ApiResponse::error(
@@ -138,13 +132,7 @@ class CustomerPortalController
         }
 
         $tenantIdHint = $this->resolveTenantIdHint($data['tenant_id'] ?? null, $data['store_slug'] ?? null);
-        $accounts = $this->findCustomerAccountsByPhone($last10, $e164);
-        if ($tenantIdHint !== null) {
-            $accounts = array_values(array_filter(
-                $accounts,
-                static fn (array $acc): bool => (string) ($acc['tenant_id'] ?? '') === $tenantIdHint,
-            ));
-        }
+        $accounts = $this->findCustomerAccountsByPhone($last10, $e164, $tenantIdHint);
         if (empty($accounts)) {
             return ApiResponse::error('resource.not_found', 'No customer account matches this number.', 404);
         }
@@ -536,12 +524,16 @@ class CustomerPortalController
             ->get();
 
         $orders = $this->customerOnlineOrders($tenantId, $customer);
+        [$custLast10, $custE164] = $this->normalizePhone((string) ($customer->phone_e164 ?? ''));
+        $custPhoneVariants = strlen($custLast10) === 10
+            ? array_values(array_unique(array_filter([$custE164, $custLast10, '+91'.$custLast10, '91'.$custLast10, '0'.$custLast10])))
+            : [];
         $returns = DB::table('order_returns')
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($customer): void {
+            ->where(function ($q) use ($customer, $custPhoneVariants): void {
                 $q->where('customer_id', $customer->id);
-                if (! empty($customer->phone_e164)) {
-                    $q->orWhere('requester_phone', 'like', '%'.substr(preg_replace('/\D/', '', (string) $customer->phone_e164), -10));
+                if ($custPhoneVariants !== []) {
+                    $q->orWhereIn('requester_phone', $custPhoneVariants);
                 }
             })
             ->orderByDesc('created_at')
@@ -589,8 +581,22 @@ class CustomerPortalController
         $totalInvoicesSum = (int) $enrichedInvoices->where('status', '!=', 'voided')->sum('total_paise');
         $lastCollection = $khataEntriesDesc->firstWhere('direction', 'collect');
 
-        [$last10, $e164] = $this->normalizePhone((string) $customer->phone_e164);
-        $accounts = $this->findCustomerAccountsByPhone($last10, $e164);
+        // SEC (F-02): Strict tenant scoping on dashboard accounts — never dump cross-tenant customer rows
+        [$last10, $e164] = $this->normalizePhone((string) ($customer->phone_e164 ?? ''));
+        $accounts = $this->findCustomerAccountsByPhone($last10, $e164, $tenantId);
+        if ($accounts === []) {
+            $accounts = [[
+                'customer_id' => $customer->id,
+                'tenant_id' => $tenantId,
+                'name' => $customer->name,
+                'phone_e164' => $customer->phone_e164,
+                'email' => $customer->email,
+                'khata_balance_paise' => (int) $customer->khata_balance_paise,
+                'loyalty_points' => (int) $customer->loyalty_points,
+                'tenant_name' => $tenant?->name,
+                'tenant_slug' => $tenant?->slug,
+            ]];
+        }
 
         $tenantSafe = $tenant ? [
             'id' => $tenant->id,
@@ -1484,17 +1490,31 @@ class CustomerPortalController
     /**
      * @return list<array<string, mixed>>
      */
-    private function findCustomerAccountsByPhone(string $last10, string $e164): array
+    private function findCustomerAccountsByPhone(string $last10, string $e164, ?string $tenantId = null): array
     {
-        return app(TenantContext::class)->withoutTenantScope(function () use ($last10, $e164): array {
+        // SEC (F-02): Guard empty / short phone numbers — NEVER execute LIKE '%' across tenants.
+        if ($last10 === '' || strlen($last10) < 10) {
+            return [];
+        }
+
+        $variants = array_values(array_unique(array_filter([
+            $e164,
+            $last10,
+            '+91'.$last10,
+            '91'.$last10,
+            '0'.$last10,
+        ])));
+
+        if ($variants === []) {
+            return [];
+        }
+
+        $queryRunner = function () use ($variants, $tenantId): array {
             $rows = DB::table('customers as c')
                 ->join('tenants as t', 't.id', '=', 'c.tenant_id')
                 ->whereNull('c.deleted_at')
-                ->where(function ($q) use ($last10, $e164): void {
-                    $q->where('c.phone_e164', $e164)
-                        ->orWhere('c.phone_e164', $last10)
-                        ->orWhere('c.phone_e164', 'like', '%'.$last10);
-                })
+                ->when($tenantId !== null && $tenantId !== '', fn ($q) => $q->where('c.tenant_id', $tenantId))
+                ->whereIn('c.phone_e164', $variants)
                 ->orderByDesc('c.updated_at')
                 ->get([
                     'c.id as customer_id',
@@ -1519,7 +1539,14 @@ class CustomerPortalController
                 'tenant_name' => $r->tenant_name,
                 'tenant_slug' => $r->tenant_slug,
             ])->values()->all();
-        });
+        };
+
+        // When tenant-scoped, execute strictly inside the tenant scope; only bypass for pre-auth phone OTP login.
+        if ($tenantId !== null && $tenantId !== '') {
+            return $queryRunner();
+        }
+
+        return app(TenantContext::class)->withoutTenantScope($queryRunner);
     }
 
     private function customerSales(string $tenantId, object $customer)
@@ -1534,23 +1561,22 @@ class CustomerPortalController
 
     private function customerOnlineOrders(string $tenantId, object $customer)
     {
-        $last10 = substr(preg_replace('/\D/', '', (string) ($customer->phone_e164 ?? '')), -10);
+        [$last10, $e164] = $this->normalizePhone((string) ($customer->phone_e164 ?? ''));
+        $phoneVariants = strlen($last10) === 10
+            ? array_values(array_unique(array_filter([$e164, $last10, '+91'.$last10, '91'.$last10, '0'.$last10])))
+            : [];
         $hasCustomerIdCol = Schema::hasColumn('orders', 'customer_id');
 
         $orders = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($customer, $last10, $hasCustomerIdCol): void {
+            ->where(function ($q) use ($customer, $phoneVariants, $hasCustomerIdCol): void {
                 if ($hasCustomerIdCol) {
                     $q->where('customer_id', $customer->id);
-                    if (strlen($last10) === 10) {
-                        $q->orWhere('customer_phone', 'like', '%'.$last10);
-                    } elseif (! empty($customer->phone_e164)) {
-                        $q->orWhere('customer_phone', (string) $customer->phone_e164);
+                    if ($phoneVariants !== []) {
+                        $q->orWhereIn('customer_phone', $phoneVariants);
                     }
-                } elseif (strlen($last10) === 10) {
-                    $q->where('customer_phone', 'like', '%'.$last10);
-                } elseif (! empty($customer->phone_e164)) {
-                    $q->where('customer_phone', (string) $customer->phone_e164);
+                } elseif ($phoneVariants !== []) {
+                    $q->whereIn('customer_phone', $phoneVariants);
                 } else {
                     $q->whereRaw('1 = 0');
                 }
@@ -1584,15 +1610,26 @@ class CustomerPortalController
 
     private function customerTickets(string $tenantId, object $customer): array
     {
-        $last10 = substr(preg_replace('/\D/', '', (string) $customer->phone_e164), -10);
+        [$last10, $e164] = $this->normalizePhone((string) ($customer->phone_e164 ?? ''));
+        $phoneVariants = strlen($last10) === 10
+            ? array_values(array_unique(array_filter([$e164, $last10, '+91'.$last10, '91'.$last10, '0'.$last10])))
+            : [];
+        $hasEmail = ! empty($customer->email);
+
+        if ($phoneVariants === [] && ! $hasEmail) {
+            return [];
+        }
+
         $tickets = DB::table('support_tickets')
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($last10, $customer): void {
-                if ($last10 !== '') {
-                    $q->where('requester_phone', 'like', '%'.$last10);
-                }
-                if (! empty($customer->email)) {
-                    $q->orWhere('requester_email', $customer->email);
+            ->where(function ($q) use ($phoneVariants, $customer, $hasEmail): void {
+                if ($phoneVariants !== []) {
+                    $q->whereIn('requester_phone', $phoneVariants);
+                    if ($hasEmail) {
+                        $q->orWhere('requester_email', $customer->email);
+                    }
+                } else {
+                    $q->where('requester_email', $customer->email);
                 }
             })
             ->orderByDesc('created_at')
