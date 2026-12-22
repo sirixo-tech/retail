@@ -28,6 +28,10 @@
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 
+# Flutter Play Store deferred components stub references optional play-core classes
+-dontwarn com.google.android.play.core.**
+-dontwarn com.google.mlkit.**
+
 # Preserve Kotlin metadata & reflective annotations
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,LineNumberTable,SourceFile
 -keep class kotlin.Metadata { *; }

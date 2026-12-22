@@ -129,6 +129,8 @@ jobs:
     name: Build Windows Release & Inno Setup .exe Installer
     needs: analyze-and-test
     runs-on: windows-latest
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - name: Checkout pos-app
         uses: actions/checkout@v4
