@@ -136,10 +136,15 @@ jobs:
           DB_DATABASE: selfx_test
           DB_USERNAME: selfx
           DB_PASSWORD: selfx_test_password
+          PGPASSWORD: selfx_test_password
           CACHE_STORE: array
           QUEUE_CONNECTION: sync
           SESSION_DRIVER: array
-        run: php -d memory_limit=1024M artisan test
+        run: |
+          psql -h 127.0.0.1 -U selfx -d selfx_test -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS catalog CASCADE;"
+          php -d memory_limit=1024M artisan test
+          php artisan db:seed --class=StagingSeeder --force
+          psql -h 127.0.0.1 -U selfx -d selfx_test -v ON_ERROR_STOP=1 -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO selfx_app;"
         working-directory: backend
 
       - name: Verify PostgreSQL FORCE RLS Enforcement Under Non-Superuser Role (selfx_app)
