@@ -611,8 +611,8 @@ HANDLE OpenConfiguredSerialPort(const std::string& port, int baud_rate,
                            nullptr);
   if (h == INVALID_HANDLE_VALUE) {
     if (out_error) {
-      *out_error =
-          FormatWin32Error("CreateFileW(" + port + ")", ::GetLastError());
+      *out_error = FormatWin32Error(("CreateFileW(" + port + ")").c_str(),
+                                    ::GetLastError());
     }
     return INVALID_HANDLE_VALUE;
   }

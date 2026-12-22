@@ -102,6 +102,10 @@ class PosHardwareChannel {
   // thread. Static so queued callbacks are safely freed even during teardown.
   static void HandleCallbackMessage(LPARAM lparam);
 
+  // Win32 window procedure for the secondary Customer Facing Display (CFD).
+  static LRESULT CALLBACK CfdWindowProc(HWND hwnd, UINT message, WPARAM wparam,
+                                        LPARAM lparam) noexcept;
+
  private:
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -114,8 +118,6 @@ class PosHardwareChannel {
   // Secondary Customer Facing Display (CFD) window strictly on monitor #2 (F-34).
   bool ShowSecondaryCfdWindow(const CfdSnapshot& snapshot);
   void DestroySecondaryCfdWindow();
-  static LRESULT CALLBACK CfdWindowProc(HWND hwnd, UINT message, WPARAM wparam,
-                                        LPARAM lparam) noexcept;
   static void PaintCfdWindow(HWND hwnd, const CfdSnapshot& snapshot);
 
   std::shared_ptr<ChannelState> state_;
