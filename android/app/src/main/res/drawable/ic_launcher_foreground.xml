@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- POS terminal card frame inside 66dp adaptive safe zone (21..87) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,30 L78,30 C81.3,30 84,32.7 84,36 L84,66 C84,69.3 81.3,72 78,72 L30,72 C26.7,72 24,69.3 24,66 L24,36 C24,32.7 26.7,30 30,30 Z" />
+    <!-- Terminal inner screen -->
+    <path
+        android:fillColor="#5B3CF5"
+        android:pathData="M31,37 L77,37 L77,61 L31,61 Z" />
+    <!-- Crisp receipt / checkout spark lines -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,44 L58,44 L58,47.5 L37,47.5 Z" />
+    <path
+        android:fillColor="#C4B5FD"
+        android:pathData="M37,51 L51,51 L51,54.5 L37,54.5 Z" />
+    <!-- Emerald checkout checkmark badge -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M68,42 C72.4,42 76,45.6 76,50 C76,54.4 72.4,58 68,58 C63.6,58 60,54.4 60,50 C60,45.6 63.6,42 68,42 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M64.2,50.2 L66.9,52.9 L72.2,47.4" />
+    <!-- Stand base -->
+    <path
+        android:fillColor="#E9E5FF"
+        android:pathData="M45,74 L63,74 L68,80 L40,80 Z" />
+</vector>

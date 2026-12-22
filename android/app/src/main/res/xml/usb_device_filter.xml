@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Printer Class (0x07) -->
+    <usb-device class="7" />
+    <!-- Common ESC/POS Thermal Printer Vendors (Epson, Star, Bixolon, Rongta, Xprinter, Gprinter, Hoin, Sunmi) -->
+    <usb-device vendor-id="1208" />
+    <usb-device vendor-id="1305" />
+    <usb-device vendor-id="5380" />
+    <usb-device vendor-id="1155" />
+    <usb-device vendor-id="1046" />
+    <usb-device vendor-id="1659" />
+    <usb-device vendor-id="6790" />
+    <usb-device vendor-id="10473" />
+    <usb-device vendor-id="1157" />
+</resources>
