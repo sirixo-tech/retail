@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   backend-pgsql-tests:
-    name: Backend PHPUnit, PostgreSQL 16 RLS & OpenAPI Drift (PHP 8.3)
+    name: Backend PHPUnit, PostgreSQL 16 RLS & OpenAPI Drift (PHP 8.4)
     runs-on: ubuntu-latest
 
     services:
@@ -43,10 +43,10 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup PHP 8.3
+      - name: Setup PHP 8.4
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: '8.4'
           extensions: mbstring, xml, ctype, iconv, intl, pdo, pgsql, pdo_pgsql, sqlite, pdo_sqlite, redis, sodium, bcmath, zip, gd, fileinfo
           coverage: none
 
