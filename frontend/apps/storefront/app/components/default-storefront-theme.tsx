@@ -64,6 +64,7 @@ import {
   type StorefrontLanguageMeta,
 } from "../lib/storefront-i18n";
 import { AnimatedSearchPlaceholder } from "./animated-search-placeholder";
+import { CategorySplitView } from "./category-split-view";
 import { InstamartProductPeekModal, isMobileViewport } from "./instamart-product-peek-modal";
 import { filterActiveBanners, StorefrontBanners } from "./storefront-banners";
 import { StorefrontProductDetailView } from "./storefront-product-detail-view";
@@ -1808,13 +1809,15 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   const showLogo = Boolean(logoUrl) && topLeftDisplay !== "name_only";
   const showName = !logoUrl || showStoreNameInHeader || topLeftDisplay === "logo_and_name" || topLeftDisplay === "name_only";
 
+  const isCategorySplitLocked = subView.kind === "category_split" && !searchQuery.trim();
+
   const pageBgClass = darkMode
     ? "bg-[#0E1015] text-[#F3F5F8]"
     : hasCustomBg
       ? "bg-transparent text-slate-900"
       : pageBgMode === "warm"
         ? "bg-[#fcfaf7] text-slate-900"
-        : "bg-[#f8f9fc] text-slate-900";
+        : "bg-white text-slate-900";
   const containerWidthClass = appearance.containerWidthClass;
 
   const isBrandedHeader = !darkMode && appearance.topBarStyle === "branded";
@@ -1833,7 +1836,13 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   const storeStatusBadgeEl = null;
 
   return (
-    <div className={`relative min-h-screen pb-36 md:pb-14 ${pageBgClass}`}>
+    <div
+      className={`relative ${
+        isCategorySplitLocked
+          ? "flex h-[100dvh] max-h-full min-h-0 flex-1 flex-col overflow-hidden"
+          : "min-h-screen pb-36 md:pb-14"
+      } ${pageBgClass}`}
+    >
       {/* MAINTENANCE MODE OVERLAY */}
       {maintenanceMode ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4">
@@ -1851,12 +1860,18 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
         </div>
       ) : null}
 
-      <div className={maintenanceMode ? "pointer-events-none select-none blur-md" : ""}>
+      <div
+        className={`${
+          isCategorySplitLocked ? "flex min-h-0 flex-1 flex-col overflow-hidden" : ""
+        } ${maintenanceMode ? "pointer-events-none select-none blur-md" : ""}`}
+      >
       {/* ================================================================= */}
       {/* ZEPTO-STYLE HEADER + FIXED CATEGORY TABS                          */}
       {/* ================================================================= */}
       <header
-        className={`${stickyHeader ? "sticky top-0" : "relative"} z-30 transition-colors duration-300 ${headerChromeClass} ${appearance.headerShadowClass}`}
+        className={`${
+          isCategorySplitLocked ? "shrink-0 relative" : stickyHeader ? "sticky top-0" : "relative"
+        } z-30 transition-colors duration-300 ${headerChromeClass} ${appearance.headerShadowClass}`}
         style={
           {
             "--sf-hdr-primary": effectivePrimary,
@@ -2427,7 +2442,13 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
       {/* ================================================================= */}
       {/* MAIN CONTENT AREA                                                 */}
       {/* ================================================================= */}
-      <main className={`mx-auto ${containerWidthClass} px-3 sm:px-5 pt-4 sm:pt-6`}>
+      <main
+        className={
+          isCategorySplitLocked
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+            : `mx-auto ${containerWidthClass} px-3 sm:px-5 pt-4 sm:pt-6`
+        }
+      >
         {/* LIVE SEARCH RESULTS VIEW */}
         {searchQuery.trim() ? (
           <div className="space-y-4">
@@ -2625,219 +2646,26 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
             </div>
           </div>
         ) : subView.kind === "category_split" ? (
-          /* LEFT SUBCATEGORY RAIL + RIGHT ITEMS GRID (Reference Image 2) */
-          (() => {
-            const catSubs = subcategories.filter(
-              (s) => (s.parent_name || "").toLowerCase() === subView.category.toLowerCase(),
-            );
-            const categoryProducts = visibleProducts.filter(
-              (p) => (p.category || "").toLowerCase() === subView.category.toLowerCase(),
-            );
-            const visibleItems =
-              subView.subcategory === "ALL"
-                ? categoryProducts
-                : categoryProducts.filter(
-                    (p) => (p.sub_category || "").toLowerCase() === subView.subcategory.toLowerCase(),
-                  );
-
-            const sortedItems = [...visibleItems].sort((a, b) => {
-              if (sortOrder === "price_asc") return (a.selling_price_paise ?? 0) - (b.selling_price_paise ?? 0);
-              if (sortOrder === "price_desc") return (b.selling_price_paise ?? 0) - (a.selling_price_paise ?? 0);
-              if (sortOrder === "discount") {
-                const da = (a.mrp_paise ?? 0) - (a.selling_price_paise ?? 0);
-                const db = (b.mrp_paise ?? 0) - (b.selling_price_paise ?? 0);
-                return db - da;
-              }
-              return 0;
-            });
-
-            return (
-              <div className="space-y-3">
-                {/* Category Header + Breadcrumb & Sort Bar (Reference Image 4) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onChangeSubView({ kind: "home" })}
-                      className="grid size-8 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                      aria-label="Back to Home"
-                    >
-                      <ArrowLeft size={15} />
-                    </button>
-                    <div className="min-w-0">
-                      <h1 className="truncate text-[16px] sm:text-[18px] font-bold tracking-tight text-slate-950 dark:text-white">
-                        {subView.subcategory === "ALL" ? subView.category : subView.subcategory}
-                      </h1>
-                      <div className="flex items-center gap-1 text-[11.5px] text-slate-500">
-                        <button
-                          type="button"
-                          onClick={() => onChangeSubView({ kind: "home" })}
-                          className="hover:text-slate-900 cursor-pointer"
-                        >
-                          Home
-                        </button>
-                        <ChevronRight size={11} />
-                        <button
-                          type="button"
-                          onClick={() => onChangeSubView({ kind: "category_split", category: subView.category, subcategory: "ALL" })}
-                          className={subView.subcategory === "ALL" ? "font-semibold text-slate-900 dark:text-white" : "hover:text-slate-900 cursor-pointer"}
-                        >
-                          {subView.category}
-                        </button>
-                        {subView.subcategory !== "ALL" ? (
-                          <>
-                            <ChevronRight size={11} />
-                            <span className="font-semibold text-slate-900 dark:text-white truncate">{subView.subcategory}</span>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="hidden sm:inline text-[11.5px] font-medium text-slate-400">
-                      {sortedItems.length} items
-                    </span>
-                    {showSortDropdown ? (
-                      <select
-                        value={sortOrder}
-                        onChange={(e) => setSortOrder(e.target.value as typeof sortOrder)}
-                        className={`h-8 rounded-xl border px-2.5 text-[11.5px] font-semibold outline-none cursor-pointer ${
-                          darkMode ? "border-slate-700 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-700"
-                        }`}
-                      >
-                        <option value="relevance">Sort: Relevance</option>
-                        <option value="price_asc">Price: Low to High</option>
-                        <option value="price_desc">Price: High to Low</option>
-                        <option value="discount">Biggest Savings</option>
-                      </select>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Split Layout: Left Vertical Subcategories + Right Products Grid (Image 2) */}
-                <div className="flex gap-1.5 sm:gap-4 md:gap-5 items-start">
-                  <aside
-                    className={`sticky top-[120px] w-[62px] sm:w-[92px] md:w-[196px] shrink-0 space-y-1 border-r pr-1.5 md:pr-2.5 max-h-[calc(100vh-140px)] overflow-y-auto no-scrollbar ${
-                      darkMode ? "border-[#2A303C] bg-[#0E1015]" : "border-slate-100 bg-white"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeSubView({ kind: "category_split", category: subView.category, subcategory: "ALL" })
-                      }
-                      className={`relative flex w-full flex-col md:flex-row items-center md:justify-start md:gap-2.5 rounded-xl p-1.5 md:px-2.5 md:py-2 text-center md:text-left transition cursor-pointer ${
-                        subView.subcategory === "ALL"
-                          ? "bg-[#fef1e8] text-[#c2410c] dark:bg-orange-950/40 dark:text-orange-300"
-                          : "text-slate-600 hover:bg-slate-50 dark:text-slate-400"
-                      }`}
-                    >
-                      {subView.subcategory === "ALL" ? (
-                        <span
-                          className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full"
-                          style={{ backgroundColor: effectivePrimary }}
-                        />
-                      ) : null}
-                      <span
-                        className="grid size-10 md:size-9 shrink-0 place-items-center rounded-xl text-white shadow-2xs"
-                        style={{
-                          backgroundColor: effectiveCtaColor,
-                        }}
-                      >
-                        <Tag size={16} />
-                      </span>
-                      <span className="mt-1 md:mt-0 text-[10px] md:text-[13px] font-bold leading-tight">
-                        All
-                      </span>
-                    </button>
-
-                    {catSubs.map((sub) => {
-                      const active = subView.subcategory.toLowerCase() === sub.name.toLowerCase();
-                      return (
-                        <button
-                          key={sub.id ?? sub.name}
-                          type="button"
-                          onClick={() =>
-                            onChangeSubView({
-                              kind: "category_split",
-                              category: subView.category,
-                              subcategory: sub.name,
-                            })
-                          }
-                          className={`relative flex w-full flex-col md:flex-row items-center md:justify-start md:gap-2.5 rounded-xl p-1.5 md:px-2.5 md:py-2 text-center md:text-left transition cursor-pointer ${
-                            active
-                              ? "bg-[#fef1e8] text-[#c2410c] dark:bg-orange-950/40 dark:text-orange-300"
-                              : "text-slate-600 hover:bg-slate-50 dark:text-slate-400"
-                          }`}
-                        >
-                          {active ? (
-                            <span
-                              className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full"
-                              style={{ backgroundColor: effectivePrimary }}
-                            />
-                          ) : null}
-                          <div
-                            style={
-                              showCategoryImages && sub.image
-                                ? undefined
-                                : getTazaCategoryTileStyle(sub.name, darkMode)
-                            }
-                            className={`flex size-10 md:size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border ${
-                              showCategoryImages && sub.image
-                                ? darkMode
-                                  ? "border-white/10 bg-[#232836]"
-                                  : "border-[rgba(31,23,18,0.06)] bg-[#EAE6DF]"
-                                : ""
-                            }`}
-                          >
-                            {showCategoryImages && sub.image ? (
-                              <img
-                                src={sub.image}
-                                alt={sub.name}
-                                className={`h-full w-full object-contain p-1 ${darkMode ? "" : "mix-blend-multiply"}`}
-                              />
-                            ) : (
-                              <ZeptoCategoryIcon name={sub.name} size={20} darkMode={darkMode} />
-                            )}
-                          </div>
-                          <span className={`mt-1 md:mt-0 text-[10px] md:text-[12.5px] leading-tight line-clamp-2 ${active ? "font-bold" : "font-medium"}`}>
-                            {sub.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </aside>
-
-                  <div className="min-w-0 flex-1 space-y-4">
-                    {showBanners && activeBanners.length > 0 ? (
-                      <div className="hidden sm:block">
-                        <StorefrontBanners
-                          onlineSettings={onlineSettings}
-                          banners={banners.slice(0, 3)}
-                          showBanners={showBanners}
-                          bannerLayout={bannerLayout}
-                          themeVariant="default"
-                          brandPrimaryColor={effectivePrimary}
-                          cornerRadiusClass={appearance.cardRadiusClass}
-                        />
-                      </div>
-                    ) : null}
-
-                    {sortedItems.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
-                        No products in this selection yet.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-x-4 sm:gap-y-7">
-                        {sortedItems.map((item) => renderProductCard(item, false, sortedItems))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })()
+          /* LEFT FIXED SUBCATEGORY RAIL + RIGHT SCROLLABLE PRODUCTS & FILTERS (Reference Images 2, 3 & 4) */
+          <CategorySplitView
+            category={subView.category}
+            subcategory={subView.subcategory}
+            subcategories={subcategories}
+            products={visibleProducts}
+            banners={activeBanners}
+            showBanners={showBanners}
+            bannerLayout={bannerLayout}
+            showCategoryImages={showCategoryImages}
+            showSortDropdown={showSortDropdown}
+            darkMode={darkMode}
+            effectivePrimary={effectivePrimary}
+            effectiveCtaColor={effectiveCtaColor}
+            containerWidthClass={containerWidthClass}
+            cardRadiusClass={appearance.cardRadiusClass}
+            onlineSettings={onlineSettings}
+            onChangeSubView={onChangeSubView}
+            renderProductCard={renderProductCard}
+          />
         ) : subView.kind === "shelf" ? (
           /* VIEW ALL DEDICATED SHELF PAGE */
           (() => {

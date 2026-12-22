@@ -583,7 +583,7 @@ type AppearanceConfig = NonNullable<OnlineStoreConfig["appearance"]>;
 
 const DEFAULT_APPEARANCE: AppearanceConfig = {
   pageBackground: "",
-  brandColorWash: "balanced",
+  brandColorWash: "none",
   surfaceStyle: "clean",
   contentWidth: "standard",
   topBarStyle: "light",

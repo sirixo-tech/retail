@@ -4255,25 +4255,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       : "";
 
   const hasCustomPageBg = Boolean(
-    !darkMode &&
-      ((appearance?.pageBackground && appearance.pageBackground.trim() !== "") ||
-        (appearance?.brandColorWash && appearance.brandColorWash !== "none")),
+    !darkMode && appearance?.pageBackground && appearance.pageBackground.trim() !== "",
   );
-  const pageBaseColor = appearance?.pageBackground?.trim() || "#f8f9fc";
-  const washLevel = appearance?.brandColorWash || "none";
-  const pageBgStyle: { backgroundColor: string; backgroundImage?: string } | undefined = !darkMode
-    ? washLevel === "none"
-      ? appearance?.pageBackground?.trim()
-        ? { backgroundColor: pageBaseColor }
-        : undefined
-      : {
-          backgroundColor: pageBaseColor,
-          backgroundImage: `radial-gradient(circle at 12% 8%, color-mix(in srgb, ${brandPrimaryColor} ${
-            washLevel === "subtle" ? "6%" : washLevel === "vivid" ? "16%" : "10%"
-          }, transparent), transparent 52%), radial-gradient(circle at 88% 82%, color-mix(in srgb, ${brandSecondaryColor} ${
-            washLevel === "subtle" ? "4%" : washLevel === "vivid" ? "11%" : "6%"
-          }, transparent), transparent 55%)`,
-        }
+  const pageBaseColor = appearance?.pageBackground?.trim() || "#ffffff";
+  const pageBgStyle: { backgroundColor: string } | undefined = !darkMode
+    ? { backgroundColor: pageBaseColor }
     : undefined;
 
   const floatingWhatsappHref = (() => {
@@ -4366,11 +4352,20 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           ? "categories"
           : "home";
 
+  const isLockedCategorySplit =
+    viewMode === "catalog" &&
+    !orderConfirmed &&
+    !ordersPageOpen &&
+    activeThemeVariant === "default" &&
+    defaultSubView.kind === "category_split";
+
   return (
     <div
       data-sf-theme={activeThemeVariant}
       data-storefront-theme={darkMode ? "dark" : "light"}
-      className={`min-h-screen w-full ${darkMode ? "bg-[#0E1015] text-[#F3F5F8]" : "bg-[#f8f9fc] text-slate-900"} transition-all duration-300 ease-out pb-24 md:pb-0 ${
+      className={`${
+        isLockedCategorySplit ? "flex h-[100dvh] flex-col overflow-hidden" : "min-h-screen pb-24 md:pb-0"
+      } w-full ${darkMode ? "bg-[#0E1015] text-[#F3F5F8]" : "bg-white text-slate-900"} transition-all duration-300 ease-out ${
         voiceDrawerOpen && aiPublicStatus.voiceAgentReady ? "pt-[118px] sm:pt-[126px]" : ""
       }`}
       style={{
@@ -5788,10 +5783,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           </section>
         )}
 
-      {/* Unified Storefront Home Footer Across ALL 4 Themes (Completely hidden when showFooter === false) */}
+      {/* Unified Storefront Home Footer Across ALL 4 Themes (Completely hidden when showFooter === false or in locked category split) */}
       {viewMode === "catalog" &&
         !orderConfirmed &&
         !ordersPageOpen &&
+        !isLockedCategorySplit &&
         onlineSettings?.topbarFooter?.showFooter !== false && (
           <>
             {newsletterError ? (

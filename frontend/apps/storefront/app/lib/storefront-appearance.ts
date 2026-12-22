@@ -127,9 +127,7 @@ export function resolveAppearanceClasses(
     (branding?.headerBackground === "Dark Slate" ? "dark" : "light");
 
   const hasCustomPageBackground = Boolean(
-    !darkMode &&
-      ((a.pageBackground && a.pageBackground.trim() !== "") ||
-        (a.brandColorWash && a.brandColorWash !== "none")),
+    !darkMode && a.pageBackground && a.pageBackground.trim() !== "",
   );
 
   return {
