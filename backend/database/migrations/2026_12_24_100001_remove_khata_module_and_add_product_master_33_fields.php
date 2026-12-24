@@ -167,13 +167,11 @@ return new class extends Migration
         }
 
         if (Schema::hasTable('store_items')) {
+            if (in_array(DB::getDriverName(), ['pgsql', 'sqlite'], true)) {
+                DB::statement('DROP INDEX IF EXISTS store_items_inv_class_idx');
+                DB::statement('DROP INDEX IF EXISTS store_items_pref_supplier_idx');
+            }
             Schema::table('store_items', function (Blueprint $table): void {
-                foreach (['store_items_inv_class_idx', 'store_items_pref_supplier_idx'] as $idx) {
-                    try {
-                        $table->dropIndex($idx);
-                    } catch (Throwable) {
-                    }
-                }
                 $cols = [
                     'inventory_classification',
                     'inventory_type',

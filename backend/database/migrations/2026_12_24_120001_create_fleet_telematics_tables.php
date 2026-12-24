@@ -53,7 +53,7 @@ return new class extends Migration
             });
 
             if (DB::getDriverName() === 'pgsql') {
-                DB::statement('CREATE UNIQUE INDEX fleet_gps_devices_imei_active_uniq ON fleet_gps_devices (imei) WHERE deleted_at IS NULL');
+                DB::statement('CREATE UNIQUE INDEX IF NOT EXISTS fleet_gps_devices_imei_active_uniq ON fleet_gps_devices (imei) WHERE deleted_at IS NULL');
             }
         }
 
@@ -138,12 +138,12 @@ return new class extends Migration
                 }
             });
 
-            try {
+            if (in_array(DB::getDriverName(), ['pgsql', 'sqlite'], true)) {
+                DB::statement('CREATE INDEX IF NOT EXISTS fleet_telemetry_tenant_trip_time_idx ON fleet_telemetry_logs (tenant_id, trip_id, recorded_at)');
+            } else {
                 Schema::table('fleet_telemetry_logs', function (Blueprint $table): void {
                     $table->index(['tenant_id', 'trip_id', 'recorded_at'], 'fleet_telemetry_tenant_trip_time_idx');
                 });
-            } catch (Throwable) {
-                // Index may already exist
             }
         }
 
@@ -213,6 +213,9 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (in_array(DB::getDriverName(), ['pgsql', 'sqlite'], true)) {
+            DB::statement('DROP INDEX IF EXISTS fleet_telemetry_tenant_trip_time_idx');
+        }
         Schema::dropIfExists('fleet_alerts');
         Schema::dropIfExists('fleet_geofences');
         Schema::dropIfExists('fleet_gps_devices');

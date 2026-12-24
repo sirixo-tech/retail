@@ -75,11 +75,12 @@ return new class extends Migration
                     $table->decimal('min_qty', 12, 3)->default(1);
                 }
             });
-            try {
+            if (in_array(DB::getDriverName(), ['pgsql', 'sqlite'], true)) {
+                DB::statement('CREATE INDEX IF NOT EXISTS sip_item_list_minqty_idx ON store_item_prices (store_item_id, price_list_id, min_qty)');
+            } else {
                 Schema::table('store_item_prices', function (Blueprint $table): void {
                     $table->index(['store_item_id', 'price_list_id', 'min_qty'], 'sip_item_list_minqty_idx');
                 });
-            } catch (Throwable) {
             }
         }
 
@@ -344,6 +345,9 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (in_array(DB::getDriverName(), ['pgsql', 'sqlite'], true)) {
+            DB::statement('DROP INDEX IF EXISTS sip_item_list_minqty_idx');
+        }
         Schema::dropIfExists('wallet_topup_intents');
         Schema::dropIfExists('subscription_runs');
         Schema::dropIfExists('subscription_skips');
