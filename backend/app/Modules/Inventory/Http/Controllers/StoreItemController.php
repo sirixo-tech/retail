@@ -2093,7 +2093,9 @@ class StoreItemController
                 'title' => 'Opening Stock Entry',
                 'number' => null,
                 'status' => 'posted',
-                'href' => '/inventory/opening-stock',
+                'href' => ! empty($entry->store_item_id)
+                    ? '/products/'.(string) $entry->store_item_id
+                    : '/products/opening',
                 'note' => trim((string) ($entry->notes ?? '')),
             ];
         }

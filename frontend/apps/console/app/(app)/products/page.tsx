@@ -44,11 +44,9 @@ import {
   ImagePlus,
   Languages,
   Layers,
-  Leaf,
   Loader2,
   MoreHorizontal,
   Package,
-  PackageCheck,
   PackagePlus,
   Plus,
   Printer,
@@ -1343,16 +1341,6 @@ export function ProductWorkspace({
     }
   }
 
-  function handleClassificationChange(next: InventoryClassification) {
-    setInventoryClassification(next);
-    if (next === "company_perishable") {
-      setTrackExpiry(true);
-      if (!prodStorageType || prodStorageType === "Ambient / Dry") {
-        setProdStorageType("Cool & Dry");
-      }
-    }
-  }
-
   function handleMfgDateChange(iso: string) {
     setPharmacyMfgDate(iso);
     const autoExp = computeExpiryFromShelfLife(iso, prodShelfLifeValue, prodShelfLifeUnit);
@@ -1820,10 +1808,12 @@ export function ProductWorkspace({
     setFashionCutoutUrl(fashionOn ? String(d.tryon_cutout_url || "") : "");
 
     const expiryOn = Boolean(
-      hydratedClass === "company_perishable" ||
-        item.enable_batch_tracking ||
+      item.enable_batch_tracking ||
         d.track_expiry ||
-        d.pharmacy_batch_mode,
+        d.pharmacy_batch_mode ||
+        (normalizedType !== "Service" &&
+          normalizedType !== "Combo" &&
+          hydratedClass === "company_perishable"),
     );
     setTrackExpiry(expiryOn);
     const ph = (d.pharmacy ?? {}) as Record<string, any>;
@@ -2103,9 +2093,26 @@ export function ProductWorkspace({
         ? Math.min(90, parsedReturnWindowRaw)
         : null;
 
-    const effectiveTrackExpiry =
-      isPhysicalStockType &&
-      (inventoryClassification === "company_perishable" || trackExpiry);
+    const effectiveTrackExpiry = isPhysicalStockType && trackExpiry;
+
+    const normalizedStorageType = prodStorageType.trim().toLowerCase();
+    const isColdChainStorage =
+      ["chilled", "frozen", "cold_chain"].includes(normalizedStorageType) ||
+      normalizedStorageType.includes("chilled") ||
+      normalizedStorageType.includes("frozen") ||
+      normalizedStorageType.includes("cold_chain") ||
+      normalizedStorageType.includes("cold chain");
+    const autoDerivedClassification: InventoryClassification =
+      effectiveTrackExpiry ||
+      prodShelfLifeValue.trim() !== "" ||
+      prodFssaiLicenseNo.trim() !== "" ||
+      isColdChainStorage
+        ? "company_perishable"
+        : "company_non_food";
+    const derivedClassification: InventoryClassification =
+      editingItem && !isPhysicalStockType && autoDerivedClassification === "company_non_food"
+        ? inventoryClassification
+        : autoDerivedClassification;
 
     // Atomic opening_allocations for Standard / Weighted (Create mode only)
     const singleAllocations: OpeningAllocationInput[] =
@@ -2242,7 +2249,7 @@ export function ProductWorkspace({
       manufacturing_date: pharmacyMfgDate || null,
       expiry_date: pharmacyExpDate || null,
       ...(parsedBatchQty !== undefined ? { batch_qty: parsedBatchQty } : {}),
-      inventory_classification: inventoryClassification,
+      inventory_classification: derivedClassification,
       inventory_type: prodType === "Service" ? "service" : inventoryType,
       manufacturer: prodManufacturer.trim() || null,
       fssai_license_no: prodFssaiLicenseNo.trim() || null,
@@ -2281,7 +2288,7 @@ export function ProductWorkspace({
       details: {
         ...baseExistingDetails,
         type: prodType,
-        inventory_classification: inventoryClassification,
+        inventory_classification: derivedClassification,
         inventory_type: prodType === "Service" ? "service" : inventoryType,
         manufacturer: prodManufacturer.trim() || null,
         fssai_license_no: prodFssaiLicenseNo.trim() || null,
@@ -3015,76 +3022,7 @@ export function ProductWorkspace({
               </div>
             </header>
 
-            {/* 2A. Inventory Classification — 2-Card Selector (Perishable vs Non-Food) */}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => handleClassificationChange("company_perishable")}
-                className={`group flex cursor-pointer items-start gap-3.5 rounded-2xl border p-4 text-left transition ${
-                  inventoryClassification === "company_perishable"
-                    ? "border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20 dark:border-emerald-500/80 dark:bg-emerald-950/35"
-                    : "border-line bg-surface hover:border-emerald-400/60 hover:bg-bg/70"
-                }`}
-              >
-                <span
-                  className={`grid size-10 shrink-0 place-items-center rounded-xl transition ${
-                    inventoryClassification === "company_perishable"
-                      ? "bg-emerald-600 text-white shadow-xs"
-                      : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  }`}
-                >
-                  <Leaf size={18} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13.5px] font-semibold text-ink">
-                      Perishable / Manage Expiry &amp; Wastage
-                    </span>
-                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200">
-                      Class 1 · Auto FEFO
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[11.5px] leading-snug text-ink-2">
-                    Auto-enables Batch #, Mfg Date, Expiry / Best-Before, Shelf Life, Storage Type &amp; FSSAI compliance.
-                  </p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleClassificationChange("company_non_food")}
-                className={`group flex cursor-pointer items-start gap-3.5 rounded-2xl border p-4 text-left transition ${
-                  inventoryClassification === "company_non_food"
-                    ? "border-accent bg-accent-soft/55 ring-2 ring-accent/20"
-                    : "border-line bg-surface hover:border-accent/50 hover:bg-bg/70"
-                }`}
-              >
-                <span
-                  className={`grid size-10 shrink-0 place-items-center rounded-xl transition ${
-                    inventoryClassification === "company_non_food"
-                      ? "bg-accent text-accent-ink shadow-xs"
-                      : "bg-surface-muted text-ink-2"
-                  }`}
-                >
-                  <PackageCheck size={18} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13.5px] font-semibold text-ink">
-                      Non-Food / Standard Retail
-                    </span>
-                    <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-2">
-                      Class 2 · Min/Max Stock
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[11.5px] leading-snug text-ink-2">
-                    Batch/Expiry optional. Highlights Min Reorder, Max Stock Cap, Reorder Qty &amp; Preferred Vendor.
-                  </p>
-                </div>
-              </button>
-            </div>
-
-            {/* 2B. Single-Row Segmented Product Type Bar + 1-Line Plain-English Explainer Pill */}
+            {/* 2. Single-Row Segmented Product Type Bar + 1-Line Plain-English Explainer Pill */}
             <div className="rounded-2xl border border-line bg-surface p-2 shadow-2xs space-y-2">
               <div
                 role="radiogroup"
@@ -3134,7 +3072,7 @@ export function ProductWorkspace({
             </div>
 
             {/* 3. Focused 2-Column Studio Form + Sticky Bottom Save Bar */}
-            <form onSubmit={(e) => void handleSaveProduct(e)} className="space-y-5">
+            <form onSubmit={(e) => void handleSaveProduct(e)} className="space-y-5 pb-28">
               <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
                 {/* =========================================================
                     LEFT COLUMN — ONLY 3 CLEAN CORE CARDS VISIBLE BY DEFAULT
@@ -3342,18 +3280,11 @@ export function ProductWorkspace({
 
                     {/* First-Class 33-Field Product Identity, Packaging, Shelf Life & Storage */}
                     <div className="rounded-xl border border-line bg-bg/45 p-4 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <ShieldCheck size={15} className="text-accent" />
-                          <span className="text-[12.5px] font-semibold text-ink">
-                            Product Master, Packaging &amp; Storage Profile
-                          </span>
-                        </div>
-                        {inventoryClassification === "company_perishable" ? (
-                          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
-                            Perishable · FSSAI, Shelf Life &amp; Cold-Chain Recommended
-                          </span>
-                        ) : null}
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck size={15} className="text-accent" />
+                        <span className="text-[12.5px] font-semibold text-ink">
+                          Product Master, Packaging &amp; Storage Profile
+                        </span>
                       </div>
 
                       <div className="grid gap-3 sm:grid-cols-3">
@@ -3384,14 +3315,7 @@ export function ProductWorkspace({
                         </label>
 
                         <label className="block text-[12px] font-semibold text-ink">
-                          <span>
-                            FSSAI / Licence No.
-                            {inventoryClassification === "company_perishable" ? (
-                              <span className="ml-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                                (Food/Pharma)
-                              </span>
-                            ) : null}
-                          </span>
+                          FSSAI / Licence No.
                           <input
                             value={prodFssaiLicenseNo}
                             onChange={(e) => setProdFssaiLicenseNo(e.target.value)}
@@ -4148,11 +4072,7 @@ export function ProductWorkspace({
                               value={prodMaxStock}
                               onChange={(e) => setProdMaxStock(e.target.value)}
                               placeholder="e.g. 100"
-                              className={`num mt-1.5 h-10 w-full rounded-xl border px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface ${
-                                inventoryClassification === "company_non_food"
-                                  ? "border-accent/40 bg-accent-soft/20"
-                                  : "border-line bg-bg"
-                              }`}
+                              className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
                             />
                           </label>
 
@@ -4171,11 +4091,7 @@ export function ProductWorkspace({
                               value={prodReorderQty}
                               onChange={(e) => setProdReorderQty(e.target.value)}
                               placeholder="e.g. 25"
-                              className={`num mt-1.5 h-10 w-full rounded-xl border px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface ${
-                                inventoryClassification === "company_non_food"
-                                  ? "border-accent/40 bg-accent-soft/20"
-                                  : "border-line bg-bg"
-                              }`}
+                              className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
                             />
                           </label>
                         </>
@@ -4186,7 +4102,7 @@ export function ProductWorkspace({
                     {isPhysicalStockType ? (
                       <div
                         className={`rounded-xl border p-4 space-y-3 ${
-                          inventoryClassification === "company_perishable" || trackExpiry
+                          trackExpiry
                             ? "border-emerald-300/80 bg-emerald-50/45 dark:border-emerald-800/70 dark:bg-emerald-950/25"
                             : "border-line bg-bg/45"
                         }`}
@@ -4196,7 +4112,7 @@ export function ProductWorkspace({
                             <CalendarClock
                               size={15}
                               className={
-                                inventoryClassification === "company_perishable" || trackExpiry
+                                trackExpiry
                                   ? "text-emerald-600 dark:text-emerald-400"
                                   : "text-ink-2"
                               }
@@ -4206,27 +4122,25 @@ export function ProductWorkspace({
                                 Batch, Manufacturing Date &amp; Expiry (FEFO)
                               </span>
                               <span className="ml-2 text-[11px] text-ink-3">
-                                {inventoryClassification === "company_perishable"
-                                  ? "Required for Class 1 Perishables"
-                                  : "Optional for Class 2 Non-Food"}
+                                Optional — enable to track Batch #, Mfg Date &amp; Expiry (FEFO)
                               </span>
                             </div>
                           </div>
                           <button
                             type="button"
                             role="switch"
-                            aria-checked={trackExpiry || inventoryClassification === "company_perishable"}
-                            disabled={inventoryClassification === "company_perishable"}
+                            aria-checked={trackExpiry}
+                            aria-label="Track Batch and Expiry (FEFO)"
                             onClick={() => setTrackExpiry((v) => !v)}
-                            className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-75 ${
-                              trackExpiry || inventoryClassification === "company_perishable"
+                            className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                              trackExpiry
                                 ? "bg-emerald-600"
                                 : "bg-slate-300 dark:bg-slate-600"
                             }`}
                           >
                             <span
                               className={`inline-block size-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                                trackExpiry || inventoryClassification === "company_perishable"
+                                trackExpiry
                                   ? "translate-x-5"
                                   : "translate-x-0.5"
                               }`}
@@ -4513,7 +4427,7 @@ export function ProductWorkspace({
                           prodMrp={prodMrp}
                           effectiveStockLocations={effectiveStockLocations}
                           isSingleStoreOnly={isSingleStoreOnly}
-                          trackExpiry={trackExpiry || inventoryClassification === "company_perishable"}
+                          trackExpiry={trackExpiry}
                           unitShort={activeUnitShort}
                           shelfLifeValue={prodShelfLifeValue}
                           shelfLifeUnit={prodShelfLifeUnit}
@@ -4568,7 +4482,7 @@ export function ProductWorkspace({
                               prodMrp={prodMrp}
                               effectiveStockLocations={effectiveStockLocations}
                               isSingleStoreOnly={isSingleStoreOnly}
-                              trackExpiry={trackExpiry || inventoryClassification === "company_perishable"}
+                              trackExpiry={trackExpiry}
                               unitShort={activeUnitShort}
                               shelfLifeValue={prodShelfLifeValue}
                               shelfLifeUnit={prodShelfLifeUnit}
@@ -4728,7 +4642,7 @@ export function ProductWorkspace({
                             </button>
                           </div>
 
-                          {trackExpiry || inventoryClassification === "company_perishable" ? (
+                          {trackExpiry ? (
                             <div className="space-y-2.5 border-t border-emerald-200/70 pt-2.5 dark:border-emerald-800/60">
                               <p className="text-[11px] text-ink-2">
                                 Batch #, Mfg Date, Expiry, Manufacturer, Pack Size, Storage &amp; FSSAI are managed directly in the main form cards.

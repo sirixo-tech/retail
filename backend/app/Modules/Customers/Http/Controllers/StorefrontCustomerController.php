@@ -792,7 +792,8 @@ class StorefrontCustomerController extends Controller
         }
 
         $data = $request->validate([
-            'rating' => ['required', 'integer', 'min:1', 'max:5'],
+            'rating' => ['required_without:delivery_rating', 'nullable', 'integer', 'min:1', 'max:5'],
+            'delivery_rating' => ['nullable', 'integer', 'min:1', 'max:5'],
             'tags' => ['nullable', 'array', 'max:8'],
             'tags.*' => ['string', 'max:40'],
             'comment' => ['nullable', 'string', 'max:500'],
@@ -801,7 +802,6 @@ class StorefrontCustomerController extends Controller
         $orderRef = trim($order);
         $orderRow = DB::table('orders')
             ->where('tenant_id', $store->tenant_id)
-            ->where('store_id', $store->id)
             ->where(function ($q) use ($orderRef): void {
                 if (Str::isUuid($orderRef)) {
                     $q->where('id', $orderRef)->orWhere('number', $orderRef);
@@ -864,13 +864,22 @@ class StorefrontCustomerController extends Controller
 
             $hasTagsCol = Schema::hasColumn('customer_feedback', 'tags');
             $hasUpdatedAtCol = Schema::hasColumn('customer_feedback', 'updated_at');
+            $hasDeliveryRatingCol = Schema::hasColumn('customer_feedback', 'delivery_rating');
+
+            $incomingRating = isset($data['rating']) && $data['rating'] !== null ? (int) $data['rating'] : null;
+            $incomingDeliveryRating = isset($data['delivery_rating']) && $data['delivery_rating'] !== null
+                ? (int) $data['delivery_rating']
+                : null;
 
             if ($existing) {
                 $update = [
-                    'rating' => (int) $data['rating'],
-                    'comment' => $comment,
+                    'rating' => $incomingRating ?? (int) ($existing->rating ?? $incomingDeliveryRating ?? 5),
+                    'comment' => array_key_exists('comment', $data) ? $comment : ($existing->comment ?? null),
                 ];
-                if ($hasTagsCol) {
+                if ($hasDeliveryRatingCol && $incomingDeliveryRating !== null) {
+                    $update['delivery_rating'] = $incomingDeliveryRating;
+                }
+                if ($hasTagsCol && array_key_exists('tags', $data)) {
                     $update['tags'] = json_encode($tags);
                 }
                 if ($hasUpdatedAtCol) {
@@ -887,10 +896,13 @@ class StorefrontCustomerController extends Controller
                 'tenant_id' => (string) $store->tenant_id,
                 'customer_id' => (string) $customer->id,
                 'order_id' => (string) $orderRow->id,
-                'rating' => (int) $data['rating'],
+                'rating' => $incomingRating ?? $incomingDeliveryRating ?? 5,
                 'comment' => $comment,
                 'created_at' => $now,
             ];
+            if ($hasDeliveryRatingCol) {
+                $insert['delivery_rating'] = $incomingDeliveryRating;
+            }
             if ($hasTagsCol) {
                 $insert['tags'] = json_encode($tags);
             }
@@ -908,8 +920,11 @@ class StorefrontCustomerController extends Controller
             'id' => $formatted['id'],
             'order_id' => (string) $orderRow->id,
             'rating' => $formatted['rating'],
+            'delivery_rating' => $formatted['delivery_rating'],
             'tags' => $formatted['tags'],
             'comment' => $formatted['comment'],
+            'merchant_reply' => $formatted['merchant_reply'],
+            'merchant_replied_at' => $formatted['merchant_replied_at'],
             'created_at' => $formatted['created_at'],
             'updated_at' => $formatted['updated_at'],
         ]);

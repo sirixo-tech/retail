@@ -79582,7 +79582,7 @@
                     }
                 },
                 "requestBody": {
-                    "required": true,
+                    "required": false,
                     "description": "JSON request payload for Submit order feedback (Storefront Customer).",
                     "content": {
                         "application/json": {
@@ -79590,7 +79590,18 @@
                                 "type": "object",
                                 "properties": {
                                     "rating": {
-                                        "type": "integer",
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1,
+                                        "maximum": 5
+                                    },
+                                    "delivery_rating": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
                                         "minimum": 1,
                                         "maximum": 5
                                     },
@@ -79608,10 +79619,7 @@
                                         "maxLength": 500
                                     }
                                 },
-                                "additionalProperties": true,
-                                "required": [
-                                    "rating"
-                                ]
+                                "additionalProperties": true
                             }
                         }
                     }
@@ -89382,6 +89390,257 @@
                     "catalog.manage",
                     "orders.view",
                     "customers.view"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/reviews/delivery": {
+            "get": {
+                "operationId": "get_reviews_delivery",
+                "tags": [
+                    "Reviews"
+                ],
+                "summary": "Delivery index (Product Review)",
+                "description": "Retrieves `/api/v1/reviews/delivery` under Reviews (`ProductReviewController@deliveryIndex`). Requires authenticated Bearer token or session cookie. Required tenant permissions: storefront.manage, catalog.manage, orders.view, customers.view.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "storefront.manage",
+                    "catalog.manage",
+                    "orders.view",
+                    "customers.view"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/reviews/delivery/{feedback}": {
+            "patch": {
+                "operationId": "patch_reviews_delivery_by_feedback",
+                "tags": [
+                    "Reviews"
+                ],
+                "summary": "Delivery update (Product Review)",
+                "description": "Updates `/api/v1/reviews/delivery/{feedback}` under Reviews (`ProductReviewController@deliveryUpdate`). Requires authenticated Bearer token or session cookie. Required tenant permissions: storefront.manage, catalog.manage, orders.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Delivery update (Product Review).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "merchant_reply": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 1500
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "feedback",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`feedback`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "storefront.manage",
+                    "catalog.manage",
+                    "orders.manage"
+                ],
+                "x-rate-limit": "api"
+            },
+            "delete": {
+                "operationId": "delete_reviews_delivery_by_feedback",
+                "tags": [
+                    "Reviews"
+                ],
+                "summary": "Delivery destroy (Product Review)",
+                "description": "Removes or revokes `/api/v1/reviews/delivery/{feedback}` under Reviews (`ProductReviewController@deliveryDestroy`). Requires authenticated Bearer token or session cookie. Required tenant permissions: storefront.manage, catalog.manage, orders.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "feedback",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`feedback`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "storefront.manage",
+                    "catalog.manage",
+                    "orders.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -114838,7 +115097,7 @@
             }
         }
     },
-    "x-total-endpoints": 953,
-    "x-total-paths": 953,
-    "x-total-operations": 1185
+    "x-total-endpoints": 955,
+    "x-total-paths": 955,
+    "x-total-operations": 1188
 }

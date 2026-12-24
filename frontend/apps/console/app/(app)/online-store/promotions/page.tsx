@@ -11,16 +11,17 @@ import {
   StatusStrip,
 } from "@selfx/ui";
 import {
+  AlertCircle,
   Check,
-  Clock,
+  FolderTree,
   Gift,
   Layers,
+  Package,
   Pencil,
-  Percent,
   Plus,
   RefreshCw,
+  Repeat,
   Search,
-  ShoppingBag,
   Sparkles,
   Tag,
   ToggleLeft,
@@ -78,10 +79,47 @@ interface PromotionRecord {
   created_at?: string;
 }
 
+interface RawCategory {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  products_count?: number;
+  sort_order?: number;
+  image?: string | null;
+}
+
+interface RawBrand {
+  id: string;
+  name: string;
+  products_count?: number;
+  image?: string | null;
+}
+
+interface RawStoreItem {
+  id: string;
+  sku?: string | null;
+  name?: string | null;
+  name_override?: string | null;
+  selling_price_paise?: number | null;
+  price_paise?: number | null;
+  category?: string | null;
+  sub_category?: string | null;
+  brand?: string | null;
+  image_url?: string | null;
+  image?: string | null;
+}
+
 interface TargetOption {
   id: string;
   label: string;
+  fullLabel: string;
   sub?: string;
+  parentLabel?: string;
+  isSubcategory?: boolean;
+  categoryName?: string;
+  pricePaise?: number | null;
+  imageUrl?: string | null;
+  count?: number;
 }
 
 interface SlabRowDraft {
@@ -195,136 +233,79 @@ const DAY_LABELS = [
   { id: 6, short: "Sat" },
 ];
 
-const QUICK_TEMPLATES: Array<{
-  key: string;
-  title: string;
-  subtitle: string;
-  icon: typeof Gift;
-  accent: string;
-  preset: {
-    name: string;
-    promo_type: PromoType;
-    buy_qty: number;
-    get_qty: number;
-    get_discount_pct: number;
-    buy_scope: PromoScope;
-    get_scope: PromoScope;
-    min_cart_rupees: string;
-    days_of_week: number[];
-    start_time: string;
-    end_time: string;
-    slabs: SlabRowDraft[];
+function formatRupeesFromPaise(paise: number | null | undefined): string | null {
+  if (paise == null || !Number.isFinite(paise) || paise <= 0) return null;
+  return `₹${(paise / 100).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function buildCategoryOptions(rows: RawCategory[]): TargetOption[] {
+  const byId = new Map<string, RawCategory>();
+  for (const r of rows) {
+    byId.set(r.id, r);
+  }
+
+  const resolveParentChain = (cat: RawCategory): string | undefined => {
+    const ancestors: string[] = [];
+    let cur = cat.parent_id ? byId.get(cat.parent_id) : undefined;
+    let guard = 0;
+    while (cur && guard < 4) {
+      ancestors.unshift(cur.name);
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+      guard += 1;
+    }
+    return ancestors.length > 0 ? ancestors.join(" › ") : undefined;
   };
-}> = [
-  {
-    key: "bogo",
-    title: "Buy 1 Get 1 Free",
-    subtitle: "Same-item BOGO · Auto-applied",
-    icon: Gift,
-    accent: "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-900/60",
-    preset: {
-      name: "Buy 1 Get 1 Free",
-      promo_type: "bogo",
-      buy_qty: 1,
-      get_qty: 1,
-      get_discount_pct: 100,
-      buy_scope: "any",
-      get_scope: "same",
-      min_cart_rupees: "",
-      days_of_week: [],
-      start_time: "",
-      end_time: "",
-      slabs: [],
-    },
-  },
-  {
-    key: "b2g1_50",
-    title: "Buy 2 Get 1 @ 50% Off",
-    subtitle: "Multi-buy basket booster",
-    icon: Percent,
-    accent: "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 border-violet-200/80 dark:border-violet-900/60",
-    preset: {
-      name: "Buy 2 Get 1 at 50% Off",
-      promo_type: "buy_x_get_y",
-      buy_qty: 2,
-      get_qty: 1,
-      get_discount_pct: 50,
-      buy_scope: "any",
-      get_scope: "same",
-      min_cart_rupees: "",
-      days_of_week: [],
-      start_time: "",
-      end_time: "",
-      slabs: [],
-    },
-  },
-  {
-    key: "slab_3_10",
-    title: "Quantity Slab 3+ Save 10%",
-    subtitle: "Tiered bulk savings (3+ / 6+)",
-    icon: Layers,
-    accent: "text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 border-sky-200/80 dark:border-sky-900/60",
-    preset: {
-      name: "Buy 3+ Save 10% (6+ Save 15%)",
-      promo_type: "slab_discount",
-      buy_qty: 3,
-      get_qty: 1,
-      get_discount_pct: 10,
-      buy_scope: "any",
-      get_scope: "same",
-      min_cart_rupees: "",
-      days_of_week: [],
-      start_time: "",
-      end_time: "",
-      slabs: [
-        { minQty: "3", minRupees: "", mode: "pct", value: "10" },
-        { minQty: "6", minRupees: "", mode: "pct", value: "15" },
-      ],
-    },
-  },
-  {
-    key: "happy_hour",
-    title: "Happy Hour Window",
-    subtitle: "Weekday 14:00–17:00 · 15% Off",
-    icon: Clock,
-    accent: "text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200/80 dark:border-amber-900/60",
-    preset: {
-      name: "Afternoon Happy Hour (15% Off)",
-      promo_type: "happy_hour",
-      buy_qty: 1,
-      get_qty: 1,
-      get_discount_pct: 15,
-      buy_scope: "any",
-      get_scope: "same",
-      min_cart_rupees: "",
-      days_of_week: [1, 2, 3, 4, 5],
-      start_time: "14:00",
-      end_time: "17:00",
-      slabs: [],
-    },
-  },
-  {
-    key: "cart_freebie",
-    title: "Cart Threshold Freebie",
-    subtitle: "Spend ₹999+ · Unlock 1 Free Gift",
-    icon: ShoppingBag,
-    accent: "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-900/60",
-    preset: {
-      name: "Free Gift on Orders Above ₹999",
-      promo_type: "cart_threshold_freebie",
-      buy_qty: 1,
-      get_qty: 1,
-      get_discount_pct: 100,
-      buy_scope: "any",
-      get_scope: "any",
-      min_cart_rupees: "999",
-      days_of_week: [],
-      start_time: "",
-      end_time: "",
-      slabs: [],
-    },
-  },
-];
+
+  const sortRows = (a: RawCategory, b: RawCategory) => {
+    const so = (a.sort_order ?? 0) - (b.sort_order ?? 0);
+    return so !== 0 ? so : a.name.localeCompare(b.name);
+  };
+
+  const parents = rows.filter((r) => !r.parent_id || !byId.has(r.parent_id)).sort(sortRows);
+  const childrenByParent = new Map<string, RawCategory[]>();
+  for (const r of rows) {
+    if (r.parent_id && byId.has(r.parent_id)) {
+      const list = childrenByParent.get(r.parent_id) ?? [];
+      list.push(r);
+      childrenByParent.set(r.parent_id, list);
+    }
+  }
+
+  const ordered: TargetOption[] = [];
+  const visited = new Set<string>();
+
+  const pushTree = (cat: RawCategory) => {
+    if (visited.has(cat.id)) return;
+    visited.add(cat.id);
+    const parentLabel = resolveParentChain(cat);
+    const isSub = Boolean(parentLabel);
+    ordered.push({
+      id: cat.id,
+      label: cat.name,
+      fullLabel: parentLabel ? `${parentLabel} › ${cat.name}` : cat.name,
+      parentLabel,
+      isSubcategory: isSub,
+      count: Number(cat.products_count ?? 0),
+      imageUrl: cat.image || null,
+    });
+    const kids = (childrenByParent.get(cat.id) ?? []).sort(sortRows);
+    for (const child of kids) {
+      pushTree(child);
+    }
+  };
+
+  for (const p of parents) {
+    pushTree(p);
+  }
+  for (const r of rows) {
+    if (!visited.has(r.id)) pushTree(r);
+  }
+
+  return ordered;
+}
 
 function summarizePromoRule(p: PromotionRecord): string {
   const pct = Math.round((p.get_discount_bps || 0) / 100);
@@ -378,10 +359,448 @@ function formatChannelLabel(ch: PromoChannel): string {
 
 function formatScopeLabel(scope: PromoScope, count: number): string {
   if (scope === "any") return "All Products";
-  if (scope === "same") return "Same Pool";
+  if (scope === "same") return "Same items";
   if (scope === "category") return count > 0 ? `${count} Categor${count === 1 ? "y" : "ies"}` : "Category";
   if (scope === "brand") return count > 0 ? `${count} Brand${count === 1 ? "" : "s"}` : "Brand";
   return count > 0 ? `${count} Product${count === 1 ? "" : "s"}` : "Specific Products";
+}
+
+function scopeNounSingular(scope: PromoScope): string {
+  if (scope === "category") return "category";
+  if (scope === "brand") return "brand";
+  return "product";
+}
+
+function resolveScopeTargetsSummary(
+  scope: PromoScope,
+  targetIds: string[] | null | undefined,
+  lookups: {
+    categoriesById: Map<string, TargetOption>;
+    brandsById: Map<string, TargetOption>;
+    productsById: Map<string, TargetOption>;
+  },
+): { text: string; tooltip: string } {
+  if (scope === "any") return { text: "All Products", tooltip: "Applies to all products" };
+  if (scope === "same") return { text: "Same items", tooltip: "Same qualifying items" };
+
+  const ids = Array.isArray(targetIds) ? targetIds : [];
+  if (ids.length === 0) {
+    const fallback = formatScopeLabel(scope, 0);
+    return { text: fallback, tooltip: fallback };
+  }
+
+  const map =
+    scope === "category"
+      ? lookups.categoriesById
+      : scope === "brand"
+        ? lookups.brandsById
+        : lookups.productsById;
+
+  const resolvedNames = ids
+    .map((id) => map.get(id)?.fullLabel ?? map.get(id)?.label)
+    .filter((v): v is string => Boolean(v));
+
+  if (resolvedNames.length === 0) {
+    const fallback = formatScopeLabel(scope, ids.length);
+    return { text: fallback, tooltip: fallback };
+  }
+
+  const tooltip = resolvedNames.join(", ");
+  if (ids.length === 1) {
+    return { text: resolvedNames[0], tooltip };
+  }
+  if (ids.length === 2 && resolvedNames.length === 2) {
+    const joined = `${resolvedNames[0]}, ${resolvedNames[1]}`;
+    if (joined.length <= 42) {
+      return { text: joined, tooltip };
+    }
+    return { text: `${resolvedNames[0]} + 1 more`, tooltip };
+  }
+  if (scope !== "item" && resolvedNames.length >= 2) {
+    const pair = `${resolvedNames[0]}, ${resolvedNames[1]}`;
+    if (pair.length <= 36) {
+      return { text: `${pair} + ${ids.length - 2} more`, tooltip };
+    }
+  }
+  return { text: `${resolvedNames[0]} + ${ids.length - 1} more`, tooltip };
+}
+
+interface ScopeTargetPickerProps {
+  scope: PromoScope;
+  onScopeChange: (next: PromoScope) => void;
+  selectedIds: string[];
+  onSelectedIdsChange: (next: string[]) => void;
+  includeSameOption?: boolean;
+  sameOptionLabel?: string;
+  sameOptionHint?: string;
+  anyOptionHint?: string;
+  tone?: "accent" | "emerald";
+  categories: TargetOption[];
+  brands: TargetOption[];
+  products: TargetOption[];
+  catalogLoading: boolean;
+  errorMessage?: string | null;
+}
+
+function ScopeTargetPicker({
+  scope,
+  onScopeChange,
+  selectedIds,
+  onSelectedIdsChange,
+  includeSameOption = false,
+  sameOptionLabel = "Same items as Step 1",
+  sameOptionHint = "Reward applies to the exact same qualifying items selected in Step 1 (cheapest eligible unit discounted).",
+  anyOptionHint = "Applies to every active product across your entire catalog.",
+  tone = "accent",
+  categories,
+  brands,
+  products,
+  catalogLoading,
+  errorMessage,
+}: ScopeTargetPickerProps) {
+  const [query, setQuery] = useState("");
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setQuery("");
+  }, [scope]);
+
+  const options = useMemo<TargetOption[]>(() => {
+    if (scope === "category") return categories;
+    if (scope === "brand") return brands;
+    if (scope === "item") return products;
+    return [];
+  }, [scope, categories, brands, products]);
+
+  const optionsById = useMemo(() => {
+    const map = new Map<string, TargetOption>();
+    for (const o of options) map.set(o.id, o);
+    return map;
+  }, [options]);
+
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) ||
+        o.fullLabel.toLowerCase().includes(q) ||
+        (o.sub ?? "").toLowerCase().includes(q) ||
+        (o.categoryName ?? "").toLowerCase().includes(q),
+    );
+  }, [options, query]);
+
+  const scopeTabs = useMemo(() => {
+    const base: Array<{ value: PromoScope; label: string; icon: typeof Layers }> = [
+      { value: "any", label: "All Products", icon: Layers },
+      { value: "item", label: "Specific Products", icon: Package },
+      { value: "category", label: "Categories", icon: FolderTree },
+      { value: "brand", label: "Brands", icon: Tag },
+    ];
+    if (includeSameOption) {
+      return [{ value: "same" as PromoScope, label: sameOptionLabel, icon: Repeat }, ...base];
+    }
+    return base;
+  }, [includeSameOption, sameOptionLabel]);
+
+  const toggleId = (id: string) => {
+    if (selectedIds.includes(id)) {
+      onSelectedIdsChange(selectedIds.filter((x) => x !== id));
+    } else {
+      onSelectedIdsChange([...selectedIds, id]);
+    }
+  };
+
+  const isEmerald = tone === "emerald";
+  const activeTabClass = isEmerald
+    ? "border-emerald-600 bg-emerald-600 text-white shadow-2xs"
+    : "border-accent bg-accent text-accent-ink shadow-2xs";
+  const countBadgeClass = isEmerald
+    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300"
+    : "bg-accent-soft text-accent";
+  const chipClass = isEmerald
+    ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200"
+    : "border-accent/30 bg-accent-soft/80 text-accent";
+  const checkboxCheckedClass = isEmerald
+    ? "border-emerald-600 bg-emerald-600 text-white"
+    : "border-accent bg-accent text-accent-ink";
+  const rowSelectedClass = isEmerald
+    ? "bg-emerald-50/55 dark:bg-emerald-950/25"
+    : "bg-accent-soft/40";
+
+  const searchPlaceholder =
+    scope === "item"
+      ? "Search products by name, SKU, or category..."
+      : scope === "category"
+        ? "Search categories or subcategories..."
+        : "Search brands...";
+
+  return (
+    <div className="space-y-3">
+      {/* Visual Segmented Scope Tabs */}
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Target scope">
+        {scopeTabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = scope === tab.value;
+          return (
+            <button
+              key={tab.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => {
+                if (scope !== tab.value) {
+                  onScopeChange(tab.value);
+                  onSelectedIdsChange([]);
+                }
+              }}
+              className={`inline-flex h-8.5 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer ${
+                active
+                  ? activeTabClass
+                  : "border-line bg-surface text-muted hover:border-accent/40 hover:text-ink"
+              }`}
+            >
+              <Icon className="size-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Confirmation Banner for All Products / Same Items */}
+      {scope === "any" || scope === "same" ? (
+        <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface px-3 py-2 text-[11.5px] text-muted">
+          {scope === "same" ? (
+            <Repeat className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          ) : (
+            <Layers className="size-3.5 shrink-0 text-accent" />
+          )}
+          <span>{scope === "same" ? sameOptionHint : anyOptionHint}</span>
+        </div>
+      ) : (
+        /* Searchable Visual Multi-Select Picker */
+        <div
+          className={`overflow-hidden rounded-xl border bg-surface ${
+            errorMessage
+              ? "border-rose-400 ring-1 ring-rose-400/30 dark:border-rose-700"
+              : "border-line"
+          }`}
+        >
+          {/* Selected Strip on Top */}
+          <div className="border-b border-line/80 bg-surface-muted/35 px-3 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11.5px] font-semibold text-ink">
+                  Selected{" "}
+                  {scope === "item" ? "Products" : scope === "category" ? "Categories" : "Brands"}
+                </span>
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-bold tabular-nums ${countBadgeClass}`}
+                >
+                  {selectedIds.length} selected
+                </span>
+              </div>
+              {selectedIds.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectedIdsChange([])}
+                  className="text-[11px] font-semibold text-muted transition hover:text-rose-600 cursor-pointer"
+                >
+                  Clear all
+                </button>
+              ) : (
+                <span className="text-[11px] text-muted">Pick 1 or more below</span>
+              )}
+            </div>
+
+            {selectedIds.length > 0 ? (
+              <div className="flex max-h-20 flex-wrap gap-1.5 overflow-y-auto pt-0.5">
+                {selectedIds.map((id) => {
+                  const opt = optionsById.get(id);
+                  const chipLabel = opt?.fullLabel ?? opt?.label ?? `Item ${id.slice(0, 8)}`;
+                  return (
+                    <span
+                      key={id}
+                      className={`inline-flex max-w-full items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${chipClass}`}
+                    >
+                      <span className="truncate max-w-[220px]" title={chipLabel}>
+                        {chipLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleId(id)}
+                        aria-label={`Remove ${chipLabel}`}
+                        className="rounded p-0.5 opacity-75 transition hover:opacity-100 cursor-pointer"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Dedicated Full-Width Search Input */}
+          <div className="relative border-b border-line/80 bg-surface px-3 py-2">
+            <Search className="pointer-events-none absolute top-1/2 left-5.5 size-3.5 -translate-y-1/2 text-muted" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={searchPlaceholder}
+              className="h-8.5 w-full rounded-lg border border-line bg-surface-muted/40 pl-8 pr-8 text-xs text-ink outline-none transition focus:border-accent focus:bg-surface"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-5.5 -translate-y-1/2 text-muted hover:text-ink cursor-pointer"
+              >
+                <X className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          {/* Structured Scrollable Row List */}
+          <div className="max-h-52 overflow-y-auto divide-y divide-line/60">
+            {catalogLoading && options.length === 0 ? (
+              <div className="space-y-2 p-3">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="h-10 animate-pulse rounded-lg bg-surface-muted/70" />
+                ))}
+              </div>
+            ) : options.length === 0 ? (
+              <div className="px-4 py-6 text-center text-xs text-muted">
+                No {scope === "item" ? "products" : scope === "category" ? "categories" : "brands"}{" "}
+                found in your active catalog yet.
+              </div>
+            ) : filteredOptions.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center text-xs text-muted">
+                <span>No matches for &ldquo;{query.trim()}&rdquo;</span>
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  className="font-semibold text-accent hover:underline cursor-pointer"
+                >
+                  Clear search
+                </button>
+              </div>
+            ) : (
+              filteredOptions.map((opt) => {
+                const picked = selectedIds.includes(opt.id);
+                const priceText = scope === "item" ? formatRupeesFromPaise(opt.pricePaise) : null;
+                const hasValidThumb = Boolean(opt.imageUrl && !brokenImages[opt.id]);
+
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => toggleId(opt.id)}
+                    className={`flex w-full items-center gap-3 px-3 py-2 text-left transition cursor-pointer ${
+                      picked ? rowSelectedClass : "hover:bg-surface-muted/45"
+                    }`}
+                  >
+                    {/* Crisp Custom Checkbox */}
+                    <span
+                      className={`flex size-4.5 shrink-0 items-center justify-center rounded-md border transition ${
+                        picked
+                          ? checkboxCheckedClass
+                          : "border-line bg-surface"
+                      }`}
+                    >
+                      {picked ? <Check className="size-3 stroke-[2.75]" /> : null}
+                    </span>
+
+                    {scope === "item" ? (
+                      <>
+                        {/* 32x32 Product Thumbnail or Fallback Icon */}
+                        <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line/70 bg-surface-muted/60">
+                          {hasValidThumb ? (
+                            <img
+                              src={opt.imageUrl ?? ""}
+                              alt={opt.label}
+                              className="size-8 object-cover"
+                              onError={() =>
+                                setBrokenImages((prev) => ({ ...prev, [opt.id]: true }))
+                              }
+                            />
+                          ) : (
+                            <Package className="size-4 text-muted" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-ink">{opt.label}</p>
+                          <p className="truncate text-[11px] text-muted">
+                            {opt.sub ? <span className="font-mono">{opt.sub}</span> : null}
+                            {opt.sub && opt.categoryName ? " · " : null}
+                            {opt.categoryName ? <span>{opt.categoryName}</span> : null}
+                            {!opt.sub && !opt.categoryName ? "Store item" : null}
+                          </p>
+                        </div>
+                        {priceText ? (
+                          <span className="shrink-0 text-xs font-semibold tabular-nums text-ink">
+                            {priceText}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        {/* Category or Brand Icon Badge */}
+                        <div className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line/70 bg-surface-muted/60 text-muted">
+                          {scope === "category" ? (
+                            <FolderTree className="size-3.5" />
+                          ) : (
+                            <Tag className="size-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-xs text-ink">
+                              {opt.isSubcategory && opt.parentLabel ? (
+                                <>
+                                  <span className="font-medium text-muted">
+                                    {opt.parentLabel} ›{" "}
+                                  </span>
+                                  <span className="font-semibold text-ink">{opt.label}</span>
+                                </>
+                              ) : (
+                                <span className="font-semibold text-ink">{opt.label}</span>
+                              )}
+                            </p>
+                            {opt.isSubcategory ? (
+                              <span className="shrink-0 rounded-md border border-line bg-surface-muted/70 px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                                Subcategory
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-muted">
+                          {opt.count ?? 0} {opt.count === 1 ? "item" : "items"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Inline Validation Error */}
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] font-medium text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300"
+        >
+          <AlertCircle className="size-3.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export default function OnlineStorePromotionsPage() {
@@ -392,10 +811,11 @@ export default function OnlineStorePromotionsPage() {
   const [typeFilter, setTypeFilter] = useState<"all" | PromoType>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused">("all");
 
-  // Catalog lookup options for Scope Pickers
+  // Catalog lookup options for Scope Pickers & Table Name Resolution
   const [categories, setCategories] = useState<TargetOption[]>([]);
   const [brands, setBrands] = useState<TargetOption[]>([]);
   const [products, setProducts] = useState<TargetOption[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
 
   // Modal & Form State
   const [modalOpen, setModalOpen] = useState(false);
@@ -425,9 +845,10 @@ export default function OnlineStorePromotionsPage() {
   const [priority, setPriority] = useState("10");
   const [stackable, setStackable] = useState(false);
   const [isActive, setIsActive] = useState(true);
-  const [targetSearch, setTargetSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [buyScopeError, setBuyScopeError] = useState<string | null>(null);
+  const [getScopeError, setGetScopeError] = useState<string | null>(null);
 
   const fetchPromotions = useCallback(async () => {
     setLoading(true);
@@ -442,34 +863,50 @@ export default function OnlineStorePromotionsPage() {
     }
   }, []);
 
-  // Load categories, brands & sample store products once for scope pickers
+  // Load categories (with parent › subcategory tree), brands & active store products
   useEffect(() => {
     let mounted = true;
+    setCatalogLoading(true);
     void fetchPromotions();
     void Promise.all([
-      apiJson<Array<{ id: string; name: string }>>("/api/v1/catalog/own/categories").catch(() => []),
-      apiJson<Array<{ id: string; name: string }>>("/api/v1/catalog/own/brands").catch(() => []),
-      apiJson<{ stores?: Array<{ id: string }> } | Array<{ id: string }>>("/api/v1/stores").catch(() => []),
-    ]).then(async ([cats, brs, stRes]) => {
+      apiJson<RawCategory[]>("/api/v1/catalog/own/categories").catch(() => []),
+      apiJson<RawBrand[]>("/api/v1/catalog/own/brands").catch(() => []),
+      apiJson<{
+        active_store_id?: string | null;
+        store?: { id?: string } | null;
+        stores?: Array<{ id: string }>;
+      } | null>("/api/v1/auth/me").catch(() => null),
+      apiJson<{ stores?: Array<{ id: string }> } | Array<{ id: string }>>("/api/v1/stores").catch(
+        () => [],
+      ),
+    ]).then(async ([cats, brs, meRes, stRes]) => {
       if (!mounted) return;
-      setCategories(
-        (Array.isArray(cats) ? cats : []).map((c) => ({ id: c.id, label: c.name })),
-      );
+      setCategories(buildCategoryOptions(Array.isArray(cats) ? cats : []));
       setBrands(
-        (Array.isArray(brs) ? brs : []).map((b) => ({ id: b.id, label: b.name })),
+        (Array.isArray(brs) ? brs : []).map((b) => ({
+          id: b.id,
+          label: b.name,
+          fullLabel: b.name,
+          count: Number(b.products_count ?? 0),
+          imageUrl: b.image || null,
+        })),
       );
       const storesArr = Array.isArray(stRes)
         ? stRes
         : Array.isArray(stRes?.stores)
           ? stRes.stores
           : [];
-      const firstStoreId = storesArr[0]?.id;
-      if (firstStoreId) {
+      const activeStoreId =
+        meRes?.active_store_id ||
+        meRes?.store?.id ||
+        meRes?.stores?.[0]?.id ||
+        storesArr[0]?.id ||
+        "";
+      if (activeStoreId) {
         try {
-          const itemsRes = await apiJson<
-            | Array<{ id: string; sku?: string; name?: string; name_override?: string }>
-            | { items?: Array<{ id: string; sku?: string; name?: string; name_override?: string }> }
-          >(`/api/v1/stores/${firstStoreId}/items?per_page=100`);
+          const itemsRes = await apiJson<RawStoreItem[] | { items?: RawStoreItem[] }>(
+            `/api/v1/stores/${activeStoreId}/items?per_page=250`,
+          );
           const list = Array.isArray(itemsRes)
             ? itemsRes
             : Array.isArray(itemsRes?.items)
@@ -477,16 +914,29 @@ export default function OnlineStorePromotionsPage() {
               : [];
           if (mounted) {
             setProducts(
-              list.map((it) => ({
-                id: it.id,
-                label: it.name_override || it.name || it.sku || "Product",
-                sub: it.sku,
-              })),
+              list.map((it) => {
+                const label = (it.name || it.name_override || it.sku || "Product").trim();
+                const catParts = [it.category, it.sub_category].filter(
+                  (v): v is string => Boolean(v && v.trim()),
+                );
+                return {
+                  id: it.id,
+                  label,
+                  fullLabel: label,
+                  sub: it.sku || undefined,
+                  categoryName: catParts.length > 0 ? catParts.join(" › ") : undefined,
+                  pricePaise: it.selling_price_paise ?? it.price_paise ?? null,
+                  imageUrl: it.image_url || it.image || null,
+                };
+              }),
             );
           }
         } catch {
           // non-fatal
         }
+      }
+      if (mounted) {
+        setCatalogLoading(false);
       }
     });
     return () => {
@@ -494,71 +944,52 @@ export default function OnlineStorePromotionsPage() {
     };
   }, [fetchPromotions]);
 
-  function openNewModal(templateKey?: string) {
+  const targetLookups = useMemo(() => {
+    const categoriesById = new Map<string, TargetOption>();
+    for (const c of categories) categoriesById.set(c.id, c);
+    const brandsById = new Map<string, TargetOption>();
+    for (const b of brands) brandsById.set(b.id, b);
+    const productsById = new Map<string, TargetOption>();
+    for (const p of products) productsById.set(p.id, p);
+    return { categoriesById, brandsById, productsById };
+  }, [categories, brands, products]);
+
+  function openNewModal() {
     setEditingPromo(null);
     setFormError(null);
-    setTargetSearch("");
-    const tpl = QUICK_TEMPLATES.find((t) => t.key === templateKey)?.preset;
-    if (tpl) {
-      setName(tpl.name);
-      setCode("");
-      setPromoType(tpl.promo_type);
-      setChannels(["pos", "online", "kiosk"]);
-      setBuyScope(tpl.buy_scope);
-      setBuyTargetIds([]);
-      setBuyQty(String(tpl.buy_qty));
-      setGetScope(tpl.get_scope);
-      setGetTargetIds([]);
-      setGetQty(String(tpl.get_qty));
-      setGetDiscountPct(String(tpl.get_discount_pct));
-      setSlabRows(
-        tpl.slabs.length > 0
-          ? tpl.slabs
-          : [{ minQty: "3", minRupees: "", mode: "pct", value: "10" }],
-      );
-      setBundlePriceRupees("199");
-      setMinCartRupees(tpl.min_cart_rupees);
-      setMaxDiscountRupees("");
-      setDaysOfWeek(tpl.days_of_week);
-      setStartTime(tpl.start_time);
-      setEndTime(tpl.end_time);
-      setStartsAt("");
-      setEndsAt("");
-      setPriority("10");
-      setStackable(false);
-      setIsActive(true);
-    } else {
-      setName("");
-      setCode("");
-      setPromoType("bogo");
-      setChannels(["all"]);
-      setBuyScope("any");
-      setBuyTargetIds([]);
-      setBuyQty("1");
-      setGetScope("same");
-      setGetTargetIds([]);
-      setGetQty("1");
-      setGetDiscountPct("100");
-      setSlabRows([{ minQty: "3", minRupees: "", mode: "pct", value: "10" }]);
-      setBundlePriceRupees("199");
-      setMinCartRupees("");
-      setMaxDiscountRupees("");
-      setDaysOfWeek([]);
-      setStartTime("");
-      setEndTime("");
-      setStartsAt("");
-      setEndsAt("");
-      setPriority("10");
-      setStackable(false);
-      setIsActive(true);
-    }
+    setBuyScopeError(null);
+    setGetScopeError(null);
+    setName("");
+    setCode("");
+    setPromoType("bogo");
+    setChannels(["all"]);
+    setBuyScope("any");
+    setBuyTargetIds([]);
+    setBuyQty("1");
+    setGetScope("same");
+    setGetTargetIds([]);
+    setGetQty("1");
+    setGetDiscountPct("100");
+    setSlabRows([{ minQty: "3", minRupees: "", mode: "pct", value: "10" }]);
+    setBundlePriceRupees("199");
+    setMinCartRupees("");
+    setMaxDiscountRupees("");
+    setDaysOfWeek([]);
+    setStartTime("");
+    setEndTime("");
+    setStartsAt("");
+    setEndsAt("");
+    setPriority("10");
+    setStackable(false);
+    setIsActive(true);
     setModalOpen(true);
   }
 
   function openEditModal(p: PromotionRecord) {
     setEditingPromo(p);
     setFormError(null);
-    setTargetSearch("");
+    setBuyScopeError(null);
+    setGetScopeError(null);
     setName(p.name);
     setCode(p.code ?? "");
     setPromoType(p.promo_type);
@@ -568,7 +999,11 @@ export default function OnlineStorePromotionsPage() {
     setBuyScope(p.buy_scope || "any");
     setBuyTargetIds(Array.isArray(p.buy_target_ids) ? p.buy_target_ids : []);
     setBuyQty(String(p.buy_qty ?? 1));
-    setGetScope(p.get_scope || "same");
+    const normalizedGetScope: PromoScope =
+      p.promo_type === "cart_threshold_freebie" && (!p.get_scope || p.get_scope === "same")
+        ? "any"
+        : p.get_scope || "same";
+    setGetScope(normalizedGetScope);
     setGetTargetIds(Array.isArray(p.get_target_ids) ? p.get_target_ids : []);
     setGetQty(String(p.get_qty ?? 1));
     setGetDiscountPct(String(Math.round((p.get_discount_bps ?? 10000) / 100)));
@@ -629,17 +1064,49 @@ export default function OnlineStorePromotionsPage() {
     });
   }
 
-  function toggleTargetId(
-    id: string,
-    setter: React.Dispatch<React.SetStateAction<string[]>>,
-  ) {
-    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }
-
   async function handleSave(e: FormEvent) {
     e.preventDefault();
+    setFormError(null);
+    setBuyScopeError(null);
+    setGetScopeError(null);
+
     if (!name.trim()) {
       setFormError("Promotion name is required.");
+      return;
+    }
+
+    // Validate selected targets when a specific scope (item/category/brand) is active
+    const usesBuyTargetPicker = promoType !== "cart_threshold_freebie";
+    const usesGetTargetPicker =
+      promoType === "buy_x_get_y" || promoType === "cart_threshold_freebie";
+
+    let hasScopeErr = false;
+    let firstScopeErr: string | null = null;
+
+    if (
+      usesBuyTargetPicker &&
+      (buyScope === "item" || buyScope === "category" || buyScope === "brand") &&
+      buyTargetIds.length === 0
+    ) {
+      const msg = `Please select at least one ${scopeNounSingular(buyScope)}, or switch to 'All Products'.`;
+      setBuyScopeError(msg);
+      firstScopeErr = msg;
+      hasScopeErr = true;
+    }
+
+    if (
+      usesGetTargetPicker &&
+      (getScope === "item" || getScope === "category" || getScope === "brand") &&
+      getTargetIds.length === 0
+    ) {
+      const msg = `Please select at least one ${scopeNounSingular(getScope)}, or switch to 'All Products'.`;
+      setGetScopeError(msg);
+      if (!firstScopeErr) firstScopeErr = msg;
+      hasScopeErr = true;
+    }
+
+    if (hasScopeErr) {
+      setFormError(firstScopeErr);
       return;
     }
 
@@ -679,17 +1146,32 @@ export default function OnlineStorePromotionsPage() {
       slabPayload = { bundle_price_paise: Math.round(bp * 100) };
     }
 
+    const effectiveBuyScope: PromoScope =
+      promoType === "cart_threshold_freebie" ? "any" : buyScope;
+    const effectiveBuyTargets =
+      effectiveBuyScope === "any" || effectiveBuyScope === "same" ? null : buyTargetIds;
+
+    const effectiveGetScope: PromoScope =
+      promoType === "buy_x_get_y"
+        ? getScope
+        : promoType === "cart_threshold_freebie"
+          ? getScope === "same"
+            ? "any"
+            : getScope
+          : "same";
+    const effectiveGetTargets =
+      effectiveGetScope === "any" || effectiveGetScope === "same" ? null : getTargetIds;
+
     const payload = {
       name: name.trim(),
       code: code.trim() ? code.trim().toUpperCase() : null,
       promo_type: promoType,
       channels,
-      buy_scope: buyScope,
-      buy_target_ids: buyScope === "any" || buyScope === "same" ? null : buyTargetIds,
+      buy_scope: effectiveBuyScope,
+      buy_target_ids: effectiveBuyTargets,
       buy_qty: parsedBuyQty,
-      get_scope: promoType === "bogo" ? "same" : getScope,
-      get_target_ids:
-        promoType === "bogo" || getScope === "any" || getScope === "same" ? null : getTargetIds,
+      get_scope: effectiveGetScope,
+      get_target_ids: effectiveGetTargets,
       get_qty: parsedGetQty,
       get_discount_bps: Math.round(parsedPct * 100),
       slab_tiers_json: slabPayload,
@@ -708,7 +1190,6 @@ export default function OnlineStorePromotionsPage() {
     };
 
     setSaving(true);
-    setFormError(null);
     try {
       if (editingPromo) {
         await apiJson(`/api/v1/promotions/${editingPromo.id}`, {
@@ -783,12 +1264,95 @@ export default function OnlineStorePromotionsPage() {
   const autoAppliedCount = promotions.filter((p) => !p.code && p.is_active).length;
   const totalRedemptions = promotions.reduce((acc, p) => acc + (p.redemption_count || 0), 0);
 
-  function optionsForScope(scope: PromoScope): TargetOption[] {
-    if (scope === "category") return categories;
-    if (scope === "brand") return brands;
-    if (scope === "item") return products;
-    return [];
-  }
+  // Live plain-English rule preview inside the modal
+  const liveRulePreview = useMemo(() => {
+    const buyN = Math.max(1, Number(buyQty) || 1);
+    const getN = Math.max(1, Number(getQty) || 1);
+    const pct = Math.max(0, Math.min(100, Number(getDiscountPct) || 0));
+    const rewardText = pct === 100 ? "FREE" : `at ${pct}% off`;
+    const channelText = channels.includes("all")
+      ? "All Channels"
+      : channels.map(formatChannelLabel).join(", ");
+    const triggerText = code.trim()
+      ? `with code ${code.trim().toUpperCase()} on ${channelText}`
+      : `auto-applied on ${channelText}`;
+
+    const describePool = (sc: PromoScope, ids: string[]) => {
+      if (sc === "any") return "All Products";
+      if (sc === "same") return "same item";
+      if (ids.length === 0) {
+        return `selected ${sc === "item" ? "products" : sc === "category" ? "categories" : "brands"} (none picked yet)`;
+      }
+      return resolveScopeTargetsSummary(sc, ids, targetLookups).text;
+    };
+
+    const buyDesc = describePool(buyScope, buyTargetIds);
+    const getDesc = describePool(getScope, getTargetIds);
+
+    if (promoType === "bogo") {
+      return `When a customer buys ${buyN}× from ${buyDesc}, they get ${getN}× same item ${rewardText} — ${triggerText}.`;
+    }
+    if (promoType === "buy_x_get_y") {
+      const targetPart = getScope === "same" ? "same item" : `from ${getDesc}`;
+      return `When a customer buys ${buyN}× from ${buyDesc}, they get ${getN}× ${targetPart} ${rewardText} — ${triggerText}.`;
+    }
+    if (promoType === "slab_discount") {
+      const validTiers = slabRows
+        .map((r) => {
+          const cond = r.minQty ? `${r.minQty}+ qty` : r.minRupees ? `₹${r.minRupees}+` : "";
+          const disc = r.value ? (r.mode === "flat" ? `₹${r.value} off` : `${r.value}% off`) : "";
+          return cond && disc ? `${cond} → ${disc}` : null;
+        })
+        .filter((v): v is string => Boolean(v));
+      const tierStr = validTiers.length > 0 ? validTiers.join(" · ") : "tiered discount";
+      return `On ${buyDesc}: ${tierStr} — ${triggerText}.`;
+    }
+    if (promoType === "bundle_price") {
+      const priceVal = Number(bundlePriceRupees) || 0;
+      return `Buy any ${buyN}× from ${buyDesc} for ₹${priceVal.toLocaleString("en-IN")} — ${triggerText}.`;
+    }
+    if (promoType === "happy_hour") {
+      const windowPart =
+        startTime && endTime ? ` between ${startTime}–${endTime}` : "";
+      const daysPart =
+        daysOfWeek.length > 0
+          ? ` (${DAY_LABELS.filter((d) => daysOfWeek.includes(d.id))
+              .map((d) => d.short)
+              .join(", ")})`
+          : "";
+      return `${pct}% off on ${buyDesc}${windowPart}${daysPart} — ${triggerText}.`;
+    }
+    const minSpend = Number(minCartRupees) || 0;
+    const spendPart = minSpend > 0 ? `₹${minSpend.toLocaleString("en-IN")}+` : "any order";
+    return `Spend ${spendPart} to unlock ${getN}× from ${getDesc} ${rewardText} — ${triggerText}.`;
+  }, [
+    promoType,
+    buyQty,
+    getQty,
+    getDiscountPct,
+    channels,
+    code,
+    buyScope,
+    buyTargetIds,
+    getScope,
+    getTargetIds,
+    slabRows,
+    bundlePriceRupees,
+    startTime,
+    endTime,
+    daysOfWeek,
+    minCartRupees,
+    targetLookups,
+  ]);
+
+  const singleCardSubtitle =
+    promoType === "bogo"
+      ? "Choose whether this BOGO offer applies across your entire catalog or only selected items."
+      : promoType === "slab_discount"
+        ? "Quantity and spend slabs will be calculated across these eligible items."
+        : promoType === "bundle_price"
+          ? "Customers can mix & match any qualifying items here to unlock the combo price."
+          : "Happy Hour percentage discount applies automatically to these items during the active window.";
 
   return (
     <div className="space-y-5">
@@ -832,43 +1396,6 @@ export default function OnlineStorePromotionsPage() {
           retrying={loading}
         />
       ) : null}
-
-      {/* 1-Click Quick Templates Strip */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted">
-            <Zap className="size-3.5 text-accent" />
-            1-Click Quick Templates
-          </h2>
-          <span className="text-[11px] text-muted">Click any template to pre-configure and launch</span>
-        </div>
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-          {QUICK_TEMPLATES.map((tpl) => {
-            const Icon = tpl.icon;
-            return (
-              <button
-                key={tpl.key}
-                type="button"
-                onClick={() => openNewModal(tpl.key)}
-                className="group flex flex-col justify-between rounded-2xl border border-line bg-surface p-3.5 text-left transition hover:border-accent/45 hover:bg-surface-muted/40 cursor-pointer"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className={`flex size-8 items-center justify-center rounded-xl border ${tpl.accent}`}>
-                    <Icon className="size-4" />
-                  </div>
-                  <span className="rounded-lg bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-muted group-hover:bg-accent group-hover:text-accent-ink">
-                    Use →
-                  </span>
-                </div>
-                <div className="mt-3">
-                  <p className="text-xs font-bold text-ink">{tpl.title}</p>
-                  <p className="mt-0.5 text-[11px] text-muted">{tpl.subtitle}</p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
 
       {/* Main Card: Search, Filters & Promotions Table */}
       <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
@@ -947,7 +1474,7 @@ export default function OnlineStorePromotionsPage() {
             </div>
             <p className="mt-3 text-sm font-bold text-ink">No promotions found</p>
             <p className="mt-1 max-w-md text-xs text-muted">
-              Pick a 1-click quick template above or create a custom BOGO, quantity slab, or happy hour offer.
+              Create your first BOGO, Buy X Get Y, quantity slab, or happy hour offer to automatically apply savings at POS and Online Checkout.
             </p>
             <button
               type="button"
@@ -974,8 +1501,24 @@ export default function OnlineStorePromotionsPage() {
               <tbody className="divide-y divide-line text-xs">
                 {filtered.map((p) => {
                   const typeMeta = PROMO_TYPE_META[p.promo_type];
-                  const chs = Array.isArray(p.channels) && p.channels.length > 0 ? p.channels : (["all"] as PromoChannel[]);
-                  const targetCount = Array.isArray(p.buy_target_ids) ? p.buy_target_ids.length : 0;
+                  const chs =
+                    Array.isArray(p.channels) && p.channels.length > 0
+                      ? p.channels
+                      : (["all"] as PromoChannel[]);
+                  const buySummary = resolveScopeTargetsSummary(
+                    p.buy_scope || "any",
+                    p.buy_target_ids,
+                    targetLookups,
+                  );
+                  const getSummary = resolveScopeTargetsSummary(
+                    p.get_scope || "same",
+                    p.get_target_ids,
+                    targetLookups,
+                  );
+                  const isThresholdFreebie = p.promo_type === "cart_threshold_freebie";
+                  const isCrossBuyGet =
+                    p.promo_type === "buy_x_get_y" && p.get_scope && p.get_scope !== "same";
+
                   return (
                     <tr key={p.id} className="transition hover:bg-surface-muted/35">
                       <td className="px-5 py-3.5">
@@ -1010,11 +1553,38 @@ export default function OnlineStorePromotionsPage() {
                         </div>
                       </td>
 
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 max-w-[280px]">
                         <p className="font-semibold text-ink">{summarizePromoRule(p)}</p>
-                        <p className="mt-0.5 text-[11px] text-muted">
-                          Scope: <span className="font-medium text-ink">{formatScopeLabel(p.buy_scope, targetCount)}</span>
-                          {p.max_discount_paise ? ` · Max ₹${Math.round(p.max_discount_paise / 100)}` : ""}
+                        <p
+                          className="mt-0.5 truncate text-[11px] text-muted"
+                          title={
+                            isThresholdFreebie
+                              ? `Gift: ${getSummary.tooltip}`
+                              : isCrossBuyGet
+                                ? `Buy: ${buySummary.tooltip} → Get: ${getSummary.tooltip}`
+                                : buySummary.tooltip
+                          }
+                        >
+                          {isThresholdFreebie ? (
+                            <>
+                              Gift:{" "}
+                              <span className="font-medium text-ink">{getSummary.text}</span>
+                            </>
+                          ) : isCrossBuyGet ? (
+                            <>
+                              Buy: <span className="font-medium text-ink">{buySummary.text}</span>
+                              {" → "}Get:{" "}
+                              <span className="font-medium text-ink">{getSummary.text}</span>
+                            </>
+                          ) : (
+                            <>
+                              Applies to:{" "}
+                              <span className="font-medium text-ink">{buySummary.text}</span>
+                            </>
+                          )}
+                          {p.max_discount_paise
+                            ? ` · Max ₹${Math.round(p.max_discount_paise / 100)}`
+                            : ""}
                         </p>
                       </td>
 
@@ -1104,7 +1674,7 @@ export default function OnlineStorePromotionsPage() {
         icon={<Sparkles className="size-5" />}
         eyebrow="Omnichannel Promotions Engine"
         title={editingPromo ? `Edit Promotion · ${editingPromo.name}` : "Create Promotion Rule"}
-        description="Configure BOGO, Buy X Get Y, quantity slabs, happy hour windows, and scope targets."
+        description="Configure BOGO, Buy X Get Y, quantity slabs, happy hour windows, and eligible items."
         footer={
           <>
             <button
@@ -1170,11 +1740,28 @@ export default function OnlineStorePromotionsPage() {
                     type="button"
                     onClick={() => {
                       setPromoType(key);
+                      setFormError(null);
+                      setBuyScopeError(null);
+                      setGetScopeError(null);
                       if (key === "bogo") {
                         setGetScope("same");
+                        setGetTargetIds([]);
                         setGetDiscountPct("100");
-                      } else if (key === "happy_hour" && getDiscountPct === "100") {
-                        setGetDiscountPct("15");
+                      } else if (
+                        key === "slab_discount" ||
+                        key === "bundle_price" ||
+                        key === "happy_hour"
+                      ) {
+                        setGetScope("same");
+                        setGetTargetIds([]);
+                        if (key === "happy_hour" && getDiscountPct === "100") {
+                          setGetDiscountPct("15");
+                        }
+                      } else if (key === "cart_threshold_freebie") {
+                        if (getScope === "same") {
+                          setGetScope("any");
+                          setGetTargetIds([]);
+                        }
                       }
                     }}
                     className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
@@ -1479,124 +2066,188 @@ export default function OnlineStorePromotionsPage() {
             ) : null}
           </div>
 
-          {/* Scope Picker (All / Category / Brand / Specific Products) */}
-          <div className="space-y-3 rounded-2xl border border-line bg-surface-muted/35 p-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-ink">Qualifying Buy Scope</label>
-                <select
-                  value={buyScope}
-                  onChange={(e) => {
-                    setBuyScope(e.target.value as PromoScope);
-                    setBuyTargetIds([]);
-                  }}
-                  className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
-                >
-                  <option value="any">All Products</option>
-                  <option value="category">Specific Categories</option>
-                  <option value="brand">Specific Brands</option>
-                  <option value="item">Specific Products</option>
-                </select>
-              </div>
-
-              {promoType === "buy_x_get_y" || promoType === "cart_threshold_freebie" ? (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Reward / Get Scope</label>
-                  <select
-                    value={getScope}
-                    onChange={(e) => {
-                      setGetScope(e.target.value as PromoScope);
-                      setGetTargetIds([]);
+          {/* Crystal-Clear Item / Category / Brand Target Selection */}
+          <div className="space-y-3">
+            {promoType === "buy_x_get_y" ? (
+              <>
+                {/* Step 1: Qualifying Buy Items */}
+                <div className="space-y-3 rounded-2xl border border-accent/30 bg-surface-muted/30 p-4">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
+                      1
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold text-ink">
+                        Step 1 · Customer Buys (Qualifying Items)
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        Choose which items count toward the Buy {Math.max(1, Number(buyQty) || 1)}× requirement.
+                      </p>
+                    </div>
+                  </div>
+                  <ScopeTargetPicker
+                    scope={buyScope}
+                    onScopeChange={(next) => {
+                      setBuyScope(next);
+                      setBuyScopeError(null);
                     }}
-                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
-                  >
-                    {promoType === "buy_x_get_y" ? <option value="same">Same Item Pool</option> : null}
-                    <option value="any">Any Product</option>
-                    <option value="category">Specific Categories</option>
-                    <option value="brand">Specific Brands</option>
-                    <option value="item">Specific Products</option>
-                  </select>
-                </div>
-              ) : null}
-            </div>
-
-            {/* Buy Target Multi-Select Chips */}
-            {buyScope !== "any" && buyScope !== "same" ? (
-              <div className="space-y-2 rounded-xl border border-line bg-surface p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-ink">
-                    Select Qualifying {buyScope === "category" ? "Categories" : buyScope === "brand" ? "Brands" : "Products"} ({buyTargetIds.length} selected)
-                  </span>
-                  <input
-                    type="text"
-                    value={targetSearch}
-                    onChange={(e) => setTargetSearch(e.target.value)}
-                    placeholder="Filter list..."
-                    className="h-7 w-40 rounded-lg border border-line bg-surface-muted/40 px-2 text-[11px] text-ink outline-none focus:border-accent"
+                    selectedIds={buyTargetIds}
+                    onSelectedIdsChange={(next) => {
+                      setBuyTargetIds(next);
+                      if (next.length > 0) setBuyScopeError(null);
+                    }}
+                    tone="accent"
+                    anyOptionHint="Any product in your catalog counts toward the qualifying quantity."
+                    categories={categories}
+                    brands={brands}
+                    products={products}
+                    catalogLoading={catalogLoading}
+                    errorMessage={buyScopeError}
                   />
                 </div>
-                <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                  {optionsForScope(buyScope)
-                    .filter((o) =>
-                      !targetSearch.trim() ||
-                      o.label.toLowerCase().includes(targetSearch.toLowerCase()) ||
-                      (o.sub ?? "").toLowerCase().includes(targetSearch.toLowerCase()),
-                    )
-                    .map((opt) => {
-                      const picked = buyTargetIds.includes(opt.id);
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => toggleTargetId(opt.id, setBuyTargetIds)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                            picked
-                              ? "border-accent bg-accent text-accent-ink"
-                              : "border-line bg-surface-muted/50 text-ink hover:border-accent/40"
-                          }`}
-                        >
-                          {picked ? <Check className="size-3" /> : null}
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  {optionsForScope(buyScope).length === 0 ? (
-                    <span className="text-[11px] text-muted">No catalog entries available for this scope yet.</span>
+
+                {/* Step 2: Reward / Discounted Get Items */}
+                <div className="space-y-3 rounded-2xl border border-emerald-500/35 bg-emerald-50/25 p-4 dark:border-emerald-800/60 dark:bg-emerald-950/15">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-xs font-bold text-white">
+                      2
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold text-ink">
+                        Step 2 · Customer Gets (Reward / Discounted Items)
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        Choose which {Math.max(1, Number(getQty) || 1)}× item(s) get{" "}
+                        {Number(getDiscountPct) === 100
+                          ? "FREE"
+                          : `${Math.max(0, Math.min(100, Number(getDiscountPct) || 0))}% off`}
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  <ScopeTargetPicker
+                    scope={getScope}
+                    onScopeChange={(next) => {
+                      setGetScope(next);
+                      setGetScopeError(null);
+                    }}
+                    selectedIds={getTargetIds}
+                    onSelectedIdsChange={(next) => {
+                      setGetTargetIds(next);
+                      if (next.length > 0) setGetScopeError(null);
+                    }}
+                    includeSameOption
+                    sameOptionLabel="Same items as Step 1"
+                    sameOptionHint="Customer gets the discount on the exact same qualifying items selected in Step 1."
+                    anyOptionHint="Customer can receive the reward on any product across the entire store."
+                    tone="emerald"
+                    categories={categories}
+                    brands={brands}
+                    products={products}
+                    catalogLoading={catalogLoading}
+                    errorMessage={getScopeError}
+                  />
+                </div>
+              </>
+            ) : promoType === "cart_threshold_freebie" ? (
+              <>
+                {/* Step 1 Summary Strip: Minimum Cart Spend */}
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-accent/25 bg-accent-soft/35 px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
+                      1
+                    </span>
+                    <div>
+                      <p className="text-xs font-bold text-ink">Step 1 · Minimum Cart Spend</p>
+                      <p className="text-[11px] text-muted">
+                        {Number(minCartRupees) > 0
+                          ? `Triggered automatically when cart total reaches ₹${Number(minCartRupees).toLocaleString("en-IN")}+`
+                          : "Configured in Min Cart Spend (₹) above"}
+                      </p>
+                    </div>
+                  </div>
+                  {Number(minCartRupees) > 0 ? (
+                    <span className="shrink-0 rounded-lg border border-accent/30 bg-surface px-2.5 py-1 text-xs font-bold tabular-nums text-accent">
+                      ₹{Number(minCartRupees).toLocaleString("en-IN")}+
+                    </span>
                   ) : null}
                 </div>
-              </div>
-            ) : null}
 
-            {/* Get Target Multi-Select Chips */}
-            {(promoType === "buy_x_get_y" || promoType === "cart_threshold_freebie") &&
-            getScope !== "any" &&
-            getScope !== "same" ? (
-              <div className="space-y-2 rounded-xl border border-line bg-surface p-3">
-                <span className="block text-[11px] font-semibold text-ink">
-                  Select Reward / Freebie {getScope === "category" ? "Categories" : getScope === "brand" ? "Brands" : "Products"} ({getTargetIds.length} selected)
-                </span>
-                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-                  {optionsForScope(getScope).map((opt) => {
-                    const picked = getTargetIds.includes(opt.id);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => toggleTargetId(opt.id, setGetTargetIds)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                          picked
-                            ? "border-emerald-600 bg-emerald-600 text-white"
-                            : "border-line bg-surface-muted/50 text-ink hover:border-accent/40"
-                        }`}
-                      >
-                        {picked ? <Check className="size-3" /> : null}
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
+                {/* Step 2: Free / Discounted Gift Item(s) */}
+                <div className="space-y-3 rounded-2xl border border-emerald-500/35 bg-emerald-50/25 p-4 dark:border-emerald-800/60 dark:bg-emerald-950/15">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-xs font-bold text-white">
+                      2
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                        <Gift className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Step 2 · Free / Discounted Gift Item(s)
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        Which gift item(s) get unlocked once the cart meets the threshold?
+                      </p>
+                    </div>
+                  </div>
+                  <ScopeTargetPicker
+                    scope={getScope === "same" ? "any" : getScope}
+                    onScopeChange={(next) => {
+                      setGetScope(next);
+                      setGetScopeError(null);
+                    }}
+                    selectedIds={getTargetIds}
+                    onSelectedIdsChange={(next) => {
+                      setGetTargetIds(next);
+                      if (next.length > 0) setGetScopeError(null);
+                    }}
+                    tone="emerald"
+                    anyOptionHint="The cheapest eligible item in the customer's cart gets unlocked as the gift."
+                    categories={categories}
+                    brands={brands}
+                    products={products}
+                    catalogLoading={catalogLoading}
+                    errorMessage={getScopeError}
+                  />
                 </div>
+              </>
+            ) : (
+              /* Single Unified Target Card for BOGO, Slab, Bundle, Happy Hour */
+              <div className="space-y-3 rounded-2xl border border-line bg-surface-muted/35 p-4">
+                <div>
+                  <h3 className="text-xs font-bold text-ink">
+                    Which items does this offer apply to?
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-muted">{singleCardSubtitle}</p>
+                </div>
+                <ScopeTargetPicker
+                  scope={buyScope}
+                  onScopeChange={(next) => {
+                    setBuyScope(next);
+                    setBuyScopeError(null);
+                  }}
+                  selectedIds={buyTargetIds}
+                  onSelectedIdsChange={(next) => {
+                    setBuyTargetIds(next);
+                    if (next.length > 0) setBuyScopeError(null);
+                  }}
+                  tone="accent"
+                  categories={categories}
+                  brands={brands}
+                  products={products}
+                  catalogLoading={catalogLoading}
+                  errorMessage={buyScopeError}
+                />
               </div>
-            ) : null}
+            )}
+
+            {/* Live Plain-English Offer Preview Pill */}
+            <div className="flex items-start gap-2 rounded-xl border border-accent/25 bg-accent-soft/45 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-ink">
+              <Zap className="mt-0.5 size-3.5 shrink-0 text-accent" />
+              <p>
+                <strong className="font-bold text-accent">Live rule:</strong>{" "}
+                <span>{liveRulePreview}</span>
+              </p>
+            </div>
           </div>
 
           {/* Caps, Validity & Flags */}

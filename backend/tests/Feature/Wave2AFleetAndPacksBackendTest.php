@@ -981,6 +981,34 @@ class Wave2AFleetAndPacksBackendTest extends TestCase
             ->assertJsonPath('data.merchant_reply', 'Thank you Neha!');
         $this->assertSame(0, (int) DB::table('store_items')->where('id', $cookies->id)->value('review_count'));
 
+        // Order & Delivery Rating end-to-end: customer submits dual rating -> Console /api/v1/reviews/delivery lists, replies & deletes
+        $fbRes = $this->withHeaders(['Authorization' => 'Bearer '.$custAuth['token']])
+            ->postJson("/api/v1/public/stores/{$slug}/orders/{$delivOrderId}/feedback", [
+                'rating' => 5,
+                'delivery_rating' => 4,
+                'tags' => ['Fast Delivery', 'Fresh Items'],
+                'comment' => 'Arrived super fast!',
+            ])->assertOk()
+            ->assertJsonPath('data.rating', 5)
+            ->assertJsonPath('data.delivery_rating', 4);
+        $feedbackId = (string) $fbRes->json('data.id');
+
+        $this->actAsOwner($ws)->getJson('/api/v1/reviews/delivery')
+            ->assertOk()
+            ->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', $feedbackId)
+            ->assertJsonPath('data.0.rating', 5)
+            ->assertJsonPath('data.0.delivery_rating', 4);
+
+        $this->actAsOwner($ws)->patchJson("/api/v1/reviews/delivery/{$feedbackId}", [
+            'merchant_reply' => 'Glad you loved the speed!',
+        ])->assertOk()
+            ->assertJsonPath('data.merchant_reply', 'Glad you loved the speed!');
+
+        $this->actAsOwner($ws)->deleteJson("/api/v1/reviews/delivery/{$feedbackId}")
+            ->assertOk()
+            ->assertJsonPath('data.deleted', true);
+
         // --- D. Weighing Scale PLU Master Export ---
         foreach (['csv', 'essae', 'tvs', 'cas', 'mettler'] as $fmt) {
             $pluRes = $this->actAsOwner($ws)->get("/api/v1/stores/{$storeId}/scale/plu-export?format={$fmt}")->assertOk();

@@ -1680,10 +1680,19 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             "Content-Type": "application/json",
             ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
           }),
-          body: JSON.stringify({
-            rating: stars,
-            tags: [type === "delivery" ? "Delivery Rating" : "Store Rating"],
-          }),
+          body: JSON.stringify(
+            type === "delivery"
+              ? {
+                  delivery_rating: stars,
+                  ...((prevEntry.food ?? 0) > 0 ? { rating: prevEntry.food } : {}),
+                  tags: ["Delivery Rating"],
+                }
+              : {
+                  rating: stars,
+                  ...((prevEntry.delivery ?? 0) > 0 ? { delivery_rating: prevEntry.delivery } : {}),
+                  tags: ["Order Quality"],
+                },
+          ),
         },
       );
       const body = await res.json().catch(() => ({}));
@@ -1694,10 +1703,16 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       }
       const savedFeedback = {
         id: body?.data?.id,
-        rating: Number(body?.data?.rating ?? stars),
+        rating: Number(body?.data?.rating ?? (type === "food" ? stars : prevEntry.food || stars)),
+        delivery_rating:
+          body?.data?.delivery_rating != null
+            ? Number(body.data.delivery_rating)
+            : type === "delivery"
+              ? stars
+              : prevEntry.delivery || null,
         tags: Array.isArray(body?.data?.tags)
           ? body.data.tags
-          : [type === "delivery" ? "Delivery Rating" : "Store Rating"],
+          : [type === "delivery" ? "Delivery Rating" : "Order Quality"],
         comment: typeof body?.data?.comment === "string" ? body.data.comment : null,
         created_at: body?.data?.created_at ?? null,
         updated_at: body?.data?.updated_at ?? null,
@@ -7203,9 +7218,14 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                         .map((ord: any) => {
                           const isDeliv = ord.fulfillment === "delivery";
                           const ratingData = orderRatings[ord.number] as { food?: number; delivery?: number } | undefined;
-                          const persistedRating = Number(ord.delivery_rating?.rating ?? 0);
-                          const storeRating = Number(ratingData?.food ?? persistedRating);
-                          const deliveryRating = Number(ratingData?.delivery ?? persistedRating);
+                          const persistedOrderRating = Number(ord.delivery_rating?.rating ?? 0);
+                          const persistedDeliveryRating = Number(
+                            ord.delivery_rating?.delivery_rating ?? persistedOrderRating,
+                          );
+                          const storeRating = Number(ratingData?.food ?? persistedOrderRating);
+                          const deliveryRating = Number(
+                            ratingData?.delivery ?? persistedDeliveryRating,
+                          );
                           const ordReturns = mergeOrderReturns(ord, customerReturns);
                           const canReturnOrder = canOrderRequestReturn(ord, returnPolicy, customerReturns);
 

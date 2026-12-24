@@ -25,11 +25,23 @@ final class OrderFeedbackResolver
         $select = ['id', 'order_id', 'rating', 'comment', 'created_at'];
         $hasTags = Schema::hasColumn('customer_feedback', 'tags');
         $hasUpdatedAt = Schema::hasColumn('customer_feedback', 'updated_at');
+        $hasDeliveryRating = Schema::hasColumn('customer_feedback', 'delivery_rating');
+        $hasMerchantReply = Schema::hasColumn('customer_feedback', 'merchant_reply');
+        $hasMerchantRepliedAt = Schema::hasColumn('customer_feedback', 'merchant_replied_at');
         if ($hasTags) {
             $select[] = 'tags';
         }
         if ($hasUpdatedAt) {
             $select[] = 'updated_at';
+        }
+        if ($hasDeliveryRating) {
+            $select[] = 'delivery_rating';
+        }
+        if ($hasMerchantReply) {
+            $select[] = 'merchant_reply';
+        }
+        if ($hasMerchantRepliedAt) {
+            $select[] = 'merchant_replied_at';
         }
 
         $query = DB::table('customer_feedback')
@@ -78,8 +90,17 @@ final class OrderFeedbackResolver
         return [
             'id' => (string) $row->id,
             'rating' => (int) $row->rating,
+            'delivery_rating' => property_exists($row, 'delivery_rating') && $row->delivery_rating !== null
+                ? (int) $row->delivery_rating
+                : null,
             'tags' => $tags,
             'comment' => $row->comment !== null ? (string) $row->comment : null,
+            'merchant_reply' => property_exists($row, 'merchant_reply') && $row->merchant_reply !== null
+                ? (string) $row->merchant_reply
+                : null,
+            'merchant_replied_at' => property_exists($row, 'merchant_replied_at')
+                ? $row->merchant_replied_at
+                : null,
             'created_at' => $row->created_at,
             'updated_at' => property_exists($row, 'updated_at') ? $row->updated_at : $row->created_at,
         ];

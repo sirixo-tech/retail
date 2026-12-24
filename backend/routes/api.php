@@ -1539,9 +1539,12 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('price-lists/{priceList}/items', [PriceListController::class, 'upsertItems'])->whereUuid('priceList')->middleware('perm:catalog.manage');
     });
 
-    // Pack 2: Verified Product Reviews Moderation
+    // Pack 2: Verified Product Reviews & Order/Delivery Ratings Moderation
     Route::middleware('module:online_store,products')->group(function () {
         Route::get('reviews', [ProductReviewController::class, 'index'])->middleware('perm:storefront.manage,catalog.manage,orders.view,customers.view');
+        Route::get('reviews/delivery', [ProductReviewController::class, 'deliveryIndex'])->middleware('perm:storefront.manage,catalog.manage,orders.view,customers.view');
+        Route::patch('reviews/delivery/{feedback}', [ProductReviewController::class, 'deliveryUpdate'])->whereUuid('feedback')->middleware('perm:storefront.manage,catalog.manage,orders.manage');
+        Route::delete('reviews/delivery/{feedback}', [ProductReviewController::class, 'deliveryDestroy'])->whereUuid('feedback')->middleware('perm:storefront.manage,catalog.manage,orders.manage');
         Route::patch('reviews/{review}', [ProductReviewController::class, 'update'])->whereUuid('review')->middleware('perm:storefront.manage,catalog.manage');
         Route::delete('reviews/{review}', [ProductReviewController::class, 'destroy'])->whereUuid('review')->middleware('perm:storefront.manage,catalog.manage');
     });

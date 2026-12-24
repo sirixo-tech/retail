@@ -544,7 +544,7 @@ class PromotionEngineService
             ? DB::table('store_items')
                 ->where('tenant_id', $tenantId)
                 ->whereIn('id', array_values(array_unique($missingMetaIds)))
-                ->get(['id', 'category_id', 'brand_id', 'name_override', 'sku'])
+                ->get(['id', 'category_id', 'sub_category_id', 'brand_id', 'name_override', 'sku'])
                 ->keyBy('id')
             : collect();
 
@@ -563,6 +563,7 @@ class PromotionEngineService
                 'unit_price_paise' => $unit,
                 'line_total_paise' => isset($l['line_total_paise']) ? (int) $l['line_total_paise'] : (int) round($unit * $qty),
                 'category_id' => array_key_exists('category_id', $l) ? ($l['category_id'] ? (string) $l['category_id'] : null) : ($meta?->category_id ? (string) $meta->category_id : null),
+                'sub_category_id' => array_key_exists('sub_category_id', $l) ? ($l['sub_category_id'] ? (string) $l['sub_category_id'] : null) : ($meta?->sub_category_id ? (string) $meta->sub_category_id : null),
                 'brand_id' => array_key_exists('brand_id', $l) ? ($l['brand_id'] ? (string) $l['brand_id'] : null) : ($meta?->brand_id ? (string) $meta->brand_id : null),
                 'name' => ! empty($l['name']) ? (string) $l['name'] : (string) ($meta?->name_override ?: ($meta?->sku ?: 'Item')),
             ];
@@ -572,9 +573,9 @@ class PromotionEngineService
     }
 
     /**
-     * @param  list<array{store_item_id: string, qty: float, unit_price_paise: int, line_total_paise: int, category_id: ?string, brand_id: ?string, name: string}>  $lines
+     * @param  list<array{store_item_id: string, qty: float, unit_price_paise: int, line_total_paise: int, category_id: ?string, sub_category_id?: ?string, brand_id: ?string, name: string}>  $lines
      * @param  array<int, mixed>|null  $targetIds
-     * @return list<array{store_item_id: string, qty: float, unit_price_paise: int, line_total_paise: int, category_id: ?string, brand_id: ?string, name: string}>
+     * @return list<array{store_item_id: string, qty: float, unit_price_paise: int, line_total_paise: int, category_id: ?string, sub_category_id?: ?string, brand_id: ?string, name: string}>
      */
     private function filterByScope(array $lines, string $scope, ?array $targetIds): array
     {
@@ -586,7 +587,8 @@ class PromotionEngineService
         return array_values(array_filter($lines, static function (array $l) use ($scope, $targets): bool {
             return match ($scope) {
                 'item' => in_array($l['store_item_id'], $targets, true),
-                'category' => $l['category_id'] !== null && in_array($l['category_id'], $targets, true),
+                'category' => ($l['category_id'] !== null && in_array($l['category_id'], $targets, true))
+                    || (($l['sub_category_id'] ?? null) !== null && in_array((string) $l['sub_category_id'], $targets, true)),
                 'brand' => $l['brand_id'] !== null && in_array($l['brand_id'], $targets, true),
                 default => true,
             };

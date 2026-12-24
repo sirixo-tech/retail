@@ -39,7 +39,7 @@ class ProductReviewController
 
         $storeItem = DB::table('store_items')
             ->where('id', $item)
-            ->where('store_id', $store->id)
+            ->where('tenant_id', $store->tenant_id)
             ->whereNull('deleted_at')
             ->first(['id', 'avg_rating', 'review_count']);
         if (! $storeItem) {
@@ -131,7 +131,7 @@ class ProductReviewController
 
         $storeItem = DB::table('store_items')
             ->where('id', $item)
-            ->where('store_id', $store->id)
+            ->where('tenant_id', $store->tenant_id)
             ->whereNull('deleted_at')
             ->first(['id', 'store_id']);
         if (! $storeItem) {
@@ -308,6 +308,206 @@ class ProductReviewController
         $this->recalculateItemRating($tenantId, $itemId);
 
         return ApiResponse::ok(['deleted' => true, 'id' => $review]);
+    }
+
+    /**
+     * GET /api/v1/reviews/delivery
+     * Order & Delivery Ratings submitted from Online Storefront & User App (customer_feedback).
+     */
+    public function deliveryIndex(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        if (! Schema::hasTable('customer_feedback')) {
+            return ApiResponse::paginated([], 0, 1, 25);
+        }
+
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
+        $hasOrderId = Schema::hasColumn('customer_feedback', 'order_id');
+        $hasTags = Schema::hasColumn('customer_feedback', 'tags');
+        $hasDeliveryRating = Schema::hasColumn('customer_feedback', 'delivery_rating');
+        $hasReply = Schema::hasColumn('customer_feedback', 'merchant_reply');
+        $hasRepliedAt = Schema::hasColumn('customer_feedback', 'merchant_replied_at');
+        $hasUpdatedAt = Schema::hasColumn('customer_feedback', 'updated_at');
+
+        $query = DB::table('customer_feedback as cf')
+            ->leftJoin('customers as c', 'c.id', '=', 'cf.customer_id')
+            ->where('cf.tenant_id', $tenantId)
+            ->orderByDesc('cf.created_at');
+
+        if ($hasOrderId) {
+            $query->leftJoin('orders as o', 'o.id', '=', 'cf.order_id')
+                ->leftJoin('stores as st', 'st.id', '=', 'o.store_id');
+        }
+
+        if ($request->filled('rating')) {
+            $star = (int) $request->query('rating');
+            $query->where(function ($q) use ($star, $hasDeliveryRating): void {
+                $q->where('cf.rating', $star);
+                if ($hasDeliveryRating) {
+                    $q->orWhere('cf.delivery_rating', $star);
+                }
+            });
+        }
+
+        if ($search = trim((string) $request->query('q', ''))) {
+            $like = '%'.strtolower($search).'%';
+            $query->where(function ($q) use ($like, $hasOrderId): void {
+                $q->whereRaw('LOWER(COALESCE(cf.comment, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(c.name, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(c.phone_e164, \'\')) LIKE ?', [$like]);
+                if ($hasOrderId) {
+                    $q->orWhereRaw('LOWER(COALESCE(o.number, \'\')) LIKE ?', [$like])
+                        ->orWhereRaw('LOWER(COALESCE(o.delivery_staff_name, \'\')) LIKE ?', [$like]);
+                }
+            });
+        }
+
+        $total = (clone $query)->count();
+        $select = [
+            'cf.id',
+            'cf.customer_id',
+            'cf.rating',
+            'cf.comment',
+            'cf.created_at',
+            'c.name as customer_name',
+            'c.phone_e164 as customer_phone',
+        ];
+        if ($hasOrderId) {
+            $select[] = 'cf.order_id';
+            $select[] = 'o.number as order_number';
+            $select[] = 'o.total_paise as order_total_paise';
+            $select[] = 'o.status as order_status';
+            $select[] = 'o.fulfillment as order_fulfillment';
+            $select[] = 'o.delivery_staff_name as driver_name';
+            $select[] = 'o.delivered_at';
+            $select[] = 'st.name as store_name';
+        }
+        if ($hasTags) {
+            $select[] = 'cf.tags';
+        }
+        if ($hasDeliveryRating) {
+            $select[] = 'cf.delivery_rating';
+        }
+        if ($hasReply) {
+            $select[] = 'cf.merchant_reply';
+        }
+        if ($hasRepliedAt) {
+            $select[] = 'cf.merchant_replied_at';
+        }
+        if ($hasUpdatedAt) {
+            $select[] = 'cf.updated_at';
+        }
+
+        $rows = $query->forPage($page, $perPage)->get($select)->map(static function (object $r): array {
+            $rawTags = property_exists($r, 'tags') ? $r->tags : null;
+            $tags = [];
+            if (is_string($rawTags) && $rawTags !== '') {
+                $decoded = json_decode($rawTags, true);
+                if (is_array($decoded)) {
+                    $tags = array_values(array_filter(array_map('strval', $decoded), static fn (string $v): bool => trim($v) !== ''));
+                }
+            } elseif (is_array($rawTags)) {
+                $tags = array_values(array_filter(array_map('strval', $rawTags), static fn (string $v): bool => trim($v) !== ''));
+            }
+
+            return [
+                'id' => (string) $r->id,
+                'order_id' => property_exists($r, 'order_id') && $r->order_id ? (string) $r->order_id : null,
+                'order_number' => property_exists($r, 'order_number') ? $r->order_number : null,
+                'order_total_paise' => property_exists($r, 'order_total_paise') && $r->order_total_paise !== null ? (int) $r->order_total_paise : null,
+                'order_status' => property_exists($r, 'order_status') ? $r->order_status : null,
+                'store_name' => property_exists($r, 'store_name') ? $r->store_name : null,
+                'customer_id' => $r->customer_id ? (string) $r->customer_id : null,
+                'customer_name' => $r->customer_name ?? null,
+                'customer_phone' => $r->customer_phone ?? null,
+                'driver_name' => property_exists($r, 'driver_name') ? $r->driver_name : null,
+                'rating' => (int) $r->rating,
+                'delivery_rating' => property_exists($r, 'delivery_rating') && $r->delivery_rating !== null ? (int) $r->delivery_rating : null,
+                'tags' => $tags,
+                'comment' => $r->comment !== null ? (string) $r->comment : null,
+                'merchant_reply' => property_exists($r, 'merchant_reply') && $r->merchant_reply !== null ? (string) $r->merchant_reply : null,
+                'merchant_replied_at' => property_exists($r, 'merchant_replied_at') ? $r->merchant_replied_at : null,
+                'created_at' => $r->created_at,
+            ];
+        })->values()->all();
+
+        return ApiResponse::paginated($rows, $total, $page, $perPage);
+    }
+
+    /**
+     * PATCH /api/v1/reviews/delivery/{feedback}
+     */
+    public function deliveryUpdate(Request $request, string $feedback): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        if (! Schema::hasTable('customer_feedback') || ! Str::isUuid($feedback)) {
+            return ApiResponse::error('resource.not_found', 'Delivery rating not found.', 404);
+        }
+
+        $row = DB::table('customer_feedback')->where('tenant_id', $tenantId)->where('id', $feedback)->first();
+        if (! $row) {
+            return ApiResponse::error('resource.not_found', 'Delivery rating not found.', 404);
+        }
+
+        $data = $request->validate([
+            'merchant_reply' => ['nullable', 'string', 'max:1500'],
+        ]);
+
+        $reply = isset($data['merchant_reply']) && trim((string) $data['merchant_reply']) !== ''
+            ? trim((string) $data['merchant_reply'])
+            : null;
+        $repliedAt = $reply !== null ? now() : null;
+
+        $update = [];
+        if (Schema::hasColumn('customer_feedback', 'merchant_reply')) {
+            $update['merchant_reply'] = $reply;
+        }
+        if (Schema::hasColumn('customer_feedback', 'merchant_replied_at')) {
+            $update['merchant_replied_at'] = $repliedAt;
+        }
+        if (Schema::hasColumn('customer_feedback', 'updated_at')) {
+            $update['updated_at'] = now();
+        }
+        if ($update !== []) {
+            DB::table('customer_feedback')->where('id', $feedback)->update($update);
+        }
+
+        return ApiResponse::ok([
+            'id' => $feedback,
+            'merchant_reply' => $reply,
+            'merchant_replied_at' => $repliedAt?->toIso8601String(),
+        ]);
+    }
+
+    /**
+     * DELETE /api/v1/reviews/delivery/{feedback}
+     */
+    public function deliveryDestroy(Request $request, string $feedback): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        if (! Schema::hasTable('customer_feedback') || ! Str::isUuid($feedback)) {
+            return ApiResponse::error('resource.not_found', 'Delivery rating not found.', 404);
+        }
+
+        $deleted = DB::table('customer_feedback')->where('tenant_id', $tenantId)->where('id', $feedback)->delete();
+        if ($deleted === 0) {
+            return ApiResponse::error('resource.not_found', 'Delivery rating not found.', 404);
+        }
+
+        return ApiResponse::ok(['deleted' => true, 'id' => $feedback]);
     }
 
     private function recalculateItemRating(string $tenantId, string $storeItemId): void
