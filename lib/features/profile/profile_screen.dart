@@ -12,7 +12,6 @@ import '../../widgets/taza_animations.dart';
 import '../address/address_book_screen.dart';
 import '../auth/auth_screen.dart';
 import '../orders/orders_hub_screen.dart';
-import '../subscriptions/subscriptions_screen.dart';
 import 'about_us_screen.dart';
 import 'account_privacy_screen.dart';
 import 'wishlist_screen.dart';
@@ -67,7 +66,7 @@ Future<void> showStoreSupportSheet(
 }
 
 /// Tab 4: Redesigned Taza Account Hub:
-/// 1. Compact Shopper Identity Header + Deep-Cocoa Rewards & Store Wallet Card
+/// 1. Compact Shopper Identity Header + Deep-Cocoa Loyalty Rewards Card
 /// 2. Single-Row 3 Quick Action Icon Cards (`Orders | Addresses | Wishlist`)
 /// 3. Clean Grouped Settings:
 ///    - Inline expandable `Appearance` dropdown (`Light mode | Dark mode | System`)
@@ -138,7 +137,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final taza = context.taza;
     final shopper = state.shopper;
     final rewards = state.rewards;
-    final walletTotalPaise = state.displayWalletPaise;
     final wishlistCount = state.wishlistedProducts.length;
 
     return Scaffold(
@@ -208,7 +206,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 if (shopper.phone != null) shopper.phone!,
                                 if (shopper.email != null) shopper.email!,
                               ].join(' · ')
-                            : 'Sign in to sync orders, wallets & addresses',
+                            : 'Sign in to sync orders, rewards & addresses',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: taza.inkMuted),
@@ -241,7 +239,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
           const SizedBox(height: 12),
 
-          // 2. Warm Deep-Cocoa Rewards & Store Wallet Summary Strip
+          // 2. Warm Deep-Cocoa Loyalty Rewards Summary Strip
           Container(
             key: const Key('profile_rewards_card'),
             padding: const EdgeInsets.all(16),
@@ -259,17 +257,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                const Row(
                   children: [
-                    const Icon(
-                      Icons.account_balance_wallet_outlined,
+                    Icon(
+                      Icons.stars_rounded,
                       color: Color(0xFFFDE2B8),
                       size: 17,
                     ),
-                    const SizedBox(width: 7),
-                    const Expanded(
+                    SizedBox(width: 7),
+                    Expanded(
                       child: Text(
-                        'STORE WALLETS & REWARDS',
+                        'LOYALTY REWARDS',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -281,86 +279,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
                     ),
-                    if (state.isSignedIn)
-                      InkWell(
-                        key: const Key('profile_wallet_topup_btn'),
-                        onTap: () => Navigator.of(context).push(
-                          TazaPageRoute<void>(
-                            builder: (_) => const SubscriptionsScreen(
-                              openTopupOnLoad: true,
-                            ),
-                          ),
-                        ),
-                        borderRadius: BorderRadius.circular(999),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: const Text(
-                            '+ Top Up',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
                   ],
                 ),
                 const SizedBox(height: 12),
-                Row(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Loyalty Points',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: Colors.white.withValues(alpha: 0.78),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${rewards?.totalPoints ?? 0} pts',
-                            style: TazaType.price(
-                              size: 20,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ],
+                    Text(
+                      'Loyalty Points',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Colors.white.withValues(alpha: 0.78),
                       ),
                     ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Wallet Balance',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: Colors.white.withValues(alpha: 0.78),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            formatPaise(walletTotalPaise),
-                            style: TazaType.price(
-                              size: 20,
-                              color: const Color(0xFF7AE2A8),
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 2),
+                    Text(
+                      '${rewards?.totalPoints ?? 0} pts',
+                      style: TazaType.price(
+                        size: 20,
+                        color: Colors.white,
                       ),
                     ),
                   ],
@@ -386,7 +323,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 ),
                               ),
                               Text(
-                                '${s.points} pts · ${formatPaise(s.walletBalancePaise)}',
+                                '${s.points} pts',
                                 style: TazaType.eta(
                                   size: 11.5,
                                   color: Colors.white.withValues(alpha: 0.85),
@@ -466,37 +403,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                // My Subscriptions -> Daily Essentials / Milk Subscriptions & Wallet Top-Up
-                ListTile(
-                  key: const Key('profile_subscriptions_tile'),
-                  leading: _ProfileIconBadge(
-                    icon: Icons.autorenew_rounded,
-                    color: taza.mintText,
-                  ),
-                  title: Text(
-                    'My Subscriptions',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: taza.ink,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'Daily milk, essentials, morning drops & wallet',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
-                  ),
-                  trailing:
-                      Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
-                  onTap: () => Navigator.of(context).push(
-                    TazaPageRoute<void>(
-                      builder: (_) => const SubscriptionsScreen(),
-                    ),
-                  ),
-                ),
-
-                Divider(height: 1, color: taza.border),
-
                 // Appearance Expandable Inline Dropdown Tile (Light | Dark | System)
                 InkWell(
                   key: const Key('profile_appearance_tile'),

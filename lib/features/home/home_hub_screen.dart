@@ -18,8 +18,8 @@ import '../store/storefront_screen.dart';
 
 /// Tab 1: Taza Quick-Commerce Home Hub.
 /// - Top vertical Taza brand gradient header (Image 1 layout) with live backend
-///   delivery promise, real store distance pill, address selector, and twin
-///   circular white Wallet (with floating tabular balance pill) & Profile buttons.
+///   delivery promise, real store distance pill, address selector, and
+///   circular white Profile button.
 /// - Sticky pinned Search Bar + Animated 5-Bar Voice Assistant button +
 ///   Horizontal Category Icon Strip (Image 3 layout) staying fixed on scroll!
 /// - 100% live backend-driven — zero hardcoded categories, banners, ETAs, or timers.
@@ -245,7 +245,6 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
       return null;
     })();
 
-    final walletPaise = state.displayWalletPaise;
     final productCols = _productGridColumns(screenWidth);
     final productExtent = _productCardExtent(screenWidth, productCols);
     final catCols = screenWidth >= 900 ? 8 : (screenWidth >= 600 ? 6 : 4);
@@ -579,88 +578,13 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
 
                           const SizedBox(width: 10),
 
-                          // Right Twin Circular White Buttons (Image 1 exact top-right!)
+                          // Right Circular White Account/Profile Button
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                // 1. Circular White Wallet Button + Floating Mini Tabular Balance Badge
-                                InkWell(
-                                  key: const Key('home_wallet_pill'),
-                                  onTap: () => state.setTabIndex(4),
-                                  borderRadius: BorderRadius.circular(99),
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(bottom: 7),
-                                    child: Stack(
-                                      clipBehavior: Clip.none,
-                                      alignment: Alignment.center,
-                                      children: [
-                                        Container(
-                                          width: 40,
-                                          height: 40,
-                                          decoration: BoxDecoration(
-                                            color: Colors.white,
-                                            shape: BoxShape.circle,
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.10),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 2),
-                                              ),
-                                            ],
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: const Icon(
-                                            Icons
-                                                .account_balance_wallet_rounded,
-                                            color: TazaColors.brandBurntOrange,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        Positioned(
-                                          bottom: -7,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 1.5,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.white,
-                                              borderRadius:
-                                                  BorderRadius.circular(99),
-                                              border: Border.all(
-                                                color: TazaColors.borderWarm,
-                                                width: 0.8,
-                                              ),
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: Colors.black
-                                                      .withValues(alpha: 0.08),
-                                                  blurRadius: 4,
-                                                  offset: const Offset(0, 1),
-                                                ),
-                                              ],
-                                            ),
-                                            child: Text(
-                                              formatPaise(walletPaise),
-                                              style: TazaType.price(
-                                                size: 9.5,
-                                                color: TazaColors.inkEspresso,
-                                                weight: FontWeight.w800,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-
-                                const SizedBox(width: 8),
-
-                                // 2. Circular White Account/Profile Button
+                                // Circular White Account/Profile Button
                                 InkWell(
                                   key: const Key('home_profile_avatar'),
                                   onTap: () => state.setTabIndex(4),

@@ -581,13 +581,6 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                     'Inclusive of all taxes',
                     style: TextStyle(fontSize: 11.5, color: taza.inkMuted),
                   ),
-                  if (_activeItem.isSubscribable) ...[
-                    const SizedBox(height: 14),
-                    ProductSubscribeCard(
-                      item: _activeItem,
-                      store: widget.store,
-                    ),
-                  ],
                 ],
               ),
             ),

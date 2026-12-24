@@ -80,9 +80,9 @@ class AboutUsScreen extends StatefulWidget {
                   : 'Returns and replacements are governed by the active store policy. Please reach out via Help & Support for assistance with any order issue.',
             ),
             const _LegalSection(
-              heading: '4. Wallets, Coupons & Loyalty',
+              heading: '4. Gift Cards, Coupons & Loyalty',
               body:
-                  'Store wallet credits, promotional coupons, and loyalty points apply only to qualifying orders at participating stores and cannot be exchanged for cash.',
+                  'Gift cards, promotional coupons, and loyalty points apply only to qualifying orders at participating stores and cannot be exchanged for cash.',
             ),
           ],
         ),

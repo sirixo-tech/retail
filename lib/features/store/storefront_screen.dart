@@ -76,13 +76,26 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
       _loadingMore = false;
     });
     try {
+      final addr = state.activeAddress;
+      final cleanPin = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPin != null && cleanPin.isNotEmpty) ? cleanPin : null;
       final results = await Future.wait([
-        state.api.fetchStorefront(widget.store.slug, fallbackStore: widget.store),
+        state.api.fetchStorefront(
+          widget.store.slug,
+          fallbackStore: widget.store,
+          pincode: effectivePincode,
+          lat: addr?.lat,
+          lng: addr?.lng,
+        ),
         state.api.fetchStoreItemsPage(
           widget.store.slug,
           storeName: widget.store.name,
           page: 1,
           perPage: 60,
+          pincode: effectivePincode,
+          lat: addr?.lat,
+          lng: addr?.lng,
         ),
       ]);
       final detail = results[0] as StorefrontDetail;
@@ -112,11 +125,18 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
     setState(() => _loadingMore = true);
     try {
       final state = AppStateScope.of(context);
+      final addr = state.activeAddress;
+      final cleanPin = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPin != null && cleanPin.isNotEmpty) ? cleanPin : null;
       final pageRes = await state.api.fetchStoreItemsPage(
         widget.store.slug,
         storeName: widget.store.name,
         page: _page + 1,
         perPage: 60,
+        pincode: effectivePincode,
+        lat: addr?.lat,
+        lng: addr?.lng,
       );
       if (!mounted) return;
       final incomingRaw =

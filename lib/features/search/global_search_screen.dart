@@ -194,12 +194,19 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
     });
 
     try {
+      final addr = state.activeAddress;
+      final cleanPin = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPin != null && cleanPin.isNotEmpty) ? cleanPin : null;
       final pageRes = await state.api.fetchStoreItemsPage(
         activeStore.slug,
         query: q,
         storeName: activeStore.name,
         page: 1,
         perPage: 40,
+        pincode: effectivePincode,
+        lat: addr?.lat,
+        lng: addr?.lng,
       );
       if (!mounted || _queryCtrl.text.trim().toLowerCase() != q.toLowerCase()) {
         return;
@@ -232,12 +239,19 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
 
     setState(() => _loadingMoreResults = true);
     try {
+      final addr = state.activeAddress;
+      final cleanPin = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPin != null && cleanPin.isNotEmpty) ? cleanPin : null;
       final pageRes = await state.api.fetchStoreItemsPage(
         activeStore.slug,
         query: q,
         storeName: activeStore.name,
         page: _searchPage + 1,
         perPage: 40,
+        pincode: effectivePincode,
+        lat: addr?.lat,
+        lng: addr?.lng,
       );
       if (!mounted || _queryCtrl.text.trim().toLowerCase() != q.toLowerCase()) {
         return;

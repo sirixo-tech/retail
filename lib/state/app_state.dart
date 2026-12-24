@@ -175,13 +175,6 @@ class AppState extends ChangeNotifier {
   bool get showMrpStrike => _activeStoreDetail?.showMrpStrike ?? true;
   bool get showDiscountBadge => _activeStoreDetail?.showDiscountBadge ?? true;
 
-  // Store Wallet balance (Q3 Option A)
-  int? _activeStoreWalletPaise;
-  int? get activeStoreWalletPaise => _activeStoreWalletPaise;
-
-  int get displayWalletPaise =>
-      _activeStoreWalletPaise ?? _rewards?.totalWalletPaise ?? 0;
-
   String _selectedCategory = 'All';
   String get selectedCategory => _selectedCategory;
 
@@ -529,9 +522,6 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
 
     await refreshShopperProfileData();
-    if (_activeStore != null) {
-      await refreshActiveStoreWallet();
-    }
     unawaited(pushService.syncTokenForShopper(api));
   }
 
@@ -583,7 +573,6 @@ class AppState extends ChangeNotifier {
       _orders = const [];
       _ordersError = null;
       _rewards = null;
-      _activeStoreWalletPaise = null;
       _deletionStatus = null;
       _addresses = const [];
       _activeAddressId = null;
@@ -719,13 +708,20 @@ class AppState extends ChangeNotifier {
     try {
       final configuredSlug = effectiveConfiguredStoreSlug;
       final addr = activeAddress;
-      final sentCoords = addr?.lat != null || addr?.lng != null;
+      final cleanPincode = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPincode != null && cleanPincode.isNotEmpty)
+              ? cleanPincode
+              : null;
+      final sentGeo =
+          addr?.lat != null || addr?.lng != null || effectivePincode != null;
       var list = await api.fetchNearbyStores(
         lat: addr?.lat,
         lng: addr?.lng,
+        pincode: effectivePincode,
         query: query,
       );
-      if (query == null && list.isEmpty && sentCoords) {
+      if (query == null && list.isEmpty && sentGeo) {
         list = await api.fetchNearbyStores();
       }
       _nearbyStores = list;
@@ -746,7 +742,9 @@ class AppState extends ChangeNotifier {
               name: configuredSlug,
               slug: configuredSlug,
             );
-        if (_activeStore?.slug != target.slug || _activeStoreItems.isEmpty) {
+        if (forceReEvaluateProximity ||
+            _activeStore?.slug != target.slug ||
+            _activeStoreItems.isEmpty) {
           await selectActiveStore(target, persist: false);
         }
         return;
@@ -758,7 +756,9 @@ class AppState extends ChangeNotifier {
           forceReEvaluateProximity: forceReEvaluateProximity,
         );
         if (chosen != null &&
-            (_activeStore?.slug != chosen.slug || _activeStoreItems.isEmpty)) {
+            (forceReEvaluateProximity ||
+                _activeStore?.slug != chosen.slug ||
+                _activeStoreItems.isEmpty)) {
           await selectActiveStore(chosen, persist: false);
         }
       } else if (_activeStore == null && _cartStore != null) {
@@ -784,11 +784,14 @@ class AppState extends ChangeNotifier {
         if (s.slug == _cartStore!.slug) return s;
       }
     }
+    final hasActivePincode =
+        activeAddress != null && activeAddress!.pincode.trim().isNotEmpty;
     if (!forceReEvaluateProximity &&
         _persistedActiveStoreSlug != null &&
         _persistedActiveStoreSlug!.isNotEmpty &&
         activeAddress?.lat == null &&
-        activeAddress?.lng == null) {
+        activeAddress?.lng == null &&
+        !hasActivePincode) {
       for (final s in stores) {
         if (s.slug == _persistedActiveStoreSlug && s.isOpen) return s;
       }
@@ -822,23 +825,33 @@ class AppState extends ChangeNotifier {
     }
 
     try {
+      final addr = activeAddress;
+      final cleanPincode = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPincode != null && cleanPincode.isNotEmpty)
+              ? cleanPincode
+              : null;
       final results = await Future.wait([
-        api.fetchStorefront(store.slug, fallbackStore: store),
+        api.fetchStorefront(
+          store.slug,
+          fallbackStore: store,
+          pincode: effectivePincode,
+          lat: addr?.lat,
+          lng: addr?.lng,
+        ),
         api.fetchStoreItemsPage(
           store.slug,
           storeName: store.name,
           page: 1,
           perPage: 60,
+          pincode: effectivePincode,
+          lat: addr?.lat,
+          lng: addr?.lng,
         ),
-        if (isSignedIn)
-          api.fetchStoreWallet(store.slug)
-        else
-          Future<StoreWalletInfo>.value(const StoreWalletInfo(balancePaise: 0)),
       ]);
       if (seq != _activeStoreLoadSeq) return;
       final detail = results[0] as StorefrontDetail;
       final pageRes = results[1] as PaginatedProducts;
-      final wallet = results[2] as StoreWalletInfo;
       _activeStore = detail.store;
       _activeStoreDetail = detail;
       _activeStoreRawItems =
@@ -847,7 +860,6 @@ class AppState extends ChangeNotifier {
       _activeStorePage = pageRes.currentPage;
       _activeStoreHasMore = pageRes.hasMore;
       if (isSignedIn) {
-        _activeStoreWalletPaise = wallet.balancePaise;
         unawaited(syncStoreFavourites(store.slug));
       }
     } catch (_) {
@@ -873,12 +885,21 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final addr = activeAddress;
+      final cleanPincode = addr?.pincode.trim();
+      final effectivePincode =
+          (cleanPincode != null && cleanPincode.isNotEmpty)
+              ? cleanPincode
+              : null;
       final nextPage = _activeStorePage + 1;
       final pageRes = await api.fetchStoreItemsPage(
         store.slug,
         storeName: store.name,
         page: nextPage,
         perPage: 60,
+        pincode: effectivePincode,
+        lat: addr?.lat,
+        lng: addr?.lng,
       );
       if (seq != _activeStoreLoadSeq) return;
       final incomingRaw =
@@ -904,16 +925,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshActiveStoreWallet() async {
-    final slug = _cartStore?.slug ?? _activeStore?.slug;
-    if (!isSignedIn || slug == null) return;
-    try {
-      final info = await api.fetchStoreWallet(slug);
-      _activeStoreWalletPaise = info.balancePaise;
-      notifyListeners();
-    } catch (_) {}
-  }
-
   Future<void> refreshShopperProfileData() async {
     if (!isSignedIn) return;
     await Future.wait([
@@ -921,7 +932,6 @@ class AppState extends ChangeNotifier {
       refreshOrders(),
       refreshRewards(),
       refreshDeletionStatus(),
-      refreshActiveStoreWallet(),
     ]);
   }
 
@@ -1245,7 +1255,6 @@ class AppState extends ChangeNotifier {
     AiPublicStatus? aiStatus,
     String? storesError,
     String? ordersError,
-    int? activeStoreWalletPaise,
     List<OrderSummary>? orders,
     List<ShopperAddress>? addresses,
     Shopper? shopper,
@@ -1273,7 +1282,6 @@ class AppState extends ChangeNotifier {
     if (aiStatus != null) _aiStatus = aiStatus;
     if (storesError != null) _storesError = storesError;
     if (ordersError != null) _ordersError = ordersError;
-    if (activeStoreWalletPaise != null) _activeStoreWalletPaise = activeStoreWalletPaise;
     if (orders != null) _orders = orders;
     if (addresses != null) {
       _addresses = addresses;

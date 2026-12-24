@@ -28,6 +28,7 @@ class LiveTrackingScreen extends StatefulWidget {
     this.initialSummary,
     this.initialTrack,
     this.enableAutoPoll = true,
+    this.phoneLauncher,
   });
 
   final String orderNumber;
@@ -35,6 +36,7 @@ class LiveTrackingScreen extends StatefulWidget {
   final OrderSummary? initialSummary;
   final LiveOrderTrack? initialTrack;
   final bool enableAutoPoll;
+  final Future<bool> Function(Uri uri)? phoneLauncher;
 
   @override
   State<LiveTrackingScreen> createState() => _LiveTrackingScreenState();
@@ -186,17 +188,209 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
     }
   }
 
-  Future<void> _callPartner(String? phone) async {
-    if (phone == null || phone.trim().isEmpty) {
+  Future<void> _dialPhone(String? phone) async {
+    final cleaned = phone?.trim() ?? '';
+    if (cleaned.isEmpty || cleaned.contains('*')) {
       UserToast.info('Partner phone number will appear once assigned.');
       return;
     }
-    final uri = Uri(scheme: 'tel', path: phone.trim());
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    if (widget.phoneLauncher != null) {
+      await widget.phoneLauncher!(uri);
+      return;
+    }
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri);
     } else {
-      UserToast.info('Call partner at $phone');
+      UserToast.info('Call partner at $cleaned');
     }
+  }
+
+  Future<void> _callDeliveryPartner(LiveOrderTrack track) async {
+    final state = AppStateScope.of(context);
+    final orderId = track.orderId?.trim() ?? widget.initialSummary?.id.trim() ?? '';
+
+    if (track.shouldUseMaskedCalling) {
+      if (!track.canCallDriver) {
+        UserToast.info('Calling is available once a delivery partner is on the way.');
+        return;
+      }
+      if (orderId.isEmpty) {
+        UserToast.info('Connecting line is not ready yet. Please use in-app chat.');
+        return;
+      }
+      try {
+        final result = await state.api.initiateMaskedDriverCall(
+          orderId,
+          trackingToken: widget.trackingToken ?? widget.initialSummary?.trackingToken,
+          storeSlug: track.storeSlug,
+          orderNumber: track.orderNumber,
+          phone: state.shopper?.phone,
+        );
+        if (!mounted) return;
+        if (result.isMaskedBridge) {
+          await _showMaskedCallConnectingSheet(result);
+          return;
+        }
+        if (result.isVirtualNumber &&
+            result.virtualNumber != null &&
+            result.virtualNumber!.trim().isNotEmpty) {
+          await _dialPhone(result.virtualNumber);
+          return;
+        }
+        final fallback = (result.fallbackPhone != null &&
+                result.fallbackPhone!.trim().isNotEmpty)
+            ? result.fallbackPhone!.trim()
+            : (track.driverPhone ?? track.storePhone);
+        if (fallback != null &&
+            fallback.trim().isNotEmpty &&
+            !fallback.contains('*')) {
+          await _dialPhone(fallback);
+          return;
+        }
+        UserToast.info(
+          result.message.isNotEmpty
+              ? result.message
+              : 'Number protected via Company Delivery Line. Use in-app chat to reach your partner.',
+        );
+      } catch (e) {
+        if (!mounted) return;
+        UserToast.error(e.toString());
+      }
+      return;
+    }
+
+    // Masked calling disabled: fall back cleanly to driverPhone (if allowed) or storePhone
+    final directTarget =
+        (track.canCallDriver ? track.driverPhone : null) ?? track.storePhone;
+    await _dialPhone(directTarget);
+  }
+
+  Future<void> _showMaskedCallConnectingSheet(MaskedCallResult result) async {
+    final taza = context.taza;
+    final brand = (result.brandCallerId != null &&
+            result.brandCallerId!.trim().isNotEmpty)
+        ? result.brandCallerId!.trim()
+        : 'Company Delivery Line';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        key: const Key('masked_call_connecting_sheet'),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+        decoration: BoxDecoration(
+          color: taza.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: taza.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: taza.border,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: taza.mintBg,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: taza.mintBorder),
+                    ),
+                    child: Icon(
+                      Icons.phone_in_talk_rounded,
+                      size: 26,
+                      color: taza.mintText,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Connecting via Company Delivery Line…',
+                  textAlign: TextAlign.center,
+                  style: TazaType.sectionTitle(size: 17, color: taza.ink),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Answer the incoming call from $brand to connect with your delivery partner.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: taza.inkMuted,
+                    height: 1.4,
+                  ),
+                ),
+                if (result.message.trim().isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: taza.canvas,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: taza.border),
+                    ),
+                    child: Text(
+                      result.message.trim(),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.verified_user_outlined,
+                      size: 15,
+                      color: taza.mintText,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Your personal mobile number stays private',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: taza.mintText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  key: const Key('masked_call_sheet_done_btn'),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  child: const Text('Got It'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openInvoice(LiveOrderTrack track) async {
@@ -656,9 +850,14 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                track.driverVehicleNumber != null
-                                    ? '${track.driverVehicleType ?? 'Scooter'} · ${track.driverVehicleNumber}'
-                                    : 'Verified SelfX delivery partner',
+                                track.shouldUseMaskedCalling
+                                    ? (track.driverVehicleNumber != null
+                                        ? '${track.driverVehicleType ?? 'Scooter'} · ${track.driverVehicleNumber} · Company Delivery Line'
+                                        : 'Company Delivery Line')
+                                    : (track.driverVehicleNumber != null
+                                        ? '${track.driverVehicleType ?? 'Scooter'} · ${track.driverVehicleNumber}'
+                                        : 'Verified SelfX delivery partner'),
+                                key: const Key('live_tracking_driver_subtitle'),
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   color: taza.inkMuted,
@@ -687,9 +886,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                         ),
                         const SizedBox(width: 8),
                         InkWell(
-                          onTap: () => _callPartner(
-                            track.driverPhone ?? track.storePhone,
-                          ),
+                          key: const Key('live_tracking_call_btn'),
+                          onTap: () => _callDeliveryPartner(track),
                           borderRadius: BorderRadius.circular(99),
                           child: Container(
                             width: 42,

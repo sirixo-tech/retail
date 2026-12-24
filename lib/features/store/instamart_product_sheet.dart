@@ -986,16 +986,6 @@ class _InstamartProductPopupPageState extends State<_InstamartProductPopupPage>
                             ),
                           ],
 
-                          // Subscribe & Save CTA (Daily Essentials / Milk Subscriptions)
-                          if (item.isSubscribable) ...[
-                            const SizedBox(height: 14),
-                            ProductSubscribeCard(
-                              item: item,
-                              store: widget.store,
-                              compact: true,
-                            ),
-                          ],
-
                           // Expandable Verified Product Reviews & Write a Review
                           const SizedBox(height: 14),
                           ProductReviewsSection(

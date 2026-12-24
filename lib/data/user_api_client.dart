@@ -102,7 +102,13 @@ abstract class UserApiClient {
   Future<DeletionRequestStatus> cancelDeletionRequest();
 
   // Per-Store Storefront APIs (seamlessly authenticated via Bearer gss_...)
-  Future<StorefrontDetail> fetchStorefront(String slug, {MarketplaceStore? fallbackStore});
+  Future<StorefrontDetail> fetchStorefront(
+    String slug, {
+    MarketplaceStore? fallbackStore,
+    String? pincode,
+    double? lat,
+    double? lng,
+  });
   Future<List<ProductItem>> fetchStoreItems(
     String slug, {
     String? query,
@@ -111,6 +117,9 @@ abstract class UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   });
   Future<PaginatedProducts> fetchStoreItemsPage(
     String slug, {
@@ -120,6 +129,9 @@ abstract class UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   });
   Future<List<ProductItem>> fetchRecommendations(
     String slug, {
@@ -178,10 +190,17 @@ abstract class UserApiClient {
     String? reason,
   });
 
-  // Live Tracking & Order Chat
+  // Live Tracking, Masked Calling & Order Chat
   Future<LiveOrderTrack> trackOrder({
     required String orderNumber,
     String? token,
+    String? phone,
+  });
+  Future<MaskedCallResult> initiateMaskedDriverCall(
+    String orderId, {
+    String? trackingToken,
+    String? storeSlug,
+    String? orderNumber,
     String? phone,
   });
   Future<List<OrderChatMessage>> fetchOrderMessages({
@@ -207,11 +226,10 @@ abstract class UserApiClient {
   Future<PlaceDetailsResult?> mapsPlaceDetails(String placeId);
   Future<PlaceDetailsResult?> mapsReverseGeocode(double lat, double lng);
 
-  // Store Favourites, Loyalty, Wallet, Feedback, Returns & Support
+  // Store Favourites, Loyalty, Feedback, Returns & Support
   Future<Set<String>> fetchFavourites(String slug);
   Future<void> addFavourite(String slug, String storeItemId);
   Future<void> removeFavourite(String slug, String storeItemId);
-  Future<StoreWalletInfo> fetchStoreWallet(String storeSlug);
   Future<void> submitDeliveryFeedback({
     required String storeSlug,
     required String orderId,
@@ -265,61 +283,6 @@ abstract class UserApiClient {
     String slug,
     String code, {
     String? pin,
-  });
-
-  // Daily Essentials / Milk Subscriptions + Wallet Top-Up
-  Future<CustomerSubscriptionsPage> fetchStoreSubscriptions(String slug);
-  Future<List<CustomerSubscription>> fetchGlobalSubscriptions();
-  Future<CustomerSubscription> createSubscription(
-    String slug, {
-    required String storeItemId,
-    required double qty,
-    required String frequency,
-    String deliverySlot = '06:00-08:00',
-    String? startDate,
-    bool noRingDoorstepDrop = true,
-    String? addressId,
-    Map<String, dynamic>? addressSnapshot,
-    String? notes,
-  });
-  Future<CustomerSubscription> updateSubscription(
-    String slug,
-    String subscriptionId, {
-    double? qty,
-    String? frequency,
-    String? deliverySlot,
-    bool? noRingDoorstepDrop,
-  });
-  Future<void> skipSubscriptionDate(
-    String slug,
-    String subscriptionId, {
-    required String skipDate,
-    String? reason,
-  });
-  Future<CustomerSubscription> pauseSubscription(
-    String slug,
-    String subscriptionId, {
-    String? pausedFrom,
-    String? pausedUntil,
-  });
-  Future<CustomerSubscription> resumeSubscription(
-    String slug,
-    String subscriptionId,
-  );
-  Future<void> cancelSubscription(
-    String slug,
-    String subscriptionId,
-  );
-  Future<WalletTopupIntent> initiateWalletTopup(
-    String slug, {
-    required int amountPaise,
-    String provider = 'upi',
-  });
-  Future<WalletTopupVerifyResult> verifyWalletTopup(
-    String slug, {
-    required String intentId,
-    required String gatewayPaymentId,
-    String? signature,
   });
 }
 
@@ -525,12 +488,13 @@ class DioUserApiClient implements UserApiClient {
     String sort = 'distance',
   }) async {
     try {
+      final cleanPin = pincode?.trim();
       final params = <String, dynamic>{
         'sort': sort,
         'lat': ?lat,
         'lng': ?lng,
         'radius_km': ?radiusKm,
-        if (pincode != null && pincode.isNotEmpty) 'pincode': pincode,
+        if (cleanPin != null && cleanPin.isNotEmpty) 'pincode': cleanPin,
         if (query != null && query.isNotEmpty) 'q': query,
         if (city != null && city.isNotEmpty) 'city': city,
         if (category != null && category.isNotEmpty && category != 'All')
@@ -888,9 +852,21 @@ class DioUserApiClient implements UserApiClient {
   Future<StorefrontDetail> fetchStorefront(
     String slug, {
     MarketplaceStore? fallbackStore,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
     try {
-      final res = await _dio.get('/api/v1/public/stores/$slug');
+      final cleanPin = pincode?.trim();
+      final qp = <String, dynamic>{
+        if (cleanPin != null && cleanPin.isNotEmpty) 'pincode': cleanPin,
+        'lat': ?lat,
+        'lng': ?lng,
+      };
+      final res = await _dio.get(
+        '/api/v1/public/stores/$slug',
+        queryParameters: qp.isEmpty ? null : qp,
+      );
       return StorefrontDetail.fromJson(
         _extractMap(res.data),
         fallbackStore: fallbackStore,
@@ -917,14 +893,21 @@ class DioUserApiClient implements UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
     try {
+      final cleanPin = pincode?.trim();
       final res = await _dio.get(
         '/api/v1/public/stores/$slug/items',
         queryParameters: {
           if (query != null && query.isNotEmpty) 'q': query,
           if (categoryId != null && categoryId.isNotEmpty) 'category_id': categoryId,
           if (brandId != null && brandId.isNotEmpty) 'brand_id': brandId,
+          if (cleanPin != null && cleanPin.isNotEmpty) 'pincode': cleanPin,
+          'lat': ?lat,
+          'lng': ?lng,
           'page': page,
           'per_page': perPage,
         },
@@ -1010,6 +993,9 @@ class DioUserApiClient implements UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
     final res = await fetchStoreItemsPage(
       slug,
@@ -1019,6 +1005,9 @@ class DioUserApiClient implements UserApiClient {
       page: page,
       perPage: perPage,
       storeName: storeName,
+      pincode: pincode,
+      lat: lat,
+      lng: lng,
     );
     return res.items;
   }
@@ -1332,11 +1321,23 @@ class DioUserApiClient implements UserApiClient {
               ? resolvedTrackingToken
               : order.trackingToken;
 
+      final giftCardDiscountPaise =
+          _parsePositiveInt(map['gift_card_discount_paise']) ??
+              _parsePositiveInt(orderMap['gift_card_discount_paise']) ??
+              0;
+      final parsedPayableTotal =
+          _parsePositiveInt(map['payable_total_paise']) ??
+              _parsePositiveInt(orderMap['payable_total_paise']) ??
+              (giftCardDiscountPaise > 0
+                  ? (order.totalPaise - giftCardDiscountPaise)
+                      .clamp(0, 1 << 30)
+                  : null);
+
       final paymentInfo = mergedPaymentMap.isNotEmpty
           ? CheckoutPaymentInfo.fromJson(
               mergedPaymentMap,
               fallbackTrackingToken: effectiveTrackingToken,
-              fallbackAmountPaise: order.totalPaise,
+              fallbackAmountPaise: parsedPayableTotal ?? order.totalPaise,
             )
           : null;
 
@@ -1354,15 +1355,17 @@ class DioUserApiClient implements UserApiClient {
               paymentMap['order_id'])
           ?.toString();
 
-      final isOnlineMethod = paymentMethod.toLowerCase() != 'cod' &&
-          paymentMethod.toLowerCase() != 'wallet';
+      final isOnlineMethod = paymentMethod.toLowerCase() != 'cod';
       final isAlreadyPaid = order.isPaid;
-      final paymentRequired = map['payment_required'] == true ||
-          (paymentInfo != null && paymentInfo.hasActionablePayment) ||
-          (resolvedPaymentUrl != null && resolvedPaymentUrl.isNotEmpty) ||
-          (isOnlineMethod &&
-              !isAlreadyPaid &&
-              order.status.toLowerCase() == 'awaiting_payment');
+      final isFullyCoveredByGiftCard =
+          giftCardDiscountPaise > 0 && (parsedPayableTotal ?? 0) <= 0;
+      final paymentRequired = !isFullyCoveredByGiftCard &&
+          (map['payment_required'] == true ||
+              (paymentInfo != null && paymentInfo.hasActionablePayment) ||
+              (resolvedPaymentUrl != null && resolvedPaymentUrl.isNotEmpty) ||
+              (isOnlineMethod &&
+                  !isAlreadyPaid &&
+                  order.status.toLowerCase() == 'awaiting_payment'));
 
       return CheckoutResult(
         order: order.copyWith(trackingToken: effectiveTrackingToken),
@@ -1371,6 +1374,8 @@ class DioUserApiClient implements UserApiClient {
         gatewayOrderId: resolvedGatewayOrderId,
         payment: paymentInfo,
         trackingToken: effectiveTrackingToken,
+        giftCardDiscountPaise: giftCardDiscountPaise,
+        payableTotalPaise: parsedPayableTotal,
       );
     } catch (e) {
       _rethrow(e);
@@ -1485,6 +1490,37 @@ class DioUserApiClient implements UserApiClient {
     try {
       final res = await _dio.post('/api/v1/public/orders/track', data: payload);
       return LiveOrderTrack.fromJson(_extractMap(res.data), baseUrl: _baseUrl);
+    } catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  @override
+  Future<MaskedCallResult> initiateMaskedDriverCall(
+    String orderId, {
+    String? trackingToken,
+    String? storeSlug,
+    String? orderNumber,
+    String? phone,
+  }) async {
+    try {
+      final cleanedToken = trackingToken?.trim();
+      final res = await _dio.post(
+        '/api/v1/public/orders/$orderId/call-driver',
+        data: {
+          if (cleanedToken != null && cleanedToken.isNotEmpty)
+            'tracking_token': cleanedToken,
+          if (storeSlug != null && storeSlug.trim().isNotEmpty)
+            'store_slug': storeSlug.trim(),
+          if (orderNumber != null && orderNumber.trim().isNotEmpty)
+            'order_number': orderNumber.trim(),
+          if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+        },
+        options: (cleanedToken != null && cleanedToken.isNotEmpty)
+            ? Options(headers: {'X-Order-Tracking-Token': cleanedToken})
+            : null,
+      );
+      return MaskedCallResult.fromJson(_extractMap(res.data));
     } catch (e) {
       _rethrow(e);
     }
@@ -1817,16 +1853,6 @@ class DioUserApiClient implements UserApiClient {
   }
 
   @override
-  Future<StoreWalletInfo> fetchStoreWallet(String storeSlug) async {
-    try {
-      final res = await _dio.get('/api/v1/public/stores/$storeSlug/customer/wallet');
-      return StoreWalletInfo.fromJson(_extractMap(res.data));
-    } catch (_) {
-      return const StoreWalletInfo(balancePaise: 0);
-    }
-  }
-
-  @override
   Future<void> submitDeliveryFeedback({
     required String storeSlug,
     required String orderId,
@@ -1927,210 +1953,6 @@ class DioUserApiClient implements UserApiClient {
         );
       }
       _rethrow(e);
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<CustomerSubscriptionsPage> fetchStoreSubscriptions(String slug) async {
-    try {
-      final res = await _dio.get('/api/v1/public/stores/$slug/subscriptions');
-      return CustomerSubscriptionsPage.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<List<CustomerSubscription>> fetchGlobalSubscriptions() async {
-    try {
-      final res = await _dio.get('/api/v1/public/shopper/subscriptions');
-      final map = _extractMap(res.data);
-      final raw = map['subscriptions'] is List
-          ? map['subscriptions'] as List
-          : const [];
-      return raw
-          .whereType<Map>()
-          .map((e) => CustomerSubscription.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<CustomerSubscription> createSubscription(
-    String slug, {
-    required String storeItemId,
-    required double qty,
-    required String frequency,
-    String deliverySlot = '06:00-08:00',
-    String? startDate,
-    bool noRingDoorstepDrop = true,
-    String? addressId,
-    Map<String, dynamic>? addressSnapshot,
-    String? notes,
-  }) async {
-    try {
-      final res = await _dio.post(
-        '/api/v1/public/stores/$slug/subscriptions',
-        data: {
-          'store_item_id': storeItemId,
-          'qty': qty,
-          'frequency': frequency,
-          'delivery_slot': deliverySlot,
-          'no_ring_doorstep_drop': noRingDoorstepDrop,
-          if (startDate != null && startDate.trim().isNotEmpty)
-            'start_date': startDate.trim(),
-          if (addressId != null && addressId.trim().isNotEmpty)
-            'address_id': addressId.trim(),
-          if (addressSnapshot != null && addressSnapshot.isNotEmpty)
-            'address_snapshot': addressSnapshot,
-          if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
-        },
-      );
-      return CustomerSubscription.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<CustomerSubscription> updateSubscription(
-    String slug,
-    String subscriptionId, {
-    double? qty,
-    String? frequency,
-    String? deliverySlot,
-    bool? noRingDoorstepDrop,
-  }) async {
-    try {
-      final res = await _dio.put(
-        '/api/v1/public/stores/$slug/subscriptions/$subscriptionId',
-        data: {
-          'qty': ?qty,
-          'frequency': ?frequency,
-          'delivery_slot': ?deliverySlot,
-          'no_ring_doorstep_drop': ?noRingDoorstepDrop,
-        },
-      );
-      return CustomerSubscription.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<void> skipSubscriptionDate(
-    String slug,
-    String subscriptionId, {
-    required String skipDate,
-    String? reason,
-  }) async {
-    try {
-      await _dio.post(
-        '/api/v1/public/stores/$slug/subscriptions/$subscriptionId/skip',
-        data: {
-          'skip_date': skipDate,
-          if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
-        },
-      );
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<CustomerSubscription> pauseSubscription(
-    String slug,
-    String subscriptionId, {
-    String? pausedFrom,
-    String? pausedUntil,
-  }) async {
-    try {
-      final res = await _dio.post(
-        '/api/v1/public/stores/$slug/subscriptions/$subscriptionId/pause',
-        data: {
-          if (pausedFrom != null && pausedFrom.isNotEmpty)
-            'paused_from': pausedFrom,
-          if (pausedUntil != null && pausedUntil.isNotEmpty)
-            'paused_until': pausedUntil,
-        },
-      );
-      return CustomerSubscription.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<CustomerSubscription> resumeSubscription(
-    String slug,
-    String subscriptionId,
-  ) async {
-    try {
-      final res = await _dio.post(
-        '/api/v1/public/stores/$slug/subscriptions/$subscriptionId/resume',
-      );
-      return CustomerSubscription.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<void> cancelSubscription(
-    String slug,
-    String subscriptionId,
-  ) async {
-    try {
-      await _dio.delete(
-        '/api/v1/public/stores/$slug/subscriptions/$subscriptionId',
-      );
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<WalletTopupIntent> initiateWalletTopup(
-    String slug, {
-    required int amountPaise,
-    String provider = 'upi',
-  }) async {
-    try {
-      final res = await _dio.post(
-        '/api/v1/public/stores/$slug/wallet/topup/initiate',
-        data: {
-          'amount_paise': amountPaise,
-          'provider': provider,
-        },
-      );
-      return WalletTopupIntent.fromJson(_extractMap(res.data));
-    } catch (e) {
-      _rethrow(e);
-    }
-  }
-
-  @override
-  Future<WalletTopupVerifyResult> verifyWalletTopup(
-    String slug, {
-    required String intentId,
-    required String gatewayPaymentId,
-    String? signature,
-  }) async {
-    try {
-      final res = await _dio.post(
-        '/api/v1/public/stores/$slug/wallet/topup/verify',
-        data: {
-          'intent_id': intentId,
-          'gateway_payment_id': gatewayPaymentId,
-          if (signature != null && signature.trim().isNotEmpty)
-            'signature': signature.trim(),
-        },
-      );
-      return WalletTopupVerifyResult.fromJson(_extractMap(res.data));
     } catch (e) {
       _rethrow(e);
     }

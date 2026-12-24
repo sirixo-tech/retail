@@ -5,8 +5,8 @@ import 'package:user_app/core/models.dart';
 import 'package:user_app/core/theme.dart';
 import 'package:user_app/core/user_toast.dart';
 import 'package:user_app/features/cart/cart_checkout_screen.dart';
+import 'package:user_app/features/orders/live_tracking_screen.dart';
 import 'package:user_app/features/store/product_detail_screen.dart';
-import 'package:user_app/features/subscriptions/subscriptions_screen.dart';
 import 'package:user_app/state/app_state.dart';
 import 'user_app_test.dart' show FakeUserApiClient;
 
@@ -28,30 +28,6 @@ class _Phase2ApiClient extends FakeUserApiClient {
     ),
   ];
   int submittedReviewCount = 0;
-
-  int walletPaise = 15000;
-  final List<CustomerSubscription> subs = [
-    const CustomerSubscription(
-      id: 'sub-milk-1',
-      storeId: 'store-1',
-      storeSlug: 'freshbasket-indiranagar',
-      storeItemId: 'item-milk',
-      itemName: 'A2 Desi Cow Milk 500ml',
-      qty: 2,
-      frequency: 'daily',
-      deliverySlot: '06:00-08:00',
-      noRingDoorstepDrop: true,
-      status: 'active',
-      nextDeliveryDate: '2026-12-25',
-      unitPriceSnapshotPaise: 4500,
-      discountBps: 500,
-    ),
-  ];
-
-  String? lastSkippedDate;
-  double? lastUpdatedQty;
-  String? lastCreatedFrequency;
-  bool? lastCreatedNoRing;
 
   @override
   Future<CartQuote> quoteCart(
@@ -220,207 +196,6 @@ class _Phase2ApiClient extends FakeUserApiClient {
     reviews.insert(0, created);
     return created;
   }
-
-  @override
-  Future<CustomerSubscriptionsPage> fetchStoreSubscriptions(String slug) async {
-    return CustomerSubscriptionsPage(
-      walletBalancePaise: walletPaise,
-      subscriptions: List.of(subs),
-    );
-  }
-
-  @override
-  Future<CustomerSubscription> createSubscription(
-    String slug, {
-    required String storeItemId,
-    required double qty,
-    required String frequency,
-    String deliverySlot = '06:00-08:00',
-    String? startDate,
-    bool noRingDoorstepDrop = true,
-    String? addressId,
-    Map<String, dynamic>? addressSnapshot,
-    String? notes,
-  }) async {
-    lastCreatedFrequency = frequency;
-    lastCreatedNoRing = noRingDoorstepDrop;
-    final created = CustomerSubscription(
-      id: 'sub-created-${subs.length + 1}',
-      storeId: 'store-1',
-      storeSlug: slug,
-      storeItemId: storeItemId,
-      itemName: 'A2 Desi Cow Milk 500ml',
-      qty: qty,
-      frequency: frequency,
-      deliverySlot: deliverySlot,
-      noRingDoorstepDrop: noRingDoorstepDrop,
-      startDate: startDate,
-    );
-    subs.insert(0, created);
-    return created;
-  }
-
-  @override
-  Future<void> skipSubscriptionDate(
-    String slug,
-    String subscriptionId, {
-    required String skipDate,
-    String? reason,
-  }) async {
-    lastSkippedDate = skipDate;
-    final idx = subs.indexWhere((s) => s.id == subscriptionId);
-    if (idx >= 0) {
-      final old = subs[idx];
-      subs[idx] = CustomerSubscription(
-        id: old.id,
-        storeId: old.storeId,
-        storeSlug: old.storeSlug,
-        storeItemId: old.storeItemId,
-        itemName: old.itemName,
-        qty: old.qty,
-        frequency: old.frequency,
-        deliverySlot: old.deliverySlot,
-        noRingDoorstepDrop: old.noRingDoorstepDrop,
-        status: old.status,
-        nextDeliveryDate: old.nextDeliveryDate,
-        unitPriceSnapshotPaise: old.unitPriceSnapshotPaise,
-        discountBps: old.discountBps,
-        upcomingSkips: [...old.upcomingSkips, skipDate],
-      );
-    }
-  }
-
-  @override
-  Future<CustomerSubscription> pauseSubscription(
-    String slug,
-    String subscriptionId, {
-    String? pausedFrom,
-    String? pausedUntil,
-  }) async {
-    final idx = subs.indexWhere((s) => s.id == subscriptionId);
-    final old = subs[idx];
-    final updated = CustomerSubscription(
-      id: old.id,
-      storeId: old.storeId,
-      storeSlug: old.storeSlug,
-      storeItemId: old.storeItemId,
-      itemName: old.itemName,
-      qty: old.qty,
-      frequency: old.frequency,
-      deliverySlot: old.deliverySlot,
-      noRingDoorstepDrop: old.noRingDoorstepDrop,
-      status: 'paused',
-      unitPriceSnapshotPaise: old.unitPriceSnapshotPaise,
-      discountBps: old.discountBps,
-    );
-    subs[idx] = updated;
-    return updated;
-  }
-
-  @override
-  Future<CustomerSubscription> resumeSubscription(
-    String slug,
-    String subscriptionId,
-  ) async {
-    final idx = subs.indexWhere((s) => s.id == subscriptionId);
-    final old = subs[idx];
-    final updated = CustomerSubscription(
-      id: old.id,
-      storeId: old.storeId,
-      storeSlug: old.storeSlug,
-      storeItemId: old.storeItemId,
-      itemName: old.itemName,
-      qty: old.qty,
-      frequency: old.frequency,
-      deliverySlot: old.deliverySlot,
-      noRingDoorstepDrop: old.noRingDoorstepDrop,
-      status: 'active',
-      unitPriceSnapshotPaise: old.unitPriceSnapshotPaise,
-      discountBps: old.discountBps,
-    );
-    subs[idx] = updated;
-    return updated;
-  }
-
-  @override
-  Future<CustomerSubscription> updateSubscription(
-    String slug,
-    String subscriptionId, {
-    double? qty,
-    String? frequency,
-    String? deliverySlot,
-    bool? noRingDoorstepDrop,
-  }) async {
-    lastUpdatedQty = qty;
-    final idx = subs.indexWhere((s) => s.id == subscriptionId);
-    final old = subs[idx];
-    final updated = CustomerSubscription(
-      id: old.id,
-      storeId: old.storeId,
-      storeSlug: old.storeSlug,
-      storeItemId: old.storeItemId,
-      itemName: old.itemName,
-      qty: qty ?? old.qty,
-      frequency: frequency ?? old.frequency,
-      deliverySlot: deliverySlot ?? old.deliverySlot,
-      noRingDoorstepDrop: noRingDoorstepDrop ?? old.noRingDoorstepDrop,
-      status: old.status,
-      unitPriceSnapshotPaise: old.unitPriceSnapshotPaise,
-      discountBps: old.discountBps,
-    );
-    subs[idx] = updated;
-    return updated;
-  }
-
-  @override
-  Future<void> cancelSubscription(String slug, String subscriptionId) async {
-    final idx = subs.indexWhere((s) => s.id == subscriptionId);
-    if (idx >= 0) {
-      final old = subs[idx];
-      subs[idx] = CustomerSubscription(
-        id: old.id,
-        storeId: old.storeId,
-        storeSlug: old.storeSlug,
-        storeItemId: old.storeItemId,
-        itemName: old.itemName,
-        qty: old.qty,
-        frequency: old.frequency,
-        deliverySlot: old.deliverySlot,
-        noRingDoorstepDrop: old.noRingDoorstepDrop,
-        status: 'cancelled',
-      );
-    }
-  }
-
-  @override
-  Future<WalletTopupIntent> initiateWalletTopup(
-    String slug, {
-    required int amountPaise,
-    String provider = 'upi',
-  }) async {
-    return WalletTopupIntent(
-      intentId: 'intent-topup-1',
-      gatewayOrderId: 'wtop_DEMO999',
-      provider: provider,
-      amountPaise: amountPaise,
-    );
-  }
-
-  @override
-  Future<WalletTopupVerifyResult> verifyWalletTopup(
-    String slug, {
-    required String intentId,
-    required String gatewayPaymentId,
-    String? signature,
-  }) async {
-    walletPaise += 50000;
-    return WalletTopupVerifyResult(
-      ok: true,
-      intentId: intentId,
-      creditedPaise: 50000,
-      balancePaise: walletPaise,
-    );
-  }
 }
 
 Widget _wrap(AppState state, Widget child) {
@@ -472,15 +247,9 @@ void main() {
         'name': 'A2 Milk 500ml',
         'selling_price_paise': 4500,
         'mrp_paise': 5000,
-        'is_subscribable': true,
-        'subscription_discount_bps': 500,
-        'subscription_frequencies': ['daily', 'alternate_days', 'weekdays'],
         'avg_rating': 4.8,
         'review_count': 19,
       });
-      expect(milk.isSubscribable, isTrue);
-      expect(milk.subscriptionDiscountBps, 500);
-      expect(milk.subscriptionUnitPricePaise, 4275);
       expect(milk.rating, 4.8);
       expect(milk.reviewCount, 19);
 
@@ -590,8 +359,8 @@ void main() {
     });
   });
 
-  group('Phase 2 User App — Verified Product Reviews & Subscribe & Save', () {
-    testWidgets('ProductDetailScreen shows live Reviews, Verified Buyer, Write a Review & Subscribe & Save CTA', (tester) async {
+  group('Phase 2 User App — Verified Product Reviews', () {
+    testWidgets('ProductDetailScreen shows live Reviews, Verified Buyer & Write a Review without Subscribe & Save', (tester) async {
       await tester.binding.setSurfaceSize(const Size(430, 932));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -608,9 +377,6 @@ void main() {
         name: 'A2 Desi Cow Milk 500ml',
         sellingPricePaise: 4500,
         mrpPaise: 5000,
-        isSubscribable: true,
-        subscriptionDiscountBps: 500,
-        subscriptionFrequencies: ['daily', 'alternate_days', 'weekdays', 'weekends'],
       );
 
       await tester.pumpWidget(
@@ -618,24 +384,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Subscribe & Save CTA visible and functional (scroll clear of fixed bottom bar)
-      final pdpScroll = find.byType(CustomScrollView).first;
-      await tester.drag(pdpScroll, const Offset(0, -180));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('product_subscribe_cta')));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('subscribe_and_save_sheet')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('subscribe_freq_alternate_days')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('subscribe_confirm_btn')));
-      await tester.pumpAndSettle();
-
-      expect(api.lastCreatedFrequency, 'alternate_days');
-      expect(api.lastCreatedNoRing, isTrue);
+      // Subscribe & Save CTA must NOT exist
+      expect(find.byKey(const Key('product_subscribe_cta')), findsNothing);
+      expect(find.byKey(const Key('product_subscribe_card')), findsNothing);
 
       // Expand Verified Product Reviews section
-      await tester.drag(pdpScroll, const Offset(0, -260));
+      final pdpScroll = find.byType(CustomScrollView).first;
+      await tester.drag(pdpScroll, const Offset(0, -320));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('product_reviews_toggle')));
       await tester.pumpAndSettle();
@@ -665,12 +420,44 @@ void main() {
     });
   });
 
-  group('Phase 2 User App — My Subscriptions & Wallet Top-Up', () {
-    testWidgets('SubscriptionsScreen handles Wallet Top-Up, Skip Tomorrow, Pause, Resume, Qty edit & Cancel', (tester) async {
+  group('Batch M2 User App — Masked Branded Delivery Partner Calling', () {
+    testWidgets('LiveTrackingScreen shows Company Delivery Line, opens masked_bridge sheet & dials virtual_number / fallback', (tester) async {
       await tester.binding.setSurfaceSize(const Size(430, 932));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final api = _Phase2ApiClient();
+      final dialed = <Uri>[];
+      final track = LiveOrderTrack.fromJson({
+        'id': 'ord-masked-99',
+        'number': 'TZ-MSK-99',
+        'status': 'out_for_delivery',
+        'delivery_status': 'out_for_delivery',
+        'total_paise': 28500,
+        'delivery_staff_name': 'Rakesh Kumar',
+        'delivery_staff_phone': '******1234',
+        'delivery_vehicle_type': 'Electric Scooter',
+        'delivery_vehicle_number': 'KA-01-EV-4920',
+        'masked_calling_enabled': true,
+        'can_call_driver': true,
+        'store': {
+          'name': 'FreshBasket Indiranagar',
+          'slug': 'freshbasket-indiranagar',
+          'phone': '+918040001111',
+          'show_tracking_live_map': false,
+        },
+      });
+
+      expect(track.maskedCallingEnabled, isTrue);
+      expect(track.canCallDriver, isTrue);
+      expect(track.shouldUseMaskedCalling, isTrue);
+
+      final api = _Phase2ApiClient()
+        ..nextTrack = track
+        ..nextMaskedCallResult = const MaskedCallResult(
+          mode: 'masked_bridge',
+          status: 'connecting',
+          brandCallerId: 'Super-K Delivery',
+          message: 'Bridging call via company delivery line.',
+        );
       final state = AppState(
         api: api,
         skipInitialLoad: true,
@@ -679,52 +466,64 @@ void main() {
       _seedSignedIn(state, api);
 
       await tester.pumpWidget(
-        _wrap(state, const SubscriptionsScreen(storeSlug: 'freshbasket-indiranagar')),
+        _wrap(
+          state,
+          LiveTrackingScreen(
+            orderNumber: 'TZ-MSK-99',
+            trackingToken: 'trk_99',
+            initialTrack: track,
+            enableAutoPoll: false,
+            phoneLauncher: (uri) async {
+              dialed.add(uri);
+              return true;
+            },
+          ),
+        ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('A2 Desi Cow Milk 500ml'), findsOneWidget);
-      expect(find.text('No-Ring Drop'), findsOneWidget);
+      // Raw personal rider number hidden; "Company Delivery Line" displayed
+      expect(find.textContaining('Company Delivery Line'), findsOneWidget);
+      expect(find.textContaining('******1234'), findsNothing);
 
-      // Wallet Top-Up flow
-      await tester.tap(find.byKey(const Key('wallet_topup_btn')));
+      // Mode 1: masked_bridge -> opens clean connecting bottom sheet
+      await tester.tap(find.byKey(const Key('live_tracking_call_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('wallet_topup_sheet')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('wallet_topup_initiate_btn')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('wallet_topup_verify_btn')));
+      expect(api.lastMaskedCallOrderId, 'ord-masked-99');
+      expect(find.byKey(const Key('masked_call_connecting_sheet')), findsOneWidget);
+      expect(find.text('Connecting via Company Delivery Line…'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Answer the incoming call from Super-K Delivery to connect with your delivery partner.',
+        ),
+        findsOneWidget,
+      );
+      expect(dialed, isEmpty);
+
+      await tester.tap(find.byKey(const Key('masked_call_sheet_done_btn')));
       await tester.pumpAndSettle();
 
-      expect(api.walletPaise, 65000);
+      // Mode 2: virtual_number -> dials allocated ExoPhone
+      api.nextMaskedCallResult = const MaskedCallResult(
+        mode: 'virtual_number',
+        status: 'ready',
+        virtualNumber: '+918045678901',
+      );
+      await tester.tap(find.byKey(const Key('live_tracking_call_btn')));
+      await tester.pumpAndSettle();
+      expect(dialed.length, 1);
+      expect(dialed.last.toString(), 'tel:+918045678901');
 
-      // Skip Tomorrow
-      await tester.tap(find.byKey(const Key('sub_skip_btn_sub-milk-1')));
+      // Mode 3: direct fallback -> dials fallback_phone
+      api.nextMaskedCallResult = const MaskedCallResult(
+        mode: 'direct',
+        status: 'ready',
+        fallbackPhone: '+918040001111',
+      );
+      await tester.tap(find.byKey(const Key('live_tracking_call_btn')));
       await tester.pumpAndSettle();
-      expect(api.lastSkippedDate, isNotNull);
-
-      // Pause & Resume
-      await tester.tap(find.byKey(const Key('sub_pause_btn_sub-milk-1')));
-      await tester.pumpAndSettle();
-      expect(find.text('PAUSED'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('sub_resume_btn_sub-milk-1')));
-      await tester.pumpAndSettle();
-      expect(find.text('ACTIVE'), findsOneWidget);
-
-      // Qty Edit
-      await tester.tap(find.byKey(const Key('sub_qty_btn_sub-milk-1')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('sub_edit_qty_inc')));
-      await tester.tap(find.byKey(const Key('sub_edit_qty_save')));
-      await tester.pumpAndSettle();
-      expect(api.lastUpdatedQty, 3.0);
-
-      // Cancel
-      await tester.tap(find.byKey(const Key('sub_cancel_btn_sub-milk-1')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('sub_cancel_confirm_btn')));
-      await tester.pumpAndSettle();
-      expect(find.text('CANCELLED'), findsOneWidget);
+      expect(dialed.length, 2);
+      expect(dialed.last.toString(), 'tel:+918040001111');
     });
   });
 }

@@ -65,8 +65,6 @@ class FakeUserApiClient implements UserApiClient {
   bool failOrders = false;
   bool failCheckout = false;
   bool failReturn = false;
-  int storeWalletPaise = 45000; // ₹450
-  bool walletTenderEnabled = true;
   bool enableStorePickup = true;
   bool returnEmptyWhenCoordsProvided = false;
 
@@ -83,6 +81,15 @@ class FakeUserApiClient implements UserApiClient {
   int? lastFeedbackRating;
   List<String> lastFeedbackTags = const [];
   final List<Map<String, dynamic>> nearbyStoreCalls = [];
+  final List<Map<String, dynamic>> storeItemPageCalls = [];
+  String? lastMaskedCallOrderId;
+  MaskedCallResult nextMaskedCallResult = const MaskedCallResult(
+    mode: 'masked_bridge',
+    status: 'connecting',
+    brandCallerId: 'SelfX Delivery',
+    message: 'Connecting via company delivery line.',
+  );
+  int fakeGiftCardBalancePaise = 50000;
   List<Map<String, dynamic>> lastReturnItems = const [];
   String? lastReturnTrackingToken;
   final List<String?> returnIdempotencyKeys = [];
@@ -118,7 +125,6 @@ class FakeUserApiClient implements UserApiClient {
       rating: 4.8,
       itemsCount: 120,
       accentColorHex: '#C84B1F',
-      walletTenderEnabled: true,
     ),
     const MarketplaceStore(
       id: 'st-2',
@@ -132,7 +138,6 @@ class FakeUserApiClient implements UserApiClient {
       rating: 4.9,
       itemsCount: 45,
       accentColorHex: '#2F9E66',
-      walletTenderEnabled: false,
     ),
   ];
 
@@ -312,10 +317,6 @@ class FakeUserApiClient implements UserApiClient {
         lat: 12.9784,
         lng: 77.6408,
       );
-
-  @override
-  Future<StoreWalletInfo> fetchStoreWallet(String storeSlug) async =>
-      StoreWalletInfo(balancePaise: storeWalletPaise);
 
   @override
   Future<void> submitDeliveryFeedback({
@@ -547,13 +548,11 @@ class FakeUserApiClient implements UserApiClient {
   @override
   Future<RewardsSummary> fetchShopperRewards() async => const RewardsSummary(
         totalPoints: 420,
-        totalWalletPaise: 45000,
         stores: [
           StoreRewardsCard(
             storeSlug: 'freshbasket-indiranagar',
             storeName: 'FreshBasket Indiranagar',
             points: 420,
-            walletBalancePaise: 45000,
           ),
         ],
       );
@@ -590,6 +589,9 @@ class FakeUserApiClient implements UserApiClient {
   Future<StorefrontDetail> fetchStorefront(
     String slug, {
     MarketplaceStore? fallbackStore,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
     final store = fallbackStore ?? stores.first;
     return StorefrontDetail(
@@ -617,7 +619,6 @@ class FakeUserApiClient implements UserApiClient {
       ),
       accentColorHex: store.accentColorHex,
       enableStorePickup: enableStorePickup,
-      walletTenderEnabled: walletTenderEnabled,
       showCategoryImages: false,
     );
   }
@@ -631,7 +632,19 @@ class FakeUserApiClient implements UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
+    storeItemPageCalls.add({
+      'slug': slug,
+      'query': query,
+      'pincode': pincode,
+      'lat': lat,
+      'lng': lng,
+      'page': page,
+      'perPage': perPage,
+    });
     final items = await fetchStoreItems(
       slug,
       query: query,
@@ -640,6 +653,9 @@ class FakeUserApiClient implements UserApiClient {
       page: page,
       perPage: perPage,
       storeName: storeName,
+      pincode: pincode,
+      lat: lat,
+      lng: lng,
     );
     return PaginatedProducts(
       items: items,
@@ -660,6 +676,9 @@ class FakeUserApiClient implements UserApiClient {
     int page = 1,
     int perPage = 30,
     String? storeName,
+    String? pincode,
+    double? lat,
+    double? lng,
   }) async {
     if (query == null || query.trim().isEmpty) return storeItems;
     final q = query.trim().toLowerCase();
@@ -712,17 +731,31 @@ class FakeUserApiClient implements UserApiClient {
     final couponDisc = couponCode == 'SAVE50' ? 5000 : 0;
     const tax = 1200;
     const delivery = 0;
+    final grand = (sub - couponDisc + tax + delivery + effectiveTip).clamp(0, 1 << 30);
+    final gcDisc = (giftCardCode != null && giftCardCode.trim().isNotEmpty)
+        ? (fakeGiftCardBalancePaise < grand ? fakeGiftCardBalancePaise : grand)
+        : 0;
+    final payable = (grand - gcDisc).clamp(0, 1 << 30);
     return CartQuote(
       subtotalPaise: sub,
       mrpTotalPaise: mrp,
       itemSavingsPaise: (mrp - sub).clamp(0, 1 << 30),
       couponDiscountPaise: couponDisc,
+      giftCardDiscountPaise: gcDisc,
+      appliedGiftCard: gcDisc > 0
+          ? AppliedGiftCard(
+              code: giftCardCode!.trim().toUpperCase(),
+              balancePaise: fakeGiftCardBalancePaise,
+              appliedPaise: gcDisc,
+              remainingBalancePaise: fakeGiftCardBalancePaise - gcDisc,
+            )
+          : null,
       taxPaise: tax,
       deliveryFeePaise: delivery,
       tipPaise: effectiveTip,
       standardDeliveryFeePaise: 1500,
-      grandTotalPaise:
-          (sub - couponDisc + tax + delivery + effectiveTip).clamp(0, 1 << 30),
+      grandTotalPaise: grand,
+      payableTotalPaise: payable,
       appliedCouponCode: couponCode,
       isServerQuoted: true,
     );
@@ -878,6 +911,18 @@ class FakeUserApiClient implements UserApiClient {
   }
 
   @override
+  Future<MaskedCallResult> initiateMaskedDriverCall(
+    String orderId, {
+    String? trackingToken,
+    String? storeSlug,
+    String? orderNumber,
+    String? phone,
+  }) async {
+    lastMaskedCallOrderId = orderId;
+    return nextMaskedCallResult;
+  }
+
+  @override
   Future<List<OrderChatMessage>> fetchOrderMessages({
     required String orderNumber,
     String? token,
@@ -1010,130 +1055,7 @@ class FakeUserApiClient implements UserApiClient {
       GiftCardLookupResult(
         valid: true,
         code: code.toUpperCase(),
-        balancePaise: 50000,
-      );
-
-  @override
-  Future<CustomerSubscriptionsPage> fetchStoreSubscriptions(String slug) async =>
-      const CustomerSubscriptionsPage(walletBalancePaise: 0, subscriptions: []);
-
-  @override
-  Future<List<CustomerSubscription>> fetchGlobalSubscriptions() async => const [];
-
-  @override
-  Future<CustomerSubscription> createSubscription(
-    String slug, {
-    required String storeItemId,
-    required double qty,
-    required String frequency,
-    String deliverySlot = '06:00-08:00',
-    String? startDate,
-    bool noRingDoorstepDrop = true,
-    String? addressId,
-    Map<String, dynamic>? addressSnapshot,
-    String? notes,
-  }) async =>
-      CustomerSubscription(
-        id: 'sub-1',
-        storeId: 'store-1',
-        storeSlug: slug,
-        storeItemId: storeItemId,
-        itemName: 'Daily Essential',
-        qty: qty,
-        frequency: frequency,
-        deliverySlot: deliverySlot,
-        noRingDoorstepDrop: noRingDoorstepDrop,
-        startDate: startDate,
-      );
-
-  @override
-  Future<CustomerSubscription> updateSubscription(
-    String slug,
-    String subscriptionId, {
-    double? qty,
-    String? frequency,
-    String? deliverySlot,
-    bool? noRingDoorstepDrop,
-  }) async =>
-      CustomerSubscription(
-        id: subscriptionId,
-        storeId: 'store-1',
-        storeSlug: slug,
-        storeItemId: 'item-1',
-        qty: qty ?? 1,
-        frequency: frequency ?? 'daily',
-        deliverySlot: deliverySlot ?? '06:00-08:00',
-        noRingDoorstepDrop: noRingDoorstepDrop ?? true,
-      );
-
-  @override
-  Future<void> skipSubscriptionDate(
-    String slug,
-    String subscriptionId, {
-    required String skipDate,
-    String? reason,
-  }) async {}
-
-  @override
-  Future<CustomerSubscription> pauseSubscription(
-    String slug,
-    String subscriptionId, {
-    String? pausedFrom,
-    String? pausedUntil,
-  }) async =>
-      CustomerSubscription(
-        id: subscriptionId,
-        storeId: 'store-1',
-        storeSlug: slug,
-        storeItemId: 'item-1',
-        qty: 1,
-        frequency: 'daily',
-        status: 'paused',
-      );
-
-  @override
-  Future<CustomerSubscription> resumeSubscription(
-    String slug,
-    String subscriptionId,
-  ) async =>
-      CustomerSubscription(
-        id: subscriptionId,
-        storeId: 'store-1',
-        storeSlug: slug,
-        storeItemId: 'item-1',
-        qty: 1,
-        frequency: 'daily',
-        status: 'active',
-      );
-
-  @override
-  Future<void> cancelSubscription(String slug, String subscriptionId) async {}
-
-  @override
-  Future<WalletTopupIntent> initiateWalletTopup(
-    String slug, {
-    required int amountPaise,
-    String provider = 'upi',
-  }) async =>
-      WalletTopupIntent(
-        intentId: 'intent-1',
-        gatewayOrderId: 'wtop_TEST123',
-        provider: provider,
-        amountPaise: amountPaise,
-      );
-
-  @override
-  Future<WalletTopupVerifyResult> verifyWalletTopup(
-    String slug, {
-    required String intentId,
-    required String gatewayPaymentId,
-    String? signature,
-  }) async =>
-      WalletTopupVerifyResult(
-        ok: true,
-        intentId: intentId,
-        creditedPaise: 50000,
-        balancePaise: 50000,
+        balancePaise: fakeGiftCardBalancePaise,
       );
 }
 
@@ -1207,7 +1129,7 @@ void main() {
     expect(resolveMediaUrl('   ', 'http://127.0.0.1:8000'), isNull);
   });
 
-  test('3. StorefrontDetail.fromJson reads category_catalog, showCategoryImages, wallet_tender_enabled & aligned keys', () {
+  test('3. StorefrontDetail.fromJson reads category_catalog, showCategoryImages & aligned keys', () {
     final detail = StorefrontDetail.fromJson(
       {
         'name': 'Taza Mart',
@@ -1232,7 +1154,6 @@ void main() {
         ],
         'active_payment_gateways': ['razorpay', 'cod'],
         'show_tracking_live_map': false,
-        'wallet_tender_enabled': true,
         'delivery_promise': {
           'summary_label': '10–15 mins',
           'max_minutes': 15,
@@ -1253,7 +1174,6 @@ void main() {
     );
     expect(detail.subCategories.single.name, 'Milk');
     expect(detail.showCategoryImages, isFalse);
-    expect(detail.walletTenderEnabled, isTrue);
     expect(detail.activeGateways, ['razorpay', 'cod']);
     expect(detail.showLiveMap, isFalse);
     expect(detail.deliveryPromiseLabel, '10–15 mins');
@@ -1525,7 +1445,6 @@ void main() {
       stores: api.stores,
       activeStore: api.stores.first,
       activeStoreItems: api.storeItems,
-      activeStoreWalletPaise: 45000,
       orders: await api.fetchShopperOrders(),
     );
     state.addToCart(api.storeItems.first, api.stores.first, qty: 2);
@@ -1549,9 +1468,9 @@ void main() {
     expect(find.text('2 items'), findsOneWidget);
     expect(find.text('View cart'), findsOneWidget);
 
-    // Home Wallet pill (₹450) & ZERO Manual Store Switcher / Nearby Stores!
-    expect(find.byKey(const Key('home_wallet_pill')), findsOneWidget);
-    expect(find.text('₹450'), findsWidgets);
+    // ZERO Home Wallet pill & ZERO Manual Store Switcher / Nearby Stores!
+    expect(find.byKey(const Key('home_wallet_pill')), findsNothing);
+    expect(find.byKey(const Key('home_profile_avatar')), findsOneWidget);
     expect(find.byKey(const Key('home_store_switcher_pill')), findsNothing);
     expect(find.text('Nearby Stores'), findsNothing);
     expect(find.text('Switch Store'), findsNothing);
@@ -1798,17 +1717,37 @@ void main() {
     expect(find.text('LIVE QUOTE'), findsOneWidget);
   });
 
-  testWidgets('18. CartCheckoutScreen Step 2 supports Store Wallet payment when walletTenderEnabled == true',
+  testWidgets('18. CartCheckoutScreen Step 2 hides Store Wallet and shows Covered 100% by Gift Card without invoking online gateway',
       (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 932));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     final api = FakeUserApiClient()
-      ..walletTenderEnabled = true
-      ..storeWalletPaise = 45000;
+      ..fakeGiftCardBalancePaise = 10000 // ₹100 covers full ₹70 bill
+      ..gatewaysOverride = [
+        PaymentGatewayOption.fromProvider('razorpay'),
+        PaymentGatewayOption.fromProvider('cod'),
+      ]
+      ..nextCheckoutResult = const CheckoutResult(
+        order: OrderSummary(
+          id: 'ord-gc-full',
+          number: 'TZ-GC100',
+          storeName: 'FreshBasket Indiranagar',
+          storeSlug: 'freshbasket-indiranagar',
+          status: 'placed',
+          totalPaise: 7000,
+          paymentMethod: 'razorpay',
+          paymentStatus: 'paid',
+        ),
+        paymentRequired: false,
+        giftCardDiscountPaise: 7000,
+        payableTotalPaise: 0,
+      );
     final state = AppState(api: api, skipInitialLoad: true);
     state.seedForTest(
       onboardingDone: true,
       shopper: const Shopper(id: 'sh-1', name: 'Aarav', phone: '9876543210'),
       token: 'gss_test_1',
-      activeStoreWalletPaise: 45000,
       addresses: const [
         ShopperAddress(
           id: 'addr-1',
@@ -1819,11 +1758,26 @@ void main() {
         ),
       ],
     );
-    state.addToCart(api.storeItems.first, api.stores.first, qty: 2); // total ₹70 <= ₹450 wallet
+    state.addToCart(api.storeItems.first, api.stores.first, qty: 2); // total ₹70
 
     await tester.pumpWidget(
       _wrapApp(state, const CartCheckoutScreen(isStandalone: true)),
     );
+    await tester.pumpAndSettle();
+
+    // Apply ₹100 Gift Card on ₹70 order -> payableTotalPaise == 0
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('cart_gc_toggle_btn')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('cart_gc_toggle_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('cart_gc_code_input')),
+      'SXGC-FULL-100',
+    );
+    await tester.tap(find.byKey(const Key('cart_gc_apply_btn')));
     await tester.pumpAndSettle();
 
     // Proceed to Checkout Step 2
@@ -1831,31 +1785,63 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Checkout'), findsOneWidget);
-    expect(find.byKey(const Key('payment_option_wallet')), findsOneWidget);
-    expect(find.text('Store Wallet'), findsOneWidget);
-    expect(find.text('Available balance: ₹450'), findsOneWidget);
+    expect(find.byKey(const Key('payment_option_wallet')), findsNothing);
+    expect(
+      find.byKey(const Key('checkout_gift_card_full_coverage_banner')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Covered 100% by Gift Card'), findsWidgets);
 
-    // Select Store Wallet & place order -> submits payment_method: 'wallet'
-    await tester.tap(find.byKey(const Key('payment_option_wallet')));
+    // Place order -> completes cleanly WITHOUT opening online payment sheet!
+    await tester.tap(find.byKey(const Key('cart_place_order_btn')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('cart_place_order_btn')));
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(api.lastCheckoutPaymentMethod, 'wallet');
+    expect(find.byKey(const Key('payment_sheet_amount_title')), findsNothing);
+    expect(state.cartItems, isEmpty);
   });
 
-  testWidgets('19. CartCheckoutScreen blocks selecting Store Wallet when balance < grand total',
+  testWidgets('19. CartCheckoutScreen Step 2 passes remaining payableTotalPaise (NOT full total) to online gateway on partial Gift Card',
       (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 932));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const baseUpi =
+        'upi://pay?pa=store@icici&pn=FreshBasket&am=45.00&cu=INR';
     final api = FakeUserApiClient()
-      ..walletTenderEnabled = true
-      ..storeWalletPaise = 2000; // ₹20 < ₹70 order total
+      ..fakeGiftCardBalancePaise = 2500 // ₹25 on ₹70 order -> ₹45 remaining
+      ..gatewaysOverride = [
+        PaymentGatewayOption.fromProvider('phonepe'),
+        PaymentGatewayOption.fromProvider('cod'),
+      ]
+      ..nextCheckoutResult = const CheckoutResult(
+        order: OrderSummary(
+          id: 'ord-gc-part',
+          number: 'TZ-GC45',
+          storeName: 'FreshBasket Indiranagar',
+          storeSlug: 'freshbasket-indiranagar',
+          status: 'awaiting_payment',
+          totalPaise: 7000,
+          paymentMethod: 'phonepe',
+          paymentStatus: 'pending',
+          trackingToken: 'trk_gc_45',
+        ),
+        paymentRequired: true,
+        trackingToken: 'trk_gc_45',
+        giftCardDiscountPaise: 2500,
+        payableTotalPaise: 4500,
+        payment: CheckoutPaymentInfo(
+          provider: 'phonepe',
+          upiIntentUrl: baseUpi,
+          // Deliberately omit payment.amountPaise to prove effectiveAmountPaise uses payableTotalPaise (4500), not order.totalPaise (7000)!
+          payeeName: 'FreshBasket Indiranagar',
+          trackingToken: 'trk_gc_45',
+        ),
+      );
     final state = AppState(api: api, skipInitialLoad: true);
     state.seedForTest(
       onboardingDone: true,
       shopper: const Shopper(id: 'sh-1', name: 'Aarav', phone: '9876543210'),
       token: 'gss_test_1',
-      activeStoreWalletPaise: 2000,
       addresses: const [
         ShopperAddress(
           id: 'addr-1',
@@ -1866,24 +1852,56 @@ void main() {
         ),
       ],
     );
-    state.addToCart(api.storeItems.first, api.stores.first, qty: 2);
+    state.addToCart(api.storeItems.first, api.stores.first, qty: 2); // ₹70
 
     await tester.pumpWidget(
       _wrapApp(state, const CartCheckoutScreen(isStandalone: true)),
     );
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('cart_gc_toggle_btn')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('cart_gc_toggle_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('cart_gc_code_input')),
+      'SXGC-PART-25',
+    );
+    await tester.tap(find.byKey(const Key('cart_gc_apply_btn')));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Insufficient'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('payment_option_wallet')));
-    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      find.byKey(const Key('checkout_gift_card_partial_banner')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Pay remaining ₹45'), findsOneWidget);
+    // Select PhonePe online payment method -> CTA updates to 'Pay ₹45'
+    await tester.tap(find.byKey(const Key('payment_option_phonepe')));
+    await tester.pumpAndSettle();
+    expect(find.text('Pay ₹45'), findsOneWidget);
 
-    // Place order -> still uses default gateway, NOT wallet
+    // Place order -> InAppUpiPaymentSheet MUST show Pay ₹45 (NOT ₹70!)
     await tester.tap(find.byKey(const Key('cart_place_order_btn')));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(api.lastCheckoutPaymentMethod, isNot('wallet'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('payment_sheet_amount_title')))
+          .data,
+      'Pay ₹45',
+    );
+
+    // Cancel payment sheet cleanly so countdown/poll timers dispose before teardown
+    await tester.tap(find.byKey(const Key('payment_sheet_cancel_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
   });
 
   testWidgets('20. OrderCelebrationScreen renders simplified confirmation, Delivery OTP & View Order CTA without redundant cards',
@@ -2071,7 +2089,7 @@ void main() {
     expect(state.cartItemCount, 1);
   });
 
-  testWidgets('25. ProfileScreen renders Rewards/Wallet card, Quick Actions row, inline Appearance dropdown & Account Privacy deletion',
+  testWidgets('25. ProfileScreen renders Loyalty Rewards card (no Wallet/Subscriptions), Quick Actions row, inline Appearance dropdown & Account Privacy deletion',
       (tester) async {
     final api = FakeUserApiClient();
     final state = AppState(api: api, skipInitialLoad: true);
@@ -2086,7 +2104,6 @@ void main() {
       token: 'gss_test_1',
       rewards: const RewardsSummary(
         totalPoints: 420,
-        totalWalletPaise: 45000,
       ),
       deletionStatus: const DeletionRequestStatus(pending: false),
     );
@@ -2099,8 +2116,9 @@ void main() {
     expect(find.byKey(const Key('profile_quick_orders')), findsOneWidget);
     expect(find.byKey(const Key('profile_quick_addresses')), findsOneWidget);
     expect(find.byKey(const Key('profile_quick_wishlist')), findsOneWidget);
+    expect(find.byKey(const Key('profile_subscriptions_tile')), findsNothing);
+    expect(find.byKey(const Key('profile_wallet_topup_btn')), findsNothing);
     expect(find.text('420 pts'), findsOneWidget);
-    expect(find.text('₹450'), findsOneWidget);
 
     // Inline expandable Appearance dropdown -> Light -> Dark
     await tester.scrollUntilVisible(
@@ -2522,45 +2540,66 @@ void main() {
   });
 
   test(
-      '30. AppState.refreshNearbyStores omits strict city/pincode, retries without coords if empty, and loads cartStore fallback',
+      '30. Batch M6: AppState passes active address pincode, lat & lng to BOTH fetchNearbyStores and fetchStoreItemsPage, retries if empty, and falls back to cartStore',
       () async {
     final api = FakeUserApiClient();
     final state = AppState(api: api, skipInitialLoad: true, useSecureStorage: false);
-    state.seedForTest(
-      addresses: const [
-        ShopperAddress(
-          id: 'addr-blr',
-          label: 'Home',
-          line1: '100 Feet Road',
-          city: 'Bengaluru',
-          pincode: '560038',
-          lat: 12.9784,
-          lng: 77.6408,
-          isDefault: true,
-        ),
-      ],
+    const blrAddr = ShopperAddress(
+      id: 'addr-blr',
+      label: 'Home',
+      line1: '100 Feet Road',
+      city: 'Bengaluru',
+      pincode: '560038',
+      lat: 12.9784,
+      lng: 77.6408,
+      isDefault: true,
     );
+    const hydAddr = ShopperAddress(
+      id: 'addr-hyd-pin',
+      label: 'Hyd Office',
+      line1: 'Hitech City',
+      city: 'Hyderabad',
+      pincode: '500081',
+    );
+    state.seedForTest(addresses: const [blrAddr, hydAddr]);
 
-    // 1. Must NOT pass city or pincode to fetchNearbyStores
+    // 1. Must pass pincode, lat, lng to BOTH fetchNearbyStores & fetchStoreItemsPage (never strict city)
     await state.refreshNearbyStores();
     expect(api.nearbyStoreCalls.length, 1);
     expect(api.nearbyStoreCalls.first['city'], isNull);
-    expect(api.nearbyStoreCalls.first['pincode'], isNull);
+    expect(api.nearbyStoreCalls.first['pincode'], '560038');
     expect(api.nearbyStoreCalls.first['lat'], 12.9784);
     expect(api.nearbyStoreCalls.first['lng'], 77.6408);
     expect(state.nearbyStores.length, 2);
 
-    // 2. When coordinate-scoped query returns empty, retries once without lat/lng!
+    expect(api.storeItemPageCalls, isNotEmpty);
+    expect(api.storeItemPageCalls.last['pincode'], '560038');
+    expect(api.storeItemPageCalls.last['lat'], 12.9784);
+    expect(api.storeItemPageCalls.last['lng'], 77.6408);
+
+    // 2. Pincode-only shopper (no GPS) passes pincode cleanly to both endpoints (Hyderabad vs Bangalore isolation!)
+    api.nearbyStoreCalls.clear();
+    api.storeItemPageCalls.clear();
+    await state.selectActiveAddress(hydAddr);
+    expect(api.nearbyStoreCalls.last['pincode'], '500081');
+    expect(api.nearbyStoreCalls.last['lat'], isNull);
+    expect(api.storeItemPageCalls.last['pincode'], '500081');
+    expect(api.storeItemPageCalls.last['lat'], isNull);
+
+    // 3. When geo-scoped query returns empty, retries once without geo params!
+    state.seedForTest(addresses: const [blrAddr]);
     api.nearbyStoreCalls.clear();
     api.returnEmptyWhenCoordsProvided = true;
     await state.refreshNearbyStores();
     expect(api.nearbyStoreCalls.length, 2);
     expect(api.nearbyStoreCalls[0]['lat'], 12.9784);
+    expect(api.nearbyStoreCalls[0]['pincode'], '560038');
     expect(api.nearbyStoreCalls[1]['lat'], isNull);
     expect(api.nearbyStoreCalls[1]['lng'], isNull);
+    expect(api.nearbyStoreCalls[1]['pincode'], isNull);
     expect(state.nearbyStores.length, 2);
 
-    // 3. When nearbyStores returns empty and activeStore == null, falls back to cartStore!
+    // 4. When nearbyStores returns empty and activeStore == null, falls back to cartStore!
     final cartState = AppState(api: api, skipInitialLoad: true, useSecureStorage: false);
     final cartStore = api.stores.first;
     cartState.addToCart(api.storeItems.first, cartStore);
@@ -3319,7 +3358,6 @@ void main() {
             inStock: true,
           ),
       ],
-      activeStoreWalletPaise: 45000,
       addresses: const [
         ShopperAddress(
           id: 'addr-home',
@@ -3335,13 +3373,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // Image 1 Top Gradient Header: Store caption, ETA, distance badge, address & twin white circles
+    // Image 1 Top Gradient Header: Store caption, ETA, distance badge, address & profile circle
     expect(find.byKey(const Key('taza_home_hero_header')), findsOneWidget);
     expect(find.byKey(const Key('home_distance_badge')), findsOneWidget);
     expect(find.text('1.2 km away'), findsOneWidget);
     expect(find.byKey(const Key('home_location_header')), findsOneWidget);
     expect(find.textContaining('HOME - '), findsOneWidget);
-    expect(find.byKey(const Key('home_wallet_pill')), findsOneWidget);
+    expect(find.byKey(const Key('home_wallet_pill')), findsNothing);
     expect(find.byKey(const Key('home_profile_avatar')), findsOneWidget);
 
     // Image 3 Pinned Search Bar + Animated Voice Button + Category Icon Bar
@@ -5194,14 +5232,12 @@ void main() {
 
     // 2. Verify strict Admin gateway gating: when backend returns ONLY cod, UPI is NOT shown!
     final codOnlyApi = FakeUserApiClient()
-      ..walletTenderEnabled = false
       ..gatewaysOverride = [PaymentGatewayOption.fromProvider('cod')];
     final codOnlyStore = MarketplaceStore(
       id: 'st-cod',
       name: 'CashOnly Store',
       slug: 'cashonly-store',
       isOpen: true,
-      walletTenderEnabled: false,
       activeGateways: const ['cod'],
     );
     codOnlyApi.stores = [codOnlyStore];
@@ -5236,7 +5272,6 @@ void main() {
 
     // 3. Prepaid UPI Checkout -> Cancel payment -> Cart MUST stay intact & cancelOrderPayment called!
     final api = FakeUserApiClient()
-      ..walletTenderEnabled = false
       ..gatewaysOverride = [
         PaymentGatewayOption.fromProvider('phonepe'),
         PaymentGatewayOption.fromProvider('cod'),

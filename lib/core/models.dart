@@ -397,22 +397,6 @@ class PlaceDetailsResult {
   }
 }
 
-class StoreWalletInfo {
-  const StoreWalletInfo({
-    this.balancePaise = 0,
-  });
-
-  final int balancePaise;
-
-  factory StoreWalletInfo.fromJson(Map<String, dynamic> json) {
-    return StoreWalletInfo(
-      balancePaise: _asInt(json['balance_paise']) ??
-          _asInt(json['wallet_balance_paise']) ??
-          0,
-    );
-  }
-}
-
 class BuyAgainEntry {
   const BuyAgainEntry({
     required this.item,
@@ -639,7 +623,6 @@ class MarketplaceStore {
     this.itemsCount = 0,
     this.activeGateways = const ['cod'],
     this.showLiveMap = true,
-    this.walletTenderEnabled = false,
     this.lat,
     this.lng,
     this.deliveryFeePaise = 0,
@@ -672,7 +655,6 @@ class MarketplaceStore {
   final int itemsCount;
   final List<String> activeGateways;
   final bool showLiveMap;
-  final bool walletTenderEnabled;
   final double? lat;
   final double? lng;
   final int deliveryFeePaise;
@@ -706,7 +688,6 @@ class MarketplaceStore {
         _asStr(json['eta_label']);
     final parsedPromiseBadge = _asStr(promise['badge_label']) ??
         _asStr(json['delivery_promise_badge']);
-    final tenant = _asMap(json['tenant_settings']);
     final availability = _asMap(json['availability']);
     final onlineSettings = _asMap(json['online_store_settings'] ?? json['online_store']);
     final parsedIsOpen = _asBool(
@@ -773,10 +754,6 @@ class MarketplaceStore {
         json['show_tracking_live_map'] ?? json['show_live_map'],
         fallback: true,
       ),
-      walletTenderEnabled: _asBool(
-        json['wallet_tender_enabled'] ?? tenant['wallet_tender_enabled'],
-        fallback: false,
-      ),
       lat: _asDouble(json['lat']) ?? _asDouble(json['latitude']),
       lng: _asDouble(json['lng']) ?? _asDouble(json['longitude']),
       deliveryFeePaise: _asInt(json['delivery_fee_paise']) ?? 0,
@@ -811,7 +788,6 @@ class MarketplaceStore {
         'items_count': itemsCount,
         'active_payment_gateways': activeGateways,
         'show_tracking_live_map': showLiveMap,
-        'wallet_tender_enabled': walletTenderEnabled,
         'lat': lat,
         'lng': lng,
         'delivery_fee_paise': deliveryFeePaise,
@@ -991,7 +967,6 @@ class LoyaltyProgramInfo {
     this.pointValuePaise = 100,
     this.minRedeemPoints = 10,
     this.tierName,
-    this.walletBalancePaise = 0,
   });
 
   final bool enabled;
@@ -1002,7 +977,6 @@ class LoyaltyProgramInfo {
   final int pointValuePaise;
   final int minRedeemPoints;
   final String? tierName;
-  final int walletBalancePaise;
 
   factory LoyaltyProgramInfo.fromJson(Map<String, dynamic> json) {
     final customer = _asMap(json['customer']);
@@ -1044,7 +1018,6 @@ class LoyaltyProgramInfo {
       tierName: _asStr(json['tier_name'] ??
           tier['name'] ??
           customer['tier_name']),
-      walletBalancePaise: _asInt(json['wallet_balance_paise']) ?? 0,
     );
   }
 }
@@ -1070,7 +1043,6 @@ class StorefrontDetail {
     this.showDiscountBadge = true,
     this.voiceSearchEnabled = true,
     this.enableStorePickup = true,
-    this.walletTenderEnabled = false,
     this.supportPhone,
     this.supportEmail,
     bool? isOpen,
@@ -1103,7 +1075,6 @@ class StorefrontDetail {
   final bool showDiscountBadge;
   final bool voiceSearchEnabled;
   final bool enableStorePickup;
-  final bool walletTenderEnabled;
   final String? supportPhone;
   final String? supportEmail;
 
@@ -1200,11 +1171,6 @@ class StorefrontDetail {
       fallback: true,
     );
 
-    final walletTenderEnabled = _asBool(
-      json['wallet_tender_enabled'] ?? tenant['wallet_tender_enabled'],
-      fallback: fallbackStore?.walletTenderEnabled ?? false,
-    );
-
     // CRITICAL FIX #3: Backend JSON key alignment
     final gateways = _asStringList(
       json['active_payment_gateways'] ?? json['active_gateways'],
@@ -1299,7 +1265,6 @@ class StorefrontDetail {
           ? (fallbackStore?.activeGateways ?? const ['cod'])
           : gateways,
       showLiveMap: showMap,
-      walletTenderEnabled: walletTenderEnabled,
       lat: _asDouble(json['lat']) ?? fallbackStore?.lat,
       lng: _asDouble(json['lng']) ?? fallbackStore?.lng,
       deliveryFeePaise:
@@ -1362,7 +1327,6 @@ class StorefrontDetail {
       showDiscountBadge: showDiscountBadge,
       voiceSearchEnabled: voiceSearchEnabled,
       enableStorePickup: enableStorePickup,
-      walletTenderEnabled: walletTenderEnabled,
       supportPhone: _asStr(tenant['supportPhone']) ??
           _asStr(contact['supportPhone']) ??
           _asStr(contact['phone']),
@@ -1549,9 +1513,6 @@ class ProductItem {
     this.productType,
     this.taxType,
     this.comboComponents = const [],
-    this.isSubscribable = false,
-    this.subscriptionDiscountBps = 0,
-    this.subscriptionFrequencies = const [],
   });
 
   final String id;
@@ -1607,20 +1568,6 @@ class ProductItem {
   final String? productType;
   final String? taxType;
   final List<ComboComponent> comboComponents;
-  final bool isSubscribable;
-  final int subscriptionDiscountBps;
-  final List<String> subscriptionFrequencies;
-
-  double get subscriptionDiscountPct => subscriptionDiscountBps / 100.0;
-
-  int get subscriptionUnitPricePaise => subscriptionDiscountBps > 0
-      ? ((sellingPricePaise * (10000 - subscriptionDiscountBps)) / 10000).round()
-      : sellingPricePaise;
-
-  List<String> get effectiveSubscriptionFrequencies =>
-      subscriptionFrequencies.isNotEmpty
-          ? subscriptionFrequencies
-          : const ['daily', 'alternate_days', 'weekdays', 'weekends'];
 
   bool get isOutOfStock =>
       !inStock || !isAvailable || (trackStock && onHand <= 0);
@@ -1784,14 +1731,6 @@ class ProductItem {
       comboComponents: rawCombos
           .map((c) => ComboComponent.fromJson(_asMap(c)))
           .toList(),
-      isSubscribable:
-          _asBool(json['is_subscribable']) || _asBool(details['is_subscribable']),
-      subscriptionDiscountBps: _asInt(json['subscription_discount_bps']) ??
-          _asInt(details['subscription_discount_bps']) ??
-          0,
-      subscriptionFrequencies: _asStringList(
-        json['subscription_frequencies'] ?? details['subscription_frequencies'],
-      ),
     );
   }
 
@@ -1850,9 +1789,6 @@ class ProductItem {
         'product_type': productType,
         'tax_type': taxType,
         'combo_components': comboComponents.map((c) => c.toJson()).toList(),
-        'is_subscribable': isSubscribable,
-        'subscription_discount_bps': subscriptionDiscountBps,
-        'subscription_frequencies': subscriptionFrequencies,
       };
 
   ProductItem copyWith({
@@ -1883,9 +1819,6 @@ class ProductItem {
     String? inventoryClassification,
     double? rating,
     int? reviewCount,
-    bool? isSubscribable,
-    int? subscriptionDiscountBps,
-    List<String>? subscriptionFrequencies,
   }) {
     return ProductItem(
       id: id ?? this.id,
@@ -1942,11 +1875,6 @@ class ProductItem {
       productType: productType,
       taxType: taxType,
       comboComponents: comboComponents,
-      isSubscribable: isSubscribable ?? this.isSubscribable,
-      subscriptionDiscountBps:
-          subscriptionDiscountBps ?? this.subscriptionDiscountBps,
-      subscriptionFrequencies:
-          subscriptionFrequencies ?? this.subscriptionFrequencies,
     );
   }
 
@@ -2459,12 +2387,6 @@ class PaymentGatewayOption {
           subtitle: 'Cash or UPI at doorstep',
           isOnline: false,
         ),
-      'wallet' => const PaymentGatewayOption(
-          provider: 'wallet',
-          label: 'Store Wallet',
-          subtitle: 'Instant payment from your store wallet',
-          isOnline: false,
-        ),
       'upi' => const PaymentGatewayOption(
           provider: 'upi',
           label: 'UPI Instant Pay',
@@ -2499,7 +2421,7 @@ class PaymentGatewayOption {
           provider: provider,
           label: provider.toUpperCase(),
           subtitle: 'Online payment',
-          isOnline: provider.toLowerCase() != 'cod' && provider.toLowerCase() != 'wallet',
+          isOnline: provider.toLowerCase() != 'cod',
         ),
     };
   }
@@ -2954,6 +2876,8 @@ class CheckoutResult {
     this.gatewayOrderId,
     this.payment,
     this.trackingToken,
+    this.giftCardDiscountPaise = 0,
+    this.payableTotalPaise,
   });
 
   final OrderSummary order;
@@ -2962,6 +2886,8 @@ class CheckoutResult {
   final String? gatewayOrderId;
   final CheckoutPaymentInfo? payment;
   final String? trackingToken;
+  final int giftCardDiscountPaise;
+  final int? payableTotalPaise;
 
   String? get effectiveTrackingToken =>
       trackingToken ?? payment?.trackingToken ?? order.trackingToken;
@@ -2970,7 +2896,12 @@ class CheckoutResult {
       payment?.provider ?? order.paymentMethod;
 
   int get effectiveAmountPaise =>
-      payment?.amountPaise ?? order.totalPaise;
+      payment?.amountPaise ??
+      payableTotalPaise ??
+      (order.totalPaise - giftCardDiscountPaise).clamp(0, 1 << 30);
+
+  bool get isFullyCoveredByGiftCard =>
+      giftCardDiscountPaise > 0 && effectiveAmountPaise <= 0;
 }
 
 class PaymentStatusResult {
@@ -3059,10 +2990,14 @@ class LiveOrderTrack {
     this.storeLat,
     this.storeLng,
     this.showLiveMap = true,
+    this.maskedCallingEnabled = false,
+    bool? canCallDriver,
     this.invoiceUrl,
     this.lines = const [],
     this.timeline = const [],
-  });
+  }) : canCallDriver = canCallDriver ??
+            (maskedCallingEnabled ||
+                (driverPhone != null && driverPhone != ''));
 
   final String? orderId;
   final String orderNumber;
@@ -3096,6 +3031,8 @@ class LiveOrderTrack {
   final double? storeLat;
   final double? storeLng;
   final bool showLiveMap;
+  final bool maskedCallingEnabled;
+  final bool canCallDriver;
   final String? invoiceUrl;
   final List<OrderLineSummary> lines;
   final List<OrderTimelineEvent> timeline;
@@ -3106,6 +3043,13 @@ class LiveOrderTrack {
   bool get isCancelledOrFailed => isOrderStatusCancelledOrFailed(status);
   bool get isPaid => isPaymentStatusPaid(paymentStatus);
   bool get isPlaced => status.trim().toLowerCase() == 'placed';
+
+  bool get shouldUseMaskedCalling =>
+      maskedCallingEnabled ||
+      (canCallDriver &&
+          (driverPhone == null ||
+              driverPhone!.isEmpty ||
+              driverPhone!.contains('*')));
 
   String get displayStatus =>
       _humanStatus(status, deliveryStatus: deliveryStatus);
@@ -3147,12 +3091,26 @@ class LiveOrderTrack {
     final resolvedCustomerAddress = _asStr(json['delivery_address']) ??
         _asStr(json['address_line']) ??
         (snapAddressParts.isNotEmpty ? snapAddressParts.join(', ') : null);
+    final rawStatus = _asStr(json['status']) ?? 'placed';
+    final parsedDriverName =
+        _asStr(json['delivery_staff_name']) ?? _asStr(json['driver_name']);
+    final parsedDriverPhone =
+        _asStr(json['delivery_staff_phone']) ?? _asStr(json['driver_phone']);
+    final maskedCalling = _asBool(
+      json['masked_calling_enabled'] ?? store['masked_calling_enabled'],
+      fallback: false,
+    );
+    final canCallDriver = json.containsKey('can_call_driver')
+        ? _asBool(json['can_call_driver'], fallback: false)
+        : (maskedCalling
+            ? (!isOrderStatusTerminal(rawStatus) && parsedDriverName != null)
+            : (parsedDriverPhone != null && parsedDriverPhone.isNotEmpty));
 
     return LiveOrderTrack(
       orderId: _asStr(json['id']),
       orderNumber: _asStr(json['number']) ?? _asStr(json['order_number']) ?? 'ORD-000',
       tokenDisplay: _asStr(json['token_display']) ?? _asStr(json['token_number']),
-      status: _asStr(json['status']) ?? 'placed',
+      status: rawStatus,
       deliveryStatus: _asStr(json['delivery_status']),
       fulfillment: _asStr(json['fulfillment']) ?? 'delivery',
       subtotalPaise: _asInt(json['subtotal_paise']) ?? 0,
@@ -3166,8 +3124,8 @@ class LiveOrderTrack {
           _asStr(addrSnap['estimated_delivery_label']),
       etaMinutes: _asInt(json['eta_minutes']),
       deliveryOtp: _asStr(json['delivery_otp_hint']) ?? _asStr(json['delivery_otp']),
-      driverName: _asStr(json['delivery_staff_name']) ?? _asStr(json['driver_name']),
-      driverPhone: _asStr(json['delivery_staff_phone']) ?? _asStr(json['driver_phone']),
+      driverName: parsedDriverName,
+      driverPhone: parsedDriverPhone,
       driverVehicleType: _asStr(json['delivery_vehicle_type']),
       driverVehicleNumber: _asStr(json['delivery_vehicle_number']),
       driverLat: _asDouble(json['driver_lat']),
@@ -3182,9 +3140,44 @@ class LiveOrderTrack {
       storeLat: _asDouble(store['lat']),
       storeLng: _asDouble(store['lng']),
       showLiveMap: liveMapEnabled,
+      maskedCallingEnabled: maskedCalling,
+      canCallDriver: canCallDriver,
       invoiceUrl: resolveMediaUrl(_asStr(json['invoice_url']), baseUrl),
       lines: lines,
       timeline: timeline,
+    );
+  }
+}
+
+class MaskedCallResult {
+  const MaskedCallResult({
+    required this.mode,
+    required this.status,
+    this.brandCallerId,
+    this.virtualNumber,
+    this.fallbackPhone,
+    this.message = '',
+  });
+
+  final String mode;
+  final String status;
+  final String? brandCallerId;
+  final String? virtualNumber;
+  final String? fallbackPhone;
+  final String message;
+
+  bool get isMaskedBridge => mode == 'masked_bridge';
+  bool get isVirtualNumber => mode == 'virtual_number';
+  bool get isDirect => mode == 'direct';
+
+  factory MaskedCallResult.fromJson(Map<String, dynamic> json) {
+    return MaskedCallResult(
+      mode: (_asStr(json['mode']) ?? 'direct').toLowerCase(),
+      status: (_asStr(json['status']) ?? 'ready').toLowerCase(),
+      brandCallerId: _asStr(json['brand_caller_id']),
+      virtualNumber: _asStr(json['virtual_number']),
+      fallbackPhone: _asStr(json['fallback_phone']),
+      message: _asStr(json['message']) ?? '',
     );
   }
 }
@@ -3227,7 +3220,6 @@ class StoreRewardsCard {
     this.storeId,
     this.points = 0,
     this.pointsValuePaise = 0,
-    this.walletBalancePaise = 0,
     this.tierName,
     this.enrolled = true,
   });
@@ -3237,7 +3229,6 @@ class StoreRewardsCard {
   final String storeName;
   final int points;
   final int pointsValuePaise;
-  final int walletBalancePaise;
   final String? tierName;
   final bool enrolled;
 
@@ -3248,7 +3239,6 @@ class StoreRewardsCard {
       storeName: _asStr(json['store_name']) ?? 'Store',
       points: _asInt(json['points']) ?? _asInt(json['points_balance']) ?? 0,
       pointsValuePaise: _asInt(json['points_value_paise']) ?? 0,
-      walletBalancePaise: _asInt(json['wallet_balance_paise']) ?? 0,
       tierName: _asStr(json['tier_name']),
       enrolled: _asBool(json['enrolled'], fallback: true),
     );
@@ -3258,12 +3248,10 @@ class StoreRewardsCard {
 class RewardsSummary {
   const RewardsSummary({
     this.totalPoints = 0,
-    this.totalWalletPaise = 0,
     this.stores = const [],
   });
 
   final int totalPoints;
-  final int totalWalletPaise;
   final List<StoreRewardsCard> stores;
 
   factory RewardsSummary.fromJson(Map<String, dynamic> json) {
@@ -3272,8 +3260,6 @@ class RewardsSummary {
     return RewardsSummary(
       totalPoints: _asInt(json['total_points']) ??
           stores.fold<int>(0, (s, r) => s + r.points),
-      totalWalletPaise: _asInt(json['total_wallet_paise']) ??
-          stores.fold<int>(0, (s, r) => s + r.walletBalancePaise),
       stores: stores,
     );
   }
@@ -3606,192 +3592,6 @@ class ProductReviewsPage {
       page: _asInt(pag['page']) ?? 1,
       lastPage: _asInt(pag['last_page']) ?? 1,
       total: _asInt(pag['total']) ?? rawReviews.length,
-    );
-  }
-}
-
-class WalletTopupIntent {
-  const WalletTopupIntent({
-    required this.intentId,
-    required this.gatewayOrderId,
-    required this.provider,
-    required this.amountPaise,
-    this.status = 'initiated',
-  });
-
-  final String intentId;
-  final String gatewayOrderId;
-  final String provider;
-  final int amountPaise;
-  final String status;
-
-  factory WalletTopupIntent.fromJson(Map<String, dynamic> json) =>
-      WalletTopupIntent(
-        intentId: _asStr(json['intent_id']) ?? '',
-        gatewayOrderId: _asStr(json['gateway_order_id']) ?? '',
-        provider: _asStr(json['provider']) ?? 'upi',
-        amountPaise: _asInt(json['amount_paise']) ?? 0,
-        status: _asStr(json['status']) ?? 'initiated',
-      );
-}
-
-class WalletTopupVerifyResult {
-  const WalletTopupVerifyResult({
-    required this.ok,
-    this.alreadyVerified = false,
-    required this.intentId,
-    this.creditedPaise = 0,
-    required this.balancePaise,
-  });
-
-  final bool ok;
-  final bool alreadyVerified;
-  final String intentId;
-  final int creditedPaise;
-  final int balancePaise;
-
-  factory WalletTopupVerifyResult.fromJson(Map<String, dynamic> json) =>
-      WalletTopupVerifyResult(
-        ok: _asBool(json['ok'], fallback: true),
-        alreadyVerified: _asBool(json['already_verified']),
-        intentId: _asStr(json['intent_id']) ?? '',
-        creditedPaise: _asInt(json['credited_paise']) ?? 0,
-        balancePaise: _asInt(json['balance_paise']) ?? 0,
-      );
-}
-
-class CustomerSubscription {
-  const CustomerSubscription({
-    required this.id,
-    required this.storeId,
-    this.storeName,
-    this.storeSlug,
-    required this.storeItemId,
-    this.itemSku,
-    this.itemName,
-    required this.qty,
-    required this.frequency,
-    this.customDays = const [],
-    this.deliverySlot = '06:00-08:00',
-    this.noRingDoorstepDrop = true,
-    this.status = 'active',
-    this.startDate,
-    this.endDate,
-    this.pausedFrom,
-    this.pausedUntil,
-    this.nextDeliveryDate,
-    this.unitPriceSnapshotPaise,
-    this.discountBps = 0,
-    this.upcomingSkips = const [],
-    this.createdAt,
-  });
-
-  final String id;
-  final String storeId;
-  final String? storeName;
-  final String? storeSlug;
-  final String storeItemId;
-  final String? itemSku;
-  final String? itemName;
-  final double qty;
-  final String frequency;
-  final List<int> customDays;
-  final String deliverySlot;
-  final bool noRingDoorstepDrop;
-  final String status; // active | paused | cancelled
-  final String? startDate;
-  final String? endDate;
-  final String? pausedFrom;
-  final String? pausedUntil;
-  final String? nextDeliveryDate;
-  final int? unitPriceSnapshotPaise;
-  final int discountBps;
-  final List<String> upcomingSkips;
-  final String? createdAt;
-
-  bool get isActive => status.toLowerCase() == 'active';
-  bool get isPaused => status.toLowerCase() == 'paused';
-  bool get isCancelled => status.toLowerCase() == 'cancelled';
-
-  String get frequencyLabel => switch (frequency.toLowerCase()) {
-        'daily' => 'Daily',
-        'alternate_days' => 'Alternate Days',
-        'weekdays' => 'Weekdays (Mon–Fri)',
-        'weekends' => 'Weekends (Sat–Sun)',
-        'weekly' => 'Weekly',
-        'custom_days' => 'Custom Days',
-        _ => frequency,
-      };
-
-  int? get effectiveUnitPricePaise {
-    final base = unitPriceSnapshotPaise;
-    if (base == null) return null;
-    if (discountBps <= 0) return base;
-    return ((base * (10000 - discountBps)) / 10000).round();
-  }
-
-  factory CustomerSubscription.fromJson(Map<String, dynamic> json) {
-    final rawSkips = json['upcoming_skips'] is List
-        ? json['upcoming_skips'] as List
-        : const [];
-    final skipDates = <String>[];
-    for (final s in rawSkips) {
-      if (s is String && s.trim().isNotEmpty) {
-        skipDates.add(s.trim());
-      } else if (s is Map) {
-        final d = _asStr(s['skip_date']);
-        if (d != null) skipDates.add(d);
-      }
-    }
-    final rawDays = json['custom_days'] is List ? json['custom_days'] as List : const [];
-    final days = rawDays.map(_asInt).whereType<int>().toList();
-
-    return CustomerSubscription(
-      id: _asStr(json['id']) ?? '',
-      storeId: _asStr(json['store_id']) ?? '',
-      storeName: _asStr(json['store_name']),
-      storeSlug: _asStr(json['store_slug']),
-      storeItemId: _asStr(json['store_item_id']) ?? '',
-      itemSku: _asStr(json['item_sku']),
-      itemName: _asStr(json['item_name']) ?? 'Daily Essential',
-      qty: _asDouble(json['qty']) ?? 1.0,
-      frequency: _asStr(json['frequency']) ?? 'daily',
-      customDays: days,
-      deliverySlot: _asStr(json['delivery_slot']) ?? '06:00-08:00',
-      noRingDoorstepDrop: _asBool(json['no_ring_doorstep_drop'], fallback: true),
-      status: _asStr(json['status']) ?? 'active',
-      startDate: _asStr(json['start_date']),
-      endDate: _asStr(json['end_date']),
-      pausedFrom: _asStr(json['paused_from']),
-      pausedUntil: _asStr(json['paused_until']),
-      nextDeliveryDate: _asStr(json['next_delivery_date']),
-      unitPriceSnapshotPaise: _asInt(json['unit_price_snapshot_paise']),
-      discountBps: _asInt(json['discount_bps']) ?? 0,
-      upcomingSkips: skipDates,
-      createdAt: _asStr(json['created_at']),
-    );
-  }
-}
-
-class CustomerSubscriptionsPage {
-  const CustomerSubscriptionsPage({
-    this.walletBalancePaise = 0,
-    this.subscriptions = const [],
-  });
-
-  final int walletBalancePaise;
-  final List<CustomerSubscription> subscriptions;
-
-  factory CustomerSubscriptionsPage.fromJson(Map<String, dynamic> json) {
-    final raw = json['subscriptions'] is List
-        ? json['subscriptions'] as List
-        : const [];
-    return CustomerSubscriptionsPage(
-      walletBalancePaise: _asInt(json['wallet_balance_paise']) ?? 0,
-      subscriptions: raw
-          .whereType<Map>()
-          .map((e) => CustomerSubscription.fromJson(Map<String, dynamic>.from(e)))
-          .toList(),
     );
   }
 }

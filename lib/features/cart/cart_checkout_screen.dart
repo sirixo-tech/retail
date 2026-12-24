@@ -47,8 +47,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     PaymentGatewayOption.fromProvider('cod'),
   ];
   LoyaltyProgramInfo? _storeLoyalty;
-  int _storeWalletPaise = 0;
-  bool _walletEnabled = false;
 
   String? _appliedCoupon;
   String? _appliedGiftCardCode;
@@ -116,9 +114,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       _storeDetail = state.activeStoreDetail?.store.slug == store.slug
           ? state.activeStoreDetail
           : null;
-      _walletEnabled = store.walletTenderEnabled ||
-          (_storeDetail?.walletTenderEnabled ?? false);
-      _storeWalletPaise = state.displayWalletPaise;
       WidgetsBinding.instance
           .addPostFrameCallback((_) => _loadStoreCheckoutData());
     }
@@ -162,6 +157,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final todayIso = _formatIsoDate(now);
     final tomorrowIso = _formatIsoDate(now.add(const Duration(days: 1)));
 
+    final addr = state.activeAddress;
+    final cleanPin = addr?.pincode.trim();
+    final effectivePincode =
+        (cleanPin != null && cleanPin.isNotEmpty) ? cleanPin : null;
     final results = await Future.wait([
       state.api.fetchRecommendations(
         store.slug,
@@ -174,11 +173,14 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       state.isSignedIn
           ? state.api.fetchStoreLoyalty(store.slug)
           : Future<LoyaltyProgramInfo>.value(const LoyaltyProgramInfo()),
-      state.isSignedIn
-          ? state.api.fetchStoreWallet(store.slug)
-          : Future<StoreWalletInfo>.value(const StoreWalletInfo(balancePaise: 0)),
       state.api
-          .fetchStorefront(store.slug, fallbackStore: store)
+          .fetchStorefront(
+            store.slug,
+            fallbackStore: store,
+            pincode: effectivePincode,
+            lat: addr?.lat,
+            lng: addr?.lng,
+          )
           .catchError((_) => StorefrontDetail(store: store)),
       state.api.fetchDeliverySlots(store.slug, date: tomorrowIso),
     ]);
@@ -186,30 +188,16 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     if (!mounted) return;
     final gateways = List<PaymentGatewayOption>.from(
       results[3] as List<PaymentGatewayOption>,
-    );
-    final detail = results[6] as StorefrontDetail;
-    final walletInfo = results[5] as StoreWalletInfo;
-    final walletEnabled =
-        detail.walletTenderEnabled || store.walletTenderEnabled;
+    )..removeWhere((g) => g.provider.toLowerCase() == 'wallet');
+    final detail = results[5] as StorefrontDetail;
 
     // Ensure COD is available if gateways came back empty
     if (gateways.isEmpty) {
       gateways.add(PaymentGatewayOption.fromProvider('cod'));
     }
 
-    // Add Store Wallet option when walletTenderEnabled == true (Q3 Option A)
-    if (walletEnabled && !gateways.any((g) => g.provider == 'wallet')) {
-      final insertIdx = gateways.indexWhere((g) => g.provider == 'cod');
-      final walletOpt = PaymentGatewayOption.fromProvider('wallet');
-      if (insertIdx >= 0) {
-        gateways.insert(insertIdx, walletOpt);
-      } else {
-        gateways.add(walletOpt);
-      }
-    }
-
     final todaySlots = results[2] as List<DeliverySlot>;
-    final tomorrowSlots = results[7] as List<DeliverySlot>;
+    final tomorrowSlots = results[6] as List<DeliverySlot>;
 
     setState(() {
       _storeDetail = detail;
@@ -218,10 +206,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       _slots = todaySlots;
       _tomorrowSlots = tomorrowSlots;
       _gateways = gateways;
-      _walletEnabled = walletEnabled;
-      _storeWalletPaise = walletInfo.balancePaise > 0
-          ? walletInfo.balancePaise
-          : state.displayWalletPaise;
       if (!_gateways.any((g) => g.provider == _selectedPayment)) {
         _selectedPayment = _gateways.first.provider;
       }
@@ -667,14 +651,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       return;
     }
 
-    if (_selectedPayment == 'wallet' &&
-        _storeWalletPaise < quote.effectivePayablePaise) {
-      UserToast.warning(
-        'Store wallet balance (${formatPaise(_storeWalletPaise)}) is lower than order total.',
-      );
-      return;
-    }
-
     var address = state.activeAddress;
     if (address == null) {
       UserToast.warning('Please select or add a delivery address first.');
@@ -736,8 +712,18 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       );
 
       final methodLower = _selectedPayment.toLowerCase();
-      final isOfflineOrWallet = methodLower == 'cod' || methodLower == 'wallet';
-      final needsInAppPayment = !isOfflineOrWallet &&
+      final isOffline = methodLower == 'cod';
+      final effectiveGcDisc = res.giftCardDiscountPaise > 0
+          ? res.giftCardDiscountPaise
+          : quote.giftCardDiscountPaise;
+      final effectivePayablePaise = res.payableTotalPaise ??
+          (effectiveGcDisc > 0
+              ? (res.order.totalPaise - effectiveGcDisc).clamp(0, 1 << 30)
+              : quote.effectivePayablePaise);
+      final isFullyCoveredByGiftCard =
+          effectiveGcDisc > 0 && effectivePayablePaise <= 0;
+      final needsInAppPayment = !isOffline &&
+          !isFullyCoveredByGiftCard &&
           (res.paymentRequired ||
               (res.payment != null && res.payment!.hasActionablePayment) ||
               (res.paymentUrl != null && res.paymentUrl!.trim().isNotEmpty) ||
@@ -747,11 +733,24 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
       if (needsInAppPayment) {
         if (!mounted) return;
+        final checkoutForSheet =
+            (res.payableTotalPaise == null && effectiveGcDisc > 0)
+                ? CheckoutResult(
+                    order: res.order,
+                    paymentRequired: res.paymentRequired,
+                    paymentUrl: res.paymentUrl,
+                    gatewayOrderId: res.gatewayOrderId,
+                    payment: res.payment,
+                    trackingToken: res.trackingToken,
+                    giftCardDiscountPaise: effectiveGcDisc,
+                    payableTotalPaise: effectivePayablePaise,
+                  )
+                : res;
         final paymentResult = await showInAppUpiPaymentSheet(
           context,
           api: state.api,
           store: effectiveStore,
-          checkoutResult: res,
+          checkoutResult: checkoutForSheet,
           customerName: customerName,
           customerEmail: state.shopper?.email,
           customerPhone: customerPhone,
@@ -829,7 +828,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
   IconData _gatewayIcon(String provider) {
     return switch (provider.toLowerCase()) {
-      'wallet' => Icons.account_balance_wallet_outlined,
       'cod' => Icons.payments_outlined,
       'upi' || 'phonepe' || 'paytm' => Icons.qr_code_2_rounded,
       'stripe' => Icons.credit_card_rounded,
@@ -852,25 +850,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           appliedCouponCode: _appliedCoupon,
         );
 
-    final effectiveWalletEnabled = _walletEnabled ||
-        (store?.walletTenderEnabled ?? false) ||
-        (state.activeStoreDetail?.store.slug == store?.slug &&
-            (state.activeStoreDetail?.walletTenderEnabled ?? false));
-    final effectiveWalletPaise =
-        _storeWalletPaise > 0 ? _storeWalletPaise : state.displayWalletPaise;
-
-    // Ensure Store Wallet option appears dynamically when enabled
-    final displayGateways = List<PaymentGatewayOption>.from(_gateways);
-    if (effectiveWalletEnabled &&
-        !displayGateways.any((g) => g.provider == 'wallet')) {
-      final idx = displayGateways.indexWhere((g) => g.provider == 'cod');
-      final opt = PaymentGatewayOption.fromProvider('wallet');
-      if (idx >= 0) {
-        displayGateways.insert(idx, opt);
-      } else {
-        displayGateways.add(opt);
-      }
-    }
+    final displayGateways = List<PaymentGatewayOption>.from(_gateways)
+      ..removeWhere((g) => g.provider.toLowerCase() == 'wallet');
 
     final etaText = formatEtaOrNull(
       store?.etaMinutes,
@@ -992,7 +973,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                   quote,
                   etaText,
                   displayGateways,
-                  effectiveWalletPaise,
                 ),
       bottomNavigationBar: items.isEmpty || store == null
           ? null
@@ -1657,7 +1637,6 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     CartQuote quote,
     String? etaText,
     List<PaymentGatewayOption> gateways,
-    int walletBalancePaise,
   ) {
     final taza = context.taza;
     final addr = state.activeAddress;
@@ -1836,52 +1815,122 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
         const SizedBox(height: 20),
 
-        // 3. Payment Method Single Grouped Card (Image 9 + Q3 Option A Store Wallet!)
+        // 3. Payment Method Single Grouped Card (or 100% Gift Card coverage banner)
         Text(
           'Payment Method',
           style: TazaType.sectionTitle(size: 16.5, color: taza.ink),
         ),
         const SizedBox(height: 10),
-        Container(
-          decoration: BoxDecoration(
-            color: taza.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: taza.border),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var i = 0; i < gateways.length; i++) ...[
-                if (i > 0) Divider(height: 1, color: taza.border),
-                Builder(
-                  builder: (_) {
-                    final gw = gateways[i];
-                    final isWallet = gw.provider == 'wallet';
-                    final walletInsufficient =
-                        isWallet && walletBalancePaise < quote.effectivePayablePaise;
-                    final selected = _selectedPayment == gw.provider;
-                    final subtitleText = isWallet
-                        ? (walletInsufficient
-                            ? 'Available balance: ${formatPaise(walletBalancePaise)} · Insufficient for ${formatPaise(quote.effectivePayablePaise)}'
-                            : 'Available balance: ${formatPaise(walletBalancePaise)}')
-                        : (gw.subtitle ?? 'Instant checkout');
-
-                    return InkWell(
-                      key: Key('payment_option_${gw.provider}'),
-                      onTap: walletInsufficient
-                          ? () => UserToast.warning(
-                                'Store wallet balance (${formatPaise(walletBalancePaise)}) is less than ${formatPaise(quote.effectivePayablePaise)}.',
-                              )
-                          : () => setState(() => _selectedPayment = gw.provider),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        color: selected ? taza.peachSoft : Colors.transparent,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 14,
+        if (quote.giftCardDiscountPaise > 0 &&
+            quote.effectivePayablePaise == 0) ...[
+          Container(
+            key: const Key('checkout_gift_card_full_coverage_banner'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: taza.mintBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: taza.mintBorder),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.card_giftcard_rounded,
+                  color: taza.mintText,
+                  size: 24,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Covered 100% by Gift Card',
+                        style: TextStyle(
+                          fontFamily: AppTheme.fontFamily,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14.5,
+                          color: taza.mintText,
                         ),
-                        child: Opacity(
-                          opacity: walletInsufficient ? 0.55 : 1.0,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Your gift card covers the full ${formatPaise(quote.grandTotalPaise)} order. No additional payment required.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: taza.mintText,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else ...[
+          if (quote.giftCardDiscountPaise > 0 &&
+              quote.effectivePayablePaise > 0) ...[
+            Container(
+              key: const Key('checkout_gift_card_partial_banner'),
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: taza.mintBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: taza.mintBorder),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.card_giftcard_rounded,
+                    color: taza.mintText,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Gift Card covers ${formatPaise(quote.giftCardDiscountPaise)} · Pay remaining ${formatPaise(quote.effectivePayablePaise)} below',
+                      style: TextStyle(
+                        fontFamily: AppTheme.fontFamily,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: taza.mintText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          Container(
+            decoration: BoxDecoration(
+              color: taza.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: taza.border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < gateways.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: taza.border),
+                  Builder(
+                    builder: (_) {
+                      final gw = gateways[i];
+                      final selected = _selectedPayment == gw.provider;
+                      final subtitleText = gw.subtitle ?? 'Instant checkout';
+
+                      return InkWell(
+                        key: Key('payment_option_${gw.provider}'),
+                        onTap: () =>
+                            setState(() => _selectedPayment = gw.provider),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          color:
+                              selected ? taza.peachSoft : Colors.transparent,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
                           child: Row(
                             children: [
                               Icon(
@@ -1910,9 +1959,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                                       subtitleText,
                                       style: TazaType.eta(
                                         size: 12,
-                                        color: walletInsufficient
-                                            ? taza.dealRed
-                                            : taza.inkMuted,
+                                        color: taza.inkMuted,
                                         weight: FontWeight.w500,
                                       ),
                                     ),
@@ -1927,7 +1974,9 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: selected
-                                        ? (taza.isDark ? taza.brand : taza.cocoa)
+                                        ? (taza.isDark
+                                            ? taza.brand
+                                            : taza.cocoa)
                                         : taza.inkMuted,
                                     width: selected ? 2 : 1.5,
                                   ),
@@ -1949,14 +1998,14 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                             ],
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
+        ],
 
         const SizedBox(height: 16),
 
@@ -2297,11 +2346,15 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final taza = context.taza;
     final blockedByClosed = _isCheckoutBlockedByClosedHours(store);
     final nextOpen = _effectiveNextOpenLabel(store);
+    final isCoveredByGiftCard =
+        quote.giftCardDiscountPaise > 0 && quote.effectivePayablePaise == 0;
     final ctaLabel = blockedByClosed
         ? 'Closed · ${(nextOpen != null && nextOpen.trim().isNotEmpty) ? nextOpen.trim() : 'Opens Soon'}'
-        : (_selectedPayment == 'cod'
-            ? 'Place Order · ${formatPaise(quote.effectivePayablePaise)}'
-            : 'Pay ${formatPaise(quote.effectivePayablePaise)}');
+        : isCoveredByGiftCard
+            ? 'Place Order · Covered 100% by Gift Card'
+            : (_selectedPayment == 'cod'
+                ? 'Place Order · ${formatPaise(quote.effectivePayablePaise)}'
+                : 'Pay ${formatPaise(quote.effectivePayablePaise)}');
 
     return Container(
       decoration: BoxDecoration(
@@ -2510,11 +2563,25 @@ class _BillDetailsCard extends StatelessWidget {
           Divider(height: 18, color: taza.border),
           Row(
             children: [
-              Text(
-                totalLabel,
-                style: TazaType.sectionTitle(size: 16, color: taza.ink),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      totalLabel,
+                      style: TazaType.sectionTitle(size: 16, color: taza.ink),
+                    ),
+                    if (quote.giftCardDiscountPaise > 0 &&
+                        quote.effectivePayablePaise == 0) ...[
+                      const SizedBox(height: 3),
+                      const TazaMintBadge(
+                        label: 'Covered 100% by Gift Card',
+                        fontSize: 10,
+                      ),
+                    ],
+                  ],
+                ),
               ),
-              const Spacer(),
               Text(
                 formatPaise(quote.effectivePayablePaise),
                 key: const Key('cart_grand_total_text'),
