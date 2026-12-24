@@ -1661,7 +1661,6 @@ class PosCustomer {
   final String? email;
   final String? gstin;
   final int loyaltyPoints;
-  final int walletBalancePaise;
   final String? priceListId;
 
   const PosCustomer({
@@ -1671,12 +1670,10 @@ class PosCustomer {
     this.email,
     this.gstin,
     this.loyaltyPoints = 0,
-    this.walletBalancePaise = 0,
     this.priceListId,
   });
 
   factory PosCustomer.fromJson(Map<String, dynamic> j) {
-    final walletMap = j['wallet'] is Map ? Map<String, dynamic>.from(j['wallet'] as Map) : null;
     final rawPl = j['price_list_id']?.toString().trim();
     return PosCustomer(
       id: (j['id'] ?? '').toString(),
@@ -1685,9 +1682,6 @@ class PosCustomer {
       email: j['email']?.toString(),
       gstin: j['gstin']?.toString(),
       loyaltyPoints: _toInt(j['loyalty_points']),
-      walletBalancePaise: _toInt(
-        j['wallet_balance_paise'] ?? j['wallet_paise'] ?? walletMap?['balance_paise'],
-      ),
       priceListId: (rawPl != null && rawPl.isNotEmpty) ? rawPl : null,
     );
   }
@@ -1699,7 +1693,6 @@ class PosCustomer {
         'email': email,
         'gstin': gstin,
         'loyalty_points': loyaltyPoints,
-        'wallet_balance_paise': walletBalancePaise,
         if (priceListId != null) 'price_list_id': priceListId,
       };
 }
@@ -1759,13 +1752,11 @@ class PosPriceList {
 
 class PosTenderFlags {
   final bool giftVoucherEnabled;
-  final bool walletTenderEnabled;
   final bool hasDynamicQr;
   final bool hasManualUpi;
 
   const PosTenderFlags({
-    this.giftVoucherEnabled = false,
-    this.walletTenderEnabled = false,
+    this.giftVoucherEnabled = true,
     this.hasDynamicQr = false,
     this.hasManualUpi = false,
   });
@@ -1778,8 +1769,7 @@ class PosTenderFlags {
       return PosTenderFlags(hasDynamicQr: computedDyn, hasManualUpi: computedManual);
     }
     return PosTenderFlags(
-      giftVoucherEnabled: j['gift_voucher_enabled'] == true,
-      walletTenderEnabled: j['wallet_tender_enabled'] == true,
+      giftVoucherEnabled: j['gift_voucher_enabled'] != false,
       hasDynamicQr: j['has_dynamic_qr'] == true || computedDyn,
       hasManualUpi: j['has_manual_upi'] == true || computedManual,
     );
@@ -2802,24 +2792,27 @@ class PosCalculator {
         }
         final netGross = (lineGross - lineDiscount).clamp(0, lineGross);
         final gstBps = line.item.gstBps > 0 ? line.item.gstBps : 0;
+        final cessBps = line.item.cessBps > 0 ? line.item.cessBps : 0;
 
         int lineTaxable;
         int lineTax;
-        if (gstBps > 0) {
-          if (taxInclusive) {
-            lineTaxable = ((netGross * 10000) / (10000 + gstBps)).round();
-            lineTax = netGross - lineTaxable;
-          } else {
+        int lineCess;
+        if (taxInclusive) {
+          final combinedBps = gstBps + cessBps;
+          if (combinedBps <= 0 || netGross == 0) {
             lineTaxable = netGross;
-            lineTax = ((netGross * gstBps) / 10000).round();
+            lineCess = 0;
+            lineTax = 0;
+          } else {
+            lineTaxable = ((netGross * 10000) / (10000 + combinedBps)).round();
+            lineCess = cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
+            lineTax = (netGross - lineTaxable - lineCess).clamp(0, netGross);
           }
         } else {
           lineTaxable = netGross;
-          lineTax = 0;
+          lineTax = gstBps > 0 ? ((lineTaxable * gstBps) / 10000).round() : 0;
+          lineCess = cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
         }
-
-        final cessBps = line.item.cessBps > 0 ? line.item.cessBps : 0;
-        final lineCess = cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
 
         taxableTotal += lineTaxable;
         taxTotal += lineTax;

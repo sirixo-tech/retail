@@ -8,7 +8,7 @@ import '../state/pos_workspace_controller.dart';
 /// Dedicated `< 600 dp` Mobile Cart View (`F-44`):
 ///  - Swipe-to-remove & `>= 48 dp` thumb-friendly stepper controls
 ///  - Line price tier / custom override & weight-edit support
-///  - Customer picker chip with live Wallet / Loyalty balances
+///  - Customer picker chip with live Loyalty points balance
 ///  - Hold Cart & 1-tap Recall Held Carts sheet
 ///  - Collapsible Adjustments (Discount ₹/%, Promo Coupon, Loyalty Points, Shipping, Order Notes)
 ///  - Live Subtotal / GST / Cess / Round-Off summary
@@ -360,12 +360,6 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    _balanceChip(
-                      context,
-                      'Wallet',
-                      PosFormat.inr(c.customer!.walletBalancePaise),
-                      PosTheme.emerald,
-                    ),
                     _balanceChip(
                       context,
                       'Points',

@@ -183,6 +183,32 @@ void main() {
       expect(totals.grandTotalPaise, 105000);
     });
 
+    test('Inclusive GST + Cess extracts BOTH GST and Cess inside MRP matching OrderTaxCalculator::splitAmount()', () {
+      // Inclusive MRP ₹130 (13000 paise) with 18% GST (1800 bps) + 12% Cess (1200 bps) = 30% combined
+      // Taxable = round(13000 * 10000 / 13000) = 10000 (₹100.00)
+      // Cess = round(10000 * 1200 / 10000) = 1200 (₹12.00)
+      // GST = 13000 - 10000 - 1200 = 1800 (₹18.00)
+      // Grand total MUST remain ₹130.00 (13000 paise), never stacking Cess on top of MRP!
+      final line = PosCartLine(
+        item: _sampleItem(sellingPricePaise: 13000, gstBps: 1800, cessBps: 1200),
+        qty: 1,
+        unitPricePaise: 13000,
+      );
+      final totals = PosCalculator.compute(
+        lines: [line],
+        manualDiscountPaise: 0,
+        couponDiscountPaise: 0,
+        loyaltyDiscountPaise: 0,
+        taxInclusive: true,
+        roundToRupee: false,
+      );
+
+      expect(totals.taxablePaise, 10000);
+      expect(totals.cessPaise, 1200);
+      expect(totals.taxPaise, 1800);
+      expect(totals.grandTotalPaise, 13000);
+    });
+
     test('Negative stock display formatting never renders raw "-13 in stock"', () {
       final neg = PosFormat.stockDisplay(-13, trackStock: true, isAvailable: true);
       expect(neg.isOutOfStock, isTrue);
@@ -209,7 +235,7 @@ void main() {
   });
 
   group('Track P4-C — Checkout Safety & Balances', () {
-    testWidgets('Checkout blocks short-cash tender, blocks non-cash split overpayment, handles empty gateways & shows wallet/points balances', (tester) async {
+    testWidgets('Checkout blocks short-cash tender, blocks non-cash split overpayment, handles empty gateways & shows loyalty points balance', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -230,7 +256,6 @@ void main() {
         name: 'Meera Iyer',
         phone: '+919876543210',
         loyaltyPoints: 85,
-        walletBalancePaise: 12500,
       );
 
       final api = PosApiClient(baseUrl: 'http://127.0.0.1:8000', token: 'tok');
@@ -251,15 +276,15 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      // Zero restaurant Tip UI & no pay-later credit card
+      // Zero restaurant Tip UI, no pay-later credit card, no Customer Wallet
       expect(find.textContaining('Tip'), findsNothing);
       expect(find.textContaining('Pay later'), findsNothing);
+      expect(find.text('Wallet'), findsNothing);
 
-      // Customer live balances visible (Wallet & Points only)
+      // Customer live loyalty points visible
       expect(find.byKey(const ValueKey('checkout-customer-balances')), findsOneWidget);
       expect(find.text('Meera Iyer'), findsOneWidget);
-      expect(find.text('Wallet'), findsOneWidget);
-      expect(find.text('₹125.00'), findsOneWidget);
+      expect(find.text('Points'), findsOneWidget);
       expect(find.text('85 pts'), findsOneWidget);
 
       // Short cash: enter ₹50 on ₹200 due -> shortfall error + Complete button disabled

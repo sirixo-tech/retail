@@ -52,7 +52,7 @@ class _SplitRow {
 
 /// Retail POS Checkout & Payment Modal:
 ///  - Left Column: Dark Navy `AMOUNT DUE` (with shipping/discount/cess summary),
-///    Attached Customer Live Balances (Wallet, Loyalty Points),
+///    Attached Customer Live Loyalty Points,
 ///    and `Split Tender (Multi-Pay)` toggle
 ///  - Right Column: `PAYMENT METHOD` 2-col grid strictly controlled by backend `payment_gateways` + `tender_flags`
 ///    (graceful fallback to Cash/Card/UPI when no online gateway is active — ZERO `.first` crash!)
@@ -91,7 +91,7 @@ class PosCheckoutModal extends StatefulWidget {
 }
 
 class _PosCheckoutModalState extends State<PosCheckoutModal> {
-  String _method = 'cash'; // cash | card | other | upi | upi_qr | wallet | gift_voucher
+  String _method = 'cash'; // cash | card | other | upi | upi_qr | gift_voucher
   bool _isSplitTender = false;
   late final TextEditingController _cashTenderCtrl;
   late bool _printReceipt;
@@ -173,14 +173,10 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
     int cashSum,
     int nonCashSum,
     int totalSum,
-    bool hasOfflineWallet,
-    bool hasMissingCustomer,
     String? giftCardError,
   }) _analyzeSplit() {
     var cashSum = 0;
     var nonCashSum = 0;
-    var hasOfflineWallet = false;
-    var hasMissingCustomer = false;
     String? giftCardError;
 
     for (final row in _splitRows) {
@@ -188,16 +184,18 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (!raw.isFinite || raw <= 0) continue;
       final paise = (raw * 100).round();
       if (paise <= 0) continue;
-      if (row.method == 'wallet') {
-        if (!widget.isOnline) hasOfflineWallet = true;
-        if (widget.customer == null) hasMissingCustomer = true;
-      }
-      if (row.method == 'gift_voucher' &&
-          row.verifiedGiftCard != null &&
-          row.verifiedGiftCard!.valid &&
-          paise > row.verifiedGiftCard!.balancePaise) {
-        giftCardError =
-            'Gift card ${row.verifiedGiftCard!.code} amount (${PosFormat.inr(paise)}) exceeds balance (${PosFormat.inr(row.verifiedGiftCard!.balancePaise)}).';
+      if (row.method == 'gift_voucher') {
+        final gcCode =
+            (row.verifiedGiftCard?.code ?? row.gcCodeCtrl.text).trim();
+        if (gcCode.isEmpty) {
+          giftCardError ??=
+              'Enter a gift card code for the Gift Card payment row.';
+        } else if (row.verifiedGiftCard != null &&
+            row.verifiedGiftCard!.valid &&
+            paise > row.verifiedGiftCard!.balancePaise) {
+          giftCardError =
+              'Gift card ${row.verifiedGiftCard!.code} amount (${PosFormat.inr(paise)}) exceeds balance (${PosFormat.inr(row.verifiedGiftCard!.balancePaise)}).';
+        }
       }
       if (row.method == 'cash') {
         cashSum += paise;
@@ -209,8 +207,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       cashSum: cashSum,
       nonCashSum: nonCashSum,
       totalSum: cashSum + nonCashSum,
-      hasOfflineWallet: hasOfflineWallet,
-      hasMissingCustomer: hasMissingCustomer,
       giftCardError: giftCardError,
     );
   }
@@ -223,31 +219,22 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (_method == 'cash' && _enteredCashPaise < grand) {
         return 'Cash tender is short by ${PosFormat.inr(grand - _enteredCashPaise)}. Enter at least ${PosFormat.inr(grand)}.';
       }
-      if (_method == 'wallet') {
-        if (widget.customer == null) {
-          return 'Attach a customer first to pay via customer wallet.';
+      if (_method == 'gift_voucher') {
+        final gcCode = (_verifiedGiftCard?.code ?? _gcCodeCtrl.text).trim();
+        if (gcCode.isEmpty) {
+          return 'Enter a gift card code to redeem a Gift Card.';
         }
-        if (!widget.isOnline) {
-          return 'Wallet payment requires an online connection.';
+        if (_verifiedGiftCard != null &&
+            _verifiedGiftCard!.valid &&
+            _verifiedGiftCard!.balancePaise < grand) {
+          final rem = grand - _verifiedGiftCard!.balancePaise;
+          return 'Gift card balance (${PosFormat.inr(_verifiedGiftCard!.balancePaise)}) is ${PosFormat.inr(rem)} short. Tap "Split Remaining" for partial redemption.';
         }
-      }
-      if (_method == 'gift_voucher' &&
-          _verifiedGiftCard != null &&
-          _verifiedGiftCard!.valid &&
-          _verifiedGiftCard!.balancePaise < grand) {
-        final rem = grand - _verifiedGiftCard!.balancePaise;
-        return 'Gift card balance (${PosFormat.inr(_verifiedGiftCard!.balancePaise)}) is ${PosFormat.inr(rem)} short. Tap "Split Remaining" for partial redemption.';
       }
       return null;
     }
 
     final split = _analyzeSplit();
-    if (split.hasOfflineWallet) {
-      return 'Wallet split payment requires an online connection.';
-    }
-    if (split.hasMissingCustomer) {
-      return 'Attach a customer before using Wallet in split tender.';
-    }
     if (split.giftCardError != null) {
       return split.giftCardError;
     }
@@ -532,13 +519,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         return;
       }
 
-      if (method == 'wallet') {
-        if (!widget.isOnline || widget.customer == null) {
-          _showErr('Wallet tender requires an online connection and an attached customer.');
-          return;
-        }
-      }
-
       if (method == 'cash') {
         if (_enteredCashPaise < grand) {
           _showErr('Cash tender is short by ${PosFormat.inr(grand - _enteredCashPaise)}.');
@@ -559,6 +539,11 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (method == 'gift_voucher') {
         final gcCode = (_verifiedGiftCard?.code ?? _gcCodeCtrl.text).trim().toUpperCase();
         final gcPin = _gcPinCtrl.text.trim();
+        if (gcCode.isEmpty) {
+          setState(() => _gcError = 'Enter a gift card code to redeem a Gift Card.');
+          _showErr('Enter a gift card code to redeem a Gift Card.');
+          return;
+        }
         if (_verifiedGiftCard != null &&
             _verifiedGiftCard!.valid &&
             _verifiedGiftCard!.balancePaise < grand) {
@@ -573,8 +558,8 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
             {
               'method': 'gift_voucher',
               'amount_paise': grand,
-              if (gcCode.isNotEmpty) 'gift_card_code': gcCode,
-              if (gcCode.isNotEmpty) 'reference': gcCode,
+              'gift_card_code': gcCode,
+              'reference': gcCode,
               if (gcPin.isNotEmpty) 'gift_card_pin': gcPin,
             }
           ],
@@ -602,15 +587,16 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (!raw.isFinite || raw <= 0) continue;
       final paise = (raw * 100).round();
       if (paise <= 0) continue;
-      if (row.method == 'wallet' && (!widget.isOnline || widget.customer == null)) {
-        _showErr('Wallet split row requires an online connection and an attached customer.');
-        return;
-      }
       final m = row.method == 'upi_qr' ? 'upi' : row.method;
       if (m == 'gift_voucher') {
         final gcCode =
             (row.verifiedGiftCard?.code ?? row.gcCodeCtrl.text).trim().toUpperCase();
         final gcPin = row.gcPinCtrl.text.trim();
+        if (gcCode.isEmpty) {
+          setState(() => row.gcError = 'Enter a gift card code.');
+          _showErr('Enter a gift card code for the Gift Card payment row.');
+          return;
+        }
         if (row.verifiedGiftCard != null &&
             row.verifiedGiftCard!.valid &&
             paise > row.verifiedGiftCard!.balancePaise) {
@@ -622,8 +608,8 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         list.add({
           'method': 'gift_voucher',
           'amount_paise': paise,
-          if (gcCode.isNotEmpty) 'gift_card_code': gcCode,
-          if (gcCode.isNotEmpty) 'reference': gcCode,
+          'gift_card_code': gcCode,
+          'reference': gcCode,
           if (gcPin.isNotEmpty) 'gift_card_pin': gcPin,
         });
       } else {
@@ -670,8 +656,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         'card',
         'upi',
         if (widget.tenderFlags.giftVoucherEnabled) 'gift_voucher',
-        if (widget.tenderFlags.walletTenderEnabled && widget.isOnline && widget.customer != null)
-          'wallet',
         'other',
       ];
 
@@ -681,7 +665,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
     final hasDynamicQr = widget.tenderFlags.hasDynamicQr;
     final hasManualUpi = widget.tenderFlags.hasManualUpi || !hasDynamicQr;
     final hasGiftVoucher = widget.tenderFlags.giftVoucherEnabled;
-    final hasWallet = widget.tenderFlags.walletTenderEnabled;
     final canSubmit = _canSubmit;
     final isCompact = PosBreakpoints.isCompactContext(context);
 
@@ -811,7 +794,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                     hasDynamicQr: hasDynamicQr,
                     hasManualUpi: hasManualUpi,
                     hasGiftVoucher: hasGiftVoucher,
-                    hasWallet: hasWallet,
                   );
                   if (wide) {
                     return Row(
@@ -927,7 +909,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         ),
         const SizedBox(height: 14),
 
-        // Attached Customer Live Balances (Wallet, Loyalty Points)
+        // Attached Customer Live Loyalty Points
         if (customer != null) ...[
           Container(
             key: const ValueKey('checkout-customer-balances'),
@@ -993,12 +975,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    _balanceChip(
-                      label: 'Wallet',
-                      value: PosFormat.inr(customer.walletBalancePaise),
-                      color: PosTheme.emerald,
-                    ),
-                    const SizedBox(width: 6),
                     _balanceChip(
                       label: 'Points',
                       value: '${customer.loyaltyPoints} pts',
@@ -1104,7 +1080,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
     required bool hasDynamicQr,
     required bool hasManualUpi,
     required bool hasGiftVoucher,
-    required bool hasWallet,
   }) {
     final err = _validationError;
 
@@ -1410,17 +1385,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           title: 'UPI',
           subtitle: 'Soundbox / standee',
         ),
-      if (hasWallet)
-        _methodTile(
-          keyId: 'wallet',
-          icon: Icons.account_balance_wallet_outlined,
-          iconBg: PosTheme.amberBg,
-          iconColor: PosTheme.amber,
-          title: 'Wallet',
-          subtitle: widget.customer != null
-              ? 'Bal ${PosFormat.inr(widget.customer!.walletBalancePaise)}'
-              : 'Attach customer',
-        ),
       _methodTile(
         keyId: 'other',
         icon: Icons.adjust_rounded,
@@ -1566,6 +1530,10 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         ] else if (_method == 'gift_voucher') ...[
           const SizedBox(height: 16),
           _buildGiftCardPanel(grand),
+          if (err != null && _gcError == null) ...[
+            const SizedBox(height: 10),
+            _errorBanner(err),
+          ],
         ] else if (err != null) ...[
           const SizedBox(height: 12),
           _errorBanner(err),

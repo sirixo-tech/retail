@@ -311,7 +311,7 @@ void main() {
   });
 
   group('Administration — Customer Directory Modal', () {
-    testWidgets('Customers modal lists customers with wallet & loyalty balances and supports search', (tester) async {
+    testWidgets('Customers modal lists customers with loyalty points and supports search', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
@@ -322,14 +322,12 @@ void main() {
           name: 'Ramesh Traders',
           phone: '+919800112233',
           email: 'ramesh@traders.test',
-          walletBalancePaise: 5000,
           loyaltyPoints: 40,
         ),
         PosCustomer(
           id: 'cust-2',
           name: 'Anita Sharma',
           phone: '+919911223344',
-          walletBalancePaise: 12500,
           loyaltyPoints: 120,
         ),
       ];
@@ -365,16 +363,15 @@ void main() {
       await tester.tap(find.text('Customers'));
       await tester.pumpAndSettle();
 
-      // Verify clean Customer Directory header, entries, Wallet & Loyalty balances
+      // Verify clean Customer Directory header, entries & Loyalty points (no Wallet)
       expect(find.text('CUSTOMER DIRECTORY'), findsOneWidget);
       expect(find.text('2 customer(s)'), findsOneWidget);
       expect(find.text('Ramesh Traders'), findsOneWidget);
       expect(find.text('+919800112233'), findsOneWidget);
       expect(find.text('ramesh@traders.test'), findsOneWidget);
-      expect(find.text('Wallet ₹50.00'), findsOneWidget);
+      expect(find.textContaining('Wallet'), findsNothing);
       expect(find.text('40 pts'), findsOneWidget);
       expect(find.text('Anita Sharma'), findsOneWidget);
-      expect(find.text('Wallet ₹125.00'), findsOneWidget);
       expect(find.text('120 pts'), findsOneWidget);
 
       // Search filters directory via searchCustomers API

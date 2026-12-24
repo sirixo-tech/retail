@@ -253,7 +253,6 @@ class _StubPosHttpAdapter implements HttpClientAdapter {
             'has_dynamic_qr': true,
             'has_manual_upi': true,
             'gift_voucher_enabled': false,
-            'wallet_tender_enabled': false,
           },
           'active_shift': {
             'id': 'shift-1',

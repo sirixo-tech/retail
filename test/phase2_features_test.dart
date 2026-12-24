@@ -631,5 +631,81 @@ void main() {
       expect(result!.payments[1]['method'], 'cash');
       expect(result!.payments[1]['amount_paise'], 20000);
     });
+
+    testWidgets('Gift Card is enabled by default unless backend sets gift_voucher_enabled=false, and blocks empty gift_card_code in single & split tender', (tester) async {
+      expect(const PosTenderFlags().giftVoucherEnabled, isTrue);
+      expect(PosTenderFlags.fromJson(null).giftVoucherEnabled, isTrue);
+      expect(PosTenderFlags.fromJson({}).giftVoucherEnabled, isTrue);
+      expect(
+        PosTenderFlags.fromJson({'gift_voucher_enabled': false}).giftVoucherEnabled,
+        isFalse,
+      );
+
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final api = _mockApi((opts) => Response(requestOptions: opts, statusCode: 404, data: {}));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: PosCheckoutModal(
+              api: api,
+              session: _testSession(),
+              totals: const CartTotals(
+                subtotalPaise: 25000,
+                manualDiscountPaise: 0,
+                couponDiscountPaise: 0,
+                loyaltyDiscountPaise: 0,
+                taxablePaise: 23810,
+                taxPaise: 1190,
+                roundOffPaise: 0,
+                grandTotalPaise: 25000,
+              ),
+              customer: null,
+              isOnline: true,
+              defaultAutoPrint: false,
+              activePaymentGateways: const [],
+              tenderFlags: PosTenderFlags.fromJson({}), // Default enabled!
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Gift Card tile visible by default
+      expect(find.text('Gift Card'), findsOneWidget);
+      await tester.tap(find.text('Gift Card'));
+      await tester.pumpAndSettle();
+
+      // Empty code blocks submission with crisp inline validation error
+      expect(find.text('Enter a gift card code to redeem a Gift Card.'), findsOneWidget);
+      final completeBtnFinder = find.byKey(const ValueKey('checkout-complete-btn'));
+      expect(tester.widget<ElevatedButton>(completeBtnFinder).onPressed, isNull);
+
+      // Switch to split tender, set row 0 to GIFT CARD with empty code -> blocked!
+      await tester.tap(find.byKey(const ValueKey('checkout-split-toggle')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('split-method-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GIFT CARD').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Enter a gift card code for the Gift Card payment row.'),
+        findsOneWidget,
+      );
+      expect(tester.widget<ElevatedButton>(completeBtnFinder).onPressed, isNull);
+
+      // Entering a gift card code re-enables Complete payment
+      await tester.enterText(
+        find.byKey(const ValueKey('split-gc-code-0')),
+        'SXGC-9999-8888',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<ElevatedButton>(completeBtnFinder).onPressed, isNotNull);
+    });
   });
 }

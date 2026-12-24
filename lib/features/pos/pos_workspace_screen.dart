@@ -4287,7 +4287,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
             ),
           ),
 
-          // Live Attached Customer Balances Strip (Wallet, Loyalty Points)
+          // Live Attached Customer Loyalty Strip
           if (_customer != null)
             Container(
               key: const Key('cart-customer-balances'),
@@ -4303,11 +4303,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                       spacing: 6,
                       runSpacing: 4,
                       children: [
-                        _customerBalancePill(
-                          'Wallet',
-                          PosFormat.inr(_customer!.walletBalancePaise),
-                          color: PosTheme.emerald,
-                        ),
                         _customerBalancePill(
                           'Points',
                           '${_customer!.loyaltyPoints}',

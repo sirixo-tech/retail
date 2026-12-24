@@ -827,7 +827,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
                     icon: Icons.people_alt_outlined,
                     iconColor: PosTheme.amber,
                     title: 'Customers',
-                    subtitle: 'Customer directory, loyalty points & wallet balances',
+                    subtitle: 'Customer directory & loyalty points',
                     permitted: _canAccess(const ['customers.view', 'pos.sell']),
                     onTap: () => _guardedOpen(
                       requiredPerms: const ['customers.view', 'pos.sell'],
@@ -2213,18 +2213,10 @@ class _CustomersAdminModalState extends State<_CustomersAdminModal> {
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
                                   Text(
-                                    'Wallet ${PosFormat.inr(c.walletBalancePaise)}',
+                                    '${c.loyaltyPoints} pts',
                                     style: const TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w800,
-                                      color: PosTheme.emerald,
-                                    ),
-                                  ),
-                                  Text(
-                                    '${c.loyaltyPoints} pts',
-                                    style: const TextStyle(
-                                      fontSize: 10.8,
-                                      fontWeight: FontWeight.w700,
                                       color: PosTheme.accentViolet,
                                     ),
                                   ),
