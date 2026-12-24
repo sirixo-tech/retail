@@ -90,6 +90,26 @@ bool isUpiDeepLinkUrl(String? raw) {
       lower.startsWith('intent://');
 }
 
+String? _formatShelfLife(Map<String, dynamic> json, Map<String, dynamic> details) {
+  final direct = _asStr(json['shelf_life']) ?? _asStr(details['shelf_life']);
+  if (direct != null) return direct;
+  final val = _asInt(json['shelf_life_value']) ?? _asInt(details['shelf_life_value']);
+  final rawUnit = _asStr(json['shelf_life_unit']) ?? _asStr(details['shelf_life_unit']);
+  if (val == null || val <= 0) return null;
+  if (rawUnit == null || rawUnit.isEmpty) {
+    return val == 1 ? '1 day' : '$val days';
+  }
+  final lower = rawUnit.toLowerCase();
+  if (val == 1 && lower.endsWith('s') && lower.length > 2) {
+    return '$val ${rawUnit.substring(0, rawUnit.length - 1)}';
+  }
+  if (val > 1 &&
+      (lower == 'day' || lower == 'week' || lower == 'month' || lower == 'year')) {
+    return '$val ${rawUnit}s';
+  }
+  return '$val $rawUnit';
+}
+
 String? _formatNutritionalInfo(dynamic v) {
   if (v == null) return null;
   if (v is String) {
@@ -1514,12 +1534,24 @@ class ProductItem {
     this.shelfLife,
     this.origin,
     this.nutritionalInfo,
+    this.packSize,
+    this.packConfigUnits,
+    this.packagingType,
+    this.productForm,
+    this.sellingFormat,
+    this.storageType,
+    this.fssai,
+    this.manufacturer,
+    this.inventoryClassification,
     this.taxRatePct,
     this.rating,
     this.reviewCount,
     this.productType,
     this.taxType,
     this.comboComponents = const [],
+    this.isSubscribable = false,
+    this.subscriptionDiscountBps = 0,
+    this.subscriptionFrequencies = const [],
   });
 
   final String id;
@@ -1560,12 +1592,35 @@ class ProductItem {
   final String? shelfLife;
   final String? origin;
   final String? nutritionalInfo;
+  final String? packSize;
+  final String? packConfigUnits;
+  final String? packagingType;
+  final String? productForm;
+  final String? sellingFormat;
+  final String? storageType;
+  final String? fssai;
+  final String? manufacturer;
+  final String? inventoryClassification;
   final double? taxRatePct;
   final double? rating;
   final int? reviewCount;
   final String? productType;
   final String? taxType;
   final List<ComboComponent> comboComponents;
+  final bool isSubscribable;
+  final int subscriptionDiscountBps;
+  final List<String> subscriptionFrequencies;
+
+  double get subscriptionDiscountPct => subscriptionDiscountBps / 100.0;
+
+  int get subscriptionUnitPricePaise => subscriptionDiscountBps > 0
+      ? ((sellingPricePaise * (10000 - subscriptionDiscountBps)) / 10000).round()
+      : sellingPricePaise;
+
+  List<String> get effectiveSubscriptionFrequencies =>
+      subscriptionFrequencies.isNotEmpty
+          ? subscriptionFrequencies
+          : const ['daily', 'alternate_days', 'weekdays', 'weekends'];
 
   bool get isOutOfStock =>
       !inStock || !isAvailable || (trackStock && onHand <= 0);
@@ -1688,7 +1743,7 @@ class ProductItem {
       colors: _asStringList(json['colors'] ?? details['colors']),
       careInstructions: _asStr(json['care_instructions']) ?? _asStr(details['care_instructions']),
       dietaryType: _asStr(json['dietary_type']) ?? _asStr(details['dietary_type']),
-      shelfLife: _asStr(json['shelf_life']) ?? _asStr(details['shelf_life']),
+      shelfLife: _formatShelfLife(json, details),
       origin: _asStr(json['origin']) ?? _asStr(details['origin']) ?? _asStr(details['country_of_origin']),
       nutritionalInfo: _formatNutritionalInfo(
         json['nutritional_info'] ??
@@ -1697,8 +1752,30 @@ class ProductItem {
             details['nutrition'] ??
             details['nutritional_facts'],
       ),
+      packSize: _asStr(json['pack_size']) ?? _asStr(details['pack_size']),
+      packConfigUnits: _asStr(json['pack_config_units']) ?? _asStr(details['pack_config_units']),
+      packagingType: _asStr(json['packaging_type']) ?? _asStr(details['packaging_type']),
+      productForm: _asStr(json['product_form']) ?? _asStr(details['product_form']),
+      sellingFormat: _asStr(json['selling_format']) ?? _asStr(details['selling_format']),
+      storageType: _asStr(json['storage_type']) ??
+          _asStr(details['storage_type']) ??
+          _asStr(json['storage_instructions']) ??
+          _asStr(details['storage_instructions']) ??
+          _asStr(json['storage']) ??
+          _asStr(details['storage']),
+      fssai: _asStr(json['fssai_license_no']) ??
+          _asStr(details['fssai_license_no']) ??
+          _asStr(json['fssai_license']) ??
+          _asStr(details['fssai_license']) ??
+          _asStr(json['fssai']) ??
+          _asStr(details['fssai']),
+      manufacturer: _asStr(json['manufacturer']) ?? _asStr(details['manufacturer']),
+      inventoryClassification: _asStr(json['inventory_classification']) ??
+          _asStr(details['inventory_classification']),
       taxRatePct: _asDouble(json['tax_rate']) ?? _asDouble(json['gst_pct']),
-      rating: _asDouble(json['rating']) ?? _asDouble(details['rating']),
+      rating: _asDouble(json['avg_rating']) ??
+          _asDouble(json['rating']) ??
+          _asDouble(details['rating']),
       reviewCount: _asInt(json['review_count']) ?? _asInt(details['review_count']),
       productType: _asStr(json['product_type']) ??
           _asStr(details['product_type']) ??
@@ -1707,6 +1784,14 @@ class ProductItem {
       comboComponents: rawCombos
           .map((c) => ComboComponent.fromJson(_asMap(c)))
           .toList(),
+      isSubscribable:
+          _asBool(json['is_subscribable']) || _asBool(details['is_subscribable']),
+      subscriptionDiscountBps: _asInt(json['subscription_discount_bps']) ??
+          _asInt(details['subscription_discount_bps']) ??
+          0,
+      subscriptionFrequencies: _asStringList(
+        json['subscription_frequencies'] ?? details['subscription_frequencies'],
+      ),
     );
   }
 
@@ -1749,12 +1834,25 @@ class ProductItem {
         'shelf_life': shelfLife,
         'origin': origin,
         'nutritional_info': nutritionalInfo,
+        'pack_size': packSize,
+        'pack_config_units': packConfigUnits,
+        'packaging_type': packagingType,
+        'product_form': productForm,
+        'selling_format': sellingFormat,
+        'storage_type': storageType,
+        'fssai_license_no': fssai,
+        'manufacturer': manufacturer,
+        'inventory_classification': inventoryClassification,
         'tax_rate': taxRatePct,
+        'avg_rating': rating,
         'rating': rating,
         'review_count': reviewCount,
         'product_type': productType,
         'tax_type': taxType,
         'combo_components': comboComponents.map((c) => c.toJson()).toList(),
+        'is_subscribable': isSubscribable,
+        'subscription_discount_bps': subscriptionDiscountBps,
+        'subscription_frequencies': subscriptionFrequencies,
       };
 
   ProductItem copyWith({
@@ -1774,6 +1872,20 @@ class ProductItem {
     bool? inStock,
     String? description,
     String? nutritionalInfo,
+    String? packSize,
+    String? packConfigUnits,
+    String? packagingType,
+    String? productForm,
+    String? sellingFormat,
+    String? storageType,
+    String? fssai,
+    String? manufacturer,
+    String? inventoryClassification,
+    double? rating,
+    int? reviewCount,
+    bool? isSubscribable,
+    int? subscriptionDiscountBps,
+    List<String>? subscriptionFrequencies,
   }) {
     return ProductItem(
       id: id ?? this.id,
@@ -1814,12 +1926,27 @@ class ProductItem {
       shelfLife: shelfLife,
       origin: origin,
       nutritionalInfo: nutritionalInfo ?? this.nutritionalInfo,
+      packSize: packSize ?? this.packSize,
+      packConfigUnits: packConfigUnits ?? this.packConfigUnits,
+      packagingType: packagingType ?? this.packagingType,
+      productForm: productForm ?? this.productForm,
+      sellingFormat: sellingFormat ?? this.sellingFormat,
+      storageType: storageType ?? this.storageType,
+      fssai: fssai ?? this.fssai,
+      manufacturer: manufacturer ?? this.manufacturer,
+      inventoryClassification:
+          inventoryClassification ?? this.inventoryClassification,
       taxRatePct: taxRatePct,
-      rating: rating,
-      reviewCount: reviewCount,
+      rating: rating ?? this.rating,
+      reviewCount: reviewCount ?? this.reviewCount,
       productType: productType,
       taxType: taxType,
       comboComponents: comboComponents,
+      isSubscribable: isSubscribable ?? this.isSubscribable,
+      subscriptionDiscountBps:
+          subscriptionDiscountBps ?? this.subscriptionDiscountBps,
+      subscriptionFrequencies:
+          subscriptionFrequencies ?? this.subscriptionFrequencies,
     );
   }
 
@@ -1908,14 +2035,133 @@ class CartItem {
   }
 }
 
+class AppliedPromotion {
+  const AppliedPromotion({
+    required this.id,
+    required this.name,
+    this.code,
+    required this.promoType,
+    required this.discountPaise,
+    this.autoApplied = true,
+  });
+
+  final String id;
+  final String name;
+  final String? code;
+  final String promoType;
+  final int discountPaise;
+  final bool autoApplied;
+
+  factory AppliedPromotion.fromJson(Map<String, dynamic> json) =>
+      AppliedPromotion(
+        id: _asStr(json['id']) ?? '',
+        name: _asStr(json['name']) ?? 'Special Offer',
+        code: _asStr(json['code']),
+        promoType: _asStr(json['promo_type']) ?? 'bogo',
+        discountPaise: _asInt(json['discount_paise']) ?? 0,
+        autoApplied: _asBool(json['auto_applied'], fallback: true),
+      );
+}
+
+class FreePromoItem {
+  const FreePromoItem({
+    required this.storeItemId,
+    required this.name,
+    required this.qty,
+    this.promotionId = '',
+    this.promotionName = '',
+  });
+
+  final String storeItemId;
+  final String name;
+  final double qty;
+  final String promotionId;
+  final String promotionName;
+
+  factory FreePromoItem.fromJson(Map<String, dynamic> json) => FreePromoItem(
+        storeItemId: _asStr(json['store_item_id']) ?? '',
+        name: _asStr(json['name']) ?? 'Free Item',
+        qty: _asDouble(json['qty']) ?? 1.0,
+        promotionId: _asStr(json['promotion_id']) ?? '',
+        promotionName: _asStr(json['promotion_name']) ?? '',
+      );
+}
+
+class AppliedGiftCard {
+  const AppliedGiftCard({
+    required this.code,
+    required this.balancePaise,
+    required this.appliedPaise,
+    required this.remainingBalancePaise,
+    this.expiresAt,
+  });
+
+  final String code;
+  final int balancePaise;
+  final int appliedPaise;
+  final int remainingBalancePaise;
+  final String? expiresAt;
+
+  factory AppliedGiftCard.fromJson(Map<String, dynamic> json) =>
+      AppliedGiftCard(
+        code: _asStr(json['code']) ?? '',
+        balancePaise: _asInt(json['balance_paise']) ?? 0,
+        appliedPaise: _asInt(json['applied_paise']) ?? 0,
+        remainingBalancePaise: _asInt(json['remaining_balance_paise']) ?? 0,
+        expiresAt: _asStr(json['expires_at']),
+      );
+}
+
+class GiftCardLookupResult {
+  const GiftCardLookupResult({
+    required this.valid,
+    required this.code,
+    this.status = 'active',
+    this.balancePaise = 0,
+    this.expiresAt,
+    this.requiresPin = false,
+    this.error,
+  });
+
+  final bool valid;
+  final String code;
+  final String status;
+  final int balancePaise;
+  final String? expiresAt;
+  final bool requiresPin;
+  final String? error;
+
+  factory GiftCardLookupResult.fromJson(
+    Map<String, dynamic> json, {
+    String fallbackCode = '',
+  }) =>
+      GiftCardLookupResult(
+        valid: _asBool(json['valid'], fallback: false),
+        code: _asStr(json['code']) ?? fallbackCode,
+        status: _asStr(json['status']) ?? 'active',
+        balancePaise: _asInt(json['balance_paise']) ?? 0,
+        expiresAt: _asStr(json['expires_at']),
+        requiresPin: _asBool(json['requires_pin'], fallback: false),
+        error: _asStr(json['error']),
+      );
+}
+
 class CartQuote {
   const CartQuote({
     required this.subtotalPaise,
     required this.grandTotalPaise,
     this.mrpTotalPaise = 0,
     this.itemSavingsPaise = 0,
+    this.promoDiscountPaise = 0,
+    this.appliedPromotions = const [],
+    this.freeItems = const [],
+    this.lineDiscounts = const {},
     this.couponDiscountPaise = 0,
     this.loyaltyDiscountPaise = 0,
+    this.giftCardDiscountPaise = 0,
+    this.appliedGiftCard,
+    this.giftCardError,
+    this.payableTotalPaise,
     this.taxPaise = 0,
     this.packagingFeePaise = 0,
     this.deliveryFeePaise = 0,
@@ -1931,8 +2177,16 @@ class CartQuote {
   final int subtotalPaise;
   final int mrpTotalPaise;
   final int itemSavingsPaise;
+  final int promoDiscountPaise;
+  final List<AppliedPromotion> appliedPromotions;
+  final List<FreePromoItem> freeItems;
+  final Map<String, int> lineDiscounts;
   final int couponDiscountPaise;
   final int loyaltyDiscountPaise;
+  final int giftCardDiscountPaise;
+  final AppliedGiftCard? appliedGiftCard;
+  final String? giftCardError;
+  final int? payableTotalPaise;
   final int taxPaise;
   final int packagingFeePaise;
   final int deliveryFeePaise;
@@ -1945,28 +2199,57 @@ class CartQuote {
   final int? freeDeliveryRemainingPaise;
   final bool isServerQuoted;
 
-  int get totalSavingsPaise => itemSavingsPaise + couponDiscountPaise + loyaltyDiscountPaise;
+  int get totalSavingsPaise =>
+      itemSavingsPaise +
+      promoDiscountPaise +
+      couponDiscountPaise +
+      loyaltyDiscountPaise;
+
+  int get effectivePayablePaise =>
+      payableTotalPaise ??
+      (grandTotalPaise - giftCardDiscountPaise).clamp(0, 1 << 30);
+
+  double freeQtyForItem(String storeItemId) {
+    var total = 0.0;
+    for (final fi in freeItems) {
+      if (fi.storeItemId == storeItemId) {
+        total += fi.qty;
+      }
+    }
+    return total;
+  }
 
   factory CartQuote.localFallback(
     List<CartItem> items, {
     int deliveryFeePaise = 0,
     int tipPaise = 0,
+    int promoDiscountPaise = 0,
     int couponDiscountPaise = 0,
     int loyaltyDiscountPaise = 0,
+    int giftCardDiscountPaise = 0,
     String? appliedCouponCode,
   }) {
     final subtotal = items.fold<int>(0, (s, c) => s + c.lineTotalPaise);
     final mrp = items.fold<int>(0, (s, c) => s + c.lineMrpPaise);
     final savings = (mrp - subtotal).clamp(0, 1 << 30);
     final safeTip = tipPaise < 0 ? 0 : tipPaise;
-    final grand = (subtotal - couponDiscountPaise - loyaltyDiscountPaise + deliveryFeePaise + safeTip)
+    final grand = (subtotal -
+            promoDiscountPaise -
+            couponDiscountPaise -
+            loyaltyDiscountPaise +
+            deliveryFeePaise +
+            safeTip)
         .clamp(0, 1 << 30);
+    final payable = (grand - giftCardDiscountPaise).clamp(0, 1 << 30);
     return CartQuote(
       subtotalPaise: subtotal,
       mrpTotalPaise: mrp,
       itemSavingsPaise: savings,
+      promoDiscountPaise: promoDiscountPaise,
       couponDiscountPaise: couponDiscountPaise,
       loyaltyDiscountPaise: loyaltyDiscountPaise,
+      giftCardDiscountPaise: giftCardDiscountPaise,
+      payableTotalPaise: payable,
       taxPaise: 0,
       deliveryFeePaise: deliveryFeePaise,
       tipPaise: safeTip,
@@ -1982,11 +2265,38 @@ class CartQuote {
         items.fold<int>(0, (s, c) => s + c.lineTotalPaise);
     final appliedCoupon = _asMap(json['applied_coupon']);
     final coupon = _asMap(json['coupon']);
+    final promoDisc = _asInt(json['promo_discount_paise']) ?? 0;
+    final appliedPromos = (json['applied_promotions'] is List)
+        ? (json['applied_promotions'] as List)
+            .whereType<Map>()
+            .map((e) => AppliedPromotion.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <AppliedPromotion>[];
+    final freeItemsList = (json['free_items'] is List)
+        ? (json['free_items'] as List)
+            .whereType<Map>()
+            .map((e) => FreePromoItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <FreePromoItem>[];
+    final rawLineDiscs = json['line_discounts'];
+    final lineDiscountsMap = <String, int>{};
+    if (rawLineDiscs is Map) {
+      rawLineDiscs.forEach((k, v) {
+        final iv = _asInt(v) ?? 0;
+        if (iv > 0) lineDiscountsMap[k.toString()] = iv;
+      });
+    }
+    final loyaltyDisc = _asInt(json['loyalty_discount_paise']) ?? 0;
     final couponDisc = _asInt(json['coupon_discount_paise']) ??
         _asInt(appliedCoupon['discount_paise']) ??
-        _asInt(json['discount_paise']) ??
-        0;
-    final loyaltyDisc = _asInt(json['loyalty_discount_paise']) ?? 0;
+        (promoDisc == 0 && loyaltyDisc == 0
+            ? (_asInt(json['discount_paise']) ?? 0)
+            : 0);
+    final gcDisc = _asInt(json['gift_card_discount_paise']) ?? 0;
+    final appliedGcRaw = _asMap(json['applied_gift_card']);
+    final appliedGc = appliedGcRaw.isNotEmpty
+        ? AppliedGiftCard.fromJson(appliedGcRaw)
+        : null;
     final tax = _asInt(json['tax_paise']) ?? _asInt(json['gst_paise']) ?? 0;
     final packaging = _asInt(json['packaging_fee_paise']) ?? 0;
     final delivery = _asInt(json['delivery_fee_paise']) ?? 0;
@@ -1994,8 +2304,17 @@ class CartQuote {
     final standardDelivery = _asInt(json['standard_delivery_fee_paise']);
     final grand = _asInt(json['grand_total_paise']) ??
         _asInt(json['total_paise']) ??
-        (subtotal - couponDisc - loyaltyDisc + tax + packaging + delivery + tip)
+        (subtotal -
+                promoDisc -
+                couponDisc -
+                loyaltyDisc +
+                tax +
+                packaging +
+                delivery +
+                tip)
             .clamp(0, 1 << 30);
+    final payable = _asInt(json['payable_total_paise']) ??
+        (grand - gcDisc).clamp(0, 1 << 30);
     final mrpTotal = _asInt(json['mrp_total_paise']) ?? fallbackMrp;
     final mrpSavings = _asInt(json['mrp_savings_paise']) ??
         (mrpTotal - subtotal).clamp(0, 1 << 30);
@@ -2004,8 +2323,16 @@ class CartQuote {
       subtotalPaise: subtotal,
       mrpTotalPaise: mrpTotal,
       itemSavingsPaise: mrpSavings,
+      promoDiscountPaise: promoDisc,
+      appliedPromotions: appliedPromos,
+      freeItems: freeItemsList,
+      lineDiscounts: lineDiscountsMap,
       couponDiscountPaise: couponDisc,
       loyaltyDiscountPaise: loyaltyDisc,
+      giftCardDiscountPaise: gcDisc,
+      appliedGiftCard: appliedGc,
+      giftCardError: _asStr(json['gift_card_error']),
+      payableTotalPaise: payable,
       taxPaise: tax,
       packagingFeePaise: packaging,
       deliveryFeePaise: delivery,
@@ -3190,4 +3517,281 @@ class PaginatedProducts {
   final int lastPage;
   final int? total;
   final bool hasMore;
+}
+
+class ProductReviewItem {
+  const ProductReviewItem({
+    required this.id,
+    required this.storeItemId,
+    required this.reviewerName,
+    this.isVerifiedPurchase = false,
+    required this.rating,
+    this.title,
+    this.body,
+    this.photoUrls = const [],
+    this.merchantReply,
+    this.merchantRepliedAt,
+    this.helpfulCount = 0,
+    this.createdAt,
+  });
+
+  final String id;
+  final String storeItemId;
+  final String reviewerName;
+  final bool isVerifiedPurchase;
+  final int rating;
+  final String? title;
+  final String? body;
+  final List<String> photoUrls;
+  final String? merchantReply;
+  final String? merchantRepliedAt;
+  final int helpfulCount;
+  final String? createdAt;
+
+  factory ProductReviewItem.fromJson(Map<String, dynamic> json) =>
+      ProductReviewItem(
+        id: _asStr(json['id']) ?? '',
+        storeItemId: _asStr(json['store_item_id']) ?? '',
+        reviewerName: _asStr(json['reviewer_name']) ??
+            _asStr(json['customer_name']) ??
+            'Verified Shopper',
+        isVerifiedPurchase: _asBool(json['is_verified_purchase']),
+        rating: (_asInt(json['rating']) ?? 5).clamp(1, 5),
+        title: _asStr(json['title']),
+        body: _asStr(json['body']),
+        photoUrls: _asStringList(json['photo_urls']),
+        merchantReply: _asStr(json['merchant_reply']),
+        merchantRepliedAt: _asStr(json['merchant_replied_at']),
+        helpfulCount: _asInt(json['helpful_count']) ?? 0,
+        createdAt: _asStr(json['created_at']),
+      );
+}
+
+class ProductReviewsPage {
+  const ProductReviewsPage({
+    this.avgRating = 0.0,
+    this.reviewCount = 0,
+    this.histogram = const {},
+    this.reviews = const [],
+    this.page = 1,
+    this.lastPage = 1,
+    this.total = 0,
+  });
+
+  final double avgRating;
+  final int reviewCount;
+  final Map<int, int> histogram;
+  final List<ProductReviewItem> reviews;
+  final int page;
+  final int lastPage;
+  final int total;
+
+  factory ProductReviewsPage.fromJson(Map<String, dynamic> json) {
+    final rawHist = _asMap(json['histogram']);
+    final hist = <int, int>{};
+    rawHist.forEach((k, v) {
+      final star = int.tryParse(k);
+      if (star != null) hist[star] = _asInt(v) ?? 0;
+    });
+    final rawReviews = json['reviews'] is List ? json['reviews'] as List : const [];
+    final pag = _asMap(json['pagination']);
+    return ProductReviewsPage(
+      avgRating: _asDouble(json['avg_rating']) ?? 0.0,
+      reviewCount: _asInt(json['review_count']) ?? rawReviews.length,
+      histogram: hist,
+      reviews: rawReviews
+          .whereType<Map>()
+          .map((e) => ProductReviewItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      page: _asInt(pag['page']) ?? 1,
+      lastPage: _asInt(pag['last_page']) ?? 1,
+      total: _asInt(pag['total']) ?? rawReviews.length,
+    );
+  }
+}
+
+class WalletTopupIntent {
+  const WalletTopupIntent({
+    required this.intentId,
+    required this.gatewayOrderId,
+    required this.provider,
+    required this.amountPaise,
+    this.status = 'initiated',
+  });
+
+  final String intentId;
+  final String gatewayOrderId;
+  final String provider;
+  final int amountPaise;
+  final String status;
+
+  factory WalletTopupIntent.fromJson(Map<String, dynamic> json) =>
+      WalletTopupIntent(
+        intentId: _asStr(json['intent_id']) ?? '',
+        gatewayOrderId: _asStr(json['gateway_order_id']) ?? '',
+        provider: _asStr(json['provider']) ?? 'upi',
+        amountPaise: _asInt(json['amount_paise']) ?? 0,
+        status: _asStr(json['status']) ?? 'initiated',
+      );
+}
+
+class WalletTopupVerifyResult {
+  const WalletTopupVerifyResult({
+    required this.ok,
+    this.alreadyVerified = false,
+    required this.intentId,
+    this.creditedPaise = 0,
+    required this.balancePaise,
+  });
+
+  final bool ok;
+  final bool alreadyVerified;
+  final String intentId;
+  final int creditedPaise;
+  final int balancePaise;
+
+  factory WalletTopupVerifyResult.fromJson(Map<String, dynamic> json) =>
+      WalletTopupVerifyResult(
+        ok: _asBool(json['ok'], fallback: true),
+        alreadyVerified: _asBool(json['already_verified']),
+        intentId: _asStr(json['intent_id']) ?? '',
+        creditedPaise: _asInt(json['credited_paise']) ?? 0,
+        balancePaise: _asInt(json['balance_paise']) ?? 0,
+      );
+}
+
+class CustomerSubscription {
+  const CustomerSubscription({
+    required this.id,
+    required this.storeId,
+    this.storeName,
+    this.storeSlug,
+    required this.storeItemId,
+    this.itemSku,
+    this.itemName,
+    required this.qty,
+    required this.frequency,
+    this.customDays = const [],
+    this.deliverySlot = '06:00-08:00',
+    this.noRingDoorstepDrop = true,
+    this.status = 'active',
+    this.startDate,
+    this.endDate,
+    this.pausedFrom,
+    this.pausedUntil,
+    this.nextDeliveryDate,
+    this.unitPriceSnapshotPaise,
+    this.discountBps = 0,
+    this.upcomingSkips = const [],
+    this.createdAt,
+  });
+
+  final String id;
+  final String storeId;
+  final String? storeName;
+  final String? storeSlug;
+  final String storeItemId;
+  final String? itemSku;
+  final String? itemName;
+  final double qty;
+  final String frequency;
+  final List<int> customDays;
+  final String deliverySlot;
+  final bool noRingDoorstepDrop;
+  final String status; // active | paused | cancelled
+  final String? startDate;
+  final String? endDate;
+  final String? pausedFrom;
+  final String? pausedUntil;
+  final String? nextDeliveryDate;
+  final int? unitPriceSnapshotPaise;
+  final int discountBps;
+  final List<String> upcomingSkips;
+  final String? createdAt;
+
+  bool get isActive => status.toLowerCase() == 'active';
+  bool get isPaused => status.toLowerCase() == 'paused';
+  bool get isCancelled => status.toLowerCase() == 'cancelled';
+
+  String get frequencyLabel => switch (frequency.toLowerCase()) {
+        'daily' => 'Daily',
+        'alternate_days' => 'Alternate Days',
+        'weekdays' => 'Weekdays (Mon–Fri)',
+        'weekends' => 'Weekends (Sat–Sun)',
+        'weekly' => 'Weekly',
+        'custom_days' => 'Custom Days',
+        _ => frequency,
+      };
+
+  int? get effectiveUnitPricePaise {
+    final base = unitPriceSnapshotPaise;
+    if (base == null) return null;
+    if (discountBps <= 0) return base;
+    return ((base * (10000 - discountBps)) / 10000).round();
+  }
+
+  factory CustomerSubscription.fromJson(Map<String, dynamic> json) {
+    final rawSkips = json['upcoming_skips'] is List
+        ? json['upcoming_skips'] as List
+        : const [];
+    final skipDates = <String>[];
+    for (final s in rawSkips) {
+      if (s is String && s.trim().isNotEmpty) {
+        skipDates.add(s.trim());
+      } else if (s is Map) {
+        final d = _asStr(s['skip_date']);
+        if (d != null) skipDates.add(d);
+      }
+    }
+    final rawDays = json['custom_days'] is List ? json['custom_days'] as List : const [];
+    final days = rawDays.map(_asInt).whereType<int>().toList();
+
+    return CustomerSubscription(
+      id: _asStr(json['id']) ?? '',
+      storeId: _asStr(json['store_id']) ?? '',
+      storeName: _asStr(json['store_name']),
+      storeSlug: _asStr(json['store_slug']),
+      storeItemId: _asStr(json['store_item_id']) ?? '',
+      itemSku: _asStr(json['item_sku']),
+      itemName: _asStr(json['item_name']) ?? 'Daily Essential',
+      qty: _asDouble(json['qty']) ?? 1.0,
+      frequency: _asStr(json['frequency']) ?? 'daily',
+      customDays: days,
+      deliverySlot: _asStr(json['delivery_slot']) ?? '06:00-08:00',
+      noRingDoorstepDrop: _asBool(json['no_ring_doorstep_drop'], fallback: true),
+      status: _asStr(json['status']) ?? 'active',
+      startDate: _asStr(json['start_date']),
+      endDate: _asStr(json['end_date']),
+      pausedFrom: _asStr(json['paused_from']),
+      pausedUntil: _asStr(json['paused_until']),
+      nextDeliveryDate: _asStr(json['next_delivery_date']),
+      unitPriceSnapshotPaise: _asInt(json['unit_price_snapshot_paise']),
+      discountBps: _asInt(json['discount_bps']) ?? 0,
+      upcomingSkips: skipDates,
+      createdAt: _asStr(json['created_at']),
+    );
+  }
+}
+
+class CustomerSubscriptionsPage {
+  const CustomerSubscriptionsPage({
+    this.walletBalancePaise = 0,
+    this.subscriptions = const [],
+  });
+
+  final int walletBalancePaise;
+  final List<CustomerSubscription> subscriptions;
+
+  factory CustomerSubscriptionsPage.fromJson(Map<String, dynamic> json) {
+    final raw = json['subscriptions'] is List
+        ? json['subscriptions'] as List
+        : const [];
+    return CustomerSubscriptionsPage(
+      walletBalancePaise: _asInt(json['wallet_balance_paise']) ?? 0,
+      subscriptions: raw
+          .whereType<Map>()
+          .map((e) => CustomerSubscription.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+    );
+  }
 }

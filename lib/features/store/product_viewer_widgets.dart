@@ -732,11 +732,21 @@ List<({String label, String value})> buildProductSpecifications(
     }
   }
 
-  addIfPresent('Pack Size', item.packUnitLabel);
+  final resolvedPackSize =
+      (item.packSize != null && item.packSize!.trim().isNotEmpty)
+          ? item.packSize
+          : item.packUnitLabel;
+  addIfPresent('Pack Size', resolvedPackSize);
+  addIfPresent('Pack Configuration', item.packConfigUnits);
+  addIfPresent('Packaging Type', item.packagingType);
+  addIfPresent('Product Form', item.productForm);
   addIfPresent('Brand', item.brand);
+  addIfPresent('Manufacturer', item.manufacturer);
   addIfPresent('Category', item.category);
   addIfPresent('Sub-Category', item.subCategory);
   addIfPresent('Shelf Life', item.shelfLife);
+  addIfPresent('Storage Type', item.storageType);
+  addIfPresent('FSSAI / Licence No.', item.fssai);
   addIfPresent('Origin', item.origin);
   addIfPresent('Dietary Type', item.dietaryType);
   if (item.nutritionalInfo != null &&

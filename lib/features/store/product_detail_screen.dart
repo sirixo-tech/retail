@@ -10,6 +10,7 @@ import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/taza_product_card.dart';
+import 'product_reviews_and_subscription_widgets.dart';
 import 'product_viewer_widgets.dart';
 
 /// Flagship SelfX Product Detail Screen (standalone & expanded viewer target).
@@ -58,6 +59,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   Timer? _cartUpdatingTimer;
   double _collapseOverscrollAccum = 0.0;
   double _appBarDragAccum = 0.0;
+  double? _liveAvgRating;
+  int? _liveReviewCount;
 
   @override
   void initState() {
@@ -76,6 +79,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
 
   void _syncFromWidget() {
     _activeItem = widget.item;
+    _liveAvgRating = null;
+    _liveReviewCount = null;
     _selectedSize =
         _activeItem.sizes.isNotEmpty ? _activeItem.sizes.first : null;
     _selectedColor =
@@ -249,19 +254,23 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       widget.store.etaMinutes,
       fallbackLabel: widget.store.deliveryPromiseLabel,
     );
+    final effectiveItemRating = (_liveAvgRating != null && _liveAvgRating! > 0)
+        ? _liveAvgRating
+        : _activeItem.rating;
+    final effectiveReviewCount = _liveReviewCount ?? _activeItem.reviewCount;
     final double? ratingValue =
-        (_activeItem.rating != null && _activeItem.rating! > 0)
-            ? _activeItem.rating
+        (effectiveItemRating != null && effectiveItemRating > 0)
+            ? effectiveItemRating
             : (widget.store.rating != null && widget.store.rating! > 0
                 ? widget.store.rating
                 : null);
     final ratingLabel = ratingValue == null
         ? null
-        : (_activeItem.rating != null &&
-                _activeItem.rating! > 0 &&
-                _activeItem.reviewCount != null &&
-                _activeItem.reviewCount! > 0
-            ? '${ratingValue.toStringAsFixed(1)} (${_activeItem.reviewCount})'
+        : (effectiveItemRating != null &&
+                effectiveItemRating > 0 &&
+                effectiveReviewCount != null &&
+                effectiveReviewCount > 0
+            ? '${ratingValue.toStringAsFixed(1)} ($effectiveReviewCount)'
             : ratingValue.toStringAsFixed(1));
     final specs = buildProductSpecifications(
       _activeItem,
@@ -572,6 +581,13 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                     'Inclusive of all taxes',
                     style: TextStyle(fontSize: 11.5, color: taza.inkMuted),
                   ),
+                  if (_activeItem.isSubscribable) ...[
+                    const SizedBox(height: 14),
+                    ProductSubscribeCard(
+                      item: _activeItem,
+                      store: widget.store,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -620,6 +636,28 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
               ),
             ),
           ],
+
+          // 3b. Live Verified Product Reviews & Ratings
+          const SliverToBoxAdapter(child: SizedBox(height: 10)),
+          SliverToBoxAdapter(
+            child: Container(
+              color: cardBg,
+              padding: const EdgeInsets.all(16),
+              child: ProductReviewsSection(
+                store: widget.store,
+                item: _activeItem,
+                onSummaryUpdated: (avg, cnt) {
+                  if (mounted &&
+                      (_liveAvgRating != avg || _liveReviewCount != cnt)) {
+                    setState(() {
+                      _liveAvgRating = avg;
+                      _liveReviewCount = cnt;
+                    });
+                  }
+                },
+              ),
+            ),
+          ),
 
           // 4. Pairs well with responsive Cross-Sell Strip
           if (widget.relatedItems.isNotEmpty)

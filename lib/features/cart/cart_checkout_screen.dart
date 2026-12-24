@@ -29,6 +29,8 @@ class CartCheckoutScreen extends StatefulWidget {
 class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   static const Uuid _uuid = Uuid();
   final TextEditingController _couponCtrl = TextEditingController();
+  final TextEditingController _giftCardCodeCtrl = TextEditingController();
+  final TextEditingController _giftCardPinCtrl = TextEditingController();
 
   int _step = 0; // 0 = Your Cart, 1 = Checkout
   CartQuote? _quote;
@@ -49,6 +51,13 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   bool _walletEnabled = false;
 
   String? _appliedCoupon;
+  String? _appliedGiftCardCode;
+  String? _appliedGiftCardPin;
+  GiftCardLookupResult? _verifiedGiftCard;
+  bool _lookingUpGiftCard = false;
+  bool _giftCardExpanded = false;
+  bool _giftCardRequiresPin = false;
+  String? _giftCardLookupError;
   DeliverySlot? _selectedSlot;
   int _tipPaise = 0;
   Set<String> _selectedInstructions = <String>{};
@@ -73,6 +82,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   @override
   void dispose() {
     _couponCtrl.dispose();
+    _giftCardCodeCtrl.dispose();
+    _giftCardPinCtrl.dispose();
     super.dispose();
   }
 
@@ -125,7 +136,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final itemsSig =
         state.cartItems.map((c) => '${c.lineKey}:${c.qty}').join(',');
     final addr = state.activeAddress;
-    return '$itemsSig|${_appliedCoupon ?? ''}|delivery|${_selectedSlot?.id ?? ''}|${_selectedSlot?.date ?? ''}|$_tipPaise|$_redeemLoyalty|${addr?.pincode ?? ''}|${addr?.state ?? ''}';
+    return '$itemsSig|${_appliedCoupon ?? ''}|${_appliedGiftCardCode ?? ''}|${_appliedGiftCardPin ?? ''}|delivery|${_selectedSlot?.id ?? ''}|${_selectedSlot?.date ?? ''}|$_tipPaise|$_redeemLoyalty|${addr?.pincode ?? ''}|${addr?.state ?? ''}';
   }
 
   String _buildCheckoutAttemptSignature(
@@ -234,6 +245,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         store.slug,
         items: state.cartItems,
         couponCode: _appliedCoupon,
+        giftCardCode: _appliedGiftCardCode,
+        giftCardPin: _appliedGiftCardPin,
         fulfillmentType: 'delivery',
         deliverySlotId: _selectedSlot?.id,
         deliverySlotDate: _selectedSlot?.date,
@@ -291,6 +304,81 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     _checkoutIdempotencyKey = null;
     _refreshServerQuote();
     UserToast.info('Coupon removed');
+  }
+
+  Future<void> _applyGiftCard() async {
+    final state = AppStateScope.of(context);
+    final store = state.cartStore;
+    if (store == null) return;
+    final code = _giftCardCodeCtrl.text.trim().toUpperCase();
+    final pin = _giftCardPinCtrl.text.trim();
+    if (code.isEmpty) {
+      setState(() => _giftCardLookupError = 'Enter a gift card code.');
+      return;
+    }
+
+    setState(() {
+      _lookingUpGiftCard = true;
+      _giftCardLookupError = null;
+    });
+    try {
+      final res = await state.api.lookupGiftCard(
+        store.slug,
+        code,
+        pin: pin.isNotEmpty ? pin : null,
+      );
+      if (!mounted) return;
+      if (!res.valid) {
+        setState(() {
+          _lookingUpGiftCard = false;
+          _giftCardRequiresPin = res.requiresPin || _giftCardRequiresPin;
+          _giftCardLookupError = res.error ?? 'Invalid gift card code.';
+        });
+        return;
+      }
+      setState(() {
+        _lookingUpGiftCard = false;
+        _verifiedGiftCard = res;
+        _appliedGiftCardCode = res.code;
+        _appliedGiftCardPin = pin.isNotEmpty ? pin : null;
+        _giftCardCodeCtrl.text = res.code;
+        _giftCardLookupError = null;
+        _giftCardExpanded = true;
+      });
+      _lastQuoteSignature = '';
+      _checkoutIdempotencyKey = null;
+      await _refreshServerQuote();
+      if (!mounted) return;
+      if (_quote?.giftCardError != null && _quote!.giftCardError!.isNotEmpty) {
+        UserToast.warning(_quote!.giftCardError!);
+      } else {
+        UserToast.success(
+          'Gift card ${res.code} verified (Bal ${formatPaise(res.balancePaise)})',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lookingUpGiftCard = false;
+        _giftCardLookupError = e.toString();
+      });
+    }
+  }
+
+  void _removeGiftCard() {
+    setState(() {
+      _appliedGiftCardCode = null;
+      _appliedGiftCardPin = null;
+      _verifiedGiftCard = null;
+      _giftCardRequiresPin = false;
+      _giftCardLookupError = null;
+      _giftCardCodeCtrl.clear();
+      _giftCardPinCtrl.clear();
+    });
+    _lastQuoteSignature = '';
+    _checkoutIdempotencyKey = null;
+    _refreshServerQuote();
+    UserToast.info('Gift card removed');
   }
 
   Future<void> _openDeliveryOptionsSheet(CartQuote currentQuote) async {
@@ -580,7 +668,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     }
 
     if (_selectedPayment == 'wallet' &&
-        _storeWalletPaise < quote.grandTotalPaise) {
+        _storeWalletPaise < quote.effectivePayablePaise) {
       UserToast.warning(
         'Store wallet balance (${formatPaise(_storeWalletPaise)}) is lower than order total.',
       );
@@ -637,6 +725,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         customerPhone: customerPhone,
         customerEmail: state.shopper?.email,
         couponCode: _appliedCoupon,
+        giftCardCode: _appliedGiftCardCode,
+        giftCardPin: _appliedGiftCardPin,
         fulfillmentType: 'delivery',
         deliverySlot: _selectedSlot,
         redeemPoints: _redeemLoyalty ? (_storeLoyalty?.pointsBalance ?? 0) : 0,
@@ -1107,6 +1197,84 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
         const SizedBox(height: 14),
 
+        // 1b. Crisp Mint-Green Auto-Applied BOGO / Slab Promotions Savings Banner
+        if (quote.appliedPromotions.isNotEmpty || quote.promoDiscountPaise > 0) ...[
+          Container(
+            key: const Key('cart_auto_promo_banner'),
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: taza.mintBg,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: taza.mintBorder),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      color: taza.mintText,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        quote.appliedPromotions.isNotEmpty
+                            ? quote.appliedPromotions.map((p) => p.name).join(' · ')
+                            : 'Auto-Applied Promotion Savings',
+                        style: TazaType.badge(
+                          size: 13,
+                          color: taza.mintText,
+                          weight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    if (quote.promoDiscountPaise > 0)
+                      Text(
+                        '-${formatPaise(quote.promoDiscountPaise)}',
+                        style: TazaType.price(
+                          size: 13.5,
+                          color: taza.mintText,
+                        ),
+                      ),
+                  ],
+                ),
+                if (quote.freeItems.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: quote.freeItems
+                        .map(
+                          (fi) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: taza.mintText,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'FREE · ${fi.name}${fi.qty > 1 ? ' × ${fi.qty.toStringAsFixed(fi.qty.truncateToDouble() == fi.qty ? 0 : 1)}' : ''}',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+
         // 2. Grouped Line-Item Card (Image 7)
         Container(
           decoration: BoxDecoration(
@@ -1137,16 +1305,46 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              items[i].item.name,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: taza.ink,
-                              ),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 3,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  items[i].item.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13.5,
+                                    color: taza.ink,
+                                  ),
+                                ),
+                                if (quote.freeQtyForItem(items[i].item.id) > 0)
+                                  TazaMintBadge(
+                                    key: Key('cart_item_free_pill_${items[i].item.id}'),
+                                    label: quote.freeQtyForItem(items[i].item.id) > 1
+                                        ? '${quote.freeQtyForItem(items[i].item.id).round()} FREE'
+                                        : 'FREE',
+                                    fontSize: 9.5,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                  ),
+                              ],
                             ),
+                            if ((quote.lineDiscounts[items[i].item.id] ?? 0) > 0) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                'Promo savings -${formatPaise(quote.lineDiscounts[items[i].item.id]!)}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: taza.mintText,
+                                ),
+                              ),
+                            ],
                             if ([
                               if (items[i].item.packUnitLabel.isNotEmpty)
                                 items[i].item.packUnitLabel,
@@ -1364,6 +1562,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
             ),
           ),
         ),
+
+        const SizedBox(height: 12),
+
+        // 4b. "Have a Gift Card?" Card (Lookup, Verified Balance, Discount & Remove)
+        _buildGiftCardCard(quote),
 
         // 5. Loyalty Points Redeem Card (if enabled)
         if (_storeLoyalty != null && _storeLoyalty!.enabled) ...[
@@ -1655,11 +1858,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                     final gw = gateways[i];
                     final isWallet = gw.provider == 'wallet';
                     final walletInsufficient =
-                        isWallet && walletBalancePaise < quote.grandTotalPaise;
+                        isWallet && walletBalancePaise < quote.effectivePayablePaise;
                     final selected = _selectedPayment == gw.provider;
                     final subtitleText = isWallet
                         ? (walletInsufficient
-                            ? 'Available balance: ${formatPaise(walletBalancePaise)} · Insufficient for ${formatPaise(quote.grandTotalPaise)}'
+                            ? 'Available balance: ${formatPaise(walletBalancePaise)} · Insufficient for ${formatPaise(quote.effectivePayablePaise)}'
                             : 'Available balance: ${formatPaise(walletBalancePaise)}')
                         : (gw.subtitle ?? 'Instant checkout');
 
@@ -1667,7 +1870,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                       key: Key('payment_option_${gw.provider}'),
                       onTap: walletInsufficient
                           ? () => UserToast.warning(
-                                'Store wallet balance (${formatPaise(walletBalancePaise)}) is less than ${formatPaise(quote.grandTotalPaise)}.',
+                                'Store wallet balance (${formatPaise(walletBalancePaise)}) is less than ${formatPaise(quote.effectivePayablePaise)}.',
                               )
                           : () => setState(() => _selectedPayment = gw.provider),
                       child: AnimatedContainer(
@@ -1757,6 +1960,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
         const SizedBox(height: 16),
 
+        // 3b. "Have a Gift Card?" Card at Checkout
+        _buildGiftCardCard(quote),
+        const SizedBox(height: 14),
+
         // 4. Order Summary Card (Image 9)
         _BillDetailsCard(
           title: 'Order Summary',
@@ -1766,6 +1973,176 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           showMrpStrike: _storeDetail?.showMrpStrike ?? state.showMrpStrike,
         ),
       ],
+    );
+  }
+
+  Widget _buildGiftCardCard(CartQuote quote) {
+    final taza = context.taza;
+    final hasApplied = _appliedGiftCardCode != null &&
+        _appliedGiftCardCode!.trim().isNotEmpty;
+    final appliedBalancePaise = quote.appliedGiftCard?.balancePaise ??
+        _verifiedGiftCard?.balancePaise ??
+        0;
+    final appliedDiscPaise = quote.giftCardDiscountPaise > 0
+        ? quote.giftCardDiscountPaise
+        : (quote.appliedGiftCard?.appliedPaise ?? 0);
+    final errText = _giftCardLookupError ?? quote.giftCardError;
+
+    return Container(
+      key: const Key('cart_gift_card_section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: taza.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: hasApplied ? taza.mintBorder : taza.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const Key('cart_gc_toggle_btn'),
+            onTap: hasApplied
+                ? null
+                : () => setState(() => _giftCardExpanded = !_giftCardExpanded),
+            borderRadius: BorderRadius.circular(10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.card_giftcard_rounded,
+                  color: hasApplied ? taza.mintText : taza.cocoa,
+                  size: 22,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasApplied
+                            ? 'Gift Card $_appliedGiftCardCode applied'
+                            : 'Have a Gift Card?',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14.5,
+                          color: taza.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hasApplied
+                            ? 'Verified balance ${formatPaise(appliedBalancePaise)}'
+                                '${appliedDiscPaise > 0 ? ' · Saving ${formatPaise(appliedDiscPaise)}' : ''}'
+                            : 'Redeem your store gift card or voucher code',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: hasApplied ? taza.mintText : taza.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (hasApplied)
+                  TextButton(
+                    key: const Key('cart_gc_remove_btn'),
+                    onPressed: _removeGiftCard,
+                    child: Text(
+                      'Remove',
+                      style: TextStyle(
+                        color: taza.dealRed,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    _giftCardExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: taza.inkMuted,
+                  ),
+              ],
+            ),
+          ),
+          if (!hasApplied && _giftCardExpanded) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('cart_gc_code_input'),
+                    controller: _giftCardCodeCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    onSubmitted: (_) => _applyGiftCard(),
+                    decoration: const InputDecoration(
+                      hintText: 'Enter code (e.g. SXGC-...)',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    key: const Key('cart_gc_apply_btn'),
+                    onPressed: _lookingUpGiftCard ? null : _applyGiftCard,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: taza.brand,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: _lookingUpGiftCard
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Apply',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+            if (_giftCardRequiresPin) ...[
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('cart_gc_pin_input'),
+                controller: _giftCardPinCtrl,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                onSubmitted: (_) => _applyGiftCard(),
+                decoration: const InputDecoration(
+                  hintText: 'Enter 4-digit Gift Card PIN',
+                  prefixIcon: Icon(Icons.pin_outlined, size: 18),
+                  isDense: true,
+                ),
+              ),
+            ],
+            if (errText != null && errText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                errText,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: taza.dealRed,
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
     );
   }
 
@@ -1853,7 +2230,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                formatPaise(quote.grandTotalPaise),
+                                formatPaise(quote.effectivePayablePaise),
                                 maxLines: 1,
                                 style: TazaType.price(
                                   size: 16,
@@ -1923,8 +2300,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final ctaLabel = blockedByClosed
         ? 'Closed · ${(nextOpen != null && nextOpen.trim().isNotEmpty) ? nextOpen.trim() : 'Opens Soon'}'
         : (_selectedPayment == 'cod'
-            ? 'Place Order · ${formatPaise(quote.grandTotalPaise)}'
-            : 'Pay ${formatPaise(quote.grandTotalPaise)}');
+            ? 'Place Order · ${formatPaise(quote.effectivePayablePaise)}'
+            : 'Pay ${formatPaise(quote.effectivePayablePaise)}');
 
     return Container(
       decoration: BoxDecoration(
@@ -2053,6 +2430,15 @@ class _BillDetailsCard extends StatelessWidget {
               value: '-${formatPaise(quote.itemSavingsPaise)}',
               isMint: true,
             ),
+          if (quote.promoDiscountPaise > 0)
+            _BillLineRow(
+              key: const Key('bill_auto_promo_row'),
+              label: quote.appliedPromotions.length == 1
+                  ? quote.appliedPromotions.first.name
+                  : 'Auto Promotion',
+              value: '-${formatPaise(quote.promoDiscountPaise)}',
+              isMint: true,
+            ),
           if (quote.couponDiscountPaise > 0)
             _BillLineRow(
               label: 'Coupon (${quote.appliedCouponCode ?? 'PROMO'})',
@@ -2063,6 +2449,14 @@ class _BillDetailsCard extends StatelessWidget {
             _BillLineRow(
               label: 'Loyalty discount',
               value: '-${formatPaise(quote.loyaltyDiscountPaise)}',
+              isMint: true,
+            ),
+          if (quote.giftCardDiscountPaise > 0)
+            _BillLineRow(
+              key: const Key('bill_gift_card_row'),
+              label:
+                  'Gift Card${quote.appliedGiftCard != null ? ' (${quote.appliedGiftCard!.code})' : ''}',
+              value: '-${formatPaise(quote.giftCardDiscountPaise)}',
               isMint: true,
             ),
           if (quote.packagingFeePaise > 0)
@@ -2122,7 +2516,7 @@ class _BillDetailsCard extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                formatPaise(quote.grandTotalPaise),
+                formatPaise(quote.effectivePayablePaise),
                 key: const Key('cart_grand_total_text'),
                 style: TazaType.price(size: 19, color: taza.ink),
               ),

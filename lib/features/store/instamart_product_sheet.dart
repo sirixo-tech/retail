@@ -11,6 +11,7 @@ import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/taza_category_icon.dart';
 import 'product_detail_screen.dart';
+import 'product_reviews_and_subscription_widgets.dart';
 import 'product_viewer_widgets.dart';
 
 /// Launches the flagship 60-FPS Instamart-style SelfX Product Viewer with:
@@ -984,6 +985,25 @@ class _InstamartProductPopupPageState extends State<_InstamartProductPopupPage>
                                   setState(() => _selectedColor = c),
                             ),
                           ],
+
+                          // Subscribe & Save CTA (Daily Essentials / Milk Subscriptions)
+                          if (item.isSubscribable) ...[
+                            const SizedBox(height: 14),
+                            ProductSubscribeCard(
+                              item: item,
+                              store: widget.store,
+                              compact: true,
+                            ),
+                          ],
+
+                          // Expandable Verified Product Reviews & Write a Review
+                          const SizedBox(height: 14),
+                          ProductReviewsSection(
+                            key: ValueKey('peek_reviews_${item.id}'),
+                            store: widget.store,
+                            item: item,
+                            compact: true,
+                          ),
                         ],
                       ),
                     ),

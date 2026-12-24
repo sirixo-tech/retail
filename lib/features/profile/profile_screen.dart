@@ -12,6 +12,7 @@ import '../../widgets/taza_animations.dart';
 import '../address/address_book_screen.dart';
 import '../auth/auth_screen.dart';
 import '../orders/orders_hub_screen.dart';
+import '../subscriptions/subscriptions_screen.dart';
 import 'about_us_screen.dart';
 import 'account_privacy_screen.dart';
 import 'wishlist_screen.dart';
@@ -258,24 +259,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.account_balance_wallet_outlined,
                       color: Color(0xFFFDE2B8),
                       size: 17,
                     ),
-                    SizedBox(width: 7),
-                    Text(
-                      'STORE WALLETS & REWARDS',
-                      style: TextStyle(
-                        fontFamily: AppTheme.fontFamily,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
-                        color: Color(0xFFFDE2B8),
+                    const SizedBox(width: 7),
+                    const Expanded(
+                      child: Text(
+                        'STORE WALLETS & REWARDS',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppTheme.fontFamily,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.8,
+                          color: Color(0xFFFDE2B8),
+                        ),
                       ),
                     ),
+                    if (state.isSignedIn)
+                      InkWell(
+                        key: const Key('profile_wallet_topup_btn'),
+                        onTap: () => Navigator.of(context).push(
+                          TazaPageRoute<void>(
+                            builder: (_) => const SubscriptionsScreen(
+                              openTopupOnLoad: true,
+                            ),
+                          ),
+                        ),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: const Text(
+                            '+ Top Up',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -428,6 +466,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
+                // My Subscriptions -> Daily Essentials / Milk Subscriptions & Wallet Top-Up
+                ListTile(
+                  key: const Key('profile_subscriptions_tile'),
+                  leading: _ProfileIconBadge(
+                    icon: Icons.autorenew_rounded,
+                    color: taza.mintText,
+                  ),
+                  title: Text(
+                    'My Subscriptions',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: taza.ink,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Daily milk, essentials, morning drops & wallet',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                  ),
+                  trailing:
+                      Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
+                  onTap: () => Navigator.of(context).push(
+                    TazaPageRoute<void>(
+                      builder: (_) => const SubscriptionsScreen(),
+                    ),
+                  ),
+                ),
+
+                Divider(height: 1, color: taza.border),
+
                 // Appearance Expandable Inline Dropdown Tile (Light | Dark | System)
                 InkWell(
                   key: const Key('profile_appearance_tile'),

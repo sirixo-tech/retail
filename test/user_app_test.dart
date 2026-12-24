@@ -29,6 +29,7 @@ import 'package:user_app/features/search/global_search_screen.dart';
 import 'package:user_app/features/splash/taza_splash_screen.dart';
 import 'package:user_app/features/store/instamart_product_sheet.dart';
 import 'package:user_app/features/store/product_detail_screen.dart';
+import 'package:user_app/features/store/product_viewer_widgets.dart';
 import 'package:user_app/features/store/storefront_screen.dart';
 import 'package:user_app/main.dart';
 import 'package:user_app/state/app_state.dart';
@@ -685,6 +686,8 @@ class FakeUserApiClient implements UserApiClient {
     String slug, {
     required List<CartItem> items,
     String? couponCode,
+    String? giftCardCode,
+    String? giftCardPin,
     String fulfillmentType = 'delivery',
     String? deliverySlotId,
     String? deliverySlotDate,
@@ -775,6 +778,8 @@ class FakeUserApiClient implements UserApiClient {
     String? customerPhone,
     String? customerEmail,
     String? couponCode,
+    String? giftCardCode,
+    String? giftCardPin,
     String fulfillmentType = 'delivery',
     DeliverySlot? deliverySlot,
     int redeemPoints = 0,
@@ -967,6 +972,168 @@ class FakeUserApiClient implements UserApiClient {
         ticketNumber: 'TKT-901',
         subject: subject,
         status: 'open',
+      );
+
+  @override
+  Future<ProductReviewsPage> fetchProductReviews(
+    String slug,
+    String itemId, {
+    int page = 1,
+    int perPage = 10,
+  }) async =>
+      const ProductReviewsPage();
+
+  @override
+  Future<ProductReviewItem> submitProductReview(
+    String slug,
+    String itemId, {
+    required int rating,
+    String? title,
+    String? body,
+  }) async =>
+      ProductReviewItem(
+        id: 'rev-1',
+        storeItemId: itemId,
+        reviewerName: 'Shopper',
+        isVerifiedPurchase: true,
+        rating: rating,
+        title: title,
+        body: body,
+      );
+
+  @override
+  Future<GiftCardLookupResult> lookupGiftCard(
+    String slug,
+    String code, {
+    String? pin,
+  }) async =>
+      GiftCardLookupResult(
+        valid: true,
+        code: code.toUpperCase(),
+        balancePaise: 50000,
+      );
+
+  @override
+  Future<CustomerSubscriptionsPage> fetchStoreSubscriptions(String slug) async =>
+      const CustomerSubscriptionsPage(walletBalancePaise: 0, subscriptions: []);
+
+  @override
+  Future<List<CustomerSubscription>> fetchGlobalSubscriptions() async => const [];
+
+  @override
+  Future<CustomerSubscription> createSubscription(
+    String slug, {
+    required String storeItemId,
+    required double qty,
+    required String frequency,
+    String deliverySlot = '06:00-08:00',
+    String? startDate,
+    bool noRingDoorstepDrop = true,
+    String? addressId,
+    Map<String, dynamic>? addressSnapshot,
+    String? notes,
+  }) async =>
+      CustomerSubscription(
+        id: 'sub-1',
+        storeId: 'store-1',
+        storeSlug: slug,
+        storeItemId: storeItemId,
+        itemName: 'Daily Essential',
+        qty: qty,
+        frequency: frequency,
+        deliverySlot: deliverySlot,
+        noRingDoorstepDrop: noRingDoorstepDrop,
+        startDate: startDate,
+      );
+
+  @override
+  Future<CustomerSubscription> updateSubscription(
+    String slug,
+    String subscriptionId, {
+    double? qty,
+    String? frequency,
+    String? deliverySlot,
+    bool? noRingDoorstepDrop,
+  }) async =>
+      CustomerSubscription(
+        id: subscriptionId,
+        storeId: 'store-1',
+        storeSlug: slug,
+        storeItemId: 'item-1',
+        qty: qty ?? 1,
+        frequency: frequency ?? 'daily',
+        deliverySlot: deliverySlot ?? '06:00-08:00',
+        noRingDoorstepDrop: noRingDoorstepDrop ?? true,
+      );
+
+  @override
+  Future<void> skipSubscriptionDate(
+    String slug,
+    String subscriptionId, {
+    required String skipDate,
+    String? reason,
+  }) async {}
+
+  @override
+  Future<CustomerSubscription> pauseSubscription(
+    String slug,
+    String subscriptionId, {
+    String? pausedFrom,
+    String? pausedUntil,
+  }) async =>
+      CustomerSubscription(
+        id: subscriptionId,
+        storeId: 'store-1',
+        storeSlug: slug,
+        storeItemId: 'item-1',
+        qty: 1,
+        frequency: 'daily',
+        status: 'paused',
+      );
+
+  @override
+  Future<CustomerSubscription> resumeSubscription(
+    String slug,
+    String subscriptionId,
+  ) async =>
+      CustomerSubscription(
+        id: subscriptionId,
+        storeId: 'store-1',
+        storeSlug: slug,
+        storeItemId: 'item-1',
+        qty: 1,
+        frequency: 'daily',
+        status: 'active',
+      );
+
+  @override
+  Future<void> cancelSubscription(String slug, String subscriptionId) async {}
+
+  @override
+  Future<WalletTopupIntent> initiateWalletTopup(
+    String slug, {
+    required int amountPaise,
+    String provider = 'upi',
+  }) async =>
+      WalletTopupIntent(
+        intentId: 'intent-1',
+        gatewayOrderId: 'wtop_TEST123',
+        provider: provider,
+        amountPaise: amountPaise,
+      );
+
+  @override
+  Future<WalletTopupVerifyResult> verifyWalletTopup(
+    String slug, {
+    required String intentId,
+    required String gatewayPaymentId,
+    String? signature,
+  }) async =>
+      WalletTopupVerifyResult(
+        ok: true,
+        intentId: intentId,
+        creditedPaise: 50000,
+        balancePaise: 50000,
       );
 }
 
@@ -1719,7 +1886,7 @@ void main() {
     expect(api.lastCheckoutPaymentMethod, isNot('wallet'));
   });
 
-  testWidgets('20. OrderCelebrationScreen renders warm cream confirmation, PIN & Track CTA without dark-store leak',
+  testWidgets('20. OrderCelebrationScreen renders simplified confirmation, Delivery OTP & View Order CTA without redundant cards',
       (tester) async {
     final api = FakeUserApiClient();
     final state = AppState(api: api, skipInitialLoad: true);
@@ -1740,12 +1907,22 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
+    expect(find.byKey(const Key('celebration_back_btn')), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
     expect(find.byKey(const Key('celebration_confetti_canvas')), findsOneWidget);
     expect(find.text('Order Confirmed!'), findsOneWidget);
-    expect(find.text('ESTIMATED ARRIVAL'), findsOneWidget);
+    expect(find.byKey(const Key('celebration_delivery_otp_card')), findsOneWidget);
     expect(find.byKey(const Key('celebration_delivery_otp')), findsOneWidget);
     expect(find.text('739120'), findsOneWidget);
     expect(find.byKey(const Key('celebration_track_live_btn')), findsOneWidget);
+    expect(find.text('View Order'), findsOneWidget);
+    expect(find.text('Continue Shopping'), findsOneWidget);
+
+    // Removed redundant splash elements (live on LiveTrackingScreen instead)
+    expect(find.text('ESTIMATED ARRIVAL'), findsNothing);
+    expect(find.text('Order Status'), findsNothing);
+    expect(find.textContaining('Token #088'), findsNothing);
+    expect(find.textContaining('Order #TZ-2026'), findsNothing);
     expect(find.textContaining('Dark Store'), findsNothing);
     expect(find.textContaining('Warehouse'), findsNothing);
   });
@@ -5209,5 +5386,151 @@ void main() {
     expect(received, isNull);
 
     await tester.runAsync(() => service.dispose());
+  });
+
+  testWidgets(
+      '64. ProductItem parses full Product Master specifications & ProductSpecsSection renders non-empty specs only',
+      (tester) async {
+    final fullItem = ProductItem.fromJson({
+      'id': 'pm-101',
+      'name': 'Organic Gir Cow A2 Ghee',
+      'selling_price_paise': 84900,
+      'mrp_paise': 99900,
+      'unit_short': '500ml',
+      'pack_size': '500 ml Glass Jar',
+      'pack_config_units': '1 × 500 ml',
+      'packaging_type': 'Glass Jar',
+      'product_form': 'Clarified Butter',
+      'selling_format': 'Single Pack',
+      'storage_type': 'Cool & Dry Place',
+      'fssai_license_no': '10021043000123',
+      'manufacturer': 'Taza Heritage Dairy Pvt Ltd',
+      'shelf_life_value': 9,
+      'shelf_life_unit': 'months',
+      'inventory_classification': 'company_food',
+      'brand': 'Taza Farms',
+    });
+
+    expect(fullItem.packSize, '500 ml Glass Jar');
+    expect(fullItem.packConfigUnits, '1 × 500 ml');
+    expect(fullItem.packagingType, 'Glass Jar');
+    expect(fullItem.productForm, 'Clarified Butter');
+    expect(fullItem.sellingFormat, 'Single Pack');
+    expect(fullItem.storageType, 'Cool & Dry Place');
+    expect(fullItem.fssai, '10021043000123');
+    expect(fullItem.manufacturer, 'Taza Heritage Dairy Pvt Ltd');
+    expect(fullItem.shelfLife, '9 months');
+    expect(fullItem.inventoryClassification, 'company_food');
+
+    // Verify fallbacks for storage_instructions / fssai_license / singular shelf life
+    final fallbackItem = ProductItem.fromJson({
+      'id': 'pm-102',
+      'name': 'Cold Pressed Milk',
+      'selling_price_paise': 7500,
+      'unit_short': '1 L',
+      'storage_instructions': 'Keep refrigerated at 4°C',
+      'fssai_license': '21223000999888',
+      'shelf_life_value': 1,
+      'shelf_life_unit': 'days',
+    });
+    expect(fallbackItem.storageType, 'Keep refrigerated at 4°C');
+    expect(fallbackItem.fssai, '21223000999888');
+    expect(fallbackItem.shelfLife, '1 day');
+
+    final specs = buildProductSpecifications(
+      fullItem,
+      returnPolicy: const ReturnPolicy(enabled: false),
+    );
+    final byLabel = {for (final s in specs) s.label: s.value};
+    expect(byLabel['Pack Size'], '500 ml Glass Jar');
+    expect(byLabel['Pack Configuration'], '1 × 500 ml');
+    expect(byLabel['Packaging Type'], 'Glass Jar');
+    expect(byLabel['Product Form'], 'Clarified Butter');
+    expect(byLabel['Manufacturer'], 'Taza Heritage Dairy Pvt Ltd');
+    expect(byLabel['Shelf Life'], '9 months');
+    expect(byLabel['Storage Type'], 'Cool & Dry Place');
+    expect(byLabel['FSSAI / Licence No.'], '10021043000123');
+
+    // Empty fields hidden when absent; Pack Size falls back to packUnitLabel
+    final sparseSpecs = buildProductSpecifications(
+      fallbackItem,
+      returnPolicy: const ReturnPolicy(enabled: false),
+    );
+    final sparseLabels = sparseSpecs.map((e) => e.label).toSet();
+    expect(sparseLabels.contains('Pack Size'), isTrue);
+    expect(
+      sparseSpecs.firstWhere((e) => e.label == 'Pack Size').value,
+      '1 L',
+    );
+    expect(sparseLabels.contains('Pack Configuration'), isFalse);
+    expect(sparseLabels.contains('Packaging Type'), isFalse);
+    expect(sparseLabels.contains('Product Form'), isFalse);
+    expect(sparseLabels.contains('Manufacturer'), isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: ProductSpecsSection(
+              item: fullItem,
+              returnPolicy: const ReturnPolicy(enabled: false),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pack Size'), findsOneWidget);
+    expect(find.text('500 ml Glass Jar'), findsOneWidget);
+    expect(find.text('Pack Configuration'), findsOneWidget);
+    expect(find.text('1 × 500 ml'), findsOneWidget);
+    expect(find.text('Packaging Type'), findsOneWidget);
+    expect(find.text('Glass Jar'), findsOneWidget);
+    expect(find.text('Product Form'), findsOneWidget);
+    expect(find.text('Clarified Butter'), findsOneWidget);
+    expect(find.text('Manufacturer'), findsOneWidget);
+    expect(find.text('Taza Heritage Dairy Pvt Ltd'), findsOneWidget);
+    expect(find.text('Shelf Life'), findsOneWidget);
+    expect(find.text('9 months'), findsOneWidget);
+    expect(find.text('Storage Type'), findsOneWidget);
+    expect(find.text('Cool & Dry Place'), findsOneWidget);
+    expect(find.text('FSSAI / Licence No.'), findsOneWidget);
+    expect(find.text('10021043000123'), findsOneWidget);
+  });
+
+  testWidgets(
+      '65. OrderCelebrationScreen View Order CTA navigates to LiveTrackingScreen & hides OTP card when absent',
+      (tester) async {
+    final api = FakeUserApiClient();
+    final state = AppState(api: api, skipInitialLoad: true);
+    const noOtpOrder = OrderSummary(
+      id: 'ord-no-otp',
+      number: 'TZ-84920',
+      trackingToken: 'trk_84920',
+      storeName: 'FreshBasket Indiranagar',
+      storeSlug: 'freshbasket-indiranagar',
+      status: 'placed',
+      totalPaise: 24500,
+      itemCount: 2,
+    );
+
+    await tester.pumpWidget(
+      _wrapApp(state, const OrderCelebrationScreen(order: noOtpOrder)),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Order Confirmed!'), findsOneWidget);
+    expect(find.byKey(const Key('celebration_delivery_otp_card')), findsNothing);
+    expect(find.byKey(const Key('celebration_delivery_otp')), findsNothing);
+    expect(find.text('View Order'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('celebration_track_live_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(LiveTrackingScreen), findsOneWidget);
   });
 }
