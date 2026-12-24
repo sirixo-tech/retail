@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Pos\Services;
 
+use App\Modules\Integrations\Support\TenantIntegrationStore;
 use App\Modules\Tenancy\Models\Store;
-use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -16,9 +16,10 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
- * Masked & Branded Delivery Calling (Blinkit / Zepto Click-to-Call Architecture).
- * Supports pluggable Exotel, Knowlarity, and Twilio Click-to-Call bridges with encrypted
- * platform credentials, post-delivery grace windows, inbound callback routing, and CDR audit logs.
+ * Masked & Branded Delivery Calling (Click-to-Call Bridge).
+ * Supports pluggable Exotel, Knowlarity, and Twilio Click-to-Call bridges with per-tenant
+ * encrypted credentials stored in tenant_integrations, post-delivery grace windows,
+ * inbound callback routing, and CDR audit logs.
  */
 class MaskedCallingService
 {
@@ -52,64 +53,86 @@ class MaskedCallingService
      *
      * @return array<string, mixed>
      */
-    public function getConfig(): array
+    public function getConfig(?string $tenantId = null): array
     {
-        $stored = PlatformConfig::all()['voice_calling'] ?? [];
-        if (! is_array($stored)) {
-            $stored = [];
+        $resolvedTenantId = trim((string) ($tenantId ?? '')) ?: (string) (app(TenantContext::class)->id() ?? '');
+        if ($resolvedTenantId === '') {
+            return $this->defaultConfig();
         }
 
+        $tenantContext = app(TenantContext::class);
+        $record = ($tenantContext->isBypassed() || $tenantContext->id() === $resolvedTenantId)
+            ? TenantIntegrationStore::get($resolvedTenantId, 'voice_calling')
+            : $tenantContext->actingAsTenant(
+                $resolvedTenantId,
+                static fn (): array => TenantIntegrationStore::get($resolvedTenantId, 'voice_calling'),
+            );
+
+        if ($record === []) {
+            return $this->defaultConfig();
+        }
+
+        $secrets = TenantIntegrationStore::decryptSecrets($record);
+        $fields = is_array($record['fields'] ?? null) ? $record['fields'] : [];
+
         $defaults = $this->defaultConfig();
-        $provider = strtolower(trim((string) ($stored['provider'] ?? $defaults['provider'])));
+        $provider = strtolower(trim((string) ($fields['provider'] ?? $defaults['provider'])));
         if (! in_array($provider, self::PROVIDERS, true)) {
             $provider = 'exotel';
         }
 
-        $exotel = array_merge($defaults['exotel'], is_array($stored['exotel'] ?? null) ? $stored['exotel'] : []);
-        $knowlarity = array_merge($defaults['knowlarity'], is_array($stored['knowlarity'] ?? null) ? $stored['knowlarity'] : []);
-        $twilio = array_merge($defaults['twilio'], is_array($stored['twilio'] ?? null) ? $stored['twilio'] : []);
+        $exotelRaw = is_array($fields['exotel'] ?? null) ? $fields['exotel'] : [];
+        $knowRaw = is_array($fields['knowlarity'] ?? null) ? $fields['knowlarity'] : [];
+        $twilioRaw = is_array($fields['twilio'] ?? null) ? $fields['twilio'] : [];
 
         return [
-            'enabled' => (bool) ($stored['enabled'] ?? false),
+            'enabled' => array_key_exists('enabled', $record)
+                ? (bool) $record['enabled']
+                : (bool) ($fields['enabled'] ?? false),
             'provider' => $provider,
-            'brand_caller_id' => trim((string) ($stored['brand_caller_id'] ?? '')) ?: $defaults['brand_caller_id'],
-            'grace_window_minutes' => max(0, min(240, (int) ($stored['grace_window_minutes'] ?? $defaults['grace_window_minutes']))),
-            'record_calls' => (bool) ($stored['record_calls'] ?? false),
-            'webhook_token' => trim((string) ($stored['webhook_token'] ?? '')),
+            'brand_caller_id' => trim((string) ($fields['brand_caller_id'] ?? '')) ?: $defaults['brand_caller_id'],
+            'grace_window_minutes' => max(0, min(240, (int) ($fields['grace_window_minutes'] ?? $defaults['grace_window_minutes']))),
+            'record_calls' => (bool) ($fields['record_calls'] ?? false),
+            'webhook_token' => trim((string) ($secrets['webhook_token'] ?? '')),
             'exotel' => [
-                'account_sid' => trim((string) ($exotel['account_sid'] ?? '')),
-                'api_key' => trim((string) ($exotel['api_key'] ?? '')),
-                'api_token' => trim((string) ($exotel['api_token'] ?? '')),
-                'subdomain' => $this->sanitizeSubdomain((string) ($exotel['subdomain'] ?? 'api.in.exotel.com')),
-                'exophone' => trim((string) ($exotel['exophone'] ?? ($exotel['caller_id'] ?? ''))),
+                'account_sid' => trim((string) ($exotelRaw['account_sid'] ?? ($fields['exotel_account_sid'] ?? ''))),
+                'api_key' => trim((string) ($exotelRaw['api_key'] ?? ($fields['exotel_api_key'] ?? ''))),
+                'api_token' => trim((string) ($secrets['exotel_api_token'] ?? '')),
+                'subdomain' => $this->sanitizeSubdomain((string) ($exotelRaw['subdomain'] ?? ($fields['exotel_subdomain'] ?? 'api.in.exotel.com'))),
+                'exophone' => trim((string) ($exotelRaw['exophone'] ?? ($exotelRaw['caller_id'] ?? ($fields['exotel_exophone'] ?? '')))),
             ],
             'knowlarity' => [
-                'sr_api_key' => trim((string) ($knowlarity['sr_api_key'] ?? '')),
-                'auth_token' => trim((string) ($knowlarity['auth_token'] ?? '')),
-                'sr_number' => trim((string) ($knowlarity['sr_number'] ?? ($knowlarity['virtual_number'] ?? ''))),
+                'sr_api_key' => trim((string) ($secrets['knowlarity_sr_api_key'] ?? '')),
+                'auth_token' => trim((string) ($secrets['knowlarity_auth_token'] ?? '')),
+                'sr_number' => trim((string) ($knowRaw['sr_number'] ?? ($knowRaw['virtual_number'] ?? ($fields['knowlarity_sr_number'] ?? '')))),
             ],
             'twilio' => [
-                'account_sid' => trim((string) ($twilio['account_sid'] ?? '')),
-                'auth_token' => trim((string) ($twilio['auth_token'] ?? '')),
-                'caller_id' => trim((string) ($twilio['caller_id'] ?? '')),
+                'account_sid' => trim((string) ($twilioRaw['account_sid'] ?? ($fields['twilio_account_sid'] ?? ''))),
+                'auth_token' => trim((string) ($secrets['twilio_auth_token'] ?? '')),
+                'caller_id' => trim((string) ($twilioRaw['caller_id'] ?? ($fields['twilio_caller_id'] ?? ''))),
             ],
         ];
     }
 
     /**
-     * Sanitized configuration safe to return to Super Admin UI (never exposes raw secrets).
+     * Sanitized configuration safe to return to the Tenant Integrations UI (never exposes raw secrets).
      *
      * @return array<string, mixed>
      */
-    public function getAdminConfig(): array
+    public function getTenantConfig(string $tenantId): array
     {
-        $cfg = $this->getConfig();
+        $cfg = $this->getConfig($tenantId);
 
         $exotelTokenSet = $cfg['exotel']['api_token'] !== '';
         $knowApiKeySet = $cfg['knowlarity']['sr_api_key'] !== '';
         $knowAuthSet = $cfg['knowlarity']['auth_token'] !== '';
         $twilioAuthSet = $cfg['twilio']['auth_token'] !== '';
         $webhookTokenSet = $cfg['webhook_token'] !== '';
+        $credsReady = $this->hasConfiguredCredentials($cfg);
+        $enabled = (bool) $cfg['enabled'];
+        $status = ($enabled && $credsReady)
+            ? 'connected'
+            : ($credsReady ? 'configured' : 'disconnected');
 
         $exotelOut = [
             'account_sid' => $cfg['exotel']['account_sid'],
@@ -136,13 +159,15 @@ class MaskedCallingService
         ];
 
         return [
-            'enabled' => (bool) $cfg['enabled'],
+            'enabled' => $enabled,
+            'status' => $status,
             'provider' => (string) $cfg['provider'],
             'brand_caller_id' => (string) $cfg['brand_caller_id'],
             'grace_window_minutes' => (int) $cfg['grace_window_minutes'],
             'record_calls' => (bool) $cfg['record_calls'],
+            'webhook_token' => $webhookTokenSet ? self::MASKED_SENTINEL : '',
             'webhook_token_configured' => $webhookTokenSet,
-            'credentials_configured' => $this->hasConfiguredCredentials($cfg),
+            'credentials_configured' => $credsReady,
             'exotel' => $exotelOut,
             'knowlarity' => $knowlarityOut,
             'twilio' => $twilioOut,
@@ -151,19 +176,35 @@ class MaskedCallingService
                 'knowlarity' => $knowlarityOut,
                 'twilio' => $twilioOut,
             ],
+            'webhook_urls' => [
+                'exotel' => url('/api/v1/webhooks/telephony/exotel'),
+                'knowlarity' => url('/api/v1/webhooks/telephony/knowlarity'),
+                'twilio' => url('/api/v1/webhooks/telephony/twilio'),
+            ],
         ];
     }
 
     /**
-     * Save Super Admin voice calling settings with encrypted secret persistence.
-     * Preserves already saved secrets when incoming values are blank or masked (`••••`).
+     * Backwards-compatible alias delegating to per-tenant sanitized configuration.
+     *
+     * @return array<string, mixed>
+     */
+    public function getAdminConfig(?string $tenantId = null): array
+    {
+        return $this->getTenantConfig($tenantId ?: (string) (app(TenantContext::class)->id() ?? ''));
+    }
+
+    /**
+     * Save Tenant voice calling settings into `tenant_integrations` (provider `voice_calling`)
+     * with encrypted secret persistence. Preserves already saved secrets when incoming values
+     * are blank or masked (`••••`).
      *
      * @param  array<string, mixed>  $incoming
      * @return array<string, mixed>
      */
-    public function saveConfig(array $incoming): array
+    public function saveTenantConfig(string $tenantId, array $incoming, ?string $storeId = null): array
     {
-        $existing = $this->getConfig();
+        $existing = $this->getConfig($tenantId);
         $providersIn = is_array($incoming['providers'] ?? null) ? $incoming['providers'] : [];
 
         $inExotel = array_merge(
@@ -249,11 +290,52 @@ class MaskedCallingService
             ],
         ];
 
-        $all = PlatformConfig::all();
-        $all['voice_calling'] = $updated;
-        PlatformConfig::put($all);
+        $virtualNumber = $this->virtualNumber($updated, $provider) ?? '';
+        $fields = [
+            'enabled' => (bool) $updated['enabled'],
+            'provider' => $updated['provider'],
+            'brand_caller_id' => $updated['brand_caller_id'],
+            'grace_window_minutes' => $updated['grace_window_minutes'],
+            'record_calls' => $updated['record_calls'],
+            'virtual_number' => $virtualNumber,
+            'exotel' => [
+                'account_sid' => $updated['exotel']['account_sid'],
+                'api_key' => $updated['exotel']['api_key'],
+                'subdomain' => $updated['exotel']['subdomain'],
+                'exophone' => $updated['exotel']['exophone'],
+            ],
+            'knowlarity' => [
+                'sr_number' => $updated['knowlarity']['sr_number'],
+            ],
+            'twilio' => [
+                'account_sid' => $updated['twilio']['account_sid'],
+                'caller_id' => $updated['twilio']['caller_id'],
+            ],
+        ];
 
-        return $this->getAdminConfig();
+        $secretsToEncrypt = array_filter([
+            'exotel_api_token' => $updated['exotel']['api_token'],
+            'knowlarity_sr_api_key' => $updated['knowlarity']['sr_api_key'],
+            'knowlarity_auth_token' => $updated['knowlarity']['auth_token'],
+            'twilio_auth_token' => $updated['twilio']['auth_token'],
+            'webhook_token' => $updated['webhook_token'],
+        ], static fn (string $v): bool => $v !== '');
+
+        $encryptedSecret = $secretsToEncrypt === [] ? '' : encrypt(json_encode($secretsToEncrypt));
+
+        $credsReady = $this->hasConfiguredCredentials($updated);
+        $status = ($updated['enabled'] && $credsReady)
+            ? 'connected'
+            : ($credsReady ? 'configured' : 'disconnected');
+
+        TenantIntegrationStore::put($tenantId, 'voice_calling', [
+            'enabled' => (bool) $updated['enabled'],
+            'status' => $status,
+            'fields' => $fields,
+            'secret' => $encryptedSecret,
+        ], $storeId);
+
+        return $this->getTenantConfig($tenantId);
     }
 
     public function isEnabledForStore(Store $store): bool
@@ -262,28 +344,30 @@ class MaskedCallingService
             ? $store->settings
             : (is_string($store->settings) ? (json_decode($store->settings, true) ?: []) : []);
 
-        return $this->isEnabledForStoreSettings($settings);
+        $tenantId = (string) $store->tenant_id;
+
+        return $this->isEnabledForStoreSettings($settings, $this->getConfig($tenantId), $tenantId);
     }
 
     /**
      * Determine whether masked delivery calling is active for a given store's settings array.
-     * True when platform `voice_calling.enabled` is true AND store's `delivery_preferences.masked_calling_enabled`
-     * is not explicitly `false`, OR store explicitly enabled `masked_calling_enabled` when platform credentials are active.
+     * True when tenant integration `voice_calling.enabled` is true AND store's `delivery_preferences.masked_calling_enabled`
+     * is not explicitly `false`, OR store explicitly enabled `masked_calling_enabled` when tenant credentials are active.
      *
      * @param  array<string, mixed>  $storeSettings
      * @param  array<string, mixed>|null  $prefetchedConfig
      */
-    public function isEnabledForStoreSettings(array $storeSettings, ?array $prefetchedConfig = null): bool
+    public function isEnabledForStoreSettings(array $storeSettings, ?array $prefetchedConfig = null, ?string $tenantId = null): bool
     {
-        $cfg = $prefetchedConfig ?? $this->getConfig();
-        $platformEnabled = (bool) ($cfg['enabled'] ?? false);
+        $cfg = $prefetchedConfig ?? $this->getConfig($tenantId);
+        $tenantEnabled = (bool) ($cfg['enabled'] ?? false);
         $prefs = is_array($storeSettings['delivery_preferences'] ?? null)
             ? $storeSettings['delivery_preferences']
             : [];
         $hasStoreFlag = array_key_exists('masked_calling_enabled', $prefs) && $prefs['masked_calling_enabled'] !== null;
         $storeFlag = $hasStoreFlag ? (bool) $prefs['masked_calling_enabled'] : null;
 
-        if ($platformEnabled) {
+        if ($tenantEnabled) {
             return $storeFlag !== false;
         }
 
@@ -406,7 +490,8 @@ class MaskedCallingService
         bool $driverSharePhone = true,
         bool $allowDirectFallback = true,
     ): array {
-        $cfg = $this->getConfig();
+        $orderTenantId = (string) ($order->tenant_id ?? '');
+        $cfg = $this->getConfig($orderTenantId);
         $brandCallerId = $this->brandCallerId($cfg);
         $callerE164 = $this->normalizePhoneE164($callerPhoneRaw);
         $calleeE164 = $this->normalizePhoneE164($calleePhoneRaw);
@@ -449,7 +534,7 @@ class MaskedCallingService
             : true;
         $storeDemandsMasked = (bool) ($storePrefs['masked_calling_enabled'] ?? false);
 
-        $maskedEnabled = $this->isEnabledForStoreSettings($storeSettings, $cfg);
+        $maskedEnabled = $this->isEnabledForStoreSettings($storeSettings, $cfg, $orderTenantId);
         $credsReady = $this->hasConfiguredCredentials($cfg);
 
         if ($maskedEnabled && $credsReady) {
@@ -518,7 +603,7 @@ class MaskedCallingService
             ];
         }
 
-        // Platform voice provider is NOT configured/enabled yet: strictly respect privacy policy!
+        // Tenant voice provider is NOT configured/enabled yet: strictly respect privacy policy!
         if ($isTerminal) {
             return [
                 'ok' => false,
@@ -533,7 +618,7 @@ class MaskedCallingService
                 'ok' => false,
                 'status' => 422,
                 'code' => 'calling.provider_not_configured',
-                'message' => 'Masked calling is enabled for this store, but no platform telephony provider is configured yet.',
+                'message' => 'Masked calling is enabled for this store, but no telephony provider is configured yet under Integrations → Masked Delivery Calling.',
             ];
         }
 
@@ -567,13 +652,13 @@ class MaskedCallingService
     }
 
     /**
-     * Trigger a Super Admin diagnostic Click-to-Call test bridge.
+     * Trigger a Tenant diagnostic Click-to-Call test bridge.
      *
      * @return array{ok: bool, status: int, code?: string, message?: string, data?: array<string, mixed>}
      */
-    public function initiateTestCall(string $callerPhoneRaw, string $calleePhoneRaw, ?string $providerOverride = null): array
+    public function initiateTestCall(string $tenantId, string $callerPhoneRaw, string $calleePhoneRaw, ?string $providerOverride = null): array
     {
-        $cfg = $this->getConfig();
+        $cfg = $this->getConfig($tenantId);
         $provider = $providerOverride && in_array(strtolower($providerOverride), self::PROVIDERS, true)
             ? strtolower($providerOverride)
             : (string) $cfg['provider'];
@@ -628,6 +713,8 @@ class MaskedCallingService
 
     /**
      * Handle inbound CDR status callbacks & virtual number return-call lookups from Exotel / Knowlarity / Twilio.
+     * Resolves the owning tenant from the matched call log or active session BEFORE verifying that tenant's
+     * webhook token / Twilio signature.
      *
      * @return array{ok: bool, status: int, code?: string, message?: string, data?: array<string, mixed>}
      */
@@ -641,31 +728,6 @@ class MaskedCallingService
                 'code' => 'resource.not_found',
                 'message' => 'Unsupported telephony webhook provider.',
             ];
-        }
-
-        $cfg = $this->getConfig();
-        $configuredToken = trim((string) ($cfg['webhook_token'] ?? ''));
-        $presentedToken = trim((string) (
-            $request->header('X-Telephony-Webhook-Token')
-            ?? $request->query('token')
-            ?? $request->input('webhook_token')
-            ?? ''
-        ));
-
-        $twilioSigValid = false;
-        if ($prov === 'twilio' && $request->hasHeader('X-Twilio-Signature') && ($cfg['twilio']['auth_token'] ?? '') !== '') {
-            $twilioSigValid = $this->verifyTwilioSignature($request, (string) $cfg['twilio']['auth_token']);
-        }
-
-        if ($configuredToken !== '' && ! $twilioSigValid) {
-            if ($presentedToken === '' || ! hash_equals($configuredToken, $presentedToken)) {
-                return [
-                    'ok' => false,
-                    'status' => 403,
-                    'code' => 'auth.invalid_webhook_token',
-                    'message' => 'Invalid telephony webhook verification token.',
-                ];
-            }
         }
 
         $input = $request->all();
@@ -718,6 +780,7 @@ class MaskedCallingService
 
         return app(TenantContext::class)->withoutTenantScope(function () use (
             $prov,
+            $request,
             $callSid,
             $rawStatus,
             $duration,
@@ -742,6 +805,13 @@ class MaskedCallingService
                     ->first();
 
                 if ($existingLog) {
+                    $tenantId = (string) $existingLog->tenant_id;
+                    $cfg = $this->getConfig($tenantId);
+                    $authError = $this->verifyWebhookAuth($prov, $request, $cfg);
+                    if ($authError !== null) {
+                        return $authError;
+                    }
+
                     $normalizedStatus = $this->normalizeCallStatus($rawStatus ?: (string) $existingLog->status);
                     $isDone = in_array($normalizedStatus, ['completed', 'failed', 'busy', 'no-answer', 'canceled'], true);
 
@@ -814,8 +884,15 @@ class MaskedCallingService
                     }
 
                     if ($matchedSession && $routeTo !== null) {
+                        $tenantId = (string) $matchedSession->tenant_id;
+                        $cfg = $this->getConfig($tenantId);
+                        $authError = $this->verifyWebhookAuth($prov, $request, $cfg);
+                        if ($authError !== null) {
+                            return $authError;
+                        }
+
                         $logId = $this->insertCallLog([
-                            'tenant_id' => (string) $matchedSession->tenant_id,
+                            'tenant_id' => $tenantId,
                             'store_id' => $matchedSession->store_id ? (string) $matchedSession->store_id : null,
                             'order_id' => (string) $matchedSession->order_id,
                             'session_id' => (string) $matchedSession->id,
@@ -1185,6 +1262,41 @@ class MaskedCallingService
         }
 
         return strlen($digits) >= $length ? substr($digits, -$length) : $digits;
+    }
+
+    /**
+     * Verify per-tenant webhook token or Twilio HMAC signature for an inbound telephony callback.
+     *
+     * @param  array<string, mixed>  $cfg
+     * @return array{ok: bool, status: int, code: string, message: string}|null
+     */
+    private function verifyWebhookAuth(string $prov, Request $request, array $cfg): ?array
+    {
+        $configuredToken = trim((string) ($cfg['webhook_token'] ?? ''));
+        $presentedToken = trim((string) (
+            $request->header('X-Telephony-Webhook-Token')
+            ?? $request->query('token')
+            ?? $request->input('webhook_token')
+            ?? ''
+        ));
+
+        $twilioSigValid = false;
+        if ($prov === 'twilio' && $request->hasHeader('X-Twilio-Signature') && ($cfg['twilio']['auth_token'] ?? '') !== '') {
+            $twilioSigValid = $this->verifyTwilioSignature($request, (string) $cfg['twilio']['auth_token']);
+        }
+
+        if ($configuredToken !== '' && ! $twilioSigValid) {
+            if ($presentedToken === '' || ! hash_equals($configuredToken, $presentedToken)) {
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'code' => 'auth.invalid_webhook_token',
+                    'message' => 'Invalid telephony webhook verification token.',
+                ];
+            }
+        }
+
+        return null;
     }
 
     private function verifyTwilioSignature(Request $request, string $authToken): bool

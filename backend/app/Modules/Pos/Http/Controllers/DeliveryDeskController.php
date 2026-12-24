@@ -1230,10 +1230,10 @@ class DeliveryDeskController
             : collect();
 
         $maskedCallingService = app(MaskedCallingService::class);
-        $voiceCfg = $maskedCallingService->getConfig();
+        $voiceCfg = $maskedCallingService->getConfig((string) $tenantId);
         $brandCallerId = $maskedCallingService->brandCallerId($voiceCfg);
 
-        $enriched = $orders->map(function ($order) use ($linesByOrder, $proofPhotosByOrder, $storesById, $defaultStore, $extractStoreMeta, $storeTz, $staffId, $maskedCallingService, $voiceCfg, $brandCallerId) {
+        $enriched = $orders->map(function ($order) use ($linesByOrder, $proofPhotosByOrder, $storesById, $defaultStore, $extractStoreMeta, $storeTz, $staffId, $maskedCallingService, $voiceCfg, $brandCallerId, $tenantId) {
             $orderLines = collect($linesByOrder->get($order->id, []));
             $address = $order->address_snapshot
                 ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot)
@@ -1246,7 +1246,7 @@ class DeliveryDeskController
             $orderStoreSettings = $orderStore && ! empty($orderStore->settings)
                 ? (is_string($orderStore->settings) ? (json_decode($orderStore->settings, true) ?: []) : (array) $orderStore->settings)
                 : [];
-            $orderMaskedCalling = $maskedCallingService->isEnabledForStoreSettings($orderStoreSettings, $voiceCfg);
+            $orderMaskedCalling = $maskedCallingService->isEnabledForStoreSettings($orderStoreSettings, $voiceCfg, (string) $tenantId);
 
             $rawCustLat = isset($order->latitude) && is_numeric($order->latitude)
                 ? (float) $order->latitude

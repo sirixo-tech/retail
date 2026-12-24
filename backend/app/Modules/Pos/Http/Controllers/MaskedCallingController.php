@@ -26,18 +26,28 @@ class MaskedCallingController
     ) {}
 
     /**
-     * GET /api/v1/platform/settings/voice-calling
+     * GET /api/v1/integrations/voice-calling
      */
-    public function showPlatformSettings(): JsonResponse
+    public function showTenantSettings(Request $request): JsonResponse
     {
-        return ApiResponse::ok($this->maskedCalling->getAdminConfig());
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        return ApiResponse::ok($this->maskedCalling->getTenantConfig($tenantId));
     }
 
     /**
-     * PUT /api/v1/platform/settings/voice-calling
+     * PUT /api/v1/integrations/voice-calling
      */
-    public function updatePlatformSettings(Request $request): JsonResponse
+    public function updateTenantSettings(Request $request): JsonResponse
     {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
         $data = $request->validate([
             'enabled' => ['sometimes', 'boolean'],
             'provider' => ['sometimes', 'string', Rule::in(MaskedCallingService::PROVIDERS)],
@@ -66,13 +76,14 @@ class MaskedCallingController
             'providers' => ['nullable', 'array'],
         ]);
 
-        $saved = $this->maskedCalling->saveConfig($data);
+        $storeId = $this->resolveStoreId($request, $tenantId);
+        $saved = $this->maskedCalling->saveTenantConfig($tenantId, $data, $storeId);
 
         if (Schema::hasTable('audit_logs')) {
             AuditLog::write(
-                null,
+                $tenantId,
                 $request->user()?->id ? (string) $request->user()->id : null,
-                'platform.voice_calling.updated',
+                'tenant.voice_calling.updated',
                 (string) ($saved['provider'] ?? 'exotel'),
                 [
                     'enabled' => (bool) ($saved['enabled'] ?? false),
@@ -86,10 +97,15 @@ class MaskedCallingController
     }
 
     /**
-     * POST /api/v1/platform/settings/voice-calling/test
+     * POST /api/v1/integrations/voice-calling/test
      */
-    public function testPlatformCall(Request $request): JsonResponse
+    public function testTenantCall(Request $request): JsonResponse
     {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
         $data = $request->validate([
             'provider' => ['nullable', 'string', Rule::in(MaskedCallingService::PROVIDERS)],
             'caller_phone' => ['required_without:from_phone', 'nullable', 'string', 'max:32'],
@@ -102,6 +118,7 @@ class MaskedCallingController
         $callee = (string) ($data['callee_phone'] ?? $data['to_phone'] ?? '');
 
         $res = $this->maskedCalling->initiateTestCall(
+            $tenantId,
             $caller,
             $callee,
             isset($data['provider']) ? (string) $data['provider'] : null,
@@ -469,6 +486,48 @@ class MaskedCallingController
         }
 
         return ['authorized' => false, 'strong_verified' => false];
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return trim((string) (
+            ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: $request->attributes->get('token_tenant_id')
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        ));
+    }
+
+    private function resolveStoreId(Request $request, string $tenantId): ?string
+    {
+        $storeId = trim((string) (
+            $request->input('store_id')
+            ?: ($request->hasSession() ? $request->session()->get('active_store_id') : null)
+            ?: $request->attributes->get('token_store_id')
+            ?: app(TenantContext::class)->storeId()
+            ?: ''
+        ));
+
+        if ($storeId !== '' && Schema::hasTable('stores')) {
+            $exists = DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $storeId)
+                ->exists();
+            if ($exists) {
+                return $storeId;
+            }
+        }
+
+        if (Schema::hasTable('stores')) {
+            $firstStoreId = DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->orderBy('created_at')
+                ->value('id');
+
+            return $firstStoreId ? (string) $firstStoreId : null;
+        }
+
+        return null;
     }
 
     /**

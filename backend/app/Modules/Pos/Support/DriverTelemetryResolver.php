@@ -141,21 +141,22 @@ class DriverTelemetryResolver
         }
 
         $storeSettingsById = [];
+        $storeTenantById = [];
         if ($storeIds !== [] && Schema::hasTable('stores')) {
             $storeRows = DB::table('stores')
                 ->whereIn('id', array_keys($storeIds))
-                ->get(['id', 'settings']);
+                ->get(['id', 'tenant_id', 'settings']);
             foreach ($storeRows as $sRow) {
                 $decoded = is_string($sRow->settings)
                     ? (json_decode($sRow->settings, true) ?: [])
                     : (is_array($sRow->settings) ? $sRow->settings : []);
                 $storeSettingsById[(string) $sRow->id] = $decoded;
+                $storeTenantById[(string) $sRow->id] = (string) ($sRow->tenant_id ?? '');
             }
         }
 
         $maskedService = app(MaskedCallingService::class);
-        $voiceCfg = $maskedService->getConfig();
-        $brandCallerId = $maskedService->brandCallerId($voiceCfg);
+        $voiceCfgByTenant = [];
 
         $uniqueStaffIds = array_keys($staffIds);
         $profilesById = collect();
@@ -266,6 +267,13 @@ class DriverTelemetryResolver
             $storeSettings = ! empty($order->store_id)
                 ? ($storeSettingsById[(string) $order->store_id] ?? [])
                 : [];
+            $orderTenantId = (string) ($order->tenant_id ?? (! empty($order->store_id) ? ($storeTenantById[(string) $order->store_id] ?? '') : ''));
+            if (! array_key_exists($orderTenantId, $voiceCfgByTenant)) {
+                $voiceCfgByTenant[$orderTenantId] = $maskedService->getConfig($orderTenantId !== '' ? $orderTenantId : null);
+            }
+            $voiceCfg = $voiceCfgByTenant[$orderTenantId];
+            $brandCallerId = $maskedService->brandCallerId($voiceCfg);
+
             $storePrefs = is_array($storeSettings['delivery_preferences'] ?? null)
                 ? $storeSettings['delivery_preferences']
                 : [];
@@ -274,7 +282,7 @@ class DriverTelemetryResolver
                 : true;
             $driverSharePhone = $partner === null || $partner->share_phone === null ? true : (bool) $partner->share_phone;
             $sharePhone = $storeSharePhone && $driverSharePhone;
-            $maskedCallingEnabled = $maskedService->isEnabledForStoreSettings($storeSettings, $voiceCfg);
+            $maskedCallingEnabled = $maskedService->isEnabledForStoreSettings($storeSettings, $voiceCfg, $orderTenantId !== '' ? $orderTenantId : null);
             $isTerminal = $maskedService->isTerminalOrder($order);
 
             $staffName = ! empty($order->delivery_staff_name)
@@ -369,6 +377,8 @@ class DriverTelemetryResolver
     public static function forOrder(object $order): array
     {
         $map = self::forOrders([$order]);
+        $maskedService = app(MaskedCallingService::class);
+        $orderTenantId = (string) ($order->tenant_id ?? '');
 
         return $map[(string) $order->id] ?? [
             'delivery_status' => (string) ($order->delivery_status ?? 'unassigned'),
@@ -382,7 +392,9 @@ class DriverTelemetryResolver
             'share_phone' => true,
             'masked_calling_enabled' => false,
             'can_call_driver' => false,
-            'brand_caller_id' => app(MaskedCallingService::class)->brandCallerId(),
+            'brand_caller_id' => $maskedService->brandCallerId(
+                $maskedService->getConfig($orderTenantId !== '' ? $orderTenantId : null)
+            ),
         ];
     }
 }

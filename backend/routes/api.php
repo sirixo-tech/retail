@@ -528,9 +528,6 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::get('platform/logs', [BillingController::class, 'platformLogs'])->middleware('platform.perm:logs.view,support.view');
     Route::get('platform/settings', [BillingController::class, 'platformSettings'])->middleware('platform.perm:settings.view,settings.manage,gateways.manage');
     Route::put('platform/settings', [BillingController::class, 'updatePlatformSettings'])->middleware('platform.perm:settings.manage,gateways.manage');
-    Route::get('platform/settings/voice-calling', [MaskedCallingController::class, 'showPlatformSettings'])->middleware('platform.perm:settings.view,settings.manage');
-    Route::put('platform/settings/voice-calling', [MaskedCallingController::class, 'updatePlatformSettings'])->middleware('platform.perm:settings.manage');
-    Route::post('platform/settings/voice-calling/test', [MaskedCallingController::class, 'testPlatformCall'])->middleware('platform.perm:settings.manage');
     Route::put('platform/landing-cms', [BillingController::class, 'updateLandingCms'])->middleware('platform.perm:settings.manage');
     Route::post('platform/mail/test', [BillingController::class, 'testMail'])->middleware('platform.perm:settings.manage');
     Route::post('platform/email-templates/test', [BillingController::class, 'testEmailTemplate'])->middleware('platform.perm:settings.manage');
@@ -875,6 +872,9 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::middleware('module:integrations')->group(function () {
         Route::get('integrations', [IntegrationController::class, 'index'])->middleware('perm:integrations.manage,fashion.manage');
         Route::get('integrations/channel-status', [IntegrationController::class, 'channelStatus'])->middleware('perm:integrations.manage,settings.view,settings.manage,marketing.manage,storefront.manage,purchases.view');
+        Route::get('integrations/voice-calling', [MaskedCallingController::class, 'showTenantSettings'])->middleware('perm:integrations.manage,settings.view,settings.manage');
+        Route::put('integrations/voice-calling', [MaskedCallingController::class, 'updateTenantSettings'])->middleware('perm:integrations.manage,settings.manage');
+        Route::post('integrations/voice-calling/test', [MaskedCallingController::class, 'testTenantCall'])->middleware('perm:integrations.manage,settings.manage');
         Route::get('integrations/{provider}', [IntegrationController::class, 'show'])->middleware('perm:integrations.manage,fashion.manage');
         Route::put('integrations/{provider}', [IntegrationController::class, 'update'])->middleware('perm:integrations.manage,fashion.manage');
         Route::post('integrations/{provider}/test', [IntegrationController::class, 'test'])->middleware('perm:integrations.manage,fashion.manage');

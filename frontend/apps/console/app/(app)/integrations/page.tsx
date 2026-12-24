@@ -6,6 +6,7 @@ import {
   Mail,
   MessageCircle,
   MessageSquare,
+  PhoneCall,
   Send,
   Shirt,
   ShoppingCart,
@@ -80,6 +81,15 @@ const CATALOG: IntegrationCatalogItem[] = [
     icon: MessageSquare,
     iconBg: "bg-[#fef3c7]",
     iconColor: "text-[#d97706]",
+  },
+  {
+    id: "voice_calling",
+    title: "Masked Delivery Calling",
+    category: "automation",
+    copy: "Bridge driver and customer calls through Exotel, Knowlarity, or Twilio virtual numbers so personal mobile numbers stay private.",
+    icon: PhoneCall,
+    iconBg: "bg-emerald-50",
+    iconColor: "text-emerald-600",
   },
   {
     id: "webhooks",
@@ -256,6 +266,8 @@ export default function IntegrationsPage() {
                           ? row?.fields?.store_url ||
                             row?.fields?.shop_domain ||
                             row?.fields?.url ||
+                            row?.fields?.brand_caller_id ||
+                            row?.fields?.virtual_number ||
                             "Active connection"
                           : "Ready to configure"}
                       </span>

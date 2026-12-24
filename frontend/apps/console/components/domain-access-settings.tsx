@@ -1,20 +1,20 @@
 "use client";
 
-import { Button, DEFAULT_BRAND_CONFIG, StatusBadge, notify, useBrandConfig } from "@selfx/ui";
+import { DEFAULT_BRAND_CONFIG, notify, useBrandConfig } from "@selfx/ui";
 import {
   Check,
-  CheckCircle2,
   Copy,
   ExternalLink,
-  FolderTree,
   Globe,
   Info,
-  Link2,
+  Lock,
+  Plus,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Wand2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 function xsrfToken(): string {
   if (typeof document === "undefined") return "";
@@ -65,6 +65,14 @@ type DomainPayload = {
   brand_config?: Record<string, unknown>;
 };
 
+function dnsRecordCaption(type: string): string {
+  const upper = type.toUpperCase();
+  if (upper === "CNAME") return "Recommended for subdomains.";
+  if (upper === "TXT") return "Proves ownership while CNAME is propagating.";
+  if (upper === "A") return "Use when a CNAME is not possible (apex domains).";
+  return "Required DNS record.";
+}
+
 export function DomainAccessSettings({
   subjectLabel,
   onSaved,
@@ -76,83 +84,123 @@ export function DomainAccessSettings({
   const [data, setData] = useState<DomainPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [removingDomain, setRemovingDomain] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [lastCheckedLabel, setLastCheckedLabel] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [method, setMethod] = useState<AccessMethod>("subfolder");
   const [slug, setSlug] = useState("");
   const [subdomain, setSubdomain] = useState("");
-  const [customDomain, setCustomDomain] = useState("");
+  const [customDomainInput, setCustomDomainInput] = useState("");
   const [hidePoweredBy, setHidePoweredBy] = useState(false);
+
+  const hydrate = useCallback((d: DomainPayload) => {
+    setData(d);
+    setMethod(d.access_method || "subfolder");
+    setSlug(d.slug || "");
+    setSubdomain(d.subdomain || "");
+    setHidePoweredBy(d.brand_config?.powered_by_visible === false);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiFetch<{ data: DomainPayload }>("/api/v1/tenant/domains");
-      const d = res.data;
-      setData(d);
-      setMethod(d.access_method || "subfolder");
-      setSlug(d.slug || "");
-      setSubdomain(d.subdomain || "");
-      setCustomDomain(d.custom_domain || "");
-      setHidePoweredBy(d.brand_config?.powered_by_visible === false);
+      hydrate(res.data);
     } catch (err) {
       notify.error(err instanceof Error ? err.message : "Failed to load domain settings.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [hydrate]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   async function copyText(key: string, text: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
     notify.success("Copied to clipboard.");
-    setTimeout(() => setCopiedKey(null), 1600);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
   }
 
-  async function handleSave() {
+  async function handleSaveAccess(targetMethod: AccessMethod) {
     setSaving(true);
     try {
       const res = await apiFetch<{ data: DomainPayload }>("/api/v1/tenant/domains", {
         method: "PUT",
         body: JSON.stringify({
-          access_method: method,
+          access_method: targetMethod,
           slug: slug.trim() || undefined,
           subdomain: subdomain.trim(),
-          custom_domain: customDomain.trim(),
+          custom_domain: data?.custom_domain ?? "",
         }),
       });
-      setData(res.data);
-      setMethod(res.data.access_method);
-      setSlug(res.data.slug);
-      setSubdomain(res.data.subdomain || "");
-      setCustomDomain(res.data.custom_domain || "");
+      hydrate(res.data);
       onSaved?.(res.data);
-
-      if (method === "custom_domain" && res.data.entitled) {
-        try {
-          await apiFetch("/api/v1/tenant/brand", {
-            method: "PUT",
-            body: JSON.stringify({ powered_by_visible: !hidePoweredBy }),
-          });
-        } catch (brandErr) {
-          notify.error(
-            brandErr instanceof Error
-              ? `Domain saved, but branding update failed: ${brandErr.message}`
-              : "Domain saved, but failed to update branding visibility.",
-          );
-          return;
-        }
-      }
       notify.success("Domain access method saved.");
     } catch (err) {
       notify.error(err instanceof Error ? err.message : "Failed to save domain settings.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleAddCustomDomain(e?: FormEvent) {
+    if (e) e.preventDefault();
+    const nextDomain = customDomainInput.trim();
+    if (!nextDomain) return;
+    setSavingDomain(true);
+    try {
+      const res = await apiFetch<{ data: DomainPayload }>("/api/v1/tenant/custom-domain", {
+        method: "PUT",
+        body: JSON.stringify({ custom_domain: nextDomain }),
+      });
+      hydrate(res.data);
+      setCustomDomainInput("");
+      setLastCheckedLabel(null);
+      onSaved?.(res.data);
+      notify.success("Custom domain added. Create the DNS records below, then click Check DNS.");
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Failed to add custom domain.");
+    } finally {
+      setSavingDomain(false);
+    }
+  }
+
+  async function handleRemoveCustomDomain() {
+    setRemovingDomain(true);
+    try {
+      const res = await apiFetch<{ data: DomainPayload }>("/api/v1/tenant/custom-domain", {
+        method: "PUT",
+        body: JSON.stringify({ custom_domain: null }),
+      });
+      hydrate(res.data);
+      setLastCheckedLabel(null);
+      onSaved?.(res.data);
+      notify.success("Domain removed.");
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Failed to remove custom domain.");
+    } finally {
+      setRemovingDomain(false);
+    }
+  }
+
+  async function handleTogglePoweredBy(nextHide: boolean) {
+    setHidePoweredBy(nextHide);
+    try {
+      await apiFetch("/api/v1/tenant/brand", {
+        method: "PUT",
+        body: JSON.stringify({ powered_by_visible: !nextHide }),
+      });
+      notify.success("Branding preference saved.");
+    } catch (err) {
+      setHidePoweredBy(!nextHide);
+      notify.error(err instanceof Error ? err.message : "Failed to update branding visibility.");
     }
   }
 
@@ -163,9 +211,12 @@ export function DomainAccessSettings({
         method: "POST",
         body: JSON.stringify({}),
       });
-      setData(res.data);
+      hydrate(res.data);
+      setLastCheckedLabel(new Date().toLocaleString());
+      onSaved?.(res.data);
       notify.success("Custom domain DNS verified and SSL activated.");
     } catch (err) {
+      setLastCheckedLabel(`Checked ${new Date().toLocaleTimeString()} · Pending`);
       notify.error(err instanceof Error ? err.message : "DNS verification failed.");
     } finally {
       setVerifying(false);
@@ -189,79 +240,95 @@ export function DomainAccessSettings({
     brand.domain ||
     DEFAULT_BRAND_CONFIG.domain;
   const prefix = isOrg ? "org" : "store";
-  const previewSubfolder = `https://${primaryDomain}/${prefix}/${slug || data.slug}`;
-  const previewSubdomain = subdomain.trim()
-    ? `https://${subdomain.trim().toLowerCase()}.${primaryDomain}/`
-    : `https://${slug || data.slug}.${primaryDomain}/`;
-  const previewCustom = customDomain.trim()
-    ? `https://${customDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}/`
-    : "https://shop.yourbrand.com/";
 
-  const primaryPreviewUrl =
-    method === "subdomain"
-      ? previewSubdomain
-      : method === "custom_domain"
-        ? previewCustom
-        : previewSubfolder;
+  const currentAddressUrl =
+    data.active_storefront_url || `https://${primaryDomain}/${prefix}/${slug || data.slug}`;
 
   const localPreviewHref = isOrg
     ? `/org/${encodeURIComponent(slug || data.slug)}`
     : `/store/${encodeURIComponent(slug || data.slug)}`;
 
+  const verifiedDateText =
+    data.verified && data.verified_at
+      ? `Verified on ${new Date(data.verified_at).toLocaleString()}`
+      : lastCheckedLabel || "Not checked yet";
+
   return (
-    <div className="space-y-5">
-      {/* Main Domains Card (Matching Attached Reference Images 1 & 2) */}
-      <section className="space-y-5 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-bg text-ink">
-              <Globe className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="text-base font-bold text-ink">Domains</h2>
-              <p className="text-xs text-muted">
-                Choose one public storefront link. Only the selected option is active for customers.
-              </p>
-            </div>
-          </div>
-          <Button variant="primary" onClick={() => void handleSave()} disabled={saving} className="cursor-pointer">
-            {saving ? "Saving..." : "Save domain settings"}
-          </Button>
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <section className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs xl:col-span-8">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-[15.5px] font-semibold text-ink">Your domains</h2>
+          <span className="text-[12.5px] font-medium text-muted tabular-nums">
+            {data.custom_domain ? "1 domain" : "0 domains"}
+          </span>
         </div>
 
-        {/* Customer Access Method: 3 Selectable Cards */}
-        <div>
-          <h3 className="text-sm font-bold text-ink">Customer access method</h3>
-          <p className="mt-0.5 text-xs text-muted">
-            Pick exactly one way customers should open your {targetText}. Other options stay saved but inactive.
+        <div className="flex items-start gap-2.5 rounded-xl border border-sky-200/80 bg-sky-50/75 px-4 py-3 text-[12.5px] leading-relaxed text-sky-950 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100">
+          <Info size={15} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
+          <p>
+            Use your own domain for this {targetText} instead of the platform address. Add the domain, create the DNS record at your domain provider, then check DNS.
           </p>
+        </div>
 
-          <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-surface sm:flex-row sm:items-center">
+          <div className="shrink-0 border-b border-line bg-surface-muted/45 px-4 py-2.5 text-[12.5px] font-medium text-muted sm:w-44 sm:border-b-0 sm:border-r">
+            Current address
+          </div>
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 px-4 py-2.5">
+            <span className="truncate font-mono text-[13px] font-medium text-ink">
+              {currentAddressUrl}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void copyText("primary", currentAddressUrl)}
+                aria-label="Copy address"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted transition hover:bg-surface-muted hover:text-ink"
+              >
+                {copiedKey === "primary" ? (
+                  <Check size={14} className="text-emerald-600" />
+                ) : (
+                  <Copy size={14} />
+                )}
+              </button>
+              <a
+                href={localPreviewHref}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="Open address"
+                className="inline-flex size-7 items-center justify-center rounded-lg text-muted transition hover:bg-surface-muted hover:text-ink"
+              >
+                <ExternalLink size={14} />
+              </a>
+            </div>
+          </div>
+        </div>
+
+        {/* Compact Access Method Segmented Bar */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold text-ink">Access method</span>
+            <span className="text-[11.5px] text-muted">
+              Active:{" "}
+              <span className="font-medium text-ink">
+                {data.access_method === "custom_domain"
+                  ? "Custom domain"
+                  : data.access_method === "subdomain"
+                    ? "Subdomain"
+                    : "App subfolder"}
+              </span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-1 rounded-xl border border-line bg-surface-muted/45 p-1 sm:grid-cols-3">
             {(
               [
-                {
-                  id: "subfolder" as const,
-                  title: "App subfolder",
-                  badge: "RECOMMENDED",
-                  desc: "Default — use the standard path on your main app domain.",
-                  icon: FolderTree,
-                  iconClass: "bg-bg text-ink",
-                },
-                {
-                  id: "subdomain" as const,
-                  title: "Subdomain",
-                  badge: null,
-                  desc: "Branded link on your platform domain.",
-                  icon: Globe,
-                  iconClass: "bg-accent-soft text-accent",
-                },
+                { id: "subfolder" as const, label: "App subfolder", tag: "RECOMMENDED" },
+                { id: "subdomain" as const, label: "Subdomain", tag: null },
                 {
                   id: "custom_domain" as const,
-                  title: "Custom domain",
-                  badge: data.entitled ? null : "PRO",
-                  desc: "Use your own domain for the storefront.",
-                  icon: Globe,
-                  iconClass: "bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400",
+                  label: "Custom domain",
+                  tag: data.entitled ? null : "PRO",
                 },
               ] as const
             ).map((opt) => {
@@ -271,275 +338,312 @@ export function DomainAccessSettings({
                   key={opt.id}
                   type="button"
                   onClick={() => setMethod(opt.id)}
-                  className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left transition ${
+                  className={`inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition ${
                     active
-                      ? "border-accent bg-accent-soft/35 ring-1 ring-accent/30"
-                      : "border-line bg-surface hover:border-accent/40"
+                      ? "bg-surface text-ink shadow-2xs ring-1 ring-line/80 font-semibold"
+                      : "text-muted hover:text-ink"
                   }`}
                 >
-                  <span className={`grid size-9 shrink-0 place-items-center rounded-xl ${opt.iconClass}`}>
-                    <opt.icon className="h-4.5 w-4.5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-bold text-ink">{opt.title}</span>
-                      {opt.badge ? (
-                        <span className="rounded-full bg-bg px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted">
-                          {opt.badge}
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-muted">{opt.desc}</p>
-                  </div>
+                  <span>{opt.label}</span>
+                  {opt.tag ? (
+                    <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-muted">
+                      {opt.tag}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
           </div>
-        </div>
 
-        {/* Primary Customer URL Banner */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-bg/60 p-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5">
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400">
-                <Link2 className="h-4 w-4" />
-              </span>
-              <div>
-                <p className="text-xs font-bold text-ink">Primary customer URL</p>
-                <p className="text-[11px] text-muted">
-                  {method === "subdomain"
-                    ? "Subdomain on your platform domain."
-                    : method === "custom_domain"
-                      ? "White-label custom domain with automated TLS."
-                      : "Standard path on your platform domain."}
-                </p>
-              </div>
-            </div>
-            <p className="mt-2.5 truncate font-mono text-sm font-medium text-ink">{primaryPreviewUrl}</p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void copyText("primary", primaryPreviewUrl)}
-              className="cursor-pointer"
-            >
-              {copiedKey === "primary" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-              Copy
-            </Button>
-            <a
-              href={localPreviewHref}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:opacity-95"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Open
-            </a>
-          </div>
-        </div>
-
-        {/* Active Option Configuration Card */}
-        <div className="space-y-4 rounded-2xl border border-line bg-surface p-5">
           {method === "subfolder" ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-bg px-3 py-1 text-xs font-semibold text-ink">
-                  App subfolder active
+            <div className="space-y-2.5 rounded-xl border border-line/80 bg-bg/40 p-4">
+              <label className="block text-[12px] font-semibold text-ink">Path slug</label>
+              <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-surface focus-within:border-accent sm:flex-row">
+                <span className="flex items-center border-b border-line bg-surface-muted/45 px-3 py-2 font-mono text-[12px] text-muted sm:border-b-0 sm:border-r">
+                  https://{primaryDomain}/{prefix}/
                 </span>
+                <input
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+                  placeholder={data.slug}
+                  className="h-10 min-w-0 flex-1 bg-transparent px-3 font-mono text-[13px] text-ink outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveAccess("subfolder")}
+                  className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center border-t border-line bg-surface-muted/45 px-4 text-[12.5px] font-semibold text-ink hover:bg-surface-muted disabled:opacity-50 sm:border-l sm:border-t-0"
+                >
+                  {saving ? "Saving..." : "Save"}
+                </button>
               </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-ink">Storefront path slug</label>
-                <div className="flex overflow-hidden rounded-xl border border-line bg-bg focus-within:border-accent">
-                  <span className="flex items-center border-r border-line bg-surface px-3 font-mono text-xs text-muted">
-                    https://{primaryDomain}/{prefix}/
-                  </span>
-                  <input
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                    placeholder={data.slug}
-                    className="h-10 flex-1 bg-transparent px-3 font-mono text-sm text-ink outline-none"
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-muted">
-                  Works immediately with zero DNS setup. Lowercase letters, numbers, and hyphens only.
-                </p>
-              </div>
-            </>
+              <p className="text-[11.5px] text-muted">
+                Works immediately with zero DNS setup. Lowercase letters, numbers, and hyphens only.
+              </p>
+            </div>
           ) : null}
 
           {method === "subdomain" ? (
-            <>
+            <div className="space-y-2.5 rounded-xl border border-line/80 bg-bg/40 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent">
-                  Subdomain active
-                </span>
+                <label className="text-[12px] font-semibold text-ink">Subdomain</label>
                 <button
                   type="button"
                   onClick={() => setSubdomain(slug || data.slug)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-ink transition hover:text-accent"
+                  className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-accent hover:underline"
                 >
-                  <Wand2 className="h-3.5 w-3.5 text-accent" />
-                  Use {isOrg ? "organization" : "store"} slug
+                  <Wand2 size={12} />
+                  <span>Use {isOrg ? "organization" : "store"} slug</span>
                 </button>
               </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-ink">Subdomain</label>
-                <div className="flex overflow-hidden rounded-xl border border-line bg-bg focus-within:border-accent">
-                  <input
-                    value={subdomain}
-                    onChange={(e) => setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                    placeholder={data.slug}
-                    className="h-10 flex-1 bg-transparent px-3.5 font-mono text-sm text-ink outline-none"
-                  />
-                  <span className="flex items-center border-l border-line bg-surface px-3.5 font-mono text-xs text-muted">
-                    .{primaryDomain}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-xs text-muted">
-                  Customers can open your {targetText} at subdomain.{primaryDomain}. Lowercase letters, numbers, and hyphens only.
-                </p>
-              </div>
-
-              <div className="space-y-2.5 rounded-xl border border-line bg-bg/60 p-3.5">
-                <p className="truncate font-mono text-xs text-ink">{previewSubdomain}</p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void copyText("sub", previewSubdomain)}
-                    className="cursor-pointer"
-                  >
-                    {copiedKey === "sub" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copy
-                  </Button>
-                  <a
-                    href={localPreviewHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink hover:border-accent/40"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 text-muted" />
-                    Open
-                  </a>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5 rounded-xl border border-sky-200/80 bg-sky-50/70 p-3.5 text-xs dark:border-sky-900/60 dark:bg-sky-950/30">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-                <div>
-                  <p className="font-semibold text-ink">Subdomain DNS</p>
-                  <p className="mt-0.5 text-muted">{data.subdomain_dns_hint}</p>
-                </div>
-              </div>
-            </>
-          ) : null}
-
-          {method === "custom_domain" ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
-                    Custom domain
-                  </span>
-                  {data.custom_domain ? (
-                    <StatusBadge status={data.verified ? "verified" : "pending"} />
-                  ) : null}
-                </div>
-                {!data.entitled ? (
-                  <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                    Requires plan with Custom Domain enabled
-                  </span>
-                ) : null}
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-ink">Custom hostname</label>
+              <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-surface focus-within:border-accent sm:flex-row">
                 <input
-                  value={customDomain}
-                  onChange={(e) => setCustomDomain(e.target.value.trim().toLowerCase())}
-                  placeholder="shop.yourbrand.com"
-                  className="h-10 w-full rounded-xl border border-line bg-bg px-3.5 font-mono text-sm text-ink outline-none focus:border-accent"
+                  value={subdomain}
+                  onChange={(e) =>
+                    setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))
+                  }
+                  placeholder={data.slug}
+                  className="h-10 min-w-0 flex-1 bg-transparent px-3.5 font-mono text-[13px] text-ink outline-none"
                 />
-                <p className="mt-1.5 text-xs text-muted">
-                  Enter your own external domain or subdomain (without https://). Save first to generate DNS verification records.
-                </p>
+                <span className="flex items-center border-y border-line bg-surface-muted/45 px-3 py-2 font-mono text-[12px] text-muted sm:border-y-0 sm:border-l">
+                  .{primaryDomain}
+                </span>
+                <button
+                  type="button"
+                  disabled={saving || !subdomain.trim()}
+                  onClick={() => void handleSaveAccess("subdomain")}
+                  className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center bg-surface-muted/45 px-4 text-[12.5px] font-semibold text-ink hover:bg-surface-muted disabled:opacity-50 sm:border-l sm:border-line"
+                >
+                  {saving ? "Saving..." : "Save"}
+                </button>
+              </div>
+              <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-muted">
+                <Info size={13} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>{data.subdomain_dns_hint}</span>
+              </p>
+            </div>
+          ) : null}
+        </div>
+
+        {!data.entitled ? (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/75 px-4 py-3 text-[12.5px] text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
+            <ShieldCheck size={15} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <p>
+              Requires a plan with{" "}
+              <code className="rounded bg-surface/80 px-1 py-0.5 font-mono text-[11px]">
+                module.custom_domain
+              </code>{" "}
+              enabled.
+            </p>
+          </div>
+        ) : null}
+
+        <form onSubmit={(e) => void handleAddCustomDomain(e)} className="space-y-1.5">
+          <label className="block text-[12.5px] font-semibold text-ink">Add domain</label>
+          <div className="flex overflow-hidden rounded-xl border border-line bg-surface focus-within:border-accent">
+            <input
+              value={customDomainInput}
+              onChange={(e) => setCustomDomainInput(e.target.value)}
+              placeholder="shop.example.com"
+              disabled={!data.entitled || savingDomain}
+              className="h-10 min-w-0 flex-1 bg-transparent px-3.5 text-[13px] text-ink placeholder:text-faint outline-none disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={!data.entitled || savingDomain || !customDomainInput.trim()}
+              className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 border-l border-line bg-surface-muted/45 px-4 text-[12.5px] font-medium text-ink transition hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Plus size={14} />
+              <span>{savingDomain ? "Adding..." : "Add domain"}</span>
+            </button>
+          </div>
+          <p className="text-[12px] text-muted">
+            Enter a subdomain such as <span className="font-mono text-ink/80">shop.example.com</span>. An apex domain (<span className="font-mono text-ink/80">example.com</span>) may require ALIAS/ANAME support at your DNS provider.
+          </p>
+        </form>
+
+        {data.custom_domain ? (
+          <div className="space-y-4 rounded-xl border border-line bg-surface p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Globe size={15} className="shrink-0 text-muted" />
+                  <span className="truncate text-[14px] font-semibold text-ink">
+                    {data.custom_domain}
+                  </span>
+                  {data.verified ? (
+                    <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      Verified &amp; Active
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
+                      Pending verification
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-muted">Last check: {verifiedDateText}</p>
               </div>
 
-              {data.dns_instructions.length > 0 ? (
-                <div className="space-y-3 rounded-xl border border-line bg-bg/50 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="h-4 w-4 text-accent" />
-                      <span className="text-xs font-bold text-ink">DNS Verification Records</span>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={verifying}
-                      onClick={() => void handleVerifyDns()}
-                      className="cursor-pointer"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${verifying ? "animate-spin" : ""}`} />
-                      {verifying ? "Checking DNS..." : data.verified ? "Re-verify DNS" : "Verify DNS"}
-                    </Button>
-                  </div>
-                  <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-line bg-bg text-[10.5px] uppercase text-muted">
-                        <tr>
-                          <th className="px-3 py-2">Type</th>
-                          <th className="px-3 py-2">Host</th>
-                          <th className="px-3 py-2">Value</th>
-                          <th className="px-3 py-2 text-right">Copy</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line font-mono text-[11.5px]">
-                        {data.dns_instructions.map((rec) => (
-                          <tr key={`${rec.type}-${rec.host}`}>
-                            <td className="px-3 py-2 font-bold text-accent">{rec.type}</td>
-                            <td className="px-3 py-2 text-ink">{rec.host}</td>
-                            <td className="max-w-[260px] truncate px-3 py-2 text-muted">{rec.value}</td>
-                            <td className="px-3 py-2 text-right">
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={verifying}
+                  onClick={() => void handleVerifyDns()}
+                  className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12.5px] font-medium text-ink transition hover:bg-surface-muted disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={verifying ? "animate-spin" : ""} />
+                  <span>{verifying ? "Checking..." : data.verified ? "Re-verify DNS" : "Check DNS"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={removingDomain}
+                  onClick={() => void handleRemoveCustomDomain()}
+                  className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-surface px-3 text-[12.5px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900/70 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                >
+                  <Trash2 size={13} />
+                  <span>{removingDomain ? "Deleting..." : "Delete"}</span>
+                </button>
+              </div>
+            </div>
+
+            {data.dns_instructions.length > 0 ? (
+              <div className="space-y-3 border-t border-line/70 pt-4">
+                <div className="space-y-1">
+                  <h3 className="text-[13px] font-semibold text-ink">DNS setup</h3>
+                  <p className="text-[12px] text-muted">
+                    Create these records at your domain provider, then click Check DNS. Changes usually take a few minutes, and up to 48 hours, to propagate.
+                  </p>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr className="border-b border-line bg-surface-muted/50 text-[12px] font-semibold text-ink">
+                        <th className="w-44 px-4 py-2.5">Type</th>
+                        <th className="px-4 py-2.5">Host / Name</th>
+                        <th className="px-4 py-2.5">Value / Points to</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line bg-surface text-[12.5px]">
+                      {data.dns_instructions.map((rec, idx) => (
+                        <tr key={`${rec.type}-${idx}`}>
+                          <td className="px-4 py-3.5 align-top">
+                            <span className="inline-block rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                              {rec.type}
+                            </span>
+                            <p className="mt-1.5 text-[11.5px] leading-snug text-muted">
+                              {dnsRecordCaption(rec.type)}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <div className="flex items-start gap-1.5">
+                              <span className="break-all font-mono text-[12.5px] text-ink">
+                                {rec.host}
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => void copyText(rec.host, rec.value)}
-                                className="cursor-pointer rounded-md border border-line px-2 py-1 text-[10.5px] font-sans font-semibold text-ink hover:border-accent"
+                                onClick={() => void copyText(`host-${idx}`, rec.host)}
+                                className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-surface-muted hover:text-ink"
                               >
-                                {copiedKey === rec.host ? "Copied" : "Copy"}
+                                {copiedKey === `host-${idx}` ? (
+                                  <Check size={13} className="text-emerald-600" />
+                                ) : (
+                                  <Copy size={13} />
+                                )}
                               </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {data.verified ? (
-                    <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4" />
-                      Verified and active on https://{data.custom_domain}/
-                    </p>
-                  ) : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <div className="flex items-start gap-1.5">
+                              <span className="break-all font-mono text-[12.5px] text-ink">
+                                {rec.value}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void copyText(`val-${idx}`, rec.value)}
+                                className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-surface-muted hover:text-ink"
+                              >
+                                {copiedKey === `val-${idx}` ? (
+                                  <Check size={13} className="text-emerald-600" />
+                                ) : (
+                                  <Copy size={13} />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ) : null}
 
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-bg/50 px-4 py-3">
+                <p className="text-[11.5px] text-muted">
+                  Cloudflare users: set the record to DNS only (grey cloud) until verification completes.
+                </p>
+              </div>
+            ) : null}
+
+            {data.entitled ? (
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-bg/40 px-4 py-3">
                 <div>
-                  <p className="text-xs font-semibold text-ink">Hide &ldquo;Powered by {brand.short_name}&rdquo; badge</p>
-                  <p className="text-[11px] text-muted">Pure white-label experience when accessed through your custom domain.</p>
+                  <p className="text-[12.5px] font-semibold text-ink">
+                    Hide &ldquo;Powered by {brand.short_name}&rdquo; badge
+                  </p>
+                  <p className="text-[11.5px] text-muted">
+                    Pure white-label experience when accessed through your custom domain.
+                  </p>
                 </div>
                 <input
                   type="checkbox"
                   checked={hidePoweredBy}
-                  onChange={(e) => setHidePoweredBy(e.target.checked)}
+                  onChange={(e) => void handleTogglePoweredBy(e.target.checked)}
                   className="h-4 w-4 cursor-pointer accent-accent"
                 />
               </label>
-            </>
-          ) : null}
+            ) : null}
+          </div>
+        ) : (
+          <div className="py-8 text-center">
+            <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-surface-muted/80 text-muted">
+              <Globe size={22} strokeWidth={1.6} />
+            </div>
+            <p className="mt-3 text-[13px] font-medium text-ink">
+              No custom domain yet. Add one to get started.
+            </p>
+          </div>
+        )}
+
+        <div className="flex items-start gap-2 border-t border-line/70 pt-4 text-[11.5px] leading-relaxed text-muted">
+          <Lock size={13} className="mt-0.5 shrink-0" />
+          <p>
+            After verification, automatic HTTPS is provisioned for your domain. The SSL badge turns active once DNS verification succeeds.
+          </p>
         </div>
       </section>
+
+      <aside className="xl:col-span-4">
+        <div className="sticky top-6 rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-4">
+          <h3 className="text-[15px] font-semibold text-ink">How it works</h3>
+          <ol className="space-y-3.5 text-[12.5px] leading-relaxed text-muted">
+            {[
+              <>
+                Add the domain you own, for example{" "}
+                <span className="font-mono text-ink/85">shop.example.com</span>.
+              </>,
+              "Sign in at your domain provider (GoDaddy, Namecheap, Cloudflare…) and create the DNS records shown.",
+              `Come back and click Check DNS. Once verified, your ${targetText} answers on that domain with automatic HTTPS.`,
+              "Your default platform address keeps working alongside the custom domain.",
+            ].map((stepText, idx) => (
+              <li key={idx} className="flex items-start gap-3">
+                <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-surface-muted text-[11.5px] font-semibold text-muted">
+                  {idx + 1}
+                </span>
+                <span className="min-w-0 flex-1">{stepText}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </aside>
     </div>
   );
 }

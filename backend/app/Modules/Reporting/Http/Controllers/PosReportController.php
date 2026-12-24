@@ -298,7 +298,10 @@ class PosReportController
             $q->whereIn('store_id', $storeIds);
         }
         $shift = (clone $q)->where('status', 'open')->orderByDesc('opened_at')->first()
-            ?? (clone $q)->whereBetween('opened_at', [$ctx->from, $ctx->to])->orderByDesc('opened_at')->first();
+            ?? (clone $q)->where(function ($w) use ($ctx): void {
+                $w->whereBetween('opened_at', [$ctx->from, $ctx->to])
+                    ->orWhereBetween('closed_at', [$ctx->from, $ctx->to]);
+            })->orderByDesc('opened_at')->first();
 
         if (! $shift) {
             return ['report_kind' => 'NONE', 'shift' => null];

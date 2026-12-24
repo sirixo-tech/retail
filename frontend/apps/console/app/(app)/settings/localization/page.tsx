@@ -15,17 +15,10 @@ import {
 } from "@selfx/ui";
 import {
   Check,
-  CheckCircle2,
+  ChevronRight,
   Coins,
-  EyeOff,
-  Globe,
-  Info,
   Languages,
-  Loader2,
-  Plus,
   RefreshCw,
-  RotateCcw,
-  Save,
   Search,
   Star,
   Store,
@@ -542,30 +535,61 @@ export default function StoreLocalizationSettingsPage() {
 
   const loading = loadingStore || !platformLoaded;
   const switcherEffectivelyVisible = form.show_language_switcher && enabledLanguageObjects.length > 1;
+  const rtlCount = activeLanguages.filter((l) => l.direction === "rtl").length;
+  const avgDecimals =
+    activeCurrencies.length > 0
+      ? Math.round(
+          (activeCurrencies.reduce(
+            (sum, c) => sum + (Number.isFinite(c.decimals) ? Number(c.decimals) : 2),
+            0,
+          ) /
+            activeCurrencies.length) *
+            10,
+        ) / 10
+      : 2;
 
   return (
-    <div className="min-w-0 max-w-full space-y-6 pb-16">
-      {/* Executive PageHeader */}
+    <div className="min-w-0 max-w-full space-y-5 pb-16">
+      {/* PageHeader matching Super Admin Languages & Currencies */}
       <PageHeader
-        icon={<Languages size={20} />}
+        icon={activeTab === "languages" ? <Languages size={20} /> : <Coins size={20} />}
         title="Languages & Currency"
-        description="Manage languages and display currency for your Store Console, POS receipts, tax invoices, and Online Storefront."
+        description={
+          activeTab === "languages"
+            ? "Locales available in your Store Console, POS receipts, tax invoices, and Online Storefront."
+            : "How money is labeled and formatted across your Store Console, POS receipts, and Online Storefront."
+        }
         chips={
           !loading && !loadError
-            ? [
-                {
-                  label: `Currency: ${selectedCurrency.code} (${selectedCurrency.symbol})`,
-                  tone: "accent",
-                },
-                {
-                  label: `Default: ${selectedDefaultLang.native_name || selectedDefaultLang.name}`,
-                  tone: "neutral",
-                },
-                {
-                  label: `${enabledLanguageObjects.length} of ${activeLanguages.length} languages active`,
-                  tone: "success",
-                },
-              ]
+            ? activeTab === "languages"
+              ? [
+                  {
+                    label: `${activeLanguages.length} ${activeLanguages.length === 1 ? "language" : "languages"}`,
+                    tone: "neutral",
+                  },
+                  {
+                    label: `Default ${selectedDefaultLang.code.toUpperCase()}`,
+                    tone: "ok",
+                  },
+                  {
+                    label: `${rtlCount} RTL`,
+                    tone: "warn",
+                  },
+                ]
+              : [
+                  {
+                    label: `${activeCurrencies.length} ${activeCurrencies.length === 1 ? "currency" : "currencies"}`,
+                    tone: "neutral",
+                  },
+                  {
+                    label: `Active ${selectedCurrency.code}`,
+                    tone: "ok",
+                  },
+                  {
+                    label: `Avg ${avgDecimals} decimals`,
+                    tone: "info",
+                  },
+                ]
             : undefined
         }
         actions={
@@ -598,13 +622,13 @@ export default function StoreLocalizationSettingsPage() {
       />
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {[1, 2, 3, 4, 5, 6].map((i) => (
-            <div
-              key={i}
-              className="h-48 animate-pulse rounded-2xl border border-line bg-surface p-5 shadow-2xs"
-            />
-          ))}
+        <div className="overflow-hidden rounded-2xl border border-line bg-surface p-6 shadow-2xs">
+          <div className="space-y-3 animate-pulse">
+            <div className="h-9 w-72 rounded-xl bg-surface-muted" />
+            <div className="h-14 rounded-xl bg-surface-muted/70" />
+            <div className="h-14 rounded-xl bg-surface-muted/70" />
+            <div className="h-14 rounded-xl bg-surface-muted/70" />
+          </div>
         </div>
       ) : loadError ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
@@ -619,9 +643,66 @@ export default function StoreLocalizationSettingsPage() {
         </div>
       ) : (
         <div className="space-y-5">
-          {/* Clean Reference-Style Underline Navigation Tabs + Inline Search */}
-          <div className="flex flex-col gap-3 border-b border-line sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex items-center gap-6" role="tablist" aria-label="Localization tabs">
+          {/* Super Admin-Style Cross-Link Strip Card */}
+          {activeTab === "languages" ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("currencies");
+                setSearchQuery("");
+              }}
+              className="group flex w-full cursor-pointer items-center justify-between gap-4 rounded-2xl border border-line bg-surface px-4 py-3.5 text-left shadow-2xs transition hover:border-emerald-300 hover:bg-surface-muted/40 dark:hover:border-emerald-800"
+            >
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-emerald-200/80 bg-emerald-50 text-emerald-600 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300">
+                  <Coins size={18} strokeWidth={1.9} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-ink">Currencies</div>
+                  <p className="truncate text-[12.5px] text-muted">
+                    Money labels and number formats for your store, POS, and storefront.
+                  </p>
+                </div>
+              </div>
+              <ChevronRight
+                size={16}
+                className="shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-600 dark:group-hover:text-emerald-300"
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("languages");
+                setSearchQuery("");
+              }}
+              className="group flex w-full cursor-pointer items-center justify-between gap-4 rounded-2xl border border-line bg-surface px-4 py-3.5 text-left shadow-2xs transition hover:border-sky-300 hover:bg-surface-muted/40 dark:hover:border-sky-800"
+            >
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-sky-200/80 bg-sky-50 text-sky-600 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-300">
+                  <Languages size={18} strokeWidth={1.9} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-ink">Languages</div>
+                  <p className="truncate text-[12.5px] text-muted">
+                    Locales for your Store Console, POS receipts, and online storefront.
+                  </p>
+                </div>
+              </div>
+              <ChevronRight
+                size={16}
+                className="shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-sky-600 dark:group-hover:text-sky-300"
+              />
+            </button>
+          )}
+
+          {/* Segmented Top Tabs (Exact Super Admin Style) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Localization views"
+              className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs"
+            >
               <button
                 type="button"
                 role="tab"
@@ -630,26 +711,22 @@ export default function StoreLocalizationSettingsPage() {
                   setActiveTab("languages");
                   setSearchQuery("");
                 }}
-                className={`relative inline-flex cursor-pointer items-center gap-2 pb-3 text-[13.5px] font-semibold transition ${
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition ${
                   activeTab === "languages"
-                    ? "text-accent"
+                    ? "bg-accent-soft text-accent-strong shadow-2xs"
                     : "text-muted hover:text-ink"
                 }`}
               >
-                <Globe size={15} />
                 <span>Languages</span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  className={`num rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
                     activeTab === "languages"
-                      ? "bg-accent-soft text-accent"
-                      : "bg-surface-muted text-muted"
+                      ? "bg-surface text-accent-strong"
+                      : "bg-bg text-muted"
                   }`}
                 >
                   {enabledLanguageObjects.length}
                 </span>
-                {activeTab === "languages" ? (
-                  <span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-accent" />
-                ) : null}
               </button>
 
               <button
@@ -660,98 +737,87 @@ export default function StoreLocalizationSettingsPage() {
                   setActiveTab("currencies");
                   setSearchQuery("");
                 }}
-                className={`relative inline-flex cursor-pointer items-center gap-2 pb-3 text-[13.5px] font-semibold transition ${
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition ${
                   activeTab === "currencies"
-                    ? "text-accent"
+                    ? "bg-accent-soft text-accent-strong shadow-2xs"
                     : "text-muted hover:text-ink"
                 }`}
               >
-                <Coins size={15} />
                 <span>Currencies</span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  className={`num rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
                     activeTab === "currencies"
-                      ? "bg-accent-soft text-accent"
-                      : "bg-surface-muted text-muted"
+                      ? "bg-surface text-accent-strong"
+                      : "bg-bg text-muted"
                   }`}
                 >
                   {activeCurrencies.length}
                 </span>
-                {activeTab === "currencies" ? (
-                  <span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-accent" />
-                ) : null}
               </button>
-            </div>
-
-            <div className="relative w-full pb-2.5 sm:w-64">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-3 top-[13px] text-faint"
-              />
-              <input
-                type="text"
-                data-ignore-dirty="true"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={
-                  activeTab === "languages"
-                    ? "Search languages..."
-                    : "Search currencies..."
-                }
-                className="h-9 w-full rounded-xl border border-line bg-surface pl-8.5 pr-8 text-[12.5px] text-ink placeholder:text-faint outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-[13px] cursor-pointer text-faint hover:text-ink"
-                >
-                  <X size={13} />
-                </button>
-              ) : null}
             </div>
           </div>
 
           {/* ============================================================== */}
-          {/* TAB 1 — LANGUAGES (3-Column Card Grid Matching Reference)      */}
+          {/* TAB 1 — LANGUAGES (Exact Super Admin Table Card Layout)        */}
           {/* ============================================================== */}
           {activeTab === "languages" ? (
-            <div className="space-y-5">
-              {/* Compact Controls Bar: Filter pills + Storefront Header Switcher Toggle */}
-              <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface px-4 py-3 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface-muted/60 p-1">
+            <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+              {/* Top Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
+                <div className="relative min-w-[220px] flex-1 max-w-sm">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+                  />
+                  <input
+                    type="text"
+                    data-ignore-dirty="true"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search name, code, or native name..."
+                    className="h-9 w-full rounded-xl border border-line bg-bg pl-9 pr-8 text-[13px] text-ink placeholder:text-faint focus:border-accent focus:outline-none"
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted hover:text-ink"
+                    >
+                      <X size={13} />
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-bg p-1">
                     {(
                       [
                         { id: "all" as const, label: "All", count: activeLanguages.length },
                         { id: "enabled" as const, label: "Enabled", count: enabledLanguageObjects.length },
                         { id: "available" as const, label: "Available", count: availableOnlyCount },
                       ] as const
-                    ).map((f) => {
-                      const active = langFilter === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setLangFilter(f.id)}
-                          className={`inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition ${
-                            active
-                              ? "bg-surface text-ink shadow-2xs"
-                              : "text-muted hover:text-ink"
-                          }`}
-                        >
-                          <span>{f.label}</span>
-                          <span className="rounded-md bg-surface-muted px-1.5 py-0.2 text-[10.5px] font-semibold text-muted tabular-nums">
-                            {f.count}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    ).map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setLangFilter(pill.id)}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium transition ${
+                          langFilter === pill.id
+                            ? "bg-surface text-ink shadow-2xs"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        <span>{pill.label}</span>
+                        <span className="num rounded-md bg-bg px-1.5 py-0.5 text-[10.5px] font-semibold text-muted tabular-nums">
+                          {pill.count}
+                        </span>
+                      </button>
+                    ))}
                   </div>
 
                   {activeLanguages.length > 1 ? (
-                    <div className="flex items-center gap-2 pl-1 text-[12px]">
+                    <div className="flex items-center gap-2 text-[12px]">
                       <button
                         type="button"
                         onClick={handleSelectAllLanguages}
@@ -769,21 +835,19 @@ export default function StoreLocalizationSettingsPage() {
                       </button>
                     </div>
                   ) : null}
-                </div>
 
-                {/* Storefront Header Switcher Toggle */}
-                <div className="flex items-center justify-between gap-3 border-t border-line/70 pt-3 lg:border-t-0 lg:pt-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[12.5px] font-semibold text-ink">
+                  {/* Compact Storefront Header Switcher Toggle */}
+                  <div className="flex items-center gap-2.5 rounded-xl border border-line bg-bg/60 px-3 py-1.5">
+                    <span className="text-[12px] font-medium text-ink">
                       Storefront header switcher
                     </span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                         switcherEffectivelyVisible
-                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
                           : form.show_language_switcher
-                            ? "bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70"
-                            : "bg-surface-muted text-muted border border-line"
+                            ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
+                            : "border-line bg-surface-muted text-muted"
                       }`}
                     >
                       {switcherEffectivelyVisible
@@ -792,329 +856,339 @@ export default function StoreLocalizationSettingsPage() {
                           ? "Needs 2+ enabled"
                           : "Hidden"}
                     </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={form.show_language_switcher}
-                    aria-label="Show language switcher in Online Storefront header"
-                    onClick={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        show_language_switcher: !prev.show_language_switcher,
-                      }))
-                    }
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                      form.show_language_switcher ? "bg-accent" : "bg-surface-muted border border-line"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block size-4.5 rounded-full bg-surface shadow-xs transition-transform ${
-                        form.show_language_switcher ? "translate-x-5.5" : "translate-x-0.5"
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={form.show_language_switcher}
+                      aria-label="Show language switcher in Online Storefront header"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          show_language_switcher: !prev.show_language_switcher,
+                        }))
+                      }
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                        form.show_language_switcher ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
                       }`}
-                    />
-                  </button>
+                    >
+                      <span
+                        className={`inline-block size-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                          form.show_language_switcher ? "translate-x-4.5" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* 3-Column Language Cards Grid (Exact Clean Card Anatomy from Reference Image) */}
-              {displayedLanguages.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-14 text-center">
-                  <div className="mx-auto grid size-11 place-items-center rounded-2xl bg-surface-muted text-muted">
-                    <Languages size={20} />
-                  </div>
-                  <p className="mt-3 text-[14px] font-semibold text-ink">No matching languages</p>
-                  <p className="mt-1 text-[12.5px] text-muted">
-                    Try clearing your search or switching the filter above. Only languages installed by your platform admin appear here.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                  {displayedLanguages.map((lang) => {
-                    const isDefault = lang.code === form.default_language;
-                    const isEnabled = isDefault || form.enabled_languages.includes(lang.code);
-                    const isRtl = lang.direction === "rtl";
-                    const nativeTitle = lang.native_name || lang.name;
-                    const customCount =
-                      lang.translations && typeof lang.translations === "object"
-                        ? Object.keys(lang.translations).length
-                        : 0;
+              {/* Languages Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-line bg-surface-muted/50 text-[10.5px] font-bold uppercase tracking-[0.06em] text-muted">
+                      <th className="px-5 py-3">Language</th>
+                      <th className="px-5 py-3">Direction</th>
+                      <th className="px-5 py-3">Flag</th>
+                      <th className="px-5 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {displayedLanguages.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-5 py-12 text-center">
+                          <div className="mx-auto flex max-w-xs flex-col items-center gap-2">
+                            <div className="grid size-10 place-items-center rounded-xl bg-surface-muted text-muted">
+                              <Languages size={18} />
+                            </div>
+                            <p className="text-[13.5px] font-semibold text-ink">No matching languages</p>
+                            <p className="text-[12px] text-muted">
+                              Adjust your search or filter. Only languages installed by your platform admin appear here.
+                            </p>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedLanguages.map((lang) => {
+                        const isDefault = lang.code === form.default_language;
+                        const isEnabled = isDefault || form.enabled_languages.includes(lang.code);
+                        const isRtl = lang.direction === "rtl";
+                        const customCount =
+                          lang.translations && typeof lang.translations === "object"
+                            ? Object.keys(lang.translations).length
+                            : 0;
 
-                    return (
-                      <article
-                        key={lang.code}
-                        className={`flex flex-col justify-between rounded-2xl border bg-surface p-5 shadow-2xs transition ${
-                          isDefault
-                            ? "border-accent/55 ring-1 ring-accent/15"
-                            : isEnabled
-                              ? "border-line hover:border-accent/40"
-                              : "border-line/80 bg-surface/75 hover:border-line"
-                        }`}
-                      >
-                        {/* Top Header: Circular Flag + Native/English Name + Code Pill */}
-                        <div>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex min-w-0 items-center gap-3.5">
-                              <span
-                                aria-hidden="true"
-                                className="grid size-11 shrink-0 place-items-center rounded-full border border-line bg-surface-muted/60 text-[24px] leading-none shadow-2xs"
-                              >
-                                {countryCodeToFlagEmoji(lang.flag)}
-                              </span>
-                              <div className="min-w-0">
-                                <h3
-                                  dir={isRtl ? "rtl" : "ltr"}
-                                  className="truncate text-[15px] font-semibold leading-tight text-ink"
-                                >
-                                  {nativeTitle}
-                                </h3>
-                                <p className="mt-0.5 truncate text-[12.5px] text-muted">
-                                  {lang.name}
-                                </p>
+                        return (
+                          <tr
+                            key={lang.code}
+                            className={`transition hover:bg-surface-muted/40 ${!isEnabled ? "opacity-65" : ""}`}
+                          >
+                            <td className="px-5 py-3.5">
+                              <div className="flex items-center gap-3.5">
+                                <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-surface-muted text-[20px] leading-none">
+                                  {countryCodeToFlagEmoji(lang.flag)}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[13.5px] font-semibold text-ink">
+                                      {lang.name}
+                                    </span>
+                                    {lang.native_name && lang.native_name !== lang.name ? (
+                                      <span dir={isRtl ? "rtl" : "ltr"} className="text-[12.5px] text-muted">
+                                        {lang.native_name}
+                                      </span>
+                                    ) : null}
+                                    {isDefault ? (
+                                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                        <Star size={10} className="fill-current" />
+                                        Default
+                                      </span>
+                                    ) : null}
+                                    {customCount > 0 ? (
+                                      <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
+                                        {customCount} {customCount === 1 ? "override" : "overrides"}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-0.5 font-mono text-[11.5px] font-medium uppercase tracking-wide text-muted">
+                                    {lang.code.toUpperCase()}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
+                            </td>
 
-                            <span className="shrink-0 rounded-lg border border-line bg-surface-muted/70 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide text-muted">
-                              {lang.code}
-                            </span>
-                          </div>
-
-                          {/* Badges Row (Consistent vertical rhythm across cards) */}
-                          <div className="mt-3 flex min-h-[24px] flex-wrap items-center gap-1.5">
-                            {isDefault ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                <Star size={11} className="fill-current" />
-                                Default
-                              </span>
-                            ) : isEnabled ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-accent/25 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
-                                <CheckCircle2 size={11} />
-                                Storefront Active
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-lg border border-line bg-surface-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-muted">
-                                Disabled on storefront
-                              </span>
-                            )}
-                            {isRtl ? (
-                              <span className="inline-flex items-center rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10.5px] font-semibold uppercase text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
-                                RTL
-                              </span>
-                            ) : null}
-                            {customCount > 0 ? (
-                              <span className="inline-flex items-center rounded-lg border border-line bg-surface-muted/50 px-2 py-0.5 text-[10.5px] font-medium text-muted tabular-nums">
-                                {customCount} custom
-                              </span>
-                            ) : null}
-                          </div>
-
-                          {/* Progress / Status Bar Strip matching Reference */}
-                          <div className="mt-4 space-y-1.5">
-                            <div className="flex items-center justify-between text-[12px]">
-                              <span className="text-muted">Storefront availability</span>
-                              <span className="font-semibold text-ink">
-                                {isDefault ? "Default · Live" : isEnabled ? "Live in switcher" : "Off"}
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  isDefault
-                                    ? "w-full bg-emerald-500"
-                                    : isEnabled
-                                      ? "w-full bg-accent"
-                                      : "w-0 bg-line"
+                            <td className="px-5 py-3.5">
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
+                                  isRtl
+                                    ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
+                                    : "border-line bg-surface-muted text-muted"
                                 }`}
-                              />
-                            </div>
-                          </div>
-                        </div>
+                              >
+                                {isRtl ? "RTL" : "LTR"}
+                              </span>
+                            </td>
 
-                        {/* Action Footer Row (1 Primary Button + Secondary Icon Controls) */}
-                        <div className="mt-4 flex items-center gap-2 pt-1">
-                          {isDefault ? (
-                            <div className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/75 px-3 text-[13px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
-                              <CheckCircle2 size={15} />
-                              <span>Default Language</span>
-                            </div>
-                          ) : isEnabled ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectDefaultLanguage(lang.code)}
-                                className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent-btn px-3 text-[13px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95"
-                              >
-                                <Star size={14} />
-                                <span>Set as Default</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleEnabledLanguage(lang.code)}
-                                title={`Hide ${lang.name} from storefront`}
-                                aria-label={`Hide ${lang.name} from storefront`}
-                                className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-900/60 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                              >
-                                <EyeOff size={15} />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleEnabledLanguage(lang.code)}
-                                className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[13px] font-semibold text-ink transition hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent"
-                              >
-                                <Plus size={14} />
-                                <span>Enable on Storefront</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectDefaultLanguage(lang.code)}
-                                title={`Make ${lang.name} default storefront language`}
-                                aria-label={`Make ${lang.name} default storefront language`}
-                                className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:border-accent/40 hover:bg-accent-soft/50 hover:text-accent"
-                              >
-                                <Star size={15} />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
+                            <td className="px-5 py-3.5">
+                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg px-2.5 py-1 font-mono text-[11.5px] font-semibold uppercase text-ink">
+                                <span>{countryCodeToFlagEmoji(lang.flag)}</span>
+                                <span>{(lang.flag || lang.code || "US").toUpperCase()}</span>
+                              </span>
+                            </td>
+
+                            <td className="px-5 py-3.5">
+                              <div className="inline-flex items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={isEnabled}
+                                  disabled={isDefault}
+                                  onClick={() => handleToggleEnabledLanguage(lang.code)}
+                                  title={
+                                    isDefault
+                                      ? "Default language must remain active"
+                                      : isEnabled
+                                        ? `Disable ${lang.name}`
+                                        : `Enable ${lang.name}`
+                                  }
+                                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                                    isEnabled ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block size-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                                      isEnabled ? "translate-x-4.5" : "translate-x-0.5"
+                                    }`}
+                                  />
+                                </button>
+                                <span
+                                  className={`text-[12.5px] font-medium ${
+                                    isEnabled ? "text-ink" : "text-muted"
+                                  }`}
+                                >
+                                  {isEnabled ? "Active" : "Disabled"}
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="px-5 py-3.5 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {isDefault ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11.5px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                    <Star size={11} className="fill-current" />
+                                    Default
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectDefaultLanguage(lang.code)}
+                                    title={`Set ${lang.name} as default language`}
+                                    aria-label={`Set ${lang.name} as default language`}
+                                    className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:border-emerald-800 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
+                                  >
+                                    <Star size={13.5} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
             /* ============================================================== */
-            /* TAB 2 — CURRENCIES (Matching 3-Column Reference Card Grid)     */
+            /* TAB 2 — CURRENCIES (Exact Super Admin Table Card Layout)       */
             /* ============================================================== */
-            <div className="space-y-5">
-              {/* Info Strip */}
-              <div className="flex items-start gap-2.5 rounded-2xl border border-line bg-surface px-4 py-3 text-[12.5px] text-muted shadow-2xs">
-                <Info size={15} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                <p>
-                  Only currencies enabled by your platform administrator appear here. Your selected currency formats prices across{" "}
-                  <strong className="font-semibold text-ink">Store Console</strong>,{" "}
-                  <strong className="font-semibold text-ink">POS receipts</strong>, and your{" "}
-                  <strong className="font-semibold text-ink">Online Storefront</strong>.
-                </p>
+            <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+              {/* Top Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
+                <div className="relative min-w-[220px] flex-1 max-w-sm">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+                  />
+                  <input
+                    type="text"
+                    data-ignore-dirty="true"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search name, code, or symbol..."
+                    className="h-9 w-full rounded-xl border border-line bg-bg pl-9 pr-8 text-[13px] text-ink placeholder:text-faint focus:border-accent focus:outline-none"
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted hover:text-ink"
+                    >
+                      <X size={13} />
+                    </button>
+                  ) : null}
+                </div>
+
+                <span className="text-[12px] text-muted">
+                  Currencies are curated by your platform admin.
+                </span>
               </div>
 
-              {displayedCurrencies.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-14 text-center">
-                  <div className="mx-auto grid size-11 place-items-center rounded-2xl bg-surface-muted text-muted">
-                    <Coins size={20} />
-                  </div>
-                  <p className="mt-3 text-[14px] font-semibold text-ink">No matching currencies</p>
-                  <p className="mt-1 text-[12.5px] text-muted">
-                    Try clearing your search filter above.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                  {displayedCurrencies.map((currency) => {
-                    const isSelected = currency.code === form.currency_code;
-                    const sampleFormatted = formatMajorCurrency(12345.68, currency);
-                    return (
-                      <article
-                        key={currency.code}
-                        className={`flex flex-col justify-between rounded-2xl border bg-surface p-5 shadow-2xs transition ${
-                          isSelected
-                            ? "border-accent/55 ring-1 ring-accent/15"
-                            : "border-line hover:border-accent/40"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex min-w-0 items-center gap-3.5">
-                              <span
-                                className={`grid size-11 shrink-0 place-items-center rounded-full border text-[17px] font-bold shadow-2xs transition ${
-                                  isSelected
-                                    ? "border-accent bg-accent text-accent-ink"
-                                    : "border-line bg-surface-muted/70 text-ink"
-                                }`}
-                              >
-                                {currency.symbol || currency.code}
-                              </span>
-                              <div className="min-w-0">
-                                <h3 className="truncate text-[15px] font-semibold leading-tight text-ink">
-                                  {currency.name}
-                                </h3>
-                                <p className="mt-0.5 truncate text-[12.5px] text-muted">
-                                  {currency.position === "right" ? "Right symbol" : "Left symbol"} ·{" "}
-                                  {currency.decimals} decimal{currency.decimals === 1 ? "" : "s"}
-                                </p>
-                              </div>
+              {/* Currencies Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-line bg-surface-muted/50 text-[10.5px] font-bold uppercase tracking-[0.06em] text-muted">
+                      <th className="px-5 py-3">Currency</th>
+                      <th className="px-5 py-3">Looks like</th>
+                      <th className="px-5 py-3">Format</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {displayedCurrencies.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-5 py-12 text-center">
+                          <div className="mx-auto flex max-w-xs flex-col items-center gap-2">
+                            <div className="grid size-10 place-items-center rounded-xl bg-surface-muted text-muted">
+                              <Coins size={18} />
                             </div>
-
-                            <span className="shrink-0 rounded-lg border border-line bg-surface-muted/70 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide text-muted">
-                              {currency.code}
-                            </span>
+                            <p className="text-[13.5px] font-semibold text-ink">No matching currencies</p>
+                            <p className="text-[12px] text-muted">
+                              Try another name, ISO code, or symbol.
+                            </p>
                           </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedCurrencies.map((currency) => {
+                        const isSelected = currency.code === form.currency_code;
+                        const sampleFormatted = formatMajorCurrency(12345.68, currency);
+                        const dec = Number.isFinite(currency.decimals) ? Number(currency.decimals) : 2;
+                        const posLabel = currency.position === "right" ? "Right" : "Left";
 
-                          {/* Badges Row */}
-                          <div className="mt-3 flex min-h-[24px] flex-wrap items-center gap-1.5">
-                            {isSelected ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                <Star size={11} className="fill-current" />
-                                Active Store Currency
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-lg border border-line bg-surface-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-muted">
-                                Available
-                              </span>
-                            )}
-                            {currency.is_default ? (
-                              <span className="inline-flex items-center rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
-                                Platform Default
-                              </span>
-                            ) : null}
-                          </div>
+                        return (
+                          <tr
+                            key={currency.code}
+                            className="transition hover:bg-surface-muted/40"
+                          >
+                            <td className="px-5 py-3.5">
+                              <div className="flex items-center gap-3.5">
+                                <div
+                                  className={`grid size-10 shrink-0 place-items-center rounded-xl border text-[15px] font-semibold ${
+                                    isSelected
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                      : "border-line bg-surface-muted text-ink"
+                                  }`}
+                                >
+                                  {currency.symbol || currency.code}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[13.5px] font-semibold text-ink">
+                                      {currency.name}
+                                    </span>
+                                    {isSelected ? (
+                                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                        <Star size={10} className="fill-current" />
+                                        Active
+                                      </span>
+                                    ) : null}
+                                    {currency.is_default ? (
+                                      <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
+                                        Platform Default
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-0.5 font-mono text-[11.5px] font-medium uppercase tracking-wide text-muted">
+                                    {currency.code}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
 
-                          {/* Formatted Preview Strip */}
-                          <div className="mt-4 space-y-1.5">
-                            <div className="flex items-center justify-between text-[12px]">
-                              <span className="text-muted">Looks like</span>
-                              <span className="font-mono text-[13.5px] font-semibold text-ink tabular-nums">
+                            <td className="px-5 py-3.5">
+                              <span className="num inline-flex items-center rounded-lg border border-line bg-bg px-2.5 py-1 text-[13.5px] font-semibold text-ink tabular-nums">
                                 {sampleFormatted}
                               </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  isSelected ? "w-full bg-emerald-500" : "w-0 bg-line"
-                                }`}
-                              />
-                            </div>
-                          </div>
-                        </div>
+                            </td>
 
-                        {/* Action Button */}
-                        <div className="mt-4 pt-1">
-                          {isSelected ? (
-                            <div className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/75 px-3 text-[13px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300">
-                              <CheckCircle2 size={15} />
-                              <span>Active Currency</span>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm((prev) => ({ ...prev, currency_code: currency.code }))
-                              }
-                              className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent-btn px-3 text-[13px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95"
-                            >
-                              <Check size={14} />
-                              <span>Use {currency.code} ({currency.symbol})</span>
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
+                            <td className="px-5 py-3.5">
+                              <div className="text-[13px] font-medium text-ink">
+                                {posLabel} · {dec} {dec === 1 ? "decimal" : "decimals"}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[11.5px] text-muted">
+                                {currency.locale || (currency.code === "INR" ? "en-IN" : "en-US")}
+                              </div>
+                            </td>
+
+                            <td className="px-5 py-3.5 text-right">
+                              {isSelected ? (
+                                <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[12px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                  <Check size={12.5} />
+                                  Active
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setForm((prev) => ({ ...prev, currency_code: currency.code }))
+                                  }
+                                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12px] font-semibold text-ink transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:border-emerald-800 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
+                                >
+                                  Use {currency.code}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

@@ -12,6 +12,7 @@ use Database\Seeders\StagingSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class Phase6And7StagingBrandingAndLicensingTest extends TestCase
@@ -219,6 +220,47 @@ class Phase6And7StagingBrandingAndLicensingTest extends TestCase
             ->assertJsonPath('data.brand.white_label', true);
     }
 
+    public function test_super_admin_platform_brand_persists_in_saas_mode_without_altering_public_brand(): void
+    {
+        $this->seed(StagingSeeder::class);
+
+        config(['deployment.mode' => 'saas']);
+        $admin = User::query()->where('email', 'admin@selfx.test')->firstOrFail();
+
+        $this->actingAs($admin)
+            ->putJson('/api/v1/platform/brand', [
+                'app_name' => 'Staged Enterprise Retail',
+                'short_name' => 'StagedRetail',
+                'accent_hex' => '#0f766e',
+                'powered_by_visible' => false,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.brand.app_name', 'Staged Enterprise Retail')
+            ->assertJsonPath('data.brand.short_name', 'StagedRetail')
+            ->assertJsonPath('data.brand.accent_hex', '#0F766E')
+            ->assertJsonPath('data.brand.powered_by_visible', false)
+            ->assertJsonPath('data.brand.deployment_mode', 'saas')
+            ->assertJsonPath('data.brand.white_label', false);
+
+        // Reloading /api/v1/platform/license in saas mode retains saved brand edits
+        $this->actingAs($admin)
+            ->getJson('/api/v1/platform/license')
+            ->assertOk()
+            ->assertJsonPath('data.deployment_mode', 'saas')
+            ->assertJsonPath('data.brand.app_name', 'Staged Enterprise Retail')
+            ->assertJsonPath('data.brand.short_name', 'StagedRetail')
+            ->assertJsonPath('data.brand.accent_hex', '#0F766E')
+            ->assertJsonPath('data.brand.powered_by_visible', false)
+            ->assertJsonPath('data.brand.white_label', false);
+
+        // Public /api/v1/public/brand stays SaaS default until APP_DEPLOYMENT_MODE=licensed
+        $this->getJson('/api/v1/public/brand')
+            ->assertOk()
+            ->assertJsonPath('data.app_name', (string) config('brand.app_name', 'SelfX Retail'))
+            ->assertJsonPath('data.deployment_mode', 'saas')
+            ->assertJsonPath('data.white_label', false);
+    }
+
     public function test_saas_to_licensed_export_and_import_achieves_100_percent_row_and_ledger_parity(): void
     {
         $this->seed(StagingSeeder::class);
@@ -257,10 +299,10 @@ class Phase6And7StagingBrandingAndLicensingTest extends TestCase
                     DB::statement('ALTER TABLE stock_ledger_entries DISABLE TRIGGER trg_stock_ledger_immutable');
                 }
                 try {
-                    if ($storeIds !== [] && \Illuminate\Support\Facades\Schema::hasTable('stock_balances')) {
+                    if ($storeIds !== [] && Schema::hasTable('stock_balances')) {
                         DB::table('stock_balances')->whereIn('store_id', $storeIds)->delete();
                     }
-                    if ($itemIds !== [] && \Illuminate\Support\Facades\Schema::hasTable('store_item_prices')) {
+                    if ($itemIds !== [] && Schema::hasTable('store_item_prices')) {
                         DB::table('store_item_prices')->whereIn('store_item_id', $itemIds)->delete();
                     }
                     foreach ([
@@ -276,8 +318,8 @@ class Phase6And7StagingBrandingAndLicensingTest extends TestCase
                         'roles',
                         'stores',
                     ] as $table) {
-                        if (\Illuminate\Support\Facades\Schema::hasTable($table)
-                            && \Illuminate\Support\Facades\Schema::hasColumn($table, 'tenant_id')) {
+                        if (Schema::hasTable($table)
+                            && Schema::hasColumn($table, 'tenant_id')) {
                             DB::table($table)->where('tenant_id', $tenantId)->delete();
                         }
                     }

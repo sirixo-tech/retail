@@ -9,6 +9,7 @@ import { WhatsappIntegrationView } from "../whatsapp-view";
 import { ShopifyIntegrationView } from "./shopify-view";
 import { WooCommerceIntegrationView, type WooIntegrationData } from "./woocommerce-view";
 import { TryOnIntegrationView } from "./tryon-view";
+import { VoiceCallingIntegrationView } from "./voice-calling-view";
 
 const SUPPORTED_PROVIDERS = [
   "woocommerce",
@@ -17,6 +18,7 @@ const SUPPORTED_PROVIDERS = [
   "whatsapp",
   "email",
   "sms",
+  "voice_calling",
   "webhooks",
   "google_sheets",
   "tryon",
@@ -89,6 +91,10 @@ export default function IntegrationDetailPage({
   const [notice, setNotice] = useState<{ type: "ok" | "error"; text: string } | null>(null);
 
   const loadData = useCallback(async () => {
+    if (provider === "voice_calling") {
+      setLoading(false);
+      return;
+    }
     try {
       await fetch("/api/v1/platform/plans", { credentials: "include" });
       const res = await fetch(`/api/v1/integrations/${provider}`, {
@@ -373,6 +379,10 @@ export default function IntegrationDetailPage({
         </Link>
       </div>
     );
+  }
+
+  if (provider === "voice_calling") {
+    return <VoiceCallingIntegrationView />;
   }
 
   if (loading) {

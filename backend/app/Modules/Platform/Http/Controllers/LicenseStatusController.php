@@ -11,6 +11,7 @@ use App\Support\Licensing\Ed25519LicenseService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Licensed Edition & Platform White-Label Controller (W7.2 — Option A).
@@ -48,7 +49,7 @@ class LicenseStatusController extends Controller
             'release_channel' => (string) config('deployment.release_channel', 'stable'),
             'license' => $verification,
             'heartbeat_preview' => $this->license->buildHeartbeatPayload(),
-            'brand' => $this->brand->resolve($request),
+            'brand' => $this->brandForAdminEditor($request),
         ]);
     }
 
@@ -76,9 +77,12 @@ class LicenseStatusController extends Controller
             );
         }
 
+        $now = now();
         DB::table('platform_config_store')->updateOrInsert(
             ['key' => 'licensed_edition_key'],
-            ['value' => trim($data['license_key']), 'updated_at' => now()],
+            static fn (bool $exists): array => $exists
+                ? ['value' => trim($data['license_key']), 'updated_at' => $now]
+                : ['value' => trim($data['license_key']), 'created_at' => $now, 'updated_at' => $now],
         );
 
         AuditLog::write(null, $request->user()?->id ? (string) $request->user()->id : null, 'platform.license.updated', (string) ($verification['payload']['license_id'] ?? 'unknown'), [
@@ -119,9 +123,13 @@ class LicenseStatusController extends Controller
         $existing = is_string($existingRaw) ? (json_decode($existingRaw, true) ?: []) : [];
         $merged = array_merge($existing, $data);
 
+        $now = now();
+        $encoded = json_encode($merged, JSON_UNESCAPED_SLASHES);
         DB::table('platform_config_store')->updateOrInsert(
             ['key' => 'licensed_brand'],
-            ['value' => json_encode($merged, JSON_UNESCAPED_SLASHES), 'updated_at' => now()],
+            static fn (bool $exists): array => $exists
+                ? ['value' => $encoded, 'updated_at' => $now]
+                : ['value' => $encoded, 'created_at' => $now, 'updated_at' => $now],
         );
 
         AuditLog::write(null, $request->user()?->id ? (string) $request->user()->id : null, 'platform.brand.updated', 'licensed_brand', [
@@ -129,7 +137,70 @@ class LicenseStatusController extends Controller
         ]);
 
         return ApiResponse::ok([
-            'brand' => $this->brand->resolve($request),
+            'brand' => $this->brandForAdminEditor($request),
         ]);
+    }
+
+    /**
+     * Resolve brand config for the Super Admin license/brand editor.
+     * Overlays any non-null saved keys from `platform_config_store('licensed_brand')`
+     * onto `$this->brand->resolve($request)` while keeping `white_label` and
+     * `deployment_mode` accurate to the active runtime resolution.
+     *
+     * @return array<string, mixed>
+     */
+    private function brandForAdminEditor(Request $request): array
+    {
+        $resolved = $this->brand->resolve($request);
+
+        if (! Schema::hasTable('platform_config_store')) {
+            return $resolved;
+        }
+
+        $raw = DB::table('platform_config_store')->where('key', 'licensed_brand')->value('value');
+        $saved = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+        if (! is_array($saved) || $saved === []) {
+            return $resolved;
+        }
+
+        $editableKeys = [
+            'app_name',
+            'short_name',
+            'legal_name',
+            'domain',
+            'storefront_domain',
+            'support_email',
+            'support_url',
+            'accent_hex',
+            'admin_accent_hex',
+            'font_family',
+            'logo_light_url',
+            'logo_dark_url',
+            'favicon_url',
+            'invoice_footer',
+            'powered_by_visible',
+        ];
+
+        foreach ($editableKeys as $key) {
+            if (! array_key_exists($key, $saved) || $saved[$key] === null) {
+                continue;
+            }
+
+            if ($key === 'powered_by_visible') {
+                $resolved[$key] = (bool) $saved[$key];
+            } elseif ($key === 'accent_hex' || $key === 'admin_accent_hex') {
+                $hex = trim((string) $saved[$key]);
+                if (preg_match('/^#[0-9A-Fa-f]{6}$/', $hex) === 1) {
+                    $resolved[$key] = strtoupper($hex);
+                }
+            } elseif (is_string($saved[$key])) {
+                $trimmed = trim($saved[$key]);
+                if ($trimmed !== '' || in_array($key, ['logo_light_url', 'logo_dark_url', 'favicon_url'], true)) {
+                    $resolved[$key] = $trimmed === '' ? null : $trimmed;
+                }
+            }
+        }
+
+        return $resolved;
     }
 }

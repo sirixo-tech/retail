@@ -22,7 +22,7 @@ use Illuminate\Support\Str;
 class IntegrationController
 {
     /** @var list<string> */
-    private const PROVIDERS = ['woocommerce', 'shopify', 'telegram', 'whatsapp', 'email', 'sms', 'webhooks', 'google_sheets', 'tryon'];
+    private const PROVIDERS = ['woocommerce', 'shopify', 'telegram', 'whatsapp', 'email', 'sms', 'voice_calling', 'webhooks', 'google_sheets', 'tryon'];
 
     public function __construct(
         private IntegrationNotifier $notifier,
@@ -1696,9 +1696,17 @@ class IntegrationController
             ];
         }
 
+        $status = (string) ($record['status'] ?? 'disconnected');
+        if ($provider === 'voice_calling') {
+            $enabled = array_key_exists('enabled', $record) ? (bool) $record['enabled'] : false;
+            if (! $enabled) {
+                $status = 'disconnected';
+            }
+        }
+
         return [
             'provider' => $provider,
-            'status' => $record['status'] ?? 'disconnected',
+            'status' => $status,
             'fields' => is_array($record['fields'] ?? null) ? $record['fields'] : [],
             'secret_keys' => array_keys($secret),
             'tuning' => is_array($record['tuning'] ?? null) ? $record['tuning'] : $this->defaultTuning($provider),

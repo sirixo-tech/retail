@@ -493,7 +493,7 @@ export function DeliveryDriversSettingsPanel() {
               icon: ShieldCheck,
               iconClass: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300",
               title: "Enable Masked Branded Calling (Hide Customer & Driver Personal Numbers)",
-              desc: "Routes calls through your platform's company delivery line (Exotel / Knowlarity / Twilio) so neither customer nor rider sees personal mobile numbers.",
+              desc: "Routes delivery calls through your configured telephony integration (Exotel, Knowlarity, or Twilio) so neither customer nor rider sees personal mobile numbers.",
             },
             {
               key: "notify_new_order" as const,
@@ -525,6 +525,15 @@ export function DeliveryDriversSettingsPanel() {
                   <div>
                     <div className="text-[14.5px] font-semibold text-ink">{item.title}</div>
                     <p className="text-[13px] text-muted">{item.desc}</p>
+                    {item.key === "masked_calling_enabled" ? (
+                      <Link
+                        href="/integrations/voice_calling"
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-1 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
+                      >
+                        Configure telephony provider in Integrations <ArrowRight size={12} />
+                      </Link>
+                    ) : null}
                   </div>
                 </div>
                 <button

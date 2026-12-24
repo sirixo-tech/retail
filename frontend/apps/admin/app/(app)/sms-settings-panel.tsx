@@ -6,7 +6,6 @@ import {
   Eye,
   EyeOff,
   Globe,
-  PhoneCall,
   Radio,
   Save,
   Send,
@@ -17,10 +16,9 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { AdminSaveBar, AdminStatTile } from "./admin-ui";
-import { MaskedCallingSettingsSection } from "./masked-calling-settings-section";
 import {
   sendFirebaseOtp,
   humanizeFirebaseError,
@@ -159,17 +157,6 @@ export function SmsSettingsPanel({
   const [firebaseTestOtp, setFirebaseTestOtp] = useState("");
   const [firebaseTestSent, setFirebaseTestSent] = useState(false);
   const [firebaseConfirming, setFirebaseConfirming] = useState(false);
-  const [panelTab, setPanelTab] = useState<"all" | "sms" | "voice">("all");
-  const [voiceStatus, setVoiceStatus] = useState<{ enabled: boolean; providerName: string }>({
-    enabled: false,
-    providerName: "Exotel",
-  });
-  const handleVoiceStatusChange = useCallback(
-    (status: { enabled: boolean; providerName: string }) => {
-      setVoiceStatus(status);
-    },
-    [],
-  );
   const testFirebaseConfirmation = useRef<FirebaseConfirmationResult | null>(null);
 
   const enabledCount = CARDS.filter((card) => providers[card.key]?.enabled).length;
@@ -302,62 +289,18 @@ export function SmsSettingsPanel({
           >
             {activeCard ? `Active SMS: ${activeCard.name}` : "No active SMS gateway"}
           </span>
-          <button
-            type="button"
-            onClick={() => setPanelTab((cur) => (cur === "voice" ? "all" : "voice"))}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
-              voiceStatus.enabled
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
-                : "border-line bg-surface text-muted hover:bg-surface-muted"
-            }`}
-          >
-            <PhoneCall className="size-3" />
-            <span>
-              Masked Calling: {voiceStatus.enabled ? voiceStatus.providerName : "Off"}
-            </span>
-          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-xl border border-line bg-surface-muted/60 p-0.5 text-xs font-semibold">
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "sms", label: "SMS Gateways" },
-                { id: "voice", label: "Masked Calling" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setPanelTab(tab.id)}
-                className={`rounded-lg px-2.5 py-1.5 transition cursor-pointer ${
-                  panelTab === tab.id
-                    ? "bg-surface text-ink shadow-2xs"
-                    : "text-muted hover:text-ink"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {panelTab !== "voice" ? (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void saveSettings(settings, "SMS & Auth settings")}
-              className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? "Saving..." : "Save SMS Settings"}
-            </button>
-          ) : null}
-        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void saveSettings(settings, "SMS & Auth settings")}
+          className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50"
+        >
+          <Save className="h-3.5 w-3.5" />
+          {saving ? "Saving..." : "Save SMS Settings"}
+        </button>
       </div>
-
-      {panelTab !== "voice" ? (
-        <>
 
       {/* Top Telemetry & Compliance Stat Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -631,12 +574,6 @@ export function SmsSettingsPanel({
           <span>Test payload uses verified template: &quot;Your verification OTP is: 123456. Valid for 10 minutes.&quot;</span>
         </div>
       </div>
-        </>
-      ) : null}
-
-      {panelTab !== "sms" ? (
-        <MaskedCallingSettingsSection onStatusChange={handleVoiceStatusChange} />
-      ) : null}
 
       {/* CONFIGURATION MODAL POPUP */}
       {configModalKey && activeModalConfig && (
@@ -760,15 +697,13 @@ export function SmsSettingsPanel({
         </div>
       )}
 
-      {panelTab !== "voice" ? (
-        <AdminSaveBar
-          icon={Smartphone}
-          title="SMS & DLT configuration"
-          subtitle="Saves active carrier selection, DLT IDs, and API credentials"
-          saving={saving}
-          onClick={() => void saveSettings(settings, "SMS & Auth settings")}
-        />
-      ) : null}
+      <AdminSaveBar
+        icon={Smartphone}
+        title="SMS & DLT configuration"
+        subtitle="Saves active carrier selection, DLT IDs, and API credentials"
+        saving={saving}
+        onClick={() => void saveSettings(settings, "SMS & Auth settings")}
+      />
     </div>
   );
 }

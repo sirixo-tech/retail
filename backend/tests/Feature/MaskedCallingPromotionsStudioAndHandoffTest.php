@@ -142,30 +142,30 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
         return $item;
     }
 
-    public function test_super_admin_voice_calling_settings_encryption_preservation_and_test_call(): void
+    public function test_tenant_voice_calling_settings_encryption_preservation_isolation_and_test_call(): void
     {
-        $this->seed(DatabaseSeeder::class);
-
-        // Login as Super Admin
-        $this->postJson('/api/v1/auth/platform/login', [
-            'email' => 'admin@selfx.test',
-            'password' => 'password',
-        ])->assertOk();
+        $ws1 = $this->createProvisionedWorkspace('voice-tenant-one');
+        $tenant1 = $ws1['tenant'];
 
         // 1. Default GET returns clean unconfigured defaults
-        $this->getJson('/api/v1/platform/settings/voice-calling')
-            ->assertOk()
-            ->assertJsonPath('data.enabled', false)
+        $defaultRes = $this->actAsOwner($ws1)
+            ->getJson('/api/v1/integrations/voice-calling')
+            ->assertOk();
+        $defaultRes->assertJsonPath('data.enabled', false)
+            ->assertJsonPath('data.status', 'disconnected')
             ->assertJsonPath('data.provider', 'exotel')
+            ->assertJsonPath('data.credentials_configured', false)
             ->assertJsonPath('data.exotel.api_token_configured', false);
+        $this->assertStringContainsString('/api/v1/webhooks/telephony/exotel', (string) $defaultRes->json('data.webhook_urls.exotel'));
 
-        // 2. Save Exotel + Knowlarity + Twilio credentials
-        $putRes = $this->putJson('/api/v1/platform/settings/voice-calling', [
+        // 2. Save Exotel + Knowlarity + Twilio credentials via Tenant Integrations
+        $putRes = $this->actAsOwner($ws1)->putJson('/api/v1/integrations/voice-calling', [
             'enabled' => true,
             'provider' => 'exotel',
             'brand_caller_id' => 'FreshKart Delivery',
             'grace_window_minutes' => 20,
             'record_calls' => true,
+            'webhook_token' => 'wh_secret_tenant_one_999',
             'exotel' => [
                 'account_sid' => 'selfxretail1',
                 'api_key' => 'exo_key_public_id',
@@ -185,11 +185,14 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             ],
         ])->assertOk();
 
-        // Secrets MUST be masked in response and encrypted at rest in platform_config_store
+        // Secrets MUST be masked in response and encrypted at rest in tenant_integrations.secrets_encrypted
         $putRes->assertJsonPath('data.enabled', true)
+            ->assertJsonPath('data.status', 'connected')
+            ->assertJsonPath('data.credentials_configured', true)
             ->assertJsonPath('data.brand_caller_id', 'FreshKart Delivery')
             ->assertJsonPath('data.grace_window_minutes', 20)
             ->assertJsonPath('data.record_calls', true)
+            ->assertJsonPath('data.webhook_token_configured', true)
             ->assertJsonPath('data.exotel.api_token', '••••••••')
             ->assertJsonPath('data.exotel.api_token_configured', true)
             ->assertJsonPath('data.knowlarity.sr_api_key', '••••••••')
@@ -198,24 +201,47 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             ->assertJsonPath('data.twilio.auth_token', '••••••••')
             ->assertJsonPath('data.twilio.auth_token_configured', true);
 
-        $rawDbValue = (string) DB::table('platform_config_store')
-            ->where('key', 'selfx_platform_config_v1')
-            ->value('value');
-        $this->assertStringNotContainsString('exo_super_secret_token_98765', $rawDbValue);
-        $this->assertStringNotContainsString('kn_secret_api_key_11111', $rawDbValue);
-        $this->assertStringNotContainsString('tw_secret_auth_33333', $rawDbValue);
-        $decodedDb = json_decode($rawDbValue, true);
-        $this->assertStringStartsWith('enc:', (string) ($decodedDb['voice_calling']['exotel']['api_token'] ?? ''));
-        $this->assertStringStartsWith('enc:', (string) ($decodedDb['voice_calling']['knowlarity']['sr_api_key'] ?? ''));
-        $this->assertStringStartsWith('enc:', (string) ($decodedDb['voice_calling']['twilio']['auth_token'] ?? ''));
+        $row = DB::table('tenant_integrations')
+            ->where('tenant_id', $tenant1->id)
+            ->where('provider', 'voice_calling')
+            ->first();
+        $this->assertNotNull($row);
+        $this->assertSame('connected', (string) $row->status);
+        $this->assertTrue((bool) $row->enabled);
+        $rawEncrypted = (string) ($row->secrets_encrypted ?? '');
+        $rawFields = (string) ($row->fields_json ?? '');
+        $this->assertNotSame('', $rawEncrypted);
+        $this->assertStringNotContainsString('exo_super_secret_token_98765', $rawEncrypted);
+        $this->assertStringNotContainsString('kn_secret_api_key_11111', $rawEncrypted);
+        $this->assertStringNotContainsString('tw_secret_auth_33333', $rawEncrypted);
+        $this->assertStringNotContainsString('wh_secret_tenant_one_999', $rawEncrypted);
+        $this->assertStringNotContainsString('exo_super_secret_token_98765', $rawFields);
+        $this->assertStringNotContainsString('kn_secret_api_key_11111', $rawFields);
+        $this->assertStringNotContainsString('tw_secret_auth_33333', $rawFields);
+        $this->assertStringNotContainsString('wh_secret_tenant_one_999', $rawFields);
 
-        // 3. Re-saving with blank or masked sentinel preserves existing secrets intact
-        $this->putJson('/api/v1/platform/settings/voice-calling', [
+        $decryptedSecrets = json_decode((string) decrypt($rawEncrypted), true);
+        $this->assertSame('exo_super_secret_token_98765', $decryptedSecrets['exotel_api_token'] ?? null);
+        $this->assertSame('kn_secret_api_key_11111', $decryptedSecrets['knowlarity_sr_api_key'] ?? null);
+        $this->assertSame('kn_secret_auth_22222', $decryptedSecrets['knowlarity_auth_token'] ?? null);
+        $this->assertSame('tw_secret_auth_33333', $decryptedSecrets['twilio_auth_token'] ?? null);
+        $this->assertSame('wh_secret_tenant_one_999', $decryptedSecrets['webhook_token'] ?? null);
+
+        // 3. Integrations Hub index reports voice_calling as connected
+        $hubRes = $this->actAsOwner($ws1)->getJson('/api/v1/integrations')->assertOk();
+        $voiceCard = collect($hubRes->json('data.integrations'))->firstWhere('provider', 'voice_calling');
+        $this->assertNotNull($voiceCard);
+        $this->assertSame('connected', $voiceCard['status']);
+        $this->assertSame('+918047180000', $voiceCard['fields']['virtual_number'] ?? null);
+
+        // 4. Re-saving with blank or masked sentinel preserves existing secrets intact
+        $this->actAsOwner($ws1)->putJson('/api/v1/integrations/voice-calling', [
             'enabled' => true,
             'provider' => 'exotel',
             'brand_caller_id' => 'FreshKart Express',
             'grace_window_minutes' => 15,
             'record_calls' => true,
+            'webhook_token' => '',
             'exotel' => [
                 'account_sid' => 'selfxretail1',
                 'api_key' => 'exo_key_public_id',
@@ -229,10 +255,11 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
                 'caller_id' => '+14155550199',
             ],
         ])->assertOk()
+            ->assertJsonPath('data.webhook_token_configured', true)
             ->assertJsonPath('data.exotel.api_token_configured', true)
             ->assertJsonPath('data.twilio.auth_token_configured', true);
 
-        // 4. Test Click-to-Call hits Exotel with Basic Auth + preserved secret
+        // 5. Test Click-to-Call hits Exotel with Basic Auth + preserved secret
         Http::fake([
             'https://api.in.exotel.com/v1/Accounts/selfxretail1/Calls/connect.json' => Http::response([
                 'Call' => [
@@ -242,7 +269,7 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             ], 200),
         ]);
 
-        $testRes = $this->postJson('/api/v1/platform/settings/voice-calling/test', [
+        $testRes = $this->actAsOwner($ws1)->postJson('/api/v1/integrations/voice-calling/test', [
             'provider' => 'exotel',
             'caller_phone' => '9876543210',
             'callee_phone' => '9876500001',
@@ -260,6 +287,38 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
                 && $request['CallerId'] === '+918047180000'
                 && $request['Record'] === 'true';
         });
+
+        // 6. Legacy Super Admin route MUST return 404
+        $this->postJson('/api/v1/auth/platform/login', [
+            'email' => 'admin@selfx.test',
+            'password' => 'password',
+        ])->assertOk();
+        $this->getJson('/api/v1/platform/settings/voice-calling')->assertStatus(404);
+        $this->putJson('/api/v1/platform/settings/voice-calling', ['enabled' => true])->assertStatus(404);
+        $this->postJson('/api/v1/platform/settings/voice-calling/test', [
+            'caller_phone' => '9876543210',
+            'callee_phone' => '9876500001',
+        ])->assertStatus(404);
+
+        // 7. Tenant isolation: a second tenant sees enabled=false and cannot read or use Tenant 1 credentials
+        $ws2 = $this->createProvisionedWorkspace('voice-tenant-two');
+        $this->actAsOwner($ws2)
+            ->getJson('/api/v1/integrations/voice-calling')
+            ->assertOk()
+            ->assertJsonPath('data.enabled', false)
+            ->assertJsonPath('data.status', 'disconnected')
+            ->assertJsonPath('data.credentials_configured', false)
+            ->assertJsonPath('data.exotel.account_sid', '')
+            ->assertJsonPath('data.exotel.api_token_configured', false);
+
+        $this->actAsOwner($ws2)
+            ->postJson('/api/v1/integrations/voice-calling/test', [
+                'provider' => 'exotel',
+                'caller_phone' => '9876543210',
+                'callee_phone' => '9876500001',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'calling.provider_not_configured');
     }
 
     public function test_masked_calling_bridge_webhooks_audit_logs_and_all_three_privacy_fixes(): void
@@ -349,17 +408,14 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             'tracking_token' => $trackingToken,
         ])->assertStatus(422);
 
-        // Now enable Masked Delivery Calling globally (Exotel) + store preference
-        $this->postJson('/api/v1/auth/platform/login', [
-            'email' => 'admin@selfx.test',
-            'password' => 'password',
-        ])->assertOk();
-        $this->putJson('/api/v1/platform/settings/voice-calling', [
+        // Now enable Masked Delivery Calling for this tenant (Exotel) + store preference
+        $this->actAsOwner($ws)->putJson('/api/v1/integrations/voice-calling', [
             'enabled' => true,
             'provider' => 'exotel',
             'brand_caller_id' => 'SelfX Masked Line',
             'grace_window_minutes' => 15,
             'record_calls' => true,
+            'webhook_token' => 'privacy_mart_hook_secret',
             'exotel' => [
                 'account_sid' => 'selfxmask1',
                 'api_key' => 'exo_key',
@@ -425,22 +481,43 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             ->assertJsonPath('data.virtual_number', '+918047180000')
             ->assertJsonPath('data.fallback_phone', null);
 
-        // Exotel CDR webhook updates call duration & recording_url
+        // Per-tenant webhook token MUST reject invalid/missing tokens with 403 before mutating call logs
+        $this->postJson('/api/v1/webhooks/telephony/exotel', [
+            'CallSid' => 'exo_drv_call_101',
+            'Status' => 'completed',
+            'Duration' => 84,
+        ])->assertStatus(403)
+            ->assertJsonPath('error.code', 'auth.invalid_webhook_token');
+
+        // Exotel CDR webhook with valid tenant token updates call duration & recording_url
         $this->postJson('/api/v1/webhooks/telephony/exotel', [
             'CallSid' => 'exo_drv_call_101',
             'Status' => 'completed',
             'Duration' => 84,
             'RecordingUrl' => 'https://recordings.exotel.com/rec-101.mp3',
+        ], [
+            'X-Telephony-Webhook-Token' => 'privacy_mart_hook_secret',
         ])->assertOk()
             ->assertJsonPath('data.type', 'cdr_update')
             ->assertJsonPath('data.status', 'completed')
             ->assertJsonPath('data.duration_seconds', 84);
 
-        // Inbound callback webhook to ExoPhone matches active masked_call_sessions
+        // Inbound callback webhook to ExoPhone also enforces tenant webhook token
         $this->postJson('/api/v1/webhooks/telephony/exotel', [
             'From' => '+919876599887',
             'To' => '+918047180000',
             'Status' => 'ringing',
+        ], [
+            'X-Telephony-Webhook-Token' => 'wrong_token',
+        ])->assertStatus(403)
+            ->assertJsonPath('error.code', 'auth.invalid_webhook_token');
+
+        $this->postJson('/api/v1/webhooks/telephony/exotel', [
+            'From' => '+919876599887',
+            'To' => '+918047180000',
+            'Status' => 'ringing',
+        ], [
+            'X-Telephony-Webhook-Token' => 'privacy_mart_hook_secret',
         ])->assertOk()
             ->assertJsonPath('data.type', 'inbound_callback')
             ->assertJsonPath('data.order_id', $orderId)
@@ -481,14 +558,19 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
             ])->assertOk();
 
         // Disable masked calling to prove terminal delivery redaction holds even in direct mode!
-        $this->postJson('/api/v1/auth/platform/login', [
-            'email' => 'admin@selfx.test',
-            'password' => 'password',
-        ])->assertOk();
-        $this->putJson('/api/v1/platform/settings/voice-calling', [
+        $this->actAsOwner($ws)->putJson('/api/v1/integrations/voice-calling', [
             'enabled' => false,
             'provider' => 'exotel',
-        ])->assertOk();
+        ])->assertOk()
+            ->assertJsonPath('data.enabled', false)
+            ->assertJsonPath('data.status', 'configured');
+
+        // Hub index MUST report voice_calling as disconnected when disabled
+        $hubDisabled = $this->actAsOwner($ws)->getJson('/api/v1/integrations')->assertOk();
+        $voiceCardDisabled = collect($hubDisabled->json('data.integrations'))->firstWhere('provider', 'voice_calling');
+        $this->assertNotNull($voiceCardDisabled);
+        $this->assertSame('disconnected', $voiceCardDisabled['status']);
+
         $this->actAsOwner($ws)->putJson('/api/v1/delivery/settings', [
             'share_phone' => true,
             'masked_calling_enabled' => false,

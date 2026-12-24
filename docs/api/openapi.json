@@ -36029,6 +36029,434 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/integrations/voice-calling": {
+            "get": {
+                "operationId": "get_integrations_voice_calling",
+                "tags": [
+                    "Integrations"
+                ],
+                "summary": "Show tenant settings (Masked Calling)",
+                "description": "Retrieves `/api/v1/integrations/voice-calling` under Integrations (`MaskedCallingController@showTenantSettings`). Requires authenticated Bearer token or session cookie. Required tenant permissions: integrations.manage, settings.view, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "integrations.manage",
+                    "settings.view",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            },
+            "put": {
+                "operationId": "put_integrations_voice_calling",
+                "tags": [
+                    "Integrations"
+                ],
+                "summary": "Update tenant settings (Masked Calling)",
+                "description": "Updates `/api/v1/integrations/voice-calling` under Integrations (`MaskedCallingController@updateTenantSettings`). Requires authenticated Bearer token or session cookie. Required tenant permissions: integrations.manage, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Update tenant settings (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "enabled": {
+                                        "type": "boolean"
+                                    },
+                                    "provider": {
+                                        "type": "string"
+                                    },
+                                    "brand_caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "grace_window_minutes": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 240
+                                    },
+                                    "grace_minutes": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 240
+                                    },
+                                    "record_calls": {
+                                        "type": "boolean"
+                                    },
+                                    "recording_enabled": {
+                                        "type": "boolean"
+                                    },
+                                    "webhook_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "exotel.account_sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "exotel.api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel.api_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "exotel.subdomain": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel.exophone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "exotel.caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "knowlarity": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "knowlarity.sr_api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "knowlarity.auth_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "knowlarity.sr_number": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "knowlarity.virtual_number": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "twilio": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "twilio.account_sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "twilio.auth_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "twilio.caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "providers": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "integrations.manage",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/integrations/voice-calling/test": {
+            "post": {
+                "operationId": "post_integrations_voice_calling_test",
+                "tags": [
+                    "Integrations"
+                ],
+                "summary": "Test tenant call (Masked Calling)",
+                "description": "Processes or creates `/api/v1/integrations/voice-calling/test` under Integrations (`MaskedCallingController@testTenantCall`). Requires authenticated Bearer token or session cookie. Required tenant permissions: integrations.manage, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Test tenant call (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "provider": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "caller_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "callee_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "from_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "to_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "integrations.manage",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/integrations/whatsapp/templates": {
             "get": {
                 "operationId": "get_integrations_whatsapp_templates",
@@ -63424,413 +63852,6 @@
                 "x-platform-permissions": [
                     "settings.manage",
                     "gateways.manage"
-                ]
-            }
-        },
-        "/api/v1/platform/settings/voice-calling": {
-            "get": {
-                "operationId": "get_platform_settings_voice_calling",
-                "tags": [
-                    "Super Admin (Settings)"
-                ],
-                "summary": "Show platform settings (Masked Calling)",
-                "description": "Retrieves `/api/v1/platform/settings/voice-calling` under Super Admin (Settings) (`MaskedCallingController@showPlatformSettings`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.view, settings.manage.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "x-platform-permissions": [
-                    "settings.view",
-                    "settings.manage"
-                ]
-            },
-            "put": {
-                "operationId": "put_platform_settings_voice_calling",
-                "tags": [
-                    "Super Admin (Settings)"
-                ],
-                "summary": "Update platform settings (Masked Calling)",
-                "description": "Updates `/api/v1/platform/settings/voice-calling` under Super Admin (Settings) (`MaskedCallingController@updatePlatformSettings`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.manage.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": false,
-                    "description": "JSON request payload for Update platform settings (Masked Calling).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "enabled": {
-                                        "type": "boolean"
-                                    },
-                                    "provider": {
-                                        "type": "string"
-                                    },
-                                    "brand_caller_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 120
-                                    },
-                                    "grace_window_minutes": {
-                                        "type": [
-                                            "integer",
-                                            "null"
-                                        ],
-                                        "minimum": 0,
-                                        "maximum": 240
-                                    },
-                                    "grace_minutes": {
-                                        "type": [
-                                            "integer",
-                                            "null"
-                                        ],
-                                        "minimum": 0,
-                                        "maximum": 240
-                                    },
-                                    "record_calls": {
-                                        "type": "boolean"
-                                    },
-                                    "recording_enabled": {
-                                        "type": "boolean"
-                                    },
-                                    "webhook_token": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 160
-                                    },
-                                    "exotel": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "exotel.account_sid": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 120
-                                    },
-                                    "exotel.api_key": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 160
-                                    },
-                                    "exotel.api_token": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    },
-                                    "exotel.subdomain": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 160
-                                    },
-                                    "exotel.exophone": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 40
-                                    },
-                                    "exotel.caller_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 40
-                                    },
-                                    "knowlarity": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "knowlarity.sr_api_key": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    },
-                                    "knowlarity.auth_token": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    },
-                                    "knowlarity.sr_number": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 40
-                                    },
-                                    "knowlarity.virtual_number": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 40
-                                    },
-                                    "twilio": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "twilio.account_sid": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 120
-                                    },
-                                    "twilio.auth_token": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    },
-                                    "twilio.caller_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 40
-                                    },
-                                    "providers": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    }
-                                },
-                                "additionalProperties": true
-                            }
-                        }
-                    }
-                },
-                "x-platform-permissions": [
-                    "settings.manage"
-                ]
-            }
-        },
-        "/api/v1/platform/settings/voice-calling/test": {
-            "post": {
-                "operationId": "post_platform_settings_voice_calling_test",
-                "tags": [
-                    "Super Admin (Settings)"
-                ],
-                "summary": "Test platform call (Masked Calling)",
-                "description": "Processes or creates `/api/v1/platform/settings/voice-calling/test` under Super Admin (Settings) (`MaskedCallingController@testPlatformCall`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.manage.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": false,
-                    "description": "JSON request payload for Test platform call (Masked Calling).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "provider": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "caller_phone": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 32
-                                    },
-                                    "callee_phone": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 32
-                                    },
-                                    "from_phone": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 32
-                                    },
-                                    "to_phone": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 32
-                                    }
-                                },
-                                "additionalProperties": true
-                            }
-                        }
-                    }
-                },
-                "x-platform-permissions": [
-                    "settings.manage"
                 ]
             }
         },
