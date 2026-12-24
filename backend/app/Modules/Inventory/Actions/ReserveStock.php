@@ -184,8 +184,10 @@ class ReserveStock
 
                 $itemMeta = DB::table('store_items')
                     ->whereIn('id', array_keys($qtyByItem))
-                    ->get(['id', 'track_stock', 'details'])
+                    ->get(['id', 'track_stock', 'enable_batch_tracking', 'details'])
                     ->keyBy('id');
+                $hasBatchesTable = Schema::hasTable('stock_batches');
+                $todayDate = now()->toDateString();
 
                 /** @var array<string, object> $balances */
                 $balances = [];
@@ -219,6 +221,52 @@ class ReserveStock
                         }
                         throw new RuntimeException('conflict.insufficient_stock');
                     }
+
+                    // Enforce unexpired batch sellable stock on online reservation when batches exist or batch tracking is enabled
+                    if ($hasBatchesTable) {
+                        $hasAnyBatchRows = DB::table('stock_batches')
+                            ->where('store_item_id', $itemId)
+                            ->where('qty_remaining', '>', 0)
+                            ->exists();
+                        if ($hasAnyBatchRows || ! empty($meta?->enable_batch_tracking)) {
+                            $hasRecalled = DB::table('stock_batches')
+                                ->where('store_item_id', $itemId)
+                                ->where('status', 'recalled')
+                                ->where('qty_remaining', '>', 0)
+                                ->exists();
+                            $sellableBatchQty = (float) DB::table('stock_batches')
+                                ->where('store_item_id', $itemId)
+                                ->where('status', 'active')
+                                ->where('qty_remaining', '>', 0)
+                                ->where(function ($q) use ($todayDate): void {
+                                    $q->whereNull('expiry_date')
+                                        ->orWhere('expiry_date', '>=', $todayDate);
+                                })
+                                ->sum('qty_remaining');
+                            if ($hasAnyBatchRows && ($sellableBatchQty - $reserved + 0.0001 < $qty)) {
+                                if ($sellableBatchQty <= 0.0001 && $hasRecalled) {
+                                    throw new RuntimeException('batch.recalled');
+                                }
+                                $hasExpired = DB::table('stock_batches')
+                                    ->where('store_item_id', $itemId)
+                                    ->where('qty_remaining', '>', 0)
+                                    ->where(function ($q) use ($todayDate): void {
+                                        $q->where('status', 'expired')
+                                            ->orWhere(function ($sub) use ($todayDate): void {
+                                                $sub->where('status', 'active')
+                                                    ->whereNotNull('expiry_date')
+                                                    ->where('expiry_date', '<', $todayDate);
+                                            });
+                                    })
+                                    ->exists();
+                                if ($hasExpired) {
+                                    throw new RuntimeException('conflict.expired_batch_only');
+                                }
+                                throw new RuntimeException('conflict.insufficient_stock');
+                            }
+                        }
+                    }
+
                     $balances[$itemId] = $balance;
                 }
 
@@ -335,8 +383,52 @@ class ReserveStock
                 ksort($needed);
 
                 $hasBatchesTable = Schema::hasTable('stock_batches');
-                $rawPickRule = strtoupper(trim((string) (TenantSettings::forTenant((string) $order->tenant_id)['pick_rule'] ?? '')));
+                $hasSaleLineBatchesTable = Schema::hasTable('sale_line_batches');
+                $batchService = app(BatchManagementService::class);
+                $rawPickRule = strtoupper(trim((string) (TenantSettings::forTenant((string) $order->tenant_id)['pick_rule'] ?? 'FEFO')));
                 $pickStrategy = in_array($rawPickRule, ['FEFO', 'FIFO'], true) ? $rawPickRule : 'FEFO';
+
+                $orderSaleId = DB::table('sales')->where('order_id', $order->id)->value('id');
+                $saleLinesByItemId = $orderSaleId
+                    ? DB::table('sale_lines')
+                        ->where('sale_id', $orderSaleId)
+                        ->whereNotNull('store_item_id')
+                        ->get(['id', 'store_item_id', 'qty'])
+                        ->groupBy('store_item_id')
+                    : collect();
+
+                $recordSaleLineBatches = function (string $itemId, array $allocated) use ($saleLinesByItemId, $hasSaleLineBatchesTable): void {
+                    if ($allocated === [] || ! $hasSaleLineBatchesTable) {
+                        return;
+                    }
+                    $matchingLines = $saleLinesByItemId->get($itemId);
+                    if (! $matchingLines || $matchingLines->isEmpty()) {
+                        return;
+                    }
+                    $primaryLine = $matchingLines->first();
+                    $primaryLineId = (string) $primaryLine->id;
+                    foreach ($allocated as $batch) {
+                        DB::table('sale_line_batches')->insert([
+                            'id' => (string) Str::uuid7(),
+                            'sale_line_id' => $primaryLineId,
+                            'batch_id' => $batch['batch_id'],
+                            'qty' => $batch['qty'],
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    }
+                    $first = $allocated[0];
+                    $lineUpdate = [];
+                    if (Schema::hasColumn('sale_lines', 'batch_number') && ! empty($first['batch_number'])) {
+                        $lineUpdate['batch_number'] = (string) $first['batch_number'];
+                    }
+                    if (Schema::hasColumn('sale_lines', 'expires_on') && ! empty($first['expiry_date'])) {
+                        $lineUpdate['expires_on'] = (string) $first['expiry_date'];
+                    }
+                    if ($lineUpdate !== []) {
+                        DB::table('sale_lines')->where('id', $primaryLineId)->update($lineUpdate);
+                    }
+                };
 
                 /** @var array<string, float> $covered */
                 $covered = [];
@@ -350,8 +442,9 @@ class ReserveStock
                         throw new RuntimeException('conflict.insufficient_stock');
                     }
                     $itemDetails = is_array($item->details) ? $item->details : [];
-                    if ($hasBatchesTable && (! empty($item->enable_batch_tracking) || ! empty($itemDetails['track_expiry']))) {
-                        app(BatchManagementService::class)->allocateBatch($item, $qty, $pickStrategy);
+                    if ($hasBatchesTable && (! empty($item->enable_batch_tracking) || ! empty($itemDetails['track_expiry']) || $batchService->hasBatchesForItem((string) $item->id))) {
+                        $allocated = $batchService->allocateBatch($item, $qty, $pickStrategy);
+                        $recordSaleLineBatches((string) $item->id, $allocated);
                     }
                     $unitCost = (int) ($item->cost_paise ?? 0);
                     $comboNote = $comboNotesByItem[(string) $row->store_item_id] ?? null;
@@ -390,8 +483,9 @@ class ReserveStock
                         continue;
                     }
                     $itemDetails = is_array($item->details) ? $item->details : [];
-                    if ($hasBatchesTable && (! empty($item->enable_batch_tracking) || ! empty($itemDetails['track_expiry']))) {
-                        app(BatchManagementService::class)->allocateBatch($item, $rest, $pickStrategy);
+                    if ($hasBatchesTable && (! empty($item->enable_batch_tracking) || ! empty($itemDetails['track_expiry']) || $batchService->hasBatchesForItem((string) $item->id))) {
+                        $allocated = $batchService->allocateBatch($item, $rest, $pickStrategy);
+                        $recordSaleLineBatches((string) $item->id, $allocated);
                     }
                     $unitCost = (int) ($item->cost_paise ?? 0);
                     $comboNote = $comboNotesByItem[$itemId] ?? null;

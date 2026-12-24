@@ -124,31 +124,15 @@ class ComprehensivePlatformFlowsTest extends TestCase
         $custRes = $this->postJson('/api/v1/customers', [
             'name' => 'Lakshmi Walkin',
             'phone' => '9876543210',
-            'credit_limit_paise' => 50000,
         ])->assertCreated();
         $customerId = (string) $custRes->json('data.id');
 
-        // Exceeding credit limit 50000 -> 422
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'charge',
-            'amount_paise' => 60000,
-            'note' => 'Over limit test',
-        ])->assertStatus(422);
-
-        // Valid charge + partial UPI collect
+        // Khata endpoints are permanently removed (404)
         $this->postJson("/api/v1/customers/{$customerId}/khata", [
             'direction' => 'charge',
             'amount_paise' => 25000,
-            'note' => 'Monthly groceries debit',
-        ])->assertOk()->assertJsonPath('data.khata_balance_paise', 25000);
-
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 5000,
-            'payment_method' => 'upi',
-            'reference' => 'UTR-PART-01',
-            'note' => 'Partial UPI',
-        ])->assertOk()->assertJsonPath('data.khata_balance_paise', 20000);
+        ])->assertNotFound();
+        $this->getJson("/api/v1/customers/{$customerId}/khata/ledger")->assertNotFound();
 
         // Customer Portal OTP login & dashboard
         $otpRes = $this->postJson('/api/v1/customer-portal/request-otp', [
@@ -163,56 +147,43 @@ class ComprehensivePlatformFlowsTest extends TestCase
         ])->assertOk();
         $portalToken = (string) $verifyRes->json('data.token');
 
-        $this->withToken($portalToken)
+        $dash = $this->withToken($portalToken)
             ->getJson('/api/v1/customer-portal/dashboard')
-            ->assertOk()
-            ->assertJsonPath('data.customer.khata_balance_paise', 20000);
+            ->assertOk();
+        $this->assertArrayNotHasKey('khata_balance_paise', $dash->json('data.customer'));
 
-        // Initiate QR payment intent + submit manual UTR for approval
-        $initRes = $this->withToken($portalToken)
-            ->postJson('/api/v1/customer-portal/payments/initiate', [
-                'amount_paise' => 20000,
-            ])->assertCreated();
-        $payId = (string) $initRes->json('data.payment_id');
-
+        // Portal payment initiate endpoint is permanently removed (404)
         $this->withToken($portalToken)
-            ->postJson("/api/v1/customer-portal/payments/{$payId}/verify", [
-                'payment_method' => 'manual_utr',
-                'reference' => 'UTR9988776655',
-            ])
-            ->assertOk()
-            ->assertJsonPath('data.status', 'pending_verification');
+            ->postJson('/api/v1/customer-portal/payments/initiate', ['amount_paise' => 20000])
+            ->assertNotFound();
 
-        // Store Console verifies and approves UTR -> balance drops to 0
-        $this->postJson("/api/v1/customers/{$customerId}/portal-payments/{$payId}/approve")
-            ->assertOk()
-            ->assertJsonPath('data.khata_balance_paise', 0);
-
-        $this->getJson("/api/v1/customers/{$customerId}/khata/ledger")
-            ->assertOk()
-            ->assertJsonPath('data.khata_balance_paise', 0);
-
-        // Open cash shift, post POS sale with Khata tender, then Void -> balance returns to 0
+        // Open cash shift, verify Khata tender rejected 422, post POS sale with cash tender, then Void -> stock restored
         $this->postJson("/api/v1/stores/{$storeId}/shifts/open", [
             'opening_cash_paise' => 50000,
         ])->assertCreated();
 
-        $saleRes = $this->postJson("/api/v1/stores/{$storeId}/sales", [
+        $this->postJson("/api/v1/stores/{$storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'customer_id' => $customerId,
             'cash_tender_paise' => 0,
             'payments' => [['method' => 'khata', 'amount_paise' => 15000]],
             'lines' => [['store_item_id' => $ctx['item_id'], 'qty' => 1]],
+        ])->assertStatus(422);
+
+        $saleRes = $this->postJson("/api/v1/stores/{$storeId}/sales", [
+            'client_uuid' => (string) Str::uuid7(),
+            'customer_id' => $customerId,
+            'cash_tender_paise' => 15000,
+            'payments' => [['method' => 'cash', 'amount_paise' => 15000]],
+            'lines' => [['store_item_id' => $ctx['item_id'], 'qty' => 1]],
         ])->assertCreated();
         $saleId = (string) $saleRes->json('data.id');
-
-        $this->assertSame(15000, (int) DB::table('customers')->where('id', $customerId)->value('khata_balance_paise'));
 
         $this->postJson("/api/v1/sales/{$saleId}/void", [
             'reason' => 'Wrong customer billed',
         ])->assertOk();
 
-        $this->assertSame(0, (int) DB::table('customers')->where('id', $customerId)->value('khata_balance_paise'));
+        $this->assertSame('voided', DB::table('sales')->where('id', $saleId)->value('status'));
     }
 
     public function test_purchase_grn_batch_expiry_and_purchase_return_debit_note(): void
@@ -437,9 +408,8 @@ class ComprehensivePlatformFlowsTest extends TestCase
             'sale_id' => $saleId,
             'total_paise' => 30000,
         ]);
-        // Customer had ₹500 opening Khata due; ₹300 store_credit_khata refund offsets Khata first -> ₹200 due, ₹0 surplus wallet
-        $this->assertSame(20000, (int) DB::table('customers')->where('id', $customerId)->value('khata_balance_paise'));
-        $this->assertSame(0, (int) (DB::table('customer_wallets')->where('customer_id', $customerId)->value('balance_paise') ?? 0));
+        // Legacy store_credit_khata refund normalizes to store_wallet -> credits full ₹300 (30000 paise) directly to customer wallet
+        $this->assertSame(30000, (int) (DB::table('customer_wallets')->where('customer_id', $customerId)->value('balance_paise') ?? 0));
     }
 
     public function test_ai_status_support_voice_agent_and_admin_chat_endpoints(): void

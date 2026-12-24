@@ -8,6 +8,7 @@ use App\Modules\Fleet\Models\FleetTrip;
 use App\Modules\Fleet\Models\FleetTripStop;
 use App\Modules\Fleet\Models\FleetVehicle;
 use App\Modules\Fleet\Services\FleetGoogleMapsService;
+use App\Modules\Fleet\Services\FleetTelemetryProcessor;
 use App\Modules\Identity\Http\Controllers\PortalAuthController;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionResolver;
@@ -1303,7 +1304,10 @@ class DeliveryDeskController
                 'distance_km' => $distanceKm,
                 'eta_minutes' => $etaMinutes,
                 'deliver_by_time' => $deliverByTime,
-                'otp_required' => true,
+                'otp_required' => property_exists($order, 'otp_required') && $order->otp_required !== null
+                    ? (bool) $order->otp_required
+                    : ! ((bool) ($address['no_ring_doorstep_drop'] ?? false)),
+                'no_ring_doorstep_drop' => (bool) ($address['no_ring_doorstep_drop'] ?? false),
                 'proof_photo_url' => $proofPhotosByOrder->get($order->id) ? (string) $proofPhotosByOrder->get($order->id) : null,
                 'items_count' => (float) $orderLines->sum('qty'),
                 'lines' => $orderLines->map(fn ($l) => [
@@ -1749,7 +1753,14 @@ class DeliveryDeskController
                 ];
             }
 
-            if ($data['status'] === 'delivered') {
+            $orderSnapshotForOtp = is_string($order->address_snapshot ?? null)
+                ? (json_decode($order->address_snapshot, true) ?: [])
+                : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+            $requiresDeliveryOtp = property_exists($order, 'otp_required') && $order->otp_required !== null
+                ? (bool) $order->otp_required
+                : ! ((bool) ($orderSnapshotForOtp['no_ring_doorstep_drop'] ?? false));
+
+            if ($data['status'] === 'delivered' && $requiresDeliveryOtp) {
                 $providedOtp = trim((string) ($data['otp'] ?? ''));
                 if ($providedOtp === '') {
                     return ['error' => 'validation.invalid_otp', 'message' => 'Enter the customer Delivery OTP.', 'http' => 422];
@@ -2118,159 +2129,20 @@ class DeliveryDeskController
         ];
         Cache::put("driver_gps:{$staffProfile->id}", $coords, now()->addHours(2));
 
-        $fleetSynced = false;
-        $syncedVehicleId = null;
-        $syncedTripId = null;
-        $syncedTripStatus = null;
-        $syncedRemainingKm = null;
-
-        if (Schema::hasTable('fleet_vehicles') && Schema::hasTable('fleet_telemetry_logs')) {
-            $staffId = (string) $staffProfile->id;
-
-            $activeTrip = null;
-            if ($requestedTripId !== null && Schema::hasTable('fleet_trips')) {
-                $activeTrip = FleetTrip::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('id', $requestedTripId)
-                    ->where('driver_id', $staffId)
-                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
-                    ->first();
-            }
-            if (! $activeTrip && Schema::hasTable('fleet_trips')) {
-                $activeTrip = FleetTrip::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('driver_id', $staffId)
-                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
-                    ->latest('created_at')
-                    ->first();
-            }
-
-            $vehicle = null;
-            if ($activeTrip) {
-                $vehicle = FleetVehicle::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('id', $activeTrip->vehicle_id)
-                    ->first();
-            }
-            if (! $vehicle) {
-                $vehicle = FleetVehicle::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('assigned_driver_id', $staffId)
-                    ->first();
-            }
-            if ($vehicle && ! $activeTrip && Schema::hasTable('fleet_trips')) {
-                $activeTrip = FleetTrip::query()
-                    ->where('tenant_id', $tenantId)
-                    ->where('vehicle_id', $vehicle->id)
-                    ->whereIn('status', FleetTrip::ACTIVE_STATUSES)
-                    ->latest('created_at')
-                    ->first();
-            }
-
-            if ($vehicle) {
-                $vehicle->last_lat = $lat;
-                $vehicle->last_lng = $lng;
-                if ($heading !== null) {
-                    $vehicle->last_heading_deg = round($heading, 2);
-                }
-                if ($speedKmh !== null) {
-                    $vehicle->last_speed_kmh = round($speedKmh, 2);
-                }
-                if ($fuelLevelPct !== null) {
-                    $vehicle->fuel_level_pct = $fuelLevelPct;
-                }
-                $vehicle->last_telemetry_at = $now;
-
-                FleetTelemetryLog::query()->create([
-                    'tenant_id' => $tenantId,
-                    'vehicle_id' => (string) $vehicle->id,
-                    'trip_id' => $activeTrip ? (string) $activeTrip->id : null,
-                    'driver_id' => $staffId,
-                    'lat' => $lat,
-                    'lng' => $lng,
-                    'speed_kmh' => $speedKmh !== null ? round($speedKmh, 2) : round((float) $vehicle->last_speed_kmh, 2),
-                    'heading_deg' => $heading !== null ? round($heading, 2) : null,
-                    'fuel_level_pct' => $fuelLevelPct ?? (int) $vehicle->fuel_level_pct,
-                    'accuracy_m' => $accuracyM !== null ? round($accuracyM, 2) : null,
-                    'recorded_at' => $now,
-                ]);
-
-                if ($activeTrip && in_array($activeTrip->status, ['in_transit', 'delayed'], true) && Schema::hasTable('fleet_trip_stops')) {
-                    $remainingStops = FleetTripStop::query()
-                        ->where('tenant_id', $tenantId)
-                        ->where('trip_id', $activeTrip->id)
-                        ->whereNotIn('status', ['completed', 'skipped'])
-                        ->orderBy('sequence')
-                        ->get();
-
-                    $remainingKm = 0.0;
-                    $curLat = $lat;
-                    $curLng = $lng;
-                    $legKms = [];
-                    foreach ($remainingStops as $stop) {
-                        if ($stop->lat !== null && $stop->lng !== null) {
-                            $roadKm = round(
-                                FleetGoogleMapsService::haversineKm($curLat, $curLng, (float) $stop->lat, (float) $stop->lng) * 1.28,
-                                2,
-                            );
-                            $legKms[] = $roadKm;
-                            $remainingKm += $roadKm;
-                            $curLat = (float) $stop->lat;
-                            $curLng = (float) $stop->lng;
-                        } else {
-                            $legKms[] = null;
-                        }
-                    }
-
-                    $remainingKm = round($remainingKm, 2);
-                    $effectiveSpeedKmh = ($speedKmh !== null && $speedKmh >= 8.0)
-                        ? min(75.0, max(12.0, $speedKmh))
-                        : (($speedKmh !== null && $speedKmh < 8.0 && $remainingKm > 0.5) ? 15.0 : 28.0);
-
-                    $cumSec = 0;
-                    $firstStop = null;
-                    foreach ($remainingStops as $idx => $stop) {
-                        if ($firstStop === null) {
-                            $firstStop = $stop;
-                        }
-                        $legKm = $legKms[$idx] ?? null;
-                        $legSec = $legKm !== null
-                            ? max(180, (int) round(($legKm / $effectiveSpeedKmh) * 3600) + 180)
-                            : 600;
-                        $cumSec += $legSec;
-                        $stop->eta_at = $now->copy()->addSeconds($cumSec);
-                        $stop->save();
-                    }
-
-                    $dynamicEta = $remainingStops->isNotEmpty()
-                        ? $now->copy()->addSeconds($cumSec)
-                        : $now->copy();
-
-                    if ($activeTrip->eta_at !== null && $dynamicEta->gt($activeTrip->eta_at->copy()->addMinutes(15))) {
-                        $activeTrip->status = 'delayed';
-                        if (! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
-                            $vehicle->status = 'delayed';
-                        }
-                        if ($firstStop !== null && empty($firstStop->delay_reason)) {
-                            $firstStop->delay_reason = 'Live GPS ETA slipped >15 min behind schedule';
-                            $firstStop->save();
-                        }
-                    }
-
-                    $activeTrip->remaining_distance_km = $remainingKm;
-                    $activeTrip->eta_at = $dynamicEta;
-                    $activeTrip->save();
-
-                    $syncedTripId = (string) $activeTrip->id;
-                    $syncedTripStatus = (string) $activeTrip->status;
-                    $syncedRemainingKm = $remainingKm;
-                }
-
-                $vehicle->save();
-                $fleetSynced = true;
-                $syncedVehicleId = (string) $vehicle->id;
-            }
-        }
+        $syncResult = app(FleetTelemetryProcessor::class)->processDriverAppPing(
+            tenantId: (string) $tenantId,
+            staffId: (string) $staffProfile->id,
+            ping: [
+                'lat' => $lat,
+                'lng' => $lng,
+                'heading_deg' => $heading,
+                'speed_kmh' => $speedKmh,
+                'fuel_level_pct' => $fuelLevelPct,
+                'accuracy_m' => $accuracyM,
+                'recorded_at' => $now,
+            ],
+            requestedTripId: $requestedTripId,
+        );
 
         return ApiResponse::ok([
             'recorded' => true,
@@ -2279,11 +2151,14 @@ class DeliveryDeskController
             'driver_lng' => $coords['lng'],
             'battery_pct' => $batteryPct,
             'updated_at' => $nowIso,
-            'fleet_synced' => $fleetSynced,
-            'vehicle_id' => $syncedVehicleId,
-            'trip_id' => $syncedTripId ?? $requestedTripId,
-            'trip_status' => $syncedTripStatus,
-            'remaining_distance_km' => $syncedRemainingKm,
+            'fleet_synced' => $syncResult['fleet_synced'],
+            'vehicle_id' => $syncResult['vehicle_id'],
+            'trip_id' => $syncResult['trip_id'] ?? $requestedTripId,
+            'trip_status' => $syncResult['trip_status'],
+            'remaining_distance_km' => $syncResult['remaining_distance_km'],
+            'gps_source' => $syncResult['gps_source'],
+            'hardware_device_active' => $syncResult['hardware_device_active'],
+            'hardware_last_ping_at' => $syncResult['hardware_last_ping_at'],
         ]);
     }
 

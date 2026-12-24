@@ -89,6 +89,16 @@ export function UpdateStockModal({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
+  const [batches, setBatches] = useState<
+    Array<{
+      id: string;
+      batch_number: string;
+      expiry_date?: string | null;
+      qty_remaining: number;
+      status?: string;
+    }>
+  >([]);
+  const [selectedBatchId, setSelectedBatchId] = useState("");
 
   // Reset all internal modal state whenever modal opens/closes or target item changes
   useEffect(() => {
@@ -99,6 +109,37 @@ export function UpdateStockModal({
     setNote("");
     setErrors({});
     setSaving(false);
+    setSelectedBatchId("");
+    setBatches([]);
+    if (!open || !item?.id) return;
+    let cancelled = false;
+    fetch(`/api/v1/inventory/items/${encodeURIComponent(item.id)}/batches`, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (cancelled) return;
+        const rows = Array.isArray(body?.data) ? body.data : [];
+        const active = rows
+          .filter(
+            (b: any) =>
+              String(b.status ?? "active").toLowerCase() === "active" &&
+              Number(b.qty_remaining ?? 0) > 0,
+          )
+          .map((b: any) => ({
+            id: String(b.id),
+            batch_number: String(b.batch_number || "BATCH"),
+            expiry_date: b.expiry_date ?? null,
+            qty_remaining: Number(b.qty_remaining ?? 0),
+            status: String(b.status ?? "active"),
+          }));
+        setBatches(active);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [open, item?.id]);
 
   if (!open || !item) return null;
@@ -178,6 +219,7 @@ export function UpdateStockModal({
         },
         body: JSON.stringify({
           store_item_id: item.id,
+          batch_id: selectedBatchId || undefined,
           qty_delta: delta,
           counted_qty: mode === "count" && qtyInput.trim() !== "" ? parsedQty : undefined,
           adjustment_type: mode,
@@ -391,6 +433,30 @@ export function UpdateStockModal({
             </p>
           </div>
         </div>
+
+        {/* Optional Batch Selector (syncs batch qty_remaining atomically) */}
+        {batches.length > 0 ? (
+          <div>
+            <label htmlFor="adj_batch_id" className="block text-xs font-semibold text-ink">
+              Batch # (Optional — keeps batch ledger in sync)
+            </label>
+            <select
+              id="adj_batch_id"
+              name="batch_id"
+              value={selectedBatchId}
+              onChange={(e) => setSelectedBatchId(e.target.value)}
+              className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] text-ink outline-none focus:border-accent"
+            >
+              <option value="">Auto / FEFO (No specific batch selected)</option>
+              {batches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.batch_number} — {b.qty_remaining} {item.unit} left
+                  {b.expiry_date ? ` · Exp ${b.expiry_date.slice(0, 10)}` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
 
         {/* Reason Code & Mandatory Note */}
         <div className="grid gap-3 sm:grid-cols-5">

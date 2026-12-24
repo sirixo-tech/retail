@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { TimePicker, notify } from "@selfx/ui";
+import { StickySettingsSaveBar, TimePicker, notify } from "@selfx/ui";
 import {
   CalendarCheck,
   CalendarClock,
@@ -293,20 +293,6 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
       applyServerPayload,
     ],
   );
-
-  // Ctrl+S / Cmd+S shortcut
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        if (hasChanges && !saving) {
-          void handleSave();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasChanges, saving, handleSave]);
 
   function toggleDay(dayKey: DayKey) {
     setWeeklySchedule((prev) => ({
@@ -833,47 +819,18 @@ export function HoursAvailabilityPanel({ storeId }: { storeId: string | null }) 
         </div>
       </section>
 
-      {/* Sticky Bottom Save Action Bar (100% Light & Dark Mode Safe) */}
-      <div className="sticky bottom-4 z-20 mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface/95 px-5 py-3.5 shadow-lg backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent">
-            <Clock className="h-4 w-4" />
-          </span>
-          <div>
-            <p className="text-[13.5px] font-semibold text-ink">Hours &amp; availability</p>
-            <div
-              className={`flex items-center gap-1.5 text-[12px] ${
-                hasChanges
-                  ? "text-amber-600 dark:text-amber-400"
-                  : "text-emerald-600 dark:text-emerald-400"
-              }`}
-            >
-              {hasChanges ? <Clock className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              <span>
-                {saving
-                  ? "Saving schedule..."
-                  : hasChanges
-                    ? "You have unsaved changes"
-                    : "Saves changes across your store workspace"}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <span className="hidden rounded-lg border border-line bg-bg px-2 py-1 font-mono text-[12px] text-ink-3 sm:inline">
-            ⌘S to save
-          </span>
-          <button
-            type="submit"
-            disabled={saving || !hasChanges || Boolean(scheduleError)}
-            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-white shadow-xs transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            <span>{saving ? "Saving..." : "Save Settings"}</span>
-          </button>
-        </div>
-      </div>
+      <StickySettingsSaveBar
+        title="Hours & availability"
+        icon={<Clock className="h-4 w-4" />}
+        saving={saving}
+        isDirty={hasChanges}
+        savingLabel="Saving schedule..."
+        cleanLabel="Saves changes across your store workspace"
+        saveLabel="Save Settings"
+        disabled={!hasChanges || Boolean(scheduleError)}
+        onSave={() => void handleSave()}
+        unsavedGuardLabel="Hours & availability"
+      />
     </form>
   );
 }

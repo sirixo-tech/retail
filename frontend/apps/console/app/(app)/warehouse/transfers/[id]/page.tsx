@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { StatusBadge, confirmAction, notify } from "@selfx/ui";
+import { DatePicker, Modal, StatusBadge, StatusStrip, confirmAction, getStatusStyle, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,12 +9,14 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  FileCode2,
   FileText,
   MapPin,
   Package,
   Printer,
   RefreshCw,
   Send,
+  ShieldCheck,
   Truck,
   Warehouse,
 } from "lucide-react";
@@ -47,6 +49,9 @@ type TransferDoc = {
     excess_qty: number;
     variance_qty: number;
     discrepancy_reason: string | null;
+    batch_number?: string | null;
+    manufacturing_date?: string | null;
+    expiry_date?: string | null;
     requested_value_paise: number;
     dispatched_value_paise: number;
     received_value_paise: number;
@@ -113,6 +118,17 @@ export default function TransferQuotationDocumentPage() {
     useState<DiscrepancyResolution>("restock_source");
   const [discrepancyNotes, setDiscrepancyNotes] = useState("");
 
+  // NIC E-Way Bill Modal state
+  const [ewbOpen, setEwbOpen] = useState(false);
+  const [ewbNo, setEwbNo] = useState("");
+  const [ewbValidUntil, setEwbValidUntil] = useState("");
+  const [ewbTransporterId, setEwbTransporterId] = useState("");
+  const [ewbTransporterName, setEwbTransporterName] = useState("");
+  const [ewbMode, setEwbMode] = useState("road");
+  const [ewbVehicleNo, setEwbVehicleNo] = useState("");
+  const [ewbDistanceKm, setEwbDistanceKm] = useState("");
+  const [savingEwb, setSavingEwb] = useState(false);
+
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -149,6 +165,19 @@ export default function TransferQuotationDocumentPage() {
       setDriverName(d.transfer.driver_name || "");
       setDriverPhone(d.transfer.driver_phone || "");
       setRouteName(d.transfer.route_name || "");
+      setEwbNo(d.transfer.eway_bill_no || "");
+      setEwbValidUntil(
+        d.transfer.eway_bill_valid_until
+          ? String(d.transfer.eway_bill_valid_until).slice(0, 10)
+          : "",
+      );
+      setEwbTransporterId(d.transfer.transporter_id || "");
+      setEwbTransporterName(d.transfer.transporter_name || "");
+      setEwbMode(d.transfer.transport_mode || "road");
+      setEwbVehicleNo(d.transfer.vehicle_number || "");
+      setEwbDistanceKm(
+        d.transfer.approx_distance_km != null ? String(d.transfer.approx_distance_km) : "",
+      );
     } finally {
       setLoading(false);
     }
@@ -365,6 +394,43 @@ export default function TransferQuotationDocumentPage() {
     }
   }
 
+  async function handleSaveEwb(e: FormEvent) {
+    e.preventDefault();
+    if (!doc || savingEwb) return;
+    setSavingEwb(true);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(`/api/v1/transfers/${encodeURIComponent(doc.transfer.id)}/eway-bill`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
+        body: JSON.stringify({
+          eway_bill_no: ewbNo.trim() || null,
+          eway_bill_valid_until: ewbValidUntil || null,
+          transporter_id: ewbTransporterId.trim() || null,
+          transporter_name: ewbTransporterName.trim() || null,
+          transport_mode: ewbMode || "road",
+          vehicle_number: ewbVehicleNo.trim() || null,
+          approx_distance_km: ewbDistanceKm.trim() ? Number(ewbDistanceKm) : null,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        notify.error(json?.error?.message || "Could not save E-Way Bill details.");
+        return;
+      }
+      notify.success("E-Way Bill details saved on transfer challan.");
+      setEwbOpen(false);
+      await load();
+    } finally {
+      setSavingEwb(false);
+    }
+  }
+
   if (loading) {
     return <div className="mx-auto h-64 max-w-5xl animate-pulse rounded-2xl bg-surface-muted" />;
   }
@@ -393,6 +459,12 @@ export default function TransferQuotationDocumentPage() {
     st === "discrepancy_open" ||
     (String(doc.transfer.discrepancy_status || "") === "open" &&
       (st === "partially_received" || st === "discrepancy_open"));
+  const transferValuePaise = Math.max(
+    Number(doc.totals.total_dispatched_value_paise || 0),
+    Number(doc.totals.total_requested_value_paise || 0),
+  );
+  const ewbRequired = transferValuePaise >= 5000000;
+  const recordedEwbNo = String(doc.transfer.eway_bill_no || "").trim();
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-12">
@@ -421,6 +493,21 @@ export default function TransferQuotationDocumentPage() {
           >
             <Download className="h-3.5 w-3.5" /> Download Challan PDF
           </a>
+          <a
+            href={`/api/v1/transfers/${encodeURIComponent(id)}/eway-bill.json`}
+            download
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 text-[12.5px] font-semibold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+          >
+            <FileCode2 className="h-3.5 w-3.5" /> NIC E-Way Bill JSON
+          </a>
+          <button
+            type="button"
+            onClick={() => setEwbOpen(true)}
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[12.5px] font-semibold text-ink hover:bg-surface-muted"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+            {recordedEwbNo ? `EWB ${recordedEwbNo}` : "Record E-Way Bill"}
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
@@ -441,34 +528,104 @@ export default function TransferQuotationDocumentPage() {
         </div>
       </div>
 
-      {/* 6-Stage Progress Tracker */}
-      <div className="grid gap-2 rounded-2xl border border-line bg-surface p-4 sm:grid-cols-6 print:hidden">
-        {doc.stages.map((s) => (
-          <div
-            key={s.key}
-            className={`rounded-xl border p-2.5 text-[11.5px] ${
-              s.completed
-                ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
-                : "border-line bg-surface-muted/40 text-muted"
-            }`}
-          >
-            <div className="flex items-center gap-1 font-semibold">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  s.completed ? "text-emerald-600 dark:text-emerald-400" : "text-muted/40"
-                }`}
-              />
-              <span className="truncate">{s.label}</span>
-            </div>
-            <div className="mt-1 text-[10.5px] opacity-80">
-              {s.at ? new Date(s.at).toLocaleDateString("en-IN") : "Pending"}
+      {/* E-Way Bill Compliance Banner (auto-shown when transfer value >= ₹50,000 or EWB recorded) */}
+      {ewbRequired || recordedEwbNo ? (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+            recordedEwbNo
+              ? "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-200"
+              : "border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-100"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {recordedEwbNo ? (
+              <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            )}
+            <div>
+              <div className="flex flex-wrap items-center gap-2 font-semibold">
+                <span>
+                  {recordedEwbNo
+                    ? `E-Way Bill Recorded: ${recordedEwbNo}`
+                    : "E-Way Bill Required (Consignment ≥ ₹50,000)"}
+                </span>
+                <span className="rounded-full bg-surface/80 px-2 py-0.5 font-mono text-[10.5px] text-ink">
+                  Value: {formatInr(transferValuePaise)}
+                </span>
+              </div>
+              <p className="mt-0.5 opacity-90">
+                {recordedEwbNo
+                  ? [
+                      doc.transfer.transporter_name && `Transporter: ${doc.transfer.transporter_name}`,
+                      doc.transfer.vehicle_number && `Vehicle: ${doc.transfer.vehicle_number}`,
+                      doc.transfer.approx_distance_km && `Distance: ${doc.transfer.approx_distance_km} km`,
+                      doc.transfer.eway_bill_valid_until &&
+                        `Valid until: ${String(doc.transfer.eway_bill_valid_until).slice(0, 10)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "Linked to NIC GST E-Way Bill."
+                  : "Download the NIC-compliant JSON for ewaybillgst.gov.in bulk upload, then save the generated 12-digit EWB No."}
+              </p>
             </div>
           </div>
-        ))}
+          <div className="flex items-center gap-2 print:hidden">
+            <a
+              href={`/api/v1/transfers/${encodeURIComponent(id)}/eway-bill.json`}
+              download
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink hover:bg-surface-muted"
+            >
+              <Download className="h-3.5 w-3.5" /> Download JSON
+            </a>
+            <button
+              type="button"
+              onClick={() => setEwbOpen(true)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-accent px-3 text-[11.5px] font-semibold text-accent-ink hover:opacity-95"
+            >
+              {recordedEwbNo ? "Edit EWB" : "Enter 12-Digit EWB No."}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 6-Stage Progress Tracker */}
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs print:hidden">
+        <StatusStrip status={st} />
+        <div className="grid gap-2 p-4 sm:grid-cols-6">
+          {doc.stages.map((s) => {
+            const isCancelledTransfer = st === "cancelled" || st === "rejected";
+            const isDiscrepancyStage =
+              hasOpenDiscrepancy && (s.key.includes("receive") || s.key.includes("close") || s.key.includes("discrepancy"));
+            const stageTone = isCancelledTransfer && !s.completed
+              ? "border-rose-200/80 bg-rose-50/40 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/25 dark:text-rose-300"
+              : isDiscrepancyStage
+                ? "border-amber-300 bg-amber-50/80 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-200"
+                : s.completed
+                  ? getStatusStyle(s.key || st).pill
+                  : "border-line bg-surface-muted/40 text-muted";
+            return (
+              <div key={s.key} className={`rounded-xl border p-2.5 text-[11.5px] ${stageTone}`}>
+                <div className="flex items-center gap-1 font-semibold">
+                  <CheckCircle2
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      s.completed ? "opacity-90" : "opacity-35"
+                    }`}
+                  />
+                  <span className="truncate">{s.label}</span>
+                </div>
+                <div className="mt-1 text-[10.5px] opacity-80">
+                  {s.at ? new Date(s.at).toLocaleDateString("en-IN") : isCancelledTransfer ? "Cancelled" : "Pending"}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Printable Transfer Quotation & Dispatch Document */}
-      <div className="space-y-6 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+        <StatusStrip status={st} />
+        <div className="space-y-6 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-wider text-accent">
@@ -551,6 +708,25 @@ export default function TransferQuotationDocumentPage() {
                   <td className="px-3.5 py-3">
                     <div className="font-semibold text-ink">{l.item_name}</div>
                     <div className="font-mono text-[11px] text-muted">{l.sku}</div>
+                    {l.batch_number || l.manufacturing_date || l.expiry_date ? (
+                      <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                        {l.batch_number ? (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            Batch: {l.batch_number}
+                          </span>
+                        ) : null}
+                        {l.manufacturing_date ? (
+                          <span className="rounded bg-surface-muted px-1.5 py-0.5 text-ink-2">
+                            Mfg: {String(l.manufacturing_date).slice(0, 10)}
+                          </span>
+                        ) : null}
+                        {l.expiry_date ? (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            Exp: {String(l.expiry_date).slice(0, 10)}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="px-3.5 py-3">
                     {l.bin_locations.length > 0 ? (
@@ -608,6 +784,7 @@ export default function TransferQuotationDocumentPage() {
               </tr>
             </tfoot>
           </table>
+        </div>
         </div>
       </div>
 
@@ -903,6 +1080,128 @@ export default function TransferQuotationDocumentPage() {
           </div>
         </form>
       ) : null}
+
+      {/* NIC E-Way Bill Gradient Modal */}
+      <Modal
+        open={ewbOpen}
+        onClose={() => {
+          if (!savingEwb) setEwbOpen(false);
+        }}
+        title="NIC E-Way Bill & Transport Details"
+        eyebrow="GST E-WAY BILL"
+        description={`Save the 12-digit E-Way Bill number and transporter logistics for ${doc.document_number}.`}
+        icon={<ShieldCheck size={16} />}
+        headerBadge={formatInr(transferValuePaise)}
+        tone="info"
+        size="md"
+      >
+        <form onSubmit={(e) => void handleSaveEwb(e)} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-semibold text-ink">
+              12-Digit E-Way Bill No.
+              <input
+                value={ewbNo}
+                onChange={(e) => setEwbNo(e.target.value.replace(/\s+/g, "").slice(0, 40))}
+                placeholder="e.g. 181000012345"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <div className="text-xs font-semibold text-ink">
+              <span className="mb-1 block">EWB Valid Until</span>
+              <DatePicker
+                value={ewbValidUntil}
+                onChange={setEwbValidUntil}
+                placeholder="Select validity date"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-semibold text-ink">
+              Transporter Name
+              <input
+                value={ewbTransporterName}
+                onChange={(e) => setEwbTransporterName(e.target.value)}
+                placeholder="e.g. VRL Logistics / Self Fleet"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Transporter GSTIN / ID
+              <input
+                value={ewbTransporterId}
+                onChange={(e) => setEwbTransporterId(e.target.value.toUpperCase())}
+                placeholder="15-char GSTIN (Optional)"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="block text-xs font-semibold text-ink">
+              Mode
+              <select
+                value={ewbMode}
+                onChange={(e) => setEwbMode(e.target.value)}
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-2.5 text-xs text-ink outline-none focus:border-accent"
+              >
+                <option value="road">Road (1)</option>
+                <option value="rail">Rail (2)</option>
+                <option value="air">Air (3)</option>
+                <option value="ship">Ship (4)</option>
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Vehicle No.
+              <input
+                value={ewbVehicleNo}
+                onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
+                placeholder="KA01AB1234"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Distance (km)
+              <input
+                type="number"
+                min="1"
+                max="5000"
+                value={ewbDistanceKm}
+                onChange={(e) => setEwbDistanceKm(e.target.value)}
+                placeholder="e.g. 45"
+                className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+            <a
+              href={`/api/v1/transfers/${encodeURIComponent(id)}/eway-bill.json`}
+              download
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
+            >
+              <Download size={13} /> Download NIC JSON
+            </a>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={savingEwb}
+                onClick={() => setEwbOpen(false)}
+                className="cursor-pointer rounded-xl border border-line bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-surface-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEwb}
+                className="cursor-pointer rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50"
+              >
+                {savingEwb ? "Saving..." : "Save E-Way Bill"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

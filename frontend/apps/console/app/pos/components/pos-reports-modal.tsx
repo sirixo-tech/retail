@@ -101,6 +101,143 @@ function formatInrPaise(paise: number): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format((paise || 0) / 100);
 }
 
+function formatPlainInr(paise: number, signed = false): string {
+  const num = Number(paise || 0);
+  const sign = signed && num > 0 ? "+" : num < 0 ? "-" : "";
+  return `${sign}Rs.${(Math.abs(num) / 100).toFixed(2)}`;
+}
+
+function readCsrfToken(): string {
+  if (typeof document === "undefined") return "";
+  return decodeURIComponent(
+    document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("XSRF-TOKEN="))
+      ?.slice("XSRF-TOKEN=".length) ?? "",
+  );
+}
+
+function buildReportPlainLines(
+  type: string,
+  title: string,
+  storeName: string,
+  period: string,
+  customerName: string | undefined,
+  data: any,
+  cols: number,
+): string[] {
+  const pad = (left: string, right: string) => {
+    const l = left.slice(0, Math.max(4, cols - right.length - 1));
+    const spaces = Math.max(1, cols - l.length - right.length);
+    return `${l}${" ".repeat(spaces)}${right}`;
+  };
+  const sep = "-".repeat(cols);
+  const lines: string[] = [
+    storeName.toUpperCase(),
+    title.toUpperCase(),
+    period,
+    ...(customerName ? [`Customer: ${customerName}`] : []),
+    sep,
+  ];
+
+  if (type === "sales-summary") {
+    lines.push(pad("Bills", String(data.bills_count ?? 0)));
+    lines.push(pad("Items Sold", String(data.items_sold_qty ?? 0)));
+    lines.push(pad("Avg Ticket", formatPlainInr(data.avg_ticket_paise ?? 0)));
+    lines.push(pad("Subtotal", formatPlainInr(data.subtotal_paise ?? 0)));
+    lines.push(pad("Discounts", `-${formatPlainInr(data.discount_paise ?? 0)}`));
+    lines.push(pad("Tax (GST)", formatPlainInr(data.tax_paise ?? 0)));
+    lines.push(pad("Returns", `-${formatPlainInr(data.returns_paise ?? 0)}`));
+    lines.push(sep);
+    lines.push(pad("NET SALES", formatPlainInr(data.net_sales_paise ?? 0)));
+  } else if (type === "terminal-consolidated") {
+    for (const m of data.methods ?? []) {
+      lines.push(pad(`${m.method} (${m.count})`, formatPlainInr(m.amount_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("GRAND TOTAL", formatPlainInr(data.grand_total_paise ?? 0)));
+  } else if (type === "item-wise") {
+    for (const it of data.items ?? []) {
+      lines.push(pad(`${it.name} x${it.qty}`, formatPlainInr(it.total_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("TOTAL", formatPlainInr(data.total_paise ?? 0)));
+  } else if (type === "category-wise") {
+    for (const c of data.categories ?? []) {
+      lines.push(pad(`${c.category} (${c.qty})`, formatPlainInr(c.total_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("TOTAL", formatPlainInr(data.total_paise ?? 0)));
+  } else if (type === "sales-channel") {
+    for (const c of data.channels ?? []) {
+      lines.push(pad(`${c.channel} (${c.orders})`, formatPlainInr(c.total_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("TOTAL", formatPlainInr(data.grand_total_paise ?? 0)));
+  } else if (type === "tax-summary") {
+    for (const s of data.slabs ?? []) {
+      lines.push(pad(`GST ${s.rate_percent}% ${s.hsn || ""}`.trim(), formatPlainInr(s.total_tax_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("TOTAL TAX", formatPlainInr(data.total_tax_paise ?? 0)));
+  } else if (type === "shift-report" && data.shift) {
+    const s = data.shift;
+    const cashPay = (s.payments ?? [])
+      .filter((p: any) => String(p.method || "").toLowerCase() === "cash")
+      .reduce((acc: number, p: any) => acc + Number(p.amount_paise ?? 0), 0);
+    const actualCash = s.actual_cash_paise ?? s.closing_cash_paise ?? null;
+    const expectedCash =
+      s.expected_cash_paise ??
+      Number(s.opening_cash_paise ?? 0) + cashPay + Number(s.paid_in_paise ?? 0) - Number(s.paid_out_paise ?? 0);
+    const variance =
+      s.variance_paise ??
+      s.difference_paise ??
+      (actualCash !== null ? Number(actualCash) - Number(expectedCash) : null);
+
+    lines.push(pad("Report Type", `${data.report_kind || "Z"}-REPORT`));
+    lines.push(pad("Status", String(s.status ?? "")));
+    lines.push(pad("Bills", String(s.bills_count ?? 0)));
+    lines.push(pad("Total Sales", formatPlainInr(s.total_sales_paise ?? 0)));
+    lines.push(pad("Discounts", `-${formatPlainInr(s.discount_paise ?? 0)}`));
+    lines.push(pad("Tax (GST)", formatPlainInr(s.tax_paise ?? 0)));
+    lines.push(sep);
+    for (const p of s.payments ?? []) {
+      lines.push(pad(String(p.method || "").toUpperCase(), formatPlainInr(p.amount_paise ?? 0)));
+    }
+    lines.push(sep);
+    lines.push(pad("Opening Cash", formatPlainInr(s.opening_cash_paise ?? 0)));
+    lines.push(pad("Expected Cash", formatPlainInr(expectedCash)));
+    if (actualCash !== null) {
+      lines.push(pad("Actual Cash", formatPlainInr(actualCash)));
+    }
+    if (variance !== null) {
+      lines.push(pad("Cash Variance", formatPlainInr(variance, true)));
+    }
+  } else {
+    lines.push(pad(`Voided Bills (${data.voids_count ?? 0})`, formatPlainInr(data.voids_total_paise ?? 0)));
+    lines.push(pad(`Returns (${data.returns_count ?? 0})`, formatPlainInr(data.returns_total_paise ?? 0)));
+  }
+
+  lines.push(sep);
+  lines.push(`Printed ${new Date().toLocaleString("en-IN")}`);
+  return lines;
+}
+
+function encodeEscPosLinesBase64(lines: string[]): string {
+  const bytes: number[] = [0x1b, 0x40]; // ESC @ init
+  const text = `${lines.join("\n")}\n\n\n`;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    bytes.push(code < 128 ? code : 0x20);
+  }
+  bytes.push(0x1d, 0x56, 0x42, 0x00); // GS V B 0 partial cut
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(bin);
+}
+
 /**
  * POS Print Report Modal matching Images 11 & 12 (Part G).
  * Retail-only 8-report suite (no Dine-in), custom Date + Time range picker,
@@ -172,6 +309,89 @@ export function PosReportsModal({
       const widthCss = paperWidth === "58mm" ? "58mm" : "80mm";
       const rowsHtml = renderReportHtmlRows(reportSpec.id, data);
       const selectedCust = customers.find((c) => c.id === customerId);
+      const periodLabel = `${range.fromDate} ${range.fromTime} -> ${range.toDate} ${range.toTime}`;
+
+      if (printMode === "thermal") {
+        const cols = paperWidth === "58mm" ? 32 : 42;
+        const plainLines = buildReportPlainLines(
+          reportSpec.id,
+          reportSpec.title,
+          storeName || "Retail Store",
+          periodLabel,
+          selectedCust?.name,
+          data,
+          cols,
+        );
+        const escPosBase64 = encodeEscPosLinesBase64(plainLines);
+
+        // 1. Try local Print Agent directly when online
+        if (printerOnline) {
+          try {
+            const agentRes = await fetch("http://127.0.0.1:27182/print", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                format: "escpos",
+                data: escPosBase64,
+                cut: "partial",
+                paper_width_mm: paperWidth === "58mm" ? 58 : 80,
+              }),
+            });
+            if (agentRes.ok) {
+              notify.success(`${reportSpec.title} sent to thermal printer.`);
+              return;
+            }
+          } catch {
+            // Fall through to cloud Print Queue / browser print
+          }
+        }
+
+        // 2. Try cloud Print Job queue if store has a paired thermal printer
+        if (storeId) {
+          try {
+            const printersRes = await fetch(`/api/v1/printers?store_id=${encodeURIComponent(storeId)}`, {
+              credentials: "include",
+              headers: { Accept: "application/json" },
+            });
+            const printersJson = printersRes.ok ? await printersRes.json().catch(() => null) : null;
+            const pairedPrinters = Array.isArray(printersJson?.data)
+              ? printersJson.data.filter((p: any) => p.is_active !== false)
+              : [];
+            if (pairedPrinters.length > 0) {
+              const jobRes = await fetch("/api/v1/print-jobs", {
+                method: "POST",
+                credentials: "include",
+                headers: {
+                  Accept: "application/json",
+                  "Content-Type": "application/json",
+                  "X-XSRF-TOKEN": readCsrfToken(),
+                },
+                body: JSON.stringify({
+                  kind: "receipt",
+                  store_id: storeId,
+                  purpose: reportSpec.id === "shift-report" ? "z_report" : "report",
+                  cut: "partial",
+                  command_plan: {
+                    format: "escpos",
+                    data: escPosBase64,
+                    metadata: {
+                      report_id: reportSpec.id,
+                      report_title: reportSpec.title,
+                      paper_width_mm: paperWidth === "58mm" ? 58 : 80,
+                    },
+                  },
+                }),
+              });
+              if (jobRes.ok) {
+                notify.success(`${reportSpec.title} queued to thermal print agent.`);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to browser print
+          }
+        }
+      }
 
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escHtml(reportSpec.title)}</title>
 <style>
@@ -407,16 +627,43 @@ function renderReportHtmlRows(type: string, data: any): string {
   if (type === "shift-report") {
     const s = data.shift;
     if (!s) return "<p>No shift found for this period.</p>";
+    const cashPay = (s.payments ?? [])
+      .filter((p: any) => String(p.method || "").toLowerCase() === "cash")
+      .reduce((acc: number, p: any) => acc + Number(p.amount_paise ?? 0), 0);
+    const actualCashPaise = s.actual_cash_paise ?? s.closing_cash_paise ?? null;
+    const expectedCashPaise =
+      s.expected_cash_paise ??
+      Number(s.opening_cash_paise ?? 0) +
+        cashPay +
+        Number(s.paid_in_paise ?? 0) -
+        Number(s.paid_out_paise ?? 0);
+    const variancePaise =
+      s.variance_paise ??
+      s.difference_paise ??
+      (actualCashPaise !== null ? Number(actualCashPaise) - Number(expectedCashPaise) : null);
     const payRows = (s.payments ?? [])
-      .map((p: any) => `<tr><td>${escHtml(p.method)}</td><td>${escHtml(formatInrPaise(p.amount_paise))}</td></tr>`)
+      .map((p: any) => `<tr><td>${escHtml(String(p.method || "").toUpperCase())}</td><td>${escHtml(formatInrPaise(p.amount_paise))}</td></tr>`)
       .join("");
+    const varianceFormatted =
+      variancePaise === null
+        ? null
+        : `${variancePaise > 0 ? "+" : variancePaise < 0 ? "-" : ""}${formatInrPaise(Math.abs(variancePaise))}`;
     return `<table>
       <tr class="bold"><td>Report Type</td><td>${escHtml(data.report_kind)}-REPORT</td></tr>
       <tr><td>Status</td><td>${escHtml(s.status)}</td></tr>
-      <tr><td>Opening Cash</td><td>${escHtml(formatInrPaise(s.opening_cash_paise))}</td></tr>
-      <tr><td>Bills</td><td>${escHtml(s.bills_count)}</td></tr>
-      <tr><td>Total Sales</td><td>${escHtml(formatInrPaise(s.total_sales_paise))}</td></tr>
-      ${payRows}
+      <tr><td>Bills</td><td>${escHtml(s.bills_count ?? 0)}</td></tr>
+      <tr class="bold"><td>Total Sales</td><td>${escHtml(formatInrPaise(s.total_sales_paise ?? 0))}</td></tr>
+      <tr><td>Discounts</td><td>-${escHtml(formatInrPaise(s.discount_paise ?? 0))}</td></tr>
+      <tr><td>Tax (GST)</td><td>${escHtml(formatInrPaise(s.tax_paise ?? 0))}</td></tr>
+    </table>
+    <div class="rule"></div>
+    <table>${payRows}</table>
+    <div class="rule"></div>
+    <table>
+      <tr><td>Opening Cash</td><td>${escHtml(formatInrPaise(s.opening_cash_paise ?? 0))}</td></tr>
+      <tr><td>Expected Cash</td><td>${escHtml(formatInrPaise(expectedCashPaise))}</td></tr>
+      ${actualCashPaise !== null ? `<tr class="bold"><td>Actual Cash</td><td>${escHtml(formatInrPaise(actualCashPaise))}</td></tr>` : ""}
+      ${varianceFormatted !== null ? `<tr class="bold"><td>Cash Variance</td><td>${escHtml(varianceFormatted)}</td></tr>` : ""}
     </table>`;
   }
   return `<table>

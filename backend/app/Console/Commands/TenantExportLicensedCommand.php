@@ -12,6 +12,7 @@ use App\Support\Tenancy\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 /**
  * SaaS -> Licensed Edition Tenant Exporter (W7.2 — Option A).
@@ -105,8 +106,12 @@ class TenantExportLicensedCommand extends Command
         $identifier = trim((string) $this->argument('tenant'));
 
         $tenant = $context->withoutTenantScope(fn () => Tenant::query()
-            ->where('slug', $identifier)
-            ->orWhere('id', $identifier)
+            ->where(function ($q) use ($identifier): void {
+                $q->where('slug', $identifier);
+                if (Str::isUuid($identifier)) {
+                    $q->orWhere('id', $identifier);
+                }
+            })
             ->first());
 
         if (! $tenant) {
@@ -215,7 +220,9 @@ class TenantExportLicensedCommand extends Command
                 'purchase_order_lines' => ['parent' => 'purchase_orders', 'fk' => 'purchase_order_id'],
                 'goods_receipt_lines' => ['parent' => 'goods_receipts', 'fk' => 'goods_receipt_id'],
                 'stock_transfer_lines' => ['parent' => 'stock_transfers', 'fk' => 'transfer_id'],
+                'store_item_prices' => ['parent' => 'store_items', 'fk' => 'store_item_id'],
                 'store_item_barcodes' => ['parent' => 'store_items', 'fk' => 'store_item_id'],
+                'stock_balances' => ['parent' => 'store_items', 'fk' => 'store_item_id'],
                 'customer_addresses' => ['parent' => 'customers', 'fk' => 'customer_id'],
             ];
 

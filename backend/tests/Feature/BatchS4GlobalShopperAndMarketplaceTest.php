@@ -708,19 +708,13 @@ class BatchS4GlobalShopperAndMarketplaceTest extends TestCase
             ->assertJsonPath('data.enrolled', true)
             ->assertJsonPath('data.points', 25);
 
-        // Credit wallet at Store A (₹150 = 15000 paise) and set Khata balance at Store B (₹50 = 5000 paise)
+        // Credit wallet at Store A (₹150 = 15000 paise)
         app(TenantContext::class)->actingAsTenant($storeA['tenant_id'], function () use ($storeA, $custAId): void {
             app(CustomerWalletService::class)->credit($storeA['tenant_id'], $custAId, 15000, [
                 'store_id' => $storeA['store_id'],
                 'source' => 'manual_credit',
                 'note' => 'Welcome cashback',
             ]);
-        });
-        app(TenantContext::class)->actingAsTenant($storeB['tenant_id'], function () use ($storeB, $custBId): void {
-            DB::table('customers')
-                ->where('tenant_id', $storeB['tenant_id'])
-                ->where('id', $custBId)
-                ->update(['khata_balance_paise' => 5000]);
         });
 
         // 5. Checkout at Store A using `address_id` from `global_shopper_addresses` (tests fallback!)
@@ -816,7 +810,7 @@ class BatchS4GlobalShopperAndMarketplaceTest extends TestCase
             ->json('data.orders'));
         $this->assertCount(2, $activeOrders);
 
-        // 9. Unified `GET /api/v1/public/shopper/rewards` aggregates points (welcome + earned), wallet & khata across both stores!
+        // 9. Unified `GET /api/v1/public/shopper/rewards` aggregates points (welcome + earned) & wallet across both stores!
         // Store A: 25 welcome + 450 earned (₹450 order) = 475 pts; Store B: 25 welcome + 560 earned (₹560 order) = 585 pts => 1060 total!
         $rewardsRes = $this->withToken($gssToken)
             ->getJson('/api/v1/public/shopper/rewards')
@@ -824,7 +818,7 @@ class BatchS4GlobalShopperAndMarketplaceTest extends TestCase
         $this->assertSame(1060, $rewardsRes->json('data.total_points'));
         $this->assertSame(106000, $rewardsRes->json('data.total_points_value_paise'));
         $this->assertSame(15000, $rewardsRes->json('data.total_wallet_paise'));
-        $this->assertSame(5000, $rewardsRes->json('data.total_khata_paise'));
+        $this->assertArrayNotHasKey('total_khata_paise', $rewardsRes->json('data'));
         $this->assertCount(2, $rewardsRes->json('data.stores'));
         $rewardsBySlug = collect($rewardsRes->json('data.stores'))->keyBy('store_slug');
         $this->assertSame(475, $rewardsBySlug[$storeA['slug']]['points']);

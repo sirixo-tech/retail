@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { DEFAULT_BRAND_CONFIG, notify } from "@selfx/ui";
+import { DEFAULT_BRAND_CONFIG, Modal, StatusBadge, StatusStrip, notify } from "@selfx/ui";
 import {
   AlertCircle,
   ArrowRight,
@@ -667,12 +667,12 @@ export default function BillingPage() {
               <Clock size={18} />
             </div>
             <div>
-              <div className="font-bold text-slate-900">
+              <div className="font-bold text-ink">
                 {subscription.is_trial_expired
                   ? "Free Trial Period Has Expired"
                   : `Trial Version Active — ${subscription.trial_days_remaining ?? 0} Day(s) Remaining`}
               </div>
-              <div className="text-slate-600 mt-0.5">
+              <div className="text-muted mt-0.5">
                 {subscription.trial_starts_at
                   ? `Started: ${new Date(subscription.trial_starts_at).toLocaleDateString("en-IN")} · `
                   : ""}
@@ -691,61 +691,64 @@ export default function BillingPage() {
          ===================================================================== */}
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Active Plan Shield Card */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-50/70 p-6 lg:col-span-5 flex flex-col justify-between shadow-2xs">
-          {/* Subtle decorative background gradient */}
-          <div className="pointer-events-none absolute -top-16 -right-16 h-44 w-44 rounded-full bg-gradient-to-br from-indigo-100/60 to-purple-100/40 blur-2xl" />
+        <div className="relative overflow-hidden rounded-2xl border border-line bg-surface lg:col-span-5 flex flex-col justify-between shadow-2xs">
+          <StatusStrip status={subscription?.status ?? "active"} />
+          <div className="relative flex flex-1 flex-col justify-between p-6">
+            {/* Subtle decorative background gradient */}
+            <div className="pointer-events-none absolute -top-16 -right-16 h-44 w-44 rounded-full bg-gradient-to-br from-accent/15 to-indigo-500/10 blur-2xl" />
 
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                Current Active Plan
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-700 border border-emerald-200 shadow-2xs">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                {subscription?.status ?? "Active"}
-              </span>
-            </div>
-
-            <div className="mt-4 flex items-baseline justify-between">
-              <div>
-                <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
-                  {subscription?.plan ?? "Starter"}
-                </h2>
-                <span className="inline-block mt-0.5 text-xs font-medium text-slate-500">
-                  Tier Code: <span className="font-mono font-semibold text-slate-700">{subscription?.plan_code ?? "starter"}</span>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Current Active Plan
                 </span>
+                <StatusBadge
+                  status={subscription?.status ?? "active"}
+                  pulse={(subscription?.status ?? "active").toLowerCase() === "active"}
+                />
               </div>
-              <div className="text-right">
-                <div className="num text-3xl font-semibold text-slate-900">
-                  {formatInr(subscription?.amount_paise ?? 0)}
+
+              <div className="mt-4 flex items-baseline justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-semibold tracking-tight text-ink">
+                    {subscription?.plan ?? "Starter"}
+                  </h2>
+                  <span className="inline-block mt-0.5 text-xs font-medium text-muted">
+                    Tier Code: <span className="font-mono font-semibold text-ink-2">{subscription?.plan_code ?? "starter"}</span>
+                  </span>
                 </div>
-                <span className="text-[11px] font-medium text-slate-400 capitalize">
-                  / {subscription?.cycle ?? "monthly"} billing
+                <div className="text-right">
+                  <div className="num text-3xl font-semibold text-ink">
+                    {formatInr(subscription?.amount_paise ?? 0)}
+                  </div>
+                  <span className="text-[11px] font-medium text-muted capitalize">
+                    / {subscription?.cycle ?? "monthly"} billing
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 space-y-3">
+              <div className="flex items-center justify-between rounded-xl border border-line bg-bg/60 p-3 text-xs shadow-2xs">
+                <div className="flex items-center gap-2 text-muted">
+                  <Calendar size={14} className="text-muted" />
+                  <span>Current period ends:</span>
+                </div>
+                <span className="font-mono font-bold text-ink">
+                  {subscription?.current_period_end
+                    ? new Date(subscription.current_period_end).toLocaleDateString("en-IN", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                      })
+                    : "Auto-renewing"}
                 </span>
               </div>
-            </div>
-          </div>
 
-          <div className="mt-6 space-y-3">
-            <div className="flex items-center justify-between rounded-xl border border-line bg-surface p-3 text-xs shadow-2xs">
-              <div className="flex items-center gap-2 text-muted">
-                <Calendar size={14} className="text-muted" />
-                <span>Current period ends:</span>
+              <div className="flex items-center justify-between px-1 text-[11px] text-muted">
+                <span>Automatic prorated renewals</span>
+                <span className="font-medium text-ink">18% GST invoice included</span>
               </div>
-              <span className="font-mono font-bold text-ink">
-                {subscription?.current_period_end
-                  ? new Date(subscription.current_period_end).toLocaleDateString("en-IN", {
-                      day: "2-digit",
-                      month: "short",
-                      year: "numeric",
-                    })
-                  : "Auto-renewing"}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between px-1 text-[11px] text-muted">
-              <span>Automatic prorated renewals</span>
-              <span className="font-medium text-ink">18% GST invoice included</span>
             </div>
           </div>
         </div>
@@ -1109,54 +1112,43 @@ export default function BillingPage() {
                 <th className="px-6 py-3.5 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-line">
               {invoices.map((invoice) => (
-                <tr key={invoice.id} className="hover:bg-slate-50/60 transition">
+                <tr key={invoice.id} className="hover:bg-bg/60 transition">
                   <td className="px-6 py-3.5">
                     <div className="flex items-center gap-2">
-                      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+                      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-surface-muted text-muted">
                         <FileText size={13} />
                       </div>
-                      <span className="font-mono font-bold text-slate-900">{invoice.number}</span>
+                      <span className="font-mono font-bold text-ink">{invoice.number}</span>
                     </div>
                   </td>
 
                   <td className="px-6 py-3.5">
                     {invoice.specimen ? (
-                      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                      <span className="inline-flex items-center rounded-md bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-muted">
                         Specimen Bill
                       </span>
                     ) : (
-                      <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-100">
+                      <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300">
                         GST Tax Invoice
                       </span>
                     )}
                   </td>
 
                   <td className="px-6 py-3.5">
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize border ${
-                        invoice.status === "paid"
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                          : "bg-amber-50 text-amber-700 border-amber-200"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          invoice.status === "paid" ? "bg-emerald-500" : "bg-amber-500"
-                        }`}
-                      />
-                      {invoice.status}
-                    </span>
+                    <StatusBadge
+                      status={invoice.status === "void" ? "voided" : invoice.status}
+                    />
                   </td>
 
-                  <td className="px-6 py-3.5 num font-bold text-slate-900 text-sm">
+                  <td className="px-6 py-3.5 num font-bold text-ink text-sm">
                     {formatInr(invoice.total_paise)}
                   </td>
 
                   <td className="px-6 py-3.5 text-right">
                     <div className="inline-flex items-center gap-2">
-                      {invoice.status !== "paid" ? (
+                      {invoice.status !== "paid" && invoice.status !== "void" && invoice.status !== "voided" ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -1174,9 +1166,9 @@ export default function BillingPage() {
                         type="button"
                         onClick={() => void downloadPdf(invoice.id, invoice.number)}
                         title="Download GST PDF Invoice"
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink hover:bg-surface-muted transition cursor-pointer"
                       >
-                        <Download size={13} className="text-slate-500" />
+                        <Download size={13} className="text-muted" />
                         <span>PDF</span>
                       </button>
                     </div>
@@ -1187,11 +1179,11 @@ export default function BillingPage() {
               {invoices.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-6 py-14 text-center">
-                    <div className="flex h-12 w-12 mx-auto items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+                    <div className="flex h-12 w-12 mx-auto items-center justify-center rounded-2xl bg-surface-muted text-muted">
                       <Receipt size={24} />
                     </div>
-                    <p className="mt-3 text-sm font-semibold text-slate-700">No GST Invoices Generated</p>
-                    <p className="text-xs text-slate-400 max-w-sm mx-auto mt-1">
+                    <p className="mt-3 text-sm font-semibold text-ink">No GST Invoices Generated</p>
+                    <p className="text-xs text-muted max-w-sm mx-auto mt-1">
                       No subscription tax invoices have been issued yet. Click &ldquo;Generate Current Period Invoice&rdquo; above to create your store&apos;s invoice.
                     </p>
                   </td>
@@ -1205,119 +1197,96 @@ export default function BillingPage() {
       {/* =====================================================================
           RECORD BANK TRANSFER UTR MODAL
          ===================================================================== */}
-      {utrModalInvoice ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
-                  <CreditCard size={18} />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Record Bank Transfer UTR
-                  </h2>
-                  <p className="text-xs text-slate-500">Invoice: {utrModalInvoice.number}</p>
-                </div>
-              </div>
+      <Modal
+        open={Boolean(utrModalInvoice)}
+        onClose={() => setUtrModalInvoice(null)}
+        title="Record Bank Transfer UTR"
+        eyebrow="INVOICE SETTLEMENT"
+        description={utrModalInvoice ? `Invoice: ${utrModalInvoice.number}` : undefined}
+        icon={<CreditCard size={16} />}
+        headerBadge={utrModalInvoice?.number}
+        tone="info"
+        size="sm"
+      >
+        {utrModalInvoice ? (
+          <form onSubmit={submitUtr} className="space-y-4">
+            <div className="rounded-xl border border-line bg-bg/60 p-3 text-xs text-muted">
+              <span className="font-semibold text-ink">Payment Verification Note:</span>
+              <p className="mt-0.5">
+                Enter the 12-digit transaction reference (UTR) provided by your bank app (UPI, NEFT, IMPS, RTGS) after transferring{" "}
+                <strong className="text-ink font-bold">{formatInr(utrModalInvoice.total_paise)}</strong>.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                12-Digit Bank UTR / Reference Number
+              </label>
+              <input
+                required
+                minLength={6}
+                value={utrValue}
+                onChange={(e) => setUtrValue(e.target.value)}
+                placeholder="e.g. 412389012345"
+                className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
               <button
                 type="button"
                 onClick={() => setUtrModalInvoice(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+                className="h-10 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
               >
-                <X size={16} />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="h-10 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
+              >
+                Submit UTR &amp; Mark Paid
               </button>
             </div>
-
-            <form onSubmit={submitUtr} className="mt-4 space-y-4">
-              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-                <span className="font-semibold text-slate-900">Payment Verification Note:</span>
-                <p className="mt-0.5 text-slate-500">
-                  Enter the 12-digit transaction reference (UTR) provided by your bank app (UPI, NEFT, IMPS, RTGS) after transferring{" "}
-                  <strong className="text-slate-900 font-bold">{formatInr(utrModalInvoice.total_paise)}</strong>.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  12-Digit Bank UTR / Reference Number
-                </label>
-                <input
-                  required
-                  minLength={6}
-                  value={utrValue}
-                  onChange={(e) => setUtrValue(e.target.value)}
-                  placeholder="e.g. 412389012345"
-                  className="num mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] font-semibold text-slate-900 focus:border-accent focus:outline-none"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setUtrModalInvoice(null)}
-                  className="h-10 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="h-10 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
-                >
-                  Submit UTR &amp; Mark Paid
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+          </form>
+        ) : null}
+      </Modal>
 
       {/* =====================================================================
           SUBSCRIPTION PAYMENT CHECKOUT & VERIFICATION MODAL
          ===================================================================== */}
-      {checkoutSession ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent shadow-2xs">
-                  <CreditCard size={19} />
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Subscription Payment Checkout
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Order <span className="font-mono font-semibold text-slate-700">{checkoutSession.gateway_order_id ?? checkoutSession.order_id ?? checkoutSession.reference_id}</span> · Ref{" "}
-                    <span className="font-mono font-semibold text-slate-700">{checkoutSession.invoice_number ?? checkoutSession.reference_id}</span>
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCheckoutSession(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2 text-xs">
+      <Modal
+        open={Boolean(checkoutSession)}
+        onClose={() => setCheckoutSession(null)}
+        title="Subscription Payment Checkout"
+        eyebrow="PLAN UPGRADE"
+        description={
+          checkoutSession
+            ? `Order ${checkoutSession.gateway_order_id ?? checkoutSession.order_id ?? checkoutSession.reference_id} · Ref ${checkoutSession.invoice_number ?? checkoutSession.reference_id}`
+            : undefined
+        }
+        icon={<CreditCard size={16} />}
+        headerBadge={checkoutSession?.plan_name}
+        tone="brand"
+        size="md"
+      >
+        {checkoutSession ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-line bg-bg/60 p-4 space-y-2 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">
+                <span className="font-semibold text-ink">
                   {checkoutSession.plan_name} ({checkoutSession.cycle} billing)
                 </span>
-                <span className="num font-semibold text-slate-900">
+                <span className="num font-semibold text-ink">
                   {formatInr(checkoutSession.subtotal_paise)}
                 </span>
               </div>
-              <div className="flex items-center justify-between text-slate-500">
+              <div className="flex items-center justify-between text-muted">
                 <span>GST (18% IGST/CGST+SGST)</span>
-                <span className="num font-medium text-slate-700">
+                <span className="num font-medium text-ink">
                   {formatInr(checkoutSession.gst_paise ?? checkoutSession.tax_paise ?? 0)}
                 </span>
               </div>
-              <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-semibold text-slate-900">
+              <div className="flex items-center justify-between border-t border-line pt-2 text-sm font-semibold text-ink">
                 <span>Total Payable</span>
                 <span className="num text-accent">
                   {formatInr(checkoutSession.amount_paise)}
@@ -1325,9 +1294,9 @@ export default function BillingPage() {
               </div>
             </div>
 
-            <form onSubmit={submitCheckoutUtr} className="mt-4 space-y-4">
+            <form onSubmit={submitCheckoutUtr} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-ink">
                   Enter UPI / NEFT / Gateway Transaction UTR Reference (Min 6 chars) *
                 </label>
                 <input
@@ -1336,18 +1305,18 @@ export default function BillingPage() {
                   value={checkoutUtr}
                   onChange={(e) => setCheckoutUtr(e.target.value)}
                   placeholder="e.g. 412398765432 or pay_RzpLiveRef01"
-                  className="num mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] font-semibold text-slate-900 focus:border-accent focus:outline-none"
+                  className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
                 />
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-muted">
                   Your subscription plan and feature entitlements activate immediately once the payment reference is verified.
                 </p>
               </div>
 
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <div className="flex justify-end gap-2 border-t border-line pt-3">
                 <button
                   type="button"
                   onClick={() => setCheckoutSession(null)}
-                  className="h-10 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="h-10 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1361,8 +1330,8 @@ export default function BillingPage() {
               </div>
             </form>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </Modal>
     </div>
   );
 }

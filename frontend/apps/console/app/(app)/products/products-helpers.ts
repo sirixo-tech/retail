@@ -39,6 +39,41 @@ export function slugifyVariantToken(raw: string): string {
   return cleaned || "VAR";
 }
 
+/**
+ * Compute YYYY-MM-DD expiry date from manufacturing_date + shelf life (days | months | years).
+ * Returns "" if inputs are incomplete or invalid.
+ */
+export function computeExpiryFromShelfLife(
+  mfgDateIso: string,
+  shelfLifeValue: string | number | null | undefined,
+  shelfLifeUnit: string | null | undefined,
+): string {
+  const cleanMfg = (mfgDateIso || "").trim();
+  const val = Number(shelfLifeValue);
+  if (!cleanMfg || !/^\d{4}-\d{2}-\d{2}/.test(cleanMfg) || !Number.isFinite(val) || val <= 0) {
+    return "";
+  }
+  const [y, m, d] = cleanMfg.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return "";
+  const unit = (shelfLifeUnit || "days").toLowerCase();
+  const intVal = Math.round(val);
+  if (unit === "years" || unit === "year") {
+    dt.setUTCFullYear(dt.getUTCFullYear() + intVal);
+  } else if (unit === "months" || unit === "month") {
+    dt.setUTCMonth(dt.getUTCMonth() + intVal);
+  } else if (unit === "weeks" || unit === "week") {
+    dt.setUTCDate(dt.getUTCDate() + intVal * 7);
+  } else {
+    dt.setUTCDate(dt.getUTCDate() + intVal);
+  }
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
 export function computeMaxBuildableCombos(
   components: ComboComponentDraft[],
 ): number | null {

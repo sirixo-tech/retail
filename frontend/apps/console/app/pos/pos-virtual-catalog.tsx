@@ -5,6 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Flame, Plus, ShoppingCart } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GroupedCatalogItem, Item, PosSettings } from "./pos-types";
+import { getEffectiveAvailable, isItemOutOfStock } from "./pos-helpers";
 
 const VIRTUALIZE_THRESHOLD = 48;
 const ROW_GAP_PX = 10;
@@ -115,9 +116,27 @@ export function PosVirtualCatalogGrid({
 
   const renderCard = (item: GroupedCatalogItem) => {
     const isGrouped = Boolean(item.variantCount && item.variantCount > 1);
-    const isUnavailable = item.isAvailable === false;
+    const siblings = item.allVariants ?? [];
+    const effectiveAvailable = isGrouped && siblings.length > 0
+      ? siblings.reduce((sum, v) => {
+          if (isItemOutOfStock(v)) return sum;
+          return sum + Math.max(0, getEffectiveAvailable(v));
+        }, 0)
+      : getEffectiveAvailable(item);
+    const isOutOfStock =
+      isGrouped && siblings.length > 0
+        ? siblings.every(isItemOutOfStock)
+        : isItemOutOfStock(item);
+    const tracksStock = isGrouped && siblings.length > 0
+      ? siblings.some((v) => v.trackStock !== false)
+      : item.trackStock !== false;
+    const stockLabel = isOutOfStock
+      ? "Out of Stock"
+      : !tracksStock
+        ? "In Stock"
+        : `${Number.isInteger(effectiveAvailable) ? effectiveAvailable : Number(effectiveAvailable.toFixed(2))} in stock`;
     const inCartQty = isGrouped
-      ? (item.allVariants || []).reduce((sum, v) => sum + (lines[v.id] ?? 0), 0)
+      ? siblings.reduce((sum, v) => sum + (lines[v.id] ?? 0), 0)
       : (lines[item.id] ?? 0);
     const imgUrl = resolveProductImage(item);
     const displayPrice =
@@ -131,18 +150,19 @@ export function PosVirtualCatalogGrid({
       <article
         key={item.id}
         role="button"
-        tabIndex={0}
+        tabIndex={isOutOfStock ? -1 : 0}
+        aria-disabled={isOutOfStock}
         onClick={() => {
-          if (!isUnavailable && settings.tapCardToAdd) onItemClick(item);
+          if (!isOutOfStock && settings.tapCardToAdd) onItemClick(item);
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            if (!isUnavailable) onItemClick(item);
+            if (!isOutOfStock) onItemClick(item);
           }
         }}
         className={`group relative flex flex-col justify-between rounded-[12px] border p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 ${
-          isUnavailable
+          isOutOfStock
             ? "opacity-65 cursor-not-allowed"
             : "hover:-translate-y-0.5 hover:border-[#6366f1] hover:shadow-md active:scale-[0.99] cursor-pointer"
         } ${
@@ -150,13 +170,13 @@ export function PosVirtualCatalogGrid({
             ? "bg-[#1e293b] border-slate-700/80 text-slate-100"
             : "bg-white border-[#e9ecf2] text-slate-800"
         } ${
-          !isUnavailable && inCartQty > 0
+          !isOutOfStock && inCartQty > 0
             ? "border-[#6366f1] ring-2 ring-[#6366f1]/20"
             : ""
         }`}
       >
-        {isUnavailable ? (
-          <span className="absolute top-1.5 left-1.5 z-10 rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-sm">
+        {isOutOfStock ? (
+          <span className="absolute top-1.5 left-1.5 z-10 rounded-full bg-rose-600 px-2 py-0.5 text-[9.5px] font-bold text-white shadow-sm">
             Out of Stock
           </span>
         ) : showPopularInPos && item.isPopular ? (
@@ -173,6 +193,8 @@ export function PosVirtualCatalogGrid({
         <div>
           <div
             className={`flex h-20 w-full items-center justify-center overflow-hidden rounded-[8px] ${
+              isOutOfStock ? "blur-[0.5px] grayscale-[25%]" : ""
+            } ${
               isDark ? "bg-slate-800" : "bg-[#f8fafc]"
             }`}
           >
@@ -220,9 +242,14 @@ export function PosVirtualCatalogGrid({
           </div>
           <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
             {settings.showSku ? `SKU ${item.sku}` : ""}
-            {settings.showStock
-              ? `${settings.showSku ? " · " : ""}${Number(item.onHand ?? 0).toFixed(0)} in stock`
-              : ""}
+            {settings.showStock ? (
+              <>
+                {settings.showSku ? " · " : ""}
+                <span className={isOutOfStock ? "font-sans font-semibold text-rose-500" : ""}>
+                  {stockLabel}
+                </span>
+              </>
+            ) : null}
           </p>
         </div>
 
@@ -232,17 +259,17 @@ export function PosVirtualCatalogGrid({
           </span>
           <button
             type="button"
-            disabled={isUnavailable}
+            disabled={isOutOfStock}
             onClick={(event) => {
               event.stopPropagation();
-              if (!isUnavailable) onItemClick(item);
+              if (!isOutOfStock) onItemClick(item);
             }}
             aria-label={
-              isUnavailable ? `${item.name} out of stock` : `Add ${item.name}`
+              isOutOfStock ? `${item.name} out of stock` : `Add ${item.name}`
             }
             className={`grid size-7 place-items-center rounded-[7px] transition-colors ${
-              isUnavailable
-                ? "cursor-not-allowed bg-slate-200 text-slate-400"
+              isOutOfStock
+                ? "cursor-not-allowed bg-slate-200 text-slate-400 dark:bg-slate-800 dark:text-slate-500"
                 : `cursor-pointer group-hover:bg-[#6366f1] group-hover:text-white ${
                     isDark
                       ? "bg-[#312e81] text-indigo-200"
@@ -250,7 +277,7 @@ export function PosVirtualCatalogGrid({
                   }`
             }`}
             title={
-              isUnavailable
+              isOutOfStock
                 ? "Out of Stock"
                 : isGrouped
                   ? "Select Pack Size / Variant"

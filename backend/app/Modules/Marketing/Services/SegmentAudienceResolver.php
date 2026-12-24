@@ -208,7 +208,6 @@ class SegmentAudienceResolver
                 'phone_e164',
                 'email',
                 'loyalty_points',
-                'khata_balance_paise',
                 'created_at',
                 'updated_at',
             ]);
@@ -259,7 +258,6 @@ class SegmentAudienceResolver
                 'total_spend_paise' => $totalSpendPaise,
                 'last_activity_at' => $lastActivity,
                 'created_at' => (string) $c->created_at,
-                'khata_balance_paise' => (int) ($c->khata_balance_paise ?? 0),
                 'loyalty_points' => (int) ($c->loyalty_points ?? 0),
                 'tier' => $tier,
                 'manual_member_ids' => $manualMemberIds,
@@ -303,7 +301,6 @@ class SegmentAudienceResolver
                     'total_spend_paise' => $online['spend_paise'],
                     'last_activity_at' => $online['last_at'],
                     'created_at' => (string) ($online['last_at'] ?? now()->toDateTimeString()),
-                    'khata_balance_paise' => 0,
                     'loyalty_points' => 0,
                     'tier' => 'bronze',
                     'manual_member_ids' => $manualMemberIds,
@@ -350,8 +347,6 @@ class SegmentAudienceResolver
                 $rawType = 'frequent';
             } elseif (str_contains($segLower, 'online')) {
                 $rawType = 'online_buyers';
-            } elseif (str_contains($segLower, 'khata') || str_contains($segLower, 'credit')) {
-                $rawType = 'khata';
             } elseif (str_contains($segLower, 'new')) {
                 $rawType = 'new_customers';
             } else {
@@ -367,7 +362,6 @@ class SegmentAudienceResolver
             'inactive', 'dormant', 'winback', 'inactive_30d', 'at_risk' => 'inactive',
             'frequent', 'repeat', 'repeat_buyers', 'frequent_3plus' => 'frequent',
             'new', 'new_customers', 'recent' => 'new_customers',
-            'khata', 'credit', 'credit_balance' => 'khata',
             'loyalty_tier', 'tier' => 'loyalty_tier',
             'manual_segment' => 'manual_segment',
             default => $rawType,
@@ -404,7 +398,6 @@ class SegmentAudienceResolver
             'inactive' => $metrics['last_activity_at'] !== null
                 && $metrics['last_activity_at'] <= now()->subDays($criteria['inactive_days'])->toDateTimeString(),
             'new_customers' => $metrics['created_at'] >= now()->subDays($criteria['new_days'])->toDateTimeString(),
-            'khata' => $metrics['khata_balance_paise'] > 0,
             'loyalty_tier' => $metrics['tier'] === $criteria['tier'],
             'manual_segment' => $metrics['customer_id'] !== null
                 && is_array($metrics['manual_member_ids'])

@@ -50,10 +50,10 @@ import {
   PackageCheck,
   Phone,
   Plus,
-  Printer,
   QrCode,
   Receipt,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Search,
   Share2,
@@ -79,9 +79,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildStorefrontInvoicePdfUrl,
   downloadStorefrontInvoicePdf,
-  printStorefrontOrderReceipt,
-  type PrintableStorefrontOrder,
-  type PrintableStoreInfo,
 } from "../lib/invoice-actions";
 import { useSmartPoll } from "./lib/use-smart-poll";
 import {
@@ -137,6 +134,7 @@ import {
   fetchCustomerReturns,
   fetchCustomerWallet,
   fetchPublicCoupons,
+  fetchPublicPromotions,
   formatPaise,
   formatReturnReasonLabel,
   getEligibleReturnLinesForOrder,
@@ -169,6 +167,7 @@ import {
   type StorefrontCustomer,
   type StorefrontLoyaltyProfile,
   type StorefrontOrderRecord,
+  type StorefrontPublicPromotion,
   type StorefrontReturnPolicy,
   type StorefrontReturnRecord,
   type StorefrontWalletTransaction,
@@ -192,6 +191,7 @@ import {
   LiveShopProfileEditModal,
   LiveShopReturnsModal,
   LiveShopSavedAddressesModal,
+  LiveShopSubscriptionsModal,
   LiveShopWalletModal,
 } from "./live-shop-account-modals";
 import {
@@ -579,6 +579,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [profilePaymentsOpen, setProfilePaymentsOpen] = useState(false);
   const [profileRefundsOpen, setProfileRefundsOpen] = useState(false);
   const [profileWalletOpen, setProfileWalletOpen] = useState(false);
+  const [profileSubscriptionsOpen, setProfileSubscriptionsOpen] = useState(false);
   const [loyaltyProfile, setLoyaltyProfile] = useState<StorefrontLoyaltyProfile | null>(null);
   const [loyaltyExpanded, setLoyaltyExpanded] = useState(false);
   const [joiningLoyalty, setJoiningLoyalty] = useState(false);
@@ -637,7 +638,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [selectedDbAddressId, setSelectedDbAddressId] = useState<string | null>(null);
   const [guestDetails, setGuestDetails] = useState<GuestDeliveryDetails | null>(null);
   const [publicCoupons, setPublicCoupons] = useState<StorefrontCoupon[]>([]);
+  const [publicPromotions, setPublicPromotions] = useState<StorefrontPublicPromotion[]>([]);
   const [appliedCouponCode, setAppliedCouponCode] = useState<string>("");
+  const [appliedGiftCardCode, setAppliedGiftCardCode] = useState<string>("");
+  const [appliedGiftCardPin, setAppliedGiftCardPin] = useState<string>("");
   const [cartQuote, setCartQuote] = useState<StorefrontCartQuote | null>(null);
   const [cartQuoteSig, setCartQuoteSig] = useState<string>("");
   const [cartQuoteLoading, setCartQuoteLoading] = useState<boolean>(false);
@@ -1026,7 +1030,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
       setShopReturnQtys(initial);
       setShopReturnRequestType(returnPolicy.allowedRequestTypes[0] || "return_refund");
-      setShopReturnMethod(allowedMethods[0] || "store_credit_khata");
+      setShopReturnMethod(allowedMethods[0] || "store_wallet");
       setShopReturnReason(reasonOptions[0]?.code || "damaged_item");
       setShopReturnNotes("");
       setShopReturnEvidenceUrls([]);
@@ -1282,7 +1286,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           estimatedDeliveryDate: paidBody?.data?.estimated_delivery_date ?? deliveryPromiseInfo?.estimated_delivery_date ?? null,
           estimatedDeliveryNote: paidBody?.data?.estimated_delivery_note ?? null,
           trackingToken: trackTok || null,
-          deliveryOtp: computeVerificationCode(retNumber, orderId),
+          deliveryOtp:
+            paidBody?.data?.delivery_otp_hint ||
+            paidBody?.data?.delivery_otp ||
+            computeVerificationCode(retNumber, orderId),
           address: paidBody?.data?.address || activeDbAddress?.full_address || guestDetails?.address || address || null,
           tokenNumber:
             paidBody?.data?.token_number ??
@@ -1643,14 +1650,69 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     setIsAddingNewAddress(false);
   };
 
-  const handleRateOrder = (orderNumber: string, stars: number, type: "food" | "delivery" = "food") => {
-    const prev = orderRatings[orderNumber] || { food: 0, delivery: 0 };
-    const next = { ...orderRatings, [orderNumber]: { ...prev, [type]: stars } };
-    setOrderRatings(next);
+  const handleRateOrder = async (
+    ord: any,
+    stars: number,
+    type: "food" | "delivery" = "food",
+  ) => {
+    const orderNumber = String(ord?.number || ord?.id || "");
+    const orderRef = String(ord?.id || ord?.number || "");
+    if (!slug || !orderRef || stars < 1 || stars > 5) return;
+
+    const prevEntry = orderRatings[orderNumber] || { food: 0, delivery: 0 };
+    setOrderRatings((curr) => ({
+      ...curr,
+      [orderNumber]: { ...(curr[orderNumber] || { food: 0, delivery: 0 }), [type]: stars },
+    }));
+
     try {
-      window.localStorage.setItem("selfx_order_ratings", JSON.stringify(next));
+      const xsrfCookie =
+        typeof document !== "undefined"
+          ? document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))
+          : undefined;
+      const xsrfToken = xsrfCookie ? decodeURIComponent(xsrfCookie.slice("XSRF-TOKEN=".length)) : "";
+      const res = await fetch(
+        `/api/v1/public/stores/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderRef)}/feedback`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
+          }),
+          body: JSON.stringify({
+            rating: stars,
+            tags: [type === "delivery" ? "Delivery Rating" : "Store Rating"],
+          }),
+        },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOrderRatings((curr) => ({ ...curr, [orderNumber]: prevEntry }));
+        setMessage(body?.error?.message || body?.message || "Could not submit your order rating.");
+        return;
+      }
+      const savedFeedback = {
+        id: body?.data?.id,
+        rating: Number(body?.data?.rating ?? stars),
+        tags: Array.isArray(body?.data?.tags)
+          ? body.data.tags
+          : [type === "delivery" ? "Delivery Rating" : "Store Rating"],
+        comment: typeof body?.data?.comment === "string" ? body.data.comment : null,
+        created_at: body?.data?.created_at ?? null,
+        updated_at: body?.data?.updated_at ?? null,
+      };
+      setCustomerOrders((prev) =>
+        prev.map((o) =>
+          String(o?.id || o?.number || "") === orderRef || String(o?.number || "") === orderNumber
+            ? { ...o, delivery_rating: savedFeedback }
+            : o,
+        ),
+      );
+      setMessage("Thank you for rating your order!");
     } catch {
-      // ignore
+      setOrderRatings((curr) => ({ ...curr, [orderNumber]: prevEntry }));
+      setMessage("Network error while saving your rating. Please retry.");
     }
   };
 
@@ -1981,8 +2043,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           setCustomerAuthMode("guest");
         }
 
-        // Hydrate real store coupons (never fake hardcoded coupons)
+        // Hydrate real store coupons & active promotions
         void fetchPublicCoupons(resolvedSlug).then((cList) => setPublicCoupons(cList));
+        void fetchPublicPromotions(resolvedSlug).then((pList) => setPublicPromotions(pList));
 
         // Hydrate authenticated DB customer session + DB saved addresses (supports OTP + Google users)
         void fetchCustomerMe(resolvedSlug).then((meData) => {
@@ -2410,11 +2473,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([id, count]) => `${id}:${count}`)
       .join("|");
-    return `${slug}::${lineSig}::${appliedCouponCode}::${useLoyaltyPoints ? 1 : 0}::${selectedLiveSlotId}::${deliverySlotDate}::${resolvedDeliveryPincode}::${cartCoordSig}`;
+    return `${slug}::${lineSig}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedLiveSlotId}::${deliverySlotDate}::${resolvedDeliveryPincode}::${cartCoordSig}`;
   }, [
     slug,
     qty,
     appliedCouponCode,
+    appliedGiftCardCode,
+    appliedGiftCardPin,
     useLoyaltyPoints,
     selectedLiveSlotId,
     deliverySlotDate,
@@ -2422,7 +2487,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     cartCoordSig,
   ]);
 
-  // Live server-authoritative /cart/quote calculation (strict stock, proximity single-node, GST, delivery, coupons, loyalty)
+  // Live server-authoritative /cart/quote calculation (strict stock, proximity single-node, GST, delivery, coupons, loyalty, promotions, gift card)
   useEffect(() => {
     if (!slug) return;
     const entries = Object.entries(qty).filter(([, count]) => count > 0);
@@ -2446,6 +2511,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           color: fashionCartOptions[id]?.color || null,
         })),
         coupon_code: appliedCouponCode || null,
+        gift_card_code: appliedGiftCardCode || null,
+        gift_card_pin: appliedGiftCardPin || null,
         loyalty_points:
           useLoyaltyPoints &&
           storefrontCustomer &&
@@ -2496,6 +2563,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     cartQuoteRetryTick,
     fashionCartOptions,
     appliedCouponCode,
+    appliedGiftCardCode,
+    appliedGiftCardPin,
     useLoyaltyPoints,
     storefrontCustomer,
     effectiveLoyaltyProfile,
@@ -3289,7 +3358,14 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       return;
     }
     const isWalletMethod = method === "wallet";
-    const payableTotalPaise = effectiveCartQuote?.grand_total_paise ?? grandTotalPaise;
+    const payableTotalPaise =
+      typeof effectiveCartQuote?.payable_total_paise === "number"
+        ? effectiveCartQuote.payable_total_paise
+        : Math.max(
+            0,
+            (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise) -
+              (effectiveCartQuote?.gift_card_discount_paise ?? 0),
+          );
     if (isWalletMethod) {
       if (!walletTenderEnabled || !storefrontCustomer) {
         setPaymentErrorMsg("Store Wallet payment is unavailable for this checkout.");
@@ -3398,6 +3474,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         is_scheduled: Boolean(selectedLiveSlotId),
         special_instructions: specialInstructions.trim() || undefined,
         coupon_code: appliedCouponCode || undefined,
+        gift_card_code: appliedGiftCardCode || undefined,
+        gift_card_pin: appliedGiftCardPin || undefined,
         loyalty_points:
           isSignedInOrder && useLoyaltyPoints && cartQuote?.loyalty_applied_points
             ? cartQuote.loyalty_applied_points
@@ -3475,8 +3553,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const canRedirect = typeof paymentUrl === "string" && /^https?:\/\//i.test(paymentUrl);
       const rawQrString = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
       const isTrueUpiQr = rawQrString.startsWith("upi://") || rawQrString.startsWith("phonepe://");
+      const alreadyCapturedByGiftCard =
+        String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment;
 
-      if (isPrepaidMethod) {
+      if (isPrepaidMethod && !alreadyCapturedByGiftCard) {
         // Persist pending payment BEFORE redirect or form submit (including Paytm!)
         writePendingPayment({
           orderId: orderData.id,
@@ -3565,13 +3645,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       }
       setConfirmingPayment(false);
       setPaymentProcessingState(null);
-      const deliveryOtp = computeVerificationCode(orderData.number, orderData.id);
+      const deliveryOtp =
+        orderData.delivery_otp_hint ||
+        orderData.delivery_otp ||
+        computeVerificationCode(orderData.number, orderData.id);
       const tokenMatch = String(orderData.number || "").match(/(\d+)$/);
       const parsedToken =
         orderData.token_number ?? (tokenMatch ? parseInt(tokenMatch[1].slice(-4), 10) || 1 : 1);
 
       setOrderTrackingStatus("placed");
       setOrderSuccessSummaryOpen(false);
+      setAppliedGiftCardCode("");
+      setAppliedGiftCardPin("");
       setOrderConfirmed({
         id: orderData.id,
         number: orderData.number,
@@ -3806,22 +3891,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     [resolvedCurrency],
   );
 
-  const storeInvoiceInfo = useMemo<PrintableStoreInfo>(
-    () => ({
-      name: displayStoreName,
-      legalName: tenantSettings?.legalName || tenantSettings?.businessName || null,
-      address: storeAddress || tenantSettings?.registeredAddress || onlineSettings?.contact?.storeAddress || null,
-      city: onlineSettings?.contact?.city || null,
-      pincode: onlineSettings?.contact?.pincode || onlineSettings?.contact?.postalCode || null,
-      phone: onlineSettings?.contact?.supportPhone || tenantSettings?.supportPhone || null,
-      email: onlineSettings?.contact?.supportEmail || tenantSettings?.supportEmail || null,
-      gstin: tenantSettings?.gstin || null,
-      currencySymbol,
-      primaryColor: unifiedPalette.primary,
-    }),
-    [displayStoreName, tenantSettings, storeAddress, onlineSettings, currencySymbol, unifiedPalette.primary],
-  );
-
   const handleDownloadInvoicePdf = useCallback(
     async (
       orderIdOrNumber: string,
@@ -3848,16 +3917,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       }
     },
     [slug, phone],
-  );
-
-  const handlePrintOrderReceipt = useCallback(
-    (orderPayload: PrintableStorefrontOrder) => {
-      const res = printStorefrontOrderReceipt(orderPayload, storeInvoiceInfo);
-      if (!res.ok) {
-        setMessage(res.error || "Could not open print preview.");
-      }
-    },
-    [storeInvoiceInfo],
   );
 
   const cartRecommendationMatch = useMemo(() => {
@@ -4833,14 +4892,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
 
         return (
           <div className="mx-auto mt-4 sm:mt-8 max-w-lg px-3.5 sm:px-5 pb-14 space-y-4">
-            {/* Sleek Celebration Hero Card (Zero top status stepper — status progress lives on /track) */}
+            {/* Sleek Celebration Hero Card (Zero duplicate Back button — sticky header renders Back to Store) */}
             <OrderCelebrationHero
               brandPrimaryColor={brandPrimaryColor}
               darkMode={darkMode}
               storeName={orderConfirmed.storeName || displayStoreName}
               storeAddress={storeAddress}
               orderNumber={orderConfirmed.number}
-              tokenNumber={orderConfirmed.tokenNumber}
               deliveryOtp={resolvedOtp}
               estimatedDeliveryLabel={orderConfirmed.estimatedDeliveryLabel}
               trackHref={trackHref}
@@ -4848,89 +4906,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               onBackToStore={exitOrderConfirmation}
               onRefreshStatus={() => void refreshConfirmedOrderStatus()}
               refreshingStatus={refreshingOrderStatus}
+              hideTopBackButton
             />
-
-            {/* Invoice PDF & Print Receipt Actions */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={downloadingInvoiceKey === (orderConfirmed.id || orderConfirmed.number)}
-                onClick={() =>
-                  void handleDownloadInvoicePdf(
-                    orderConfirmed.id || orderConfirmed.number,
-                    orderConfirmed.number,
-                    {
-                      token: orderConfirmed.trackingToken,
-                      phone: orderConfirmed.customerPhone || phone,
-                    },
-                  )
-                }
-                style={{
-                  borderColor: `color-mix(in srgb, ${brandPrimaryColor} 35%, ${darkMode ? "#2a303c" : "#e2e8f0"})`,
-                  backgroundColor: softTint,
-                  color: brandPrimaryColor,
-                }}
-                className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 text-[13px] font-bold shadow-2xs transition hover:opacity-90 active:scale-[0.98] disabled:opacity-60"
-              >
-                <Download size={15} className="shrink-0" />
-                <span className="truncate">
-                  {downloadingInvoiceKey === (orderConfirmed.id || orderConfirmed.number)
-                    ? "Downloading…"
-                    : "Tax Invoice (PDF)"}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  handlePrintOrderReceipt({
-                    id: orderConfirmed.id,
-                    number: orderConfirmed.number,
-                    invoice_number: orderConfirmed.invoiceNumber,
-                    token_number: orderConfirmed.tokenNumber,
-                    created_at: orderConfirmed.createdAt,
-                    status: orderTrackingStatus || "placed",
-                    fulfillment: orderConfirmed.fulfillment,
-                    payment_method: orderConfirmed.payment,
-                    payment_status: orderConfirmed.paymentStatus,
-                    customer_name: orderConfirmed.customerName || name || guestDetails?.name || "Customer",
-                    customer_phone: orderConfirmed.customerPhone || phone || guestDetails?.phone || null,
-                    customer_email: orderConfirmed.customerEmail || email || guestDetails?.email || null,
-                    customer_gstin: orderConfirmed.customerGstin || gstin || null,
-                    address: orderConfirmed.address || null,
-                    delivery_slot: orderConfirmed.deliverySlot || null,
-                    subtotal_paise: orderConfirmed.subtotalPaise,
-                    delivery_fee_paise: orderConfirmed.deliveryFeePaise,
-                    packaging_fee_paise: orderConfirmed.packagingFeePaise,
-                    discount_paise: orderConfirmed.discountPaise,
-                    tax_paise: orderConfirmed.taxPaise,
-                    cgst_paise: orderConfirmed.cgstPaise,
-                    sgst_paise: orderConfirmed.sgstPaise,
-                    igst_paise: orderConfirmed.igstPaise,
-                    cgst_pct: orderConfirmed.cgstPct,
-                    sgst_pct: orderConfirmed.sgstPct,
-                    tax_inclusive: orderConfirmed.taxInclusive,
-                    coupon_code: orderConfirmed.couponCode,
-                    total_paise: orderConfirmed.totalPaise,
-                    lines: (orderConfirmed.items || []).map((item) => ({
-                      id: item.id,
-                      name: item.name,
-                      qty: item.count,
-                      unit_price_paise:
-                        item.unitPricePaise ?? (item.count > 0 ? Math.round(item.lineTotalPaise / item.count) : item.lineTotalPaise),
-                      line_total_paise: item.lineTotalPaise,
-                    })),
-                  })
-                }
-                className={`flex h-11 cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 text-[13px] font-bold shadow-2xs transition active:scale-[0.98] ${
-                  darkMode
-                    ? "border-[#2A303C] bg-[#151923] text-slate-100 hover:bg-[#1E2331]"
-                    : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-                }`}
-              >
-                <Printer size={15} className="shrink-0" />
-                <span>Print Receipt</span>
-              </button>
-            </div>
 
             {/* Collapsible Order Summary Card */}
             <div
@@ -5215,6 +5192,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       {viewMode === "catalog" && !orderConfirmed && !ordersPageOpen && activeThemeVariant === "default" && (
         <DefaultStorefrontTheme
           storeName={displayStoreName}
+          storeSlug={slug}
           logoUrl={logoUrl}
           primaryColor={brandPrimaryColor}
           darkMode={darkMode}
@@ -5291,6 +5269,16 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           showFooter={false}
           isSignedIn={Boolean(isVerifiedSignIn || storefrontCustomer)}
           customerName={name ? name.split(" ")[0] : undefined}
+          customerAddresses={dbAddresses}
+          onRatingUpdated={(productId, avgRating, reviewCount) => {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === productId
+                  ? { ...it, avg_rating: avgRating, review_count: reviewCount }
+                  : it,
+              ),
+            );
+          }}
           products={defaultThemeProducts}
           categories={categoriesWithCounts
             .filter((c) => c.name !== "All")
@@ -5398,7 +5386,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onDownloadInvoicePdf={(orderIdOrNumber, displayNumber, opts) => {
             void handleDownloadInvoicePdf(orderIdOrNumber, displayNumber, opts);
           }}
-          onPrintReceipt={handlePrintOrderReceipt}
           onRequestReturn={(ord) => openReturnModalForOrder(ord)}
           onViewReturn={(returnId) => {
             setHighlightedReturnId(returnId);
@@ -5433,12 +5420,23 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         onRetryQuote={() => setCartQuoteRetryTick((n) => n + 1)}
         deliveryPromise={deliveryPromiseInfo}
         coupons={publicCoupons}
+        promotions={publicPromotions}
         appliedCouponCode={appliedCouponCode}
         onApplyCoupon={(code) => {
           setAppliedCouponCode(code.trim().toUpperCase());
         }}
         onRemoveCoupon={() => {
           setAppliedCouponCode("");
+        }}
+        appliedGiftCardCode={appliedGiftCardCode}
+        appliedGiftCardPin={appliedGiftCardPin}
+        onApplyGiftCard={(code, pin) => {
+          setAppliedGiftCardCode(code.trim().toUpperCase());
+          setAppliedGiftCardPin((pin || "").trim());
+        }}
+        onRemoveGiftCard={() => {
+          setAppliedGiftCardCode("");
+          setAppliedGiftCardPin("");
         }}
         recommendations={cartRecommendations}
         recommendationHeadline={cartRecommendationHeadline}
@@ -5639,7 +5637,19 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           palette={unifiedPalette}
           storeName={displayStoreName}
           itemCount={effectiveCartQuote?.item_count ?? totalItemsCount}
-          totalPaise={effectiveCartQuote?.grand_total_paise ?? grandTotalPaise}
+          totalPaise={
+            typeof effectiveCartQuote?.payable_total_paise === "number"
+              ? effectiveCartQuote.payable_total_paise
+              : Math.max(
+                  0,
+                  (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise) -
+                    (effectiveCartQuote?.gift_card_discount_paise ?? 0),
+                )
+          }
+          giftCardCode={
+            effectiveCartQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null)
+          }
+          giftCardDiscountPaise={effectiveCartQuote?.gift_card_discount_paise ?? 0}
           currencySymbol={currencySymbol}
           deliveryEtaLabel={
             deliveryPromiseInfo?.estimated_delivery_label ||
@@ -5999,6 +6009,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           siblingProducts={quickViewSiblings.length > 0 ? quickViewSiblings : visibleItems}
           allProducts={items}
           storeName={displayStoreName}
+          storeSlug={slug}
           brandPrimaryColor={brandPrimaryColor}
           darkMode={darkMode}
           onlineSettings={onlineSettings}
@@ -6055,6 +6066,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           }}
           onOpenTryOn={(target) => setTryOnItem(target as StorefrontProduct)}
           onSelectFashionSize={(target) => openFashionPicker(target as StorefrontProduct)}
+          isSignedIn={Boolean(isVerifiedSignIn || storefrontCustomer)}
+          customerAddresses={dbAddresses}
+          onRequestSignIn={() => setLoginModalOpen(true)}
+          onRatingUpdated={(productId, avgRating, reviewCount) => {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === productId
+                  ? { ...it, avg_rating: avgRating, review_count: reviewCount }
+                  : it,
+              ),
+            );
+          }}
         />
       ) : null}
 
@@ -7030,6 +7053,22 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                       borderColor: unifiedPalette.border,
                     }}
                   >
+                    {/* My Subscriptions (Daily Essentials / Milk Deliveries) */}
+                    <button
+                      type="button"
+                      onClick={() => setProfileSubscriptionsOpen(true)}
+                      className="w-full flex items-center justify-between p-3.5 text-left transition cursor-pointer hover:opacity-85"
+                      style={{ borderColor: unifiedPalette.border }}
+                    >
+                      <div className="flex items-center gap-3">
+                        <Repeat size={18} style={{ color: unifiedPalette.primary }} />
+                        <span className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
+                          My Subscriptions (Daily Deliveries)
+                        </span>
+                      </div>
+                      <ChevronRight size={16} style={{ color: unifiedPalette.muted }} />
+                    </button>
+
                     {/* Coupons & Offers */}
                     <button
                       type="button"
@@ -7164,8 +7203,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                         .map((ord: any) => {
                           const isDeliv = ord.fulfillment === "delivery";
                           const ratingData = orderRatings[ord.number] as { food?: number; delivery?: number } | undefined;
-                          const storeRating = Number(ratingData?.food ?? 0);
-                          const deliveryRating = Number(ratingData?.delivery ?? 0);
+                          const persistedRating = Number(ord.delivery_rating?.rating ?? 0);
+                          const storeRating = Number(ratingData?.food ?? persistedRating);
+                          const deliveryRating = Number(ratingData?.delivery ?? persistedRating);
                           const ordReturns = mergeOrderReturns(ord, customerReturns);
                           const canReturnOrder = canOrderRequestReturn(ord, returnPolicy, customerReturns);
 
@@ -7367,7 +7407,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                                       <button
                                         key={star}
                                         type="button"
-                                        onClick={() => handleRateOrder(ord.number, star, "food")}
+                                        onClick={() => void handleRateOrder(ord, star, "food")}
                                         className="p-0.5 text-amber-400 hover:scale-110 transition cursor-pointer"
                                         title={`Rate store ${star} stars`}
                                       >
@@ -7395,7 +7435,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                                       <button
                                         key={star}
                                         type="button"
-                                        onClick={() => handleRateOrder(ord.number, star, "delivery")}
+                                        onClick={() => void handleRateOrder(ord, star, "delivery")}
                                         className="p-0.5 text-amber-400 hover:scale-110 transition cursor-pointer"
                                         title={`Rate delivery ${star} stars`}
                                       >
@@ -7519,28 +7559,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                                         : "Tax Invoice (PDF)"}
                                     </span>
                                   </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handlePrintOrderReceipt({
-                                        ...ord,
-                                        customer_name: ord.customer_name || name || "Customer",
-                                        customer_phone: ord.customer_phone || phone || null,
-                                        customer_email: ord.customer_email || email || null,
-                                        customer_gstin: ord.customer_gstin || ord.buyer_gstin || ord.gstin || gstin || null,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer transition hover:opacity-85"
-                                    style={{
-                                      borderColor: unifiedPalette.border,
-                                      backgroundColor: unifiedPalette.surfaceAlt,
-                                      color: unifiedPalette.text,
-                                    }}
-                                  >
-                                    <Printer size={11} />
-                                    <span>Print</span>
-                                  </button>
                                 </div>
                               </div>
                             </div>
@@ -7564,7 +7582,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           (m) => !(isCodOrder && m === "original_gateway"),
         );
         const effectiveRefundMethods =
-          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_credit_khata", "upi"];
+          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_wallet", "upi"];
         const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
         const { lineStatusByItemId } = getEligibleReturnLinesForOrder(
           shopReturnOrder,
@@ -8196,6 +8214,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
 
       <LiveShopWalletModal
         open={profileWalletOpen}
+        storeSlug={slug}
         unifiedPalette={unifiedPalette}
         displayStoreName={displayStoreName}
         loadingWallet={loadingWallet}
@@ -8203,7 +8222,19 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         walletTransactions={walletTransactions}
         resolvedCurrency={resolvedCurrency}
         onRefresh={() => void refreshCustomerWallet(slug)}
+        onBalanceUpdated={(newBal) => setWalletBalancePaise(newBal)}
         onClose={() => setProfileWalletOpen(false)}
+      />
+
+      <LiveShopSubscriptionsModal
+        open={profileSubscriptionsOpen}
+        storeSlug={slug}
+        unifiedPalette={unifiedPalette}
+        displayStoreName={displayStoreName}
+        walletBalancePaise={walletBalancePaise}
+        resolvedCurrency={resolvedCurrency}
+        onWalletBalanceChange={(newBal) => setWalletBalancePaise(newBal)}
+        onClose={() => setProfileSubscriptionsOpen(false)}
       />
 
       {/* Storefront Delivery Location Picker & Interactive Map Modal */}

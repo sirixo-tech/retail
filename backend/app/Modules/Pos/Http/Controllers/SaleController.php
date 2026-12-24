@@ -33,6 +33,7 @@ use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Services\PinPolicyService;
 use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Pos\Support\Gst;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
@@ -166,9 +167,13 @@ class SaleController
             'lines.*.unit_price_paise' => ['nullable', 'integer', 'min:0'],
             'lines.*.price_reason' => ['nullable', 'string', 'max:160'],
             'lines.*.serial' => ['nullable', 'string', 'max:64'],
+            'lines.*.batch_id' => ['nullable', 'uuid'],
             'payments' => ['nullable', 'array', 'min:1'],
-            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,khata,gift_voucher,wallet,other'],
+            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,gift_voucher,wallet,other'],
             'payments.*.amount_paise' => ['required_with:payments', 'integer', 'min:1'],
+            'payments.*.reference' => ['nullable', 'string', 'max:120'],
+            'payments.*.gift_card_code' => ['nullable', 'string', 'max:32'],
+            'payments.*.gift_card_pin' => ['nullable', 'string', 'max:12'],
             'oversell' => ['nullable', 'boolean'],
             'terminal_id' => ['nullable', 'uuid'],
             'coupon_code' => ['nullable', 'string', 'max:64'],
@@ -217,12 +222,18 @@ class SaleController
 
             // FLOW-15: Guard manual unit_price_paise overrides with permission or verified supervisor PIN + AuditLog
             $priceOverrides = [];
+            $resolvedSellPriceListId = ActiveItemPrice::resolvePriceListId(
+                (string) $model->tenant_id,
+                ! empty($data['customer_id']) ? (string) $data['customer_id'] : null,
+                'pos',
+            );
             foreach ($data['lines'] as $lineIn) {
                 if (! isset($lineIn['unit_price_paise']) || $lineIn['unit_price_paise'] === null) {
                     continue;
                 }
                 $submittedPrice = (int) $lineIn['unit_price_paise'];
-                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id']);
+                $lineQty = (float) ($lineIn['qty'] ?? 1);
+                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id'], null, $resolvedSellPriceListId, $lineQty);
                 $catalogPrice = $activePrice ? (int) $activePrice->selling_price_paise : null;
                 if ($catalogPrice !== null && $submittedPrice !== $catalogPrice) {
                     $matchesTier = false;
@@ -233,6 +244,13 @@ class SaleController
                     $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
                     if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
                         $matchesTier = true;
+                    }
+                    if (! $matchesTier) {
+                        $matchesTier = ActiveItemPrice::matchesActivePriceListRate(
+                            (string) $model->tenant_id,
+                            (string) $lineIn['store_item_id'],
+                            $submittedPrice,
+                        );
                     }
                     if (! $matchesTier && Schema::hasTable('price_list_items')) {
                         $matchesTier = DB::table('price_list_items')
@@ -312,6 +330,9 @@ class SaleController
             if ($e->getMessage() === 'conflict.insufficient_wallet_balance') {
                 return ApiResponse::error('conflict.insufficient_wallet_balance', 'Insufficient customer wallet balance for this payment.', 422);
             }
+            if (str_starts_with($e->getMessage(), 'gift_card.')) {
+                return ApiResponse::error($e->getMessage(), 'Gift card validation or redemption failed.', 422);
+            }
             if ($e->getMessage() === 'discount.exceeds_limit') {
                 return ApiResponse::error('discount.exceeds_limit', 'Manual discount exceeds the maximum allowed limit for POS.', 422);
             }
@@ -325,6 +346,9 @@ class SaleController
             }
             if ($e->getMessage() === 'batch.recalled') {
                 return ApiResponse::error('batch.recalled', 'This product batch has been recalled and cannot be sold.', 422);
+            }
+            if ($e->getMessage() === 'conflict.expired_batch_only') {
+                return ApiResponse::error('conflict.expired_batch_only', 'Only expired or recalled stock batches remain for this item and cannot be sold.', 422);
             }
             if (isset($known[$e->getMessage()])) {
                 return ApiResponse::error($e->getMessage(), $known[$e->getMessage()], 409);
@@ -343,15 +367,6 @@ class SaleController
             }
             if ($e->getMessage() === 'discount.too_large') {
                 return ApiResponse::error('discount.too_large', 'The discount is larger than the bill.', 422);
-            }
-            if ($e->getMessage() === 'khata.customer') {
-                return ApiResponse::error('khata.customer', 'A khata sale needs a customer.', 422);
-            }
-            if ($e->getMessage() === 'khata.limit_exceeded') {
-                return ApiResponse::error('khata.limit_exceeded', 'This sale exceeds the customer Khata credit limit.', 422);
-            }
-            if ($e->getMessage() === 'khata.disabled') {
-                return ApiResponse::error('entitlement.module_disabled', 'Khata is not on this plan.', 403);
             }
             if ($e->getMessage() === 'serial.taken') {
                 return ApiResponse::error('serial.taken', 'That serial is already on a bill.', 422);
@@ -482,6 +497,11 @@ class SaleController
             static fn (array $l): string => (string) $l['store_item_id'],
             $data['lines']
         )));
+        $qtyByItemId = [];
+        foreach ($data['lines'] as $l) {
+            $iid = (string) $l['store_item_id'];
+            $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) $l['qty']);
+        }
 
         $itemsById = StoreItem::query()
             ->where('store_id', $model->id)
@@ -489,7 +509,8 @@ class SaleController
             ->get()
             ->keyBy('id');
 
-        $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
+        $resolvedPriceListId = ActiveItemPrice::resolvePriceListId((string) $model->tenant_id, $customerId, 'pos');
+        $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
 
         $masterIds = $itemsById->pluck('master_product_id')->filter()->unique()->values()->all();
         $mastersById = $masterIds !== []
@@ -567,13 +588,39 @@ class SaleController
             $manualDiscount = min((int) round($totalGross * $pct / 100.0), $totalGross);
         }
 
+        // Pack 2: Auto-apply & code-matched Promotions Engine for POS quote (penny-identical to CompleteCashSale)
+        $promoInputLines = array_map(static fn (array $r): array => [
+            'store_item_id' => (string) $r['item']->id,
+            'qty' => (float) $r['qty'],
+            'unit_price_paise' => (int) $r['unit'],
+            'line_total_paise' => (int) $r['gross'],
+            'category_id' => $r['item']->category_id ? (string) $r['item']->category_id : null,
+            'brand_id' => $r['item']->brand_id ? (string) $r['item']->brand_id : null,
+            'name' => (string) $r['name'],
+        ], $built);
+        $promoEngine = app(PromotionEngineService::class);
+        $cleanCoupon = strtoupper(trim((string) ($data['coupon_code'] ?? '')));
+        $promoEval = $promoEngine->evaluate(
+            (string) $model->tenant_id,
+            (string) $model->id,
+            'pos',
+            $promoInputLines,
+            $cleanCoupon !== '' ? $cleanCoupon : null,
+            $customerId,
+        );
+        $promoDiscount = min((int) $promoEval['promo_discount_paise'], max(0, $totalGross - $manualDiscount));
+        $appliedPromotions = $promoEval['applied_promotions'];
+        $freeItems = $promoEval['free_items'];
+        $matchedPromoCode = $cleanCoupon !== '' && collect($appliedPromotions)->contains(
+            static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCoupon
+        );
+
         // Read-only coupon validation matching CompleteCashSale exactly (never mutates redemptions).
         $couponDiscount = 0;
         $appliedCoupon = null;
         $couponError = null;
-        $cleanCoupon = strtoupper(trim((string) ($data['coupon_code'] ?? '')));
 
-        if ($cleanCoupon !== '') {
+        if ($cleanCoupon !== '' && ! $matchedPromoCode) {
             $coupon = DB::table('coupons')
                 ->where('tenant_id', $model->tenant_id)
                 ->whereRaw('UPPER(code) = ?', [$cleanCoupon])
@@ -628,14 +675,8 @@ class SaleController
             }
 
             if ($couponError === null && $coupon) {
-                $rawCouponOff = $coupon->kind === 'percent'
-                    ? intdiv($totalGross * (int) $coupon->value, 100)
-                    : ((int) $coupon->value) * 100;
-                $maxCouponPaise = (int) ($coupon->max_discount_paise ?? 0);
-                if ($maxCouponPaise > 0 && $coupon->kind === 'percent') {
-                    $rawCouponOff = min($rawCouponOff, $maxCouponPaise);
-                }
-                $couponDiscount = min($rawCouponOff, max(0, $totalGross - $manualDiscount));
+                $rawCouponOff = $promoEngine->evaluateLineAwareCouponDiscount($coupon, max(0, $totalGross - $promoDiscount), $promoInputLines);
+                $couponDiscount = min($rawCouponOff, max(0, $totalGross - $manualDiscount - $promoDiscount));
                 $appliedCoupon = [
                     'id' => (string) $coupon->id,
                     'code' => (string) $coupon->code,
@@ -646,9 +687,9 @@ class SaleController
             }
         }
 
-        // Section 15(3) CGST Act: distribute commercial discounts (manual + coupon) proportionally across lines
+        // Section 15(3) CGST Act: distribute commercial discounts (manual + promo + coupon) proportionally across lines
         // BEFORE GST calculation — penny-identical to CompleteCashSale::handle().
-        $commercialDiscount = min($manualDiscount + $couponDiscount, $totalGross);
+        $commercialDiscount = min($manualDiscount + $promoDiscount + $couponDiscount, $totalGross);
         $taxCalculator ??= app(OrderTaxCalculator::class);
         if ($commercialDiscount > 0 && $totalGross > 0) {
             $taxableTotal = 0;
@@ -739,6 +780,7 @@ class SaleController
         return ApiResponse::ok([
             'subtotal_paise' => (int) $totalGross,
             'manual_discount_paise' => (int) $manualDiscount,
+            'promo_discount_paise' => (int) $promoDiscount,
             'coupon_discount_paise' => (int) $couponDiscount,
             'loyalty_discount_paise' => (int) $loyaltyDiscount,
             'total_discount_paise' => (int) $totalDiscount,
@@ -751,6 +793,8 @@ class SaleController
             'round_off_paise' => (int) $roundOff,
             'total_paise' => (int) $total,
             'gst_pricing_mode' => $inclusive ? 'inclusive' : 'exclusive',
+            'applied_promotions' => $appliedPromotions,
+            'free_items' => $freeItems,
             'applied_coupon' => $appliedCoupon,
             'coupon_error' => $couponError,
             'loyalty_preview' => $loyaltyPreview,
@@ -785,7 +829,7 @@ class SaleController
         }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
-            'refund_method' => ['nullable', 'string', 'in:cash,upi,card,wallet,store_wallet,khata,exchange'],
+            'refund_method' => ['nullable', 'string', 'in:cash,upi,card,wallet,store_wallet,exchange'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.sale_line_id' => ['required', 'uuid'],
             'lines.*.qty' => ['required', 'numeric', 'gt:0'],
@@ -980,7 +1024,7 @@ class SaleController
             'sales.*.oversell' => ['nullable', 'boolean'],
             'sales.*.skip_cloud_customer_receipt' => ['nullable', 'boolean'],
             'sales.*.payments' => ['nullable', 'array'],
-            'sales.*.payments.*.method' => ['required_with:sales.*.payments', 'string', 'in:cash,upi,card,khata,gift_voucher,wallet,other'],
+            'sales.*.payments.*.method' => ['required_with:sales.*.payments', 'string', 'max:32'],
             'sales.*.payments.*.amount_paise' => ['required_with:sales.*.payments', 'integer', 'min:0'],
             'sales.*.pin' => ['nullable', 'string', 'max:12'],
             'sales.*.lines' => ['required', 'array', 'min:1'],
@@ -1021,29 +1065,19 @@ class SaleController
                 continue;
             }
 
-            // Block Khata in offline sync explicitly
-            $hasKhata = collect($sale['payments'] ?? [])->contains(fn ($p) => strtolower((string) ($p['method'] ?? '')) === 'khata');
-            if ($hasKhata) {
-                $rejectedCount++;
-                $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, 'offline.khata_blocked', 'Khata credit sales are not permitted in offline mode.');
-                $results[] = [
-                    'client_uuid' => $clientUuid,
-                    'status' => 'rejected',
-                    'rejection_code' => 'offline.khata_blocked',
-                    'rejection_reason' => 'Khata credit sales are not permitted in offline mode.',
-                ];
-
-                continue;
-            }
-
             // FLOW-17 + SEC-30: Enforce tender flags, pos.discount permission, and supervisor PIN policy in offline sync matching sell()
             $tenderError = null;
             foreach ($sale['payments'] ?? [] as $payment) {
-                if (($payment['method'] ?? '') === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
+                $pm = (string) ($payment['method'] ?? '');
+                if (! in_array($pm, ['cash', 'upi', 'card', 'gift_voucher', 'wallet', 'other'], true)) {
+                    $tenderError = ['payment.unsupported_method', "Payment method '{$pm}' is not supported."];
+                    break;
+                }
+                if ($pm === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
                     $tenderError = ['gift_voucher.disabled', 'Gift voucher tender is turned off.'];
                     break;
                 }
-                if (($payment['method'] ?? '') === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
+                if ($pm === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
                     $tenderError = ['wallet.disabled', 'Wallet tender is turned off.'];
                     break;
                 }
@@ -1117,6 +1151,13 @@ class SaleController
                     $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
                     if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
                         $matchesTier = true;
+                    }
+                    if (! $matchesTier) {
+                        $matchesTier = ActiveItemPrice::matchesActivePriceListRate(
+                            (string) $model->tenant_id,
+                            (string) $lineIn['store_item_id'],
+                            $submittedPrice,
+                        );
                     }
                     if (! $matchesTier && Schema::hasTable('price_list_items')) {
                         $matchesTier = DB::table('price_list_items')
@@ -1552,6 +1593,8 @@ class SaleController
                 'delivery_slot_date' => ['nullable', 'date_format:Y-m-d'],
                 'customer_auth_mode' => ['nullable', 'in:signed_in,guest'],
                 'coupon_code' => ['nullable', 'string', 'max:32'],
+                'gift_card_code' => ['nullable', 'string', 'max:32'],
+                'gift_card_pin' => ['nullable', 'string', 'max:12'],
                 'loyalty_points' => ['nullable', 'integer', 'min:0'],
                 'redeem_points' => ['nullable', 'integer', 'min:0'],
                 'tip_paise' => ['nullable', 'integer', 'min:0', 'max:50000'],
@@ -1707,6 +1750,8 @@ class SaleController
                 'pincode' => $data['pincode'] ?? ($inlineAddrObj['pincode'] ?? ($savedAddr?->pincode ?? null)),
                 'loyalty_points' => $authCustomer ? $requestedLoyaltyPoints : 0,
                 'tip_paise' => $requestedTipPaise,
+                'gift_card_code' => $data['gift_card_code'] ?? null,
+                'gift_card_pin' => $data['gift_card_pin'] ?? null,
             ];
 
             // Persist GSTIN onto authenticated customer profile if provided
@@ -1777,6 +1822,9 @@ class SaleController
                 if ($e->getMessage() === 'wallet.customer_required') {
                     return ApiResponse::error('auth.unauthenticated', 'Please sign in to pay with your store wallet.', 401);
                 }
+                if (str_starts_with($e->getMessage(), 'gift_card.')) {
+                    return ApiResponse::error($e->getMessage(), 'Gift card validation or redemption failed.', 422);
+                }
 
                 return ApiResponse::error('validation.failed', $e->getMessage(), 422);
             }
@@ -1787,7 +1835,7 @@ class SaleController
             );
             $order['tracking_token'] = $orderTrackingToken;
 
-            if (in_array($method, GatewayController::PREPAID, true)) {
+            if (in_array($method, GatewayController::PREPAID, true) && (($order['payment_status'] ?? 'unpaid') !== 'captured')) {
                 $returnUrl = $this->safeStorefrontReturnUrl($request, $store, $slug, (string) $order['id'], (string) $order['number']);
                 try {
                     $paymentInit = app(PaymentGatewayService::class)->initiate($store, $order, $method, array_merge($data, [
@@ -2258,6 +2306,9 @@ class SaleController
         $showKioskPickup = ! $isWarehouseStore
             && ! $isWarehouseOnly
             && (bool) ($activeStoreModel?->settings['store_display']['show_kiosk_pickup'] ?? false);
+        $showPosOrders = ! $isWarehouseStore
+            && ! $isWarehouseOnly
+            && (bool) ($activeStoreModel?->settings['store_display']['show_pos_orders'] ?? false);
 
         if ($isStoreDisplay) {
             if ($storeFilter !== '' && $isWarehouseStore) {
@@ -2383,10 +2434,48 @@ class SaleController
             }
         }
 
+        $search = trim((string) $request->query('search', ''));
+        $statusFilter = trim((string) $request->query('status', ''));
+        $channelFilter = strtolower(trim((string) $request->query('channel', '')));
+        $departmentFilter = trim((string) $request->query('department_id', ''));
+        $page = max(1, (int) $request->query('page', 1));
+        $defaultPerPage = ($request->has('page') || $request->has('per_page')) ? 25 : 60;
+        $perPage = max(1, min(100, (int) $request->query('per_page', $defaultPerPage)));
+        $statusValues = $statusFilter !== ''
+            ? array_values(array_filter(array_map(static fn (string $s): string => strtolower(trim($s)), explode(',', $statusFilter))))
+            : [];
+
         if ($request->query('since')) {
             $rows->where('created_at', '>', $request->query('since'));
         }
-        $rows = $rows->orderByDesc('created_at')->limit($isStoreDisplay ? 120 : 60)->get();
+        if (! $isStoreDisplay) {
+            if ($search !== '') {
+                $needle = '%'.mb_strtolower($search).'%';
+                $rows->where(function ($q) use ($needle): void {
+                    $q->whereRaw('LOWER(COALESCE(number, \'\')) LIKE ?', [$needle])
+                        ->orWhereRaw('LOWER(COALESCE(customer_name, \'\')) LIKE ?', [$needle])
+                        ->orWhereRaw('LOWER(COALESCE(customer_phone, \'\')) LIKE ?', [$needle]);
+                });
+            }
+            if ($statusValues !== []) {
+                $rows->where(function ($q) use ($statusValues): void {
+                    $q->whereIn('status', $statusValues)
+                        ->orWhereIn('packing_status', $statusValues);
+                });
+            }
+            if ($channelFilter !== '' && ! in_array($channelFilter, ['all', 'counter', 'pos'], true)) {
+                $rows->where('channel', $channelFilter);
+            }
+        }
+
+        $skipOnlineOrders = ! $isStoreDisplay && in_array($channelFilter, ['counter', 'pos'], true);
+        $fetchLimit = $isStoreDisplay
+            ? 120
+            : ($departmentFilter !== '' ? max(200, $page * $perPage) : ($page * $perPage));
+        $onlineTotalCount = $skipOnlineOrders ? 0 : ($isStoreDisplay ? 0 : (clone $rows)->count());
+        $rows = $skipOnlineOrders
+            ? collect()
+            : $rows->orderByDesc('created_at')->limit($fetchLimit)->get();
 
         // Filter out kiosk orders tagged via address_snapshot.order_source when store_display excludes kiosk
         if ($isStoreDisplay && ! $showKioskPickup) {
@@ -2671,18 +2760,45 @@ class SaleController
             ];
         });
 
-        if ($isStoreDisplay || $isWarehouseOnly || $isWarehouseStore) {
+        $counterTotalCount = 0;
+        if ($isStoreDisplay) {
+            if ($showPosOrders) {
+                $counterRows = $this->counterSales(
+                    $tenantId,
+                    $stores,
+                    $request->query('since'),
+                    $storeFilter !== '' ? $storeFilter : null,
+                    $assignedStoreIds,
+                    forStoreDisplay: true,
+                    includeOlder: $request->boolean('include_older'),
+                    limit: 120,
+                );
+                $combined = $online->concat($counterRows)->sortByDesc('created_at');
+            } else {
+                $combined = $online->sortByDesc('created_at');
+            }
+        } elseif ($isWarehouseOnly || $isWarehouseStore || ($channelFilter !== '' && ! in_array($channelFilter, ['all', 'counter', 'pos'], true))) {
             $combined = $online->sortByDesc('created_at');
         } else {
-            $combined = $online->concat($this->counterSales(
+            $counterQuery = $this->counterSalesBaseQuery(
                 $tenantId,
-                $stores,
                 $request->query('since'),
                 $storeFilter !== '' ? $storeFilter : null,
                 $assignedStoreIds,
-            ))->sortByDesc('created_at');
+                forStoreDisplay: false,
+                includeOlder: false,
+                search: $search,
+                statusValues: $statusValues,
+            );
+            $counterTotalCount = (clone $counterQuery)->count();
+            $counterRows = $this->hydrateCounterSales(
+                $counterQuery->orderByDesc('sales.created_at')->limit($fetchLimit),
+                $tenantId,
+                $stores,
+            );
+            $combined = $online->concat($counterRows)->sortByDesc('created_at');
         }
-        $departmentFilter = trim((string) $request->query('department_id', ''));
+
         if ($departmentFilter !== '') {
             $combined = $combined->map(function ($entry) use ($departmentFilter) {
                 $matchingLines = collect($entry['lines'] ?? [])
@@ -2702,17 +2818,51 @@ class SaleController
             })->filter()->values();
         }
 
-        return ApiResponse::ok($combined->values());
+        if ($isStoreDisplay) {
+            return ApiResponse::ok($combined->values(), 200, [
+                'show_kiosk_pickup' => $showKioskPickup,
+                'show_pos_orders' => $showPosOrders,
+            ]);
+        }
+
+        $total = $departmentFilter !== ''
+            ? $combined->count()
+            : ($onlineTotalCount + $counterTotalCount);
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $offset = ($page - 1) * $perPage;
+        $paged = $combined->values()->slice($offset, $perPage)->values();
+
+        return ApiResponse::ok($paged, 200, [
+            'show_kiosk_pickup' => $showKioskPickup,
+            'show_pos_orders' => $showPosOrders,
+            'current_page' => $page,
+            'per_page' => $perPage,
+            'total' => $total,
+            'last_page' => $lastPage,
+            'pagination' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'last_page' => $lastPage,
+                'next_cursor' => null,
+            ],
+        ]);
     }
 
     /**
-     * @param  Collection<string, string>  $stores
      * @param  list<string>|null  $allowedStoreIds
-     * @return Collection<int, array<string, mixed>>
+     * @param  list<string>  $statusValues
      */
-    private function counterSales(mixed $tenantId, $stores = null, mixed $since = null, ?string $storeId = null, ?array $allowedStoreIds = null): Collection
-    {
-        $stores ??= DB::table('stores')->where('tenant_id', $tenantId)->pluck('name', 'id');
+    private function counterSalesBaseQuery(
+        mixed $tenantId,
+        mixed $since = null,
+        ?string $storeId = null,
+        ?array $allowedStoreIds = null,
+        bool $forStoreDisplay = false,
+        bool $includeOlder = false,
+        string $search = '',
+        array $statusValues = [],
+    ): \Illuminate\Database\Query\Builder {
         $query = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
@@ -2725,34 +2875,118 @@ class SaleController
         if ($since) {
             $query->where('sales.created_at', '>', $since);
         }
-        $sales = $query
-            ->orderByDesc('sales.created_at')
-            ->limit(60)
-            ->get([
-                'sales.id',
-                'sales.store_id',
-                'sales.number',
-                'sales.token_number',
-                'sales.status',
-                'sales.subtotal_paise',
-                'sales.discount_paise',
-                'sales.cgst_paise',
-                'sales.sgst_paise',
-                'sales.total_paise',
-                'sales.packing_status',
-                'sales.cancel_reason',
-                'sales.cancel_comments',
-                'sales.cancelled_at',
-                'sales.refund_status',
-                'sales.refunded_paise',
-                'sales.refunded_at',
-                'sales.created_at',
-                DB::raw("coalesce(customers.name, 'Walk-in Customer') as customer_name"),
-                'customers.phone_e164 as customer_phone',
-            ]);
+        if ($forStoreDisplay) {
+            $query->whereNotIn('sales.status', ['voided', 'cancelled']);
+            if (! $includeOlder) {
+                $cutoff = now()->subHours(12);
+                $query->where(function ($q) use ($cutoff): void {
+                    $q->whereNull('sales.packing_status')
+                        ->orWhereIn('sales.packing_status', ['new', 'packing', 'preparing', 'ready', 'prepared'])
+                        ->orWhere(function ($sub) use ($cutoff): void {
+                            $sub->whereIn('sales.packing_status', ['completed', 'collected'])
+                                ->where(function ($ts) use ($cutoff): void {
+                                    $ts->where('sales.updated_at', '>=', $cutoff)
+                                        ->orWhere(function ($fb) use ($cutoff): void {
+                                            $fb->whereNull('sales.updated_at')->where('sales.created_at', '>=', $cutoff);
+                                        });
+                                });
+                        });
+                });
+            }
+        }
+        if ($search !== '') {
+            $needle = '%'.mb_strtolower($search).'%';
+            $query->where(function ($q) use ($needle): void {
+                $q->whereRaw('LOWER(COALESCE(sales.number, \'\')) LIKE ?', [$needle])
+                    ->orWhereRaw('LOWER(COALESCE(customers.name, \'Walk-in Customer\')) LIKE ?', [$needle])
+                    ->orWhereRaw('LOWER(COALESCE(customers.phone_e164, \'\')) LIKE ?', [$needle]);
+            });
+        }
+        if ($statusValues !== []) {
+            $query->where(function ($q) use ($statusValues): void {
+                $q->whereIn('sales.status', $statusValues)
+                    ->orWhereIn('sales.packing_status', $statusValues);
+            });
+        }
+
+        return $query;
+    }
+
+    /**
+     * @param  Collection<string, string>  $stores
+     * @param  list<string>|null  $allowedStoreIds
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function counterSales(
+        mixed $tenantId,
+        $stores = null,
+        mixed $since = null,
+        ?string $storeId = null,
+        ?array $allowedStoreIds = null,
+        bool $forStoreDisplay = false,
+        bool $includeOlder = false,
+        int $limit = 60,
+    ): Collection {
+        $query = $this->counterSalesBaseQuery(
+            $tenantId,
+            $since,
+            $storeId,
+            $allowedStoreIds,
+            $forStoreDisplay,
+            $includeOlder,
+        );
+
+        return $this->hydrateCounterSales($query->orderByDesc('sales.created_at')->limit($limit), $tenantId, $stores);
+    }
+
+    /**
+     * @param  Collection<string, string>|null  $stores
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function hydrateCounterSales(\Illuminate\Database\Query\Builder $query, mixed $tenantId, $stores = null): Collection
+    {
+        $stores ??= DB::table('stores')->where('tenant_id', $tenantId)->pluck('name', 'id');
+        $sales = $query->get([
+            'sales.id',
+            'sales.store_id',
+            'sales.number',
+            'sales.token_number',
+            'sales.status',
+            'sales.subtotal_paise',
+            'sales.discount_paise',
+            'sales.cgst_paise',
+            'sales.sgst_paise',
+            'sales.total_paise',
+            'sales.packing_status',
+            'sales.cancel_reason',
+            'sales.cancel_comments',
+            'sales.cancelled_at',
+            'sales.refund_status',
+            'sales.refunded_paise',
+            'sales.refunded_at',
+            'sales.created_at',
+            'sales.updated_at',
+            DB::raw("coalesce(customers.name, 'Walk-in Customer') as customer_name"),
+            'customers.phone_e164 as customer_phone',
+        ]);
         $saleIds = $sales->pluck('id');
-        $saleLines = DB::table('sale_lines')->whereIn('sale_id', $saleIds)->get(['sale_id', 'store_item_id', 'description_snapshot', 'qty', 'line_total_paise']);
-        $salePayments = DB::table('sale_payments')->whereIn('sale_id', $saleIds)->get(['sale_id', 'method', 'amount_paise', 'change_paise']);
+        $saleLines = $saleIds->isEmpty()
+            ? collect()
+            : DB::table('sale_lines')
+                ->leftJoin('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
+                ->whereIn('sale_lines.sale_id', $saleIds)
+                ->get([
+                    'sale_lines.id',
+                    'sale_lines.sale_id',
+                    'sale_lines.store_item_id',
+                    'sale_lines.description_snapshot',
+                    'sale_lines.qty',
+                    'sale_lines.line_total_paise',
+                    'store_items.sku',
+                ]);
+        $salePayments = $saleIds->isEmpty()
+            ? collect()
+            : DB::table('sale_payments')->whereIn('sale_id', $saleIds)->get(['sale_id', 'method', 'amount_paise', 'change_paise']);
         $deptResolver = $this->buildStoreDepartmentLookup($sales, $saleLines, 'sale_id', 'pos');
 
         return $sales->map(function ($sale) use ($stores, $saleLines, $salePayments, $deptResolver) {
@@ -2773,7 +3007,9 @@ class SaleController
                 $dept = ! empty($l->store_item_id) ? ($storeDeptMap[(string) $l->store_item_id] ?? null) : null;
 
                 return [
+                    'id' => (string) ($l->id ?? ''),
                     'store_item_id' => $l->store_item_id ?? null,
+                    'sku' => $l->sku ?? null,
                     'name' => $l->description_snapshot,
                     'qty' => (float) $l->qty,
                     'unit_price_paise' => (int) ($l->line_total_paise / max(1, $l->qty)),
@@ -2793,6 +3029,7 @@ class SaleController
                 'token_display' => $tokenDisplay,
                 'status' => $sale->status,
                 'fulfillment' => 'counter',
+                'source' => 'pos',
                 'customer_name' => $sale->customer_name,
                 'customer_phone' => $sale->customer_phone ?? null,
                 'payment_method' => $method,
@@ -2821,6 +3058,7 @@ class SaleController
                 'refunded_paise' => (int) ($sale->refunded_paise ?? 0),
                 'refunded_at' => $sale->refunded_at ?? null,
                 'created_at' => $sale->created_at,
+                'updated_at' => $sale->updated_at ?? $sale->created_at,
             ];
         });
     }

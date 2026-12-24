@@ -86,12 +86,6 @@ const CRITERIA_OPTIONS: CriteriaOption[] = [
     icon: UserPlus,
   },
   {
-    key: "khata",
-    label: "Active Khata / Store Credit",
-    helper: "Customers currently carrying an open Khata / store credit balance.",
-    icon: Wallet,
-  },
-  {
     key: "loyalty_tier",
     label: "Loyalty Program Tier",
     helper: "Customers currently in a specific loyalty tier (Bronze, Silver, Gold, Platinum).",
@@ -123,8 +117,6 @@ function inferSegmentRuleState(seg: MarketingSegment): {
     criteria = "frequent";
   } else if (raw === "new_customers" || raw === "new" || rules.new_days) {
     criteria = "new_customers";
-  } else if (raw === "khata" || raw === "credit") {
-    criteria = "khata";
   } else if (raw === "loyalty_tier" || raw === "tier" || rules.tier) {
     criteria = "loyalty_tier";
   } else if (raw === "all_customers" || raw === "all") {
@@ -137,8 +129,6 @@ function inferSegmentRuleState(seg: MarketingSegment): {
     criteria = "frequent";
   } else if (nameLower.includes("online")) {
     criteria = "online_buyers";
-  } else if (nameLower.includes("khata")) {
-    criteria = "khata";
   } else if (nameLower.includes("new")) {
     criteria = "new_customers";
   }
@@ -188,8 +178,6 @@ function summarizeRule(seg: MarketingSegment): string {
       return `Inactive ${parsed.inactiveDays}+ days`;
     case "new_customers":
       return `Joined in last ${parsed.newDays} days`;
-    case "khata":
-      return "Open Khata balance > ₹0";
     case "loyalty_tier":
       return `Loyalty tier: ${parsed.tier.charAt(0).toUpperCase() + parsed.tier.slice(1)}`;
   }
@@ -429,7 +417,7 @@ export default function MarketingSegmentsPage() {
     <div className="space-y-6 pb-12">
       <MarketingNav
         title="Customer Segments"
-        subtitle="Build live dynamic audiences from POS billing, online store orders, Khata balances, and loyalty tiers."
+        subtitle="Build live dynamic audiences from POS billing, online store orders, and loyalty tiers."
         actionButton={
           <div className="flex items-center gap-2">
             <Button
@@ -617,7 +605,7 @@ export default function MarketingSegmentsPage() {
                   Audience Rule Criteria
                   <InfoTooltip
                     title="Dynamic Evaluation"
-                    content="Evaluated in real time across POS sales, online store orders, Khata balances, and loyalty points."
+                    content="Evaluated in real time across POS sales, online store orders, and loyalty points."
                   />
                 </label>
                 <select
@@ -828,6 +816,7 @@ export default function MarketingSegmentsPage() {
                 </div>
               ) : previewData && previewData.sample.length > 0 ? (
                 <div className="overflow-hidden rounded-xl border border-line">
+                  <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-line bg-bg text-[10.5px] font-semibold uppercase tracking-wider text-muted">
                       <tr>
@@ -850,6 +839,7 @@ export default function MarketingSegmentsPage() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                   {previewData.total > previewData.sample.length ? (
                     <div className="border-t border-line bg-bg px-4 py-2 text-center text-[11px] text-muted">
                       Showing first {previewData.sample.length} of{" "}

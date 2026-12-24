@@ -4,6 +4,7 @@ import {
   Button,
   PageHeader,
   StatusBadge,
+  StickySettingsSaveBar,
   notify,
   useBrandConfig,
 } from "@selfx/ui";
@@ -719,44 +720,18 @@ export default function WhiteLabelSettingsPage() {
           </div>
         </div>
 
-          {/* Sticky Bottom Save Action Bar (100% Light & Dark Mode Safe) */}
-          <div className="sticky bottom-4 z-20 mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface/95 px-5 py-3.5 shadow-lg backdrop-blur-md">
-            <div className="flex items-center gap-3">
-              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent">
-                <Globe size={16} />
-              </span>
-              <div>
-                <div className="text-[13.5px] font-semibold text-ink">
-                  Domain White-Label Preferences
-                </div>
-                <div
-                  className={`flex items-center gap-1.5 text-[12px] ${
-                    prefsDirty
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-emerald-600 dark:text-emerald-400"
-                  }`}
-                >
-                  <CheckCircle2 size={13} />
-                  <span>
-                    {savingPrefs
-                      ? "Saving domain preferences..."
-                      : prefsDirty
-                        ? "You have unsaved white-label preference changes"
-                        : "Saves changes across your store workspace"}
-                  </span>
-                </div>
-              </div>
-            </div>
-            <button
-              type="submit"
-              form="whitelabel-prefs-form"
-              disabled={savingPrefs}
-              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-60"
-            >
-              {savingPrefs ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-              <span>{savingPrefs ? "Saving..." : "Save Settings"}</span>
-            </button>
-          </div>
+          <StickySettingsSaveBar
+            title="Domain White-Label Preferences"
+            icon={<Globe size={16} />}
+            saving={savingPrefs}
+            isDirty={prefsDirty}
+            savingLabel="Saving domain preferences..."
+            dirtyLabel="You have unsaved white-label preference changes"
+            cleanLabel="Saves changes across your store workspace"
+            saveLabel="Save Settings"
+            formId="whitelabel-prefs-form"
+            unsavedGuardLabel="Domain white-label preferences"
+          />
         </div>
       )}
     </div>

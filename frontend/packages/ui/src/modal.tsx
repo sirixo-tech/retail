@@ -4,11 +4,20 @@ import { X } from "lucide-react";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cn } from "./cn";
 
+export type ModalTone = "brand" | "info" | "success" | "warning" | "danger";
+export type ModalVariant = "gradient" | "plain";
+
 export interface ModalProps {
   open: boolean;
   onClose: () => void;
   title?: ReactNode;
   description?: ReactNode;
+  eyebrow?: ReactNode;
+  icon?: ReactNode;
+  headerAction?: ReactNode;
+  headerBadge?: ReactNode;
+  tone?: ModalTone;
+  variant?: ModalVariant;
   children: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg" | "xl" | "full";
@@ -29,6 +38,14 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps["size"]>, string> = {
   full: "max-w-6xl",
 };
 
+const GRADIENT_TONE_CLASSES: Record<ModalTone, string> = {
+  brand: "bg-gradient-to-r from-accent via-accent to-accent-strong text-accent-ink",
+  info: "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white",
+  success: "bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 text-white",
+  warning: "bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-white",
+  danger: "bg-gradient-to-r from-rose-600 via-red-600 to-rose-500 text-white",
+};
+
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -41,13 +58,19 @@ const FOCUSABLE_SELECTOR = [
 /**
  * Canonical accessible modal dialog primitive for SelfX Web portals.
  * Enforces role="dialog", aria-modal="true", Escape-to-close, Tab focus trap,
- * and automatic focus restoration to the triggering element on close.
+ * automatic focus restoration, and the signature POS colored-gradient header.
  */
 export function Modal({
   open,
   onClose,
   title,
   description,
+  eyebrow,
+  icon,
+  headerAction,
+  headerBadge,
+  tone = "brand",
+  variant = "gradient",
   children,
   footer,
   size = "md",
@@ -134,9 +157,14 @@ export function Modal({
 
   if (!open) return null;
 
+  const hasHeader = Boolean(
+    title || description || eyebrow || icon || headerAction || headerBadge || showCloseButton,
+  );
+  const isGradient = variant === "gradient";
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
       onMouseDown={(event) => {
         if (closeOnBackdrop && event.target === event.currentTarget) {
           onClose();
@@ -152,37 +180,118 @@ export function Modal({
         aria-label={!title ? ariaLabel || "Dialog" : undefined}
         tabIndex={-1}
         className={cn(
-          "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl border border-line bg-surface text-ink shadow-2xl outline-none",
+          "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl border border-line/80 bg-surface text-ink shadow-2xl outline-none",
           SIZE_CLASSES[size],
           className,
         )}
       >
-        {title || showCloseButton ? (
-          <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
-            <div className="min-w-0 flex-1">
-              {title ? (
-                <h2 id={titleId} className="text-base font-semibold tracking-tight text-ink">
-                  {title}
-                </h2>
-              ) : null}
-              {description ? (
-                <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-muted">
-                  {description}
-                </p>
+        {hasHeader ? (
+          isGradient ? (
+            <div
+              className={cn(
+                "flex items-center justify-between gap-3 px-5 py-4",
+                GRADIENT_TONE_CLASSES[tone],
+              )}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                {icon ? (
+                  <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/20 bg-white/15 text-white backdrop-blur-xs">
+                    {icon}
+                  </div>
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  {eyebrow ? (
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/80">
+                      {eyebrow}
+                    </p>
+                  ) : null}
+                  {title || headerBadge ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {title ? (
+                        <h2
+                          id={titleId}
+                          className="text-[17px] font-bold leading-tight tracking-tight text-white"
+                        >
+                          {title}
+                        </h2>
+                      ) : null}
+                      {headerBadge ? <span className="shrink-0">{headerBadge}</span> : null}
+                    </div>
+                  ) : null}
+                  {description ? (
+                    <p id={descriptionId} className="mt-0.5 text-[12px] leading-snug text-white/85">
+                      {description}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              {headerAction || showCloseButton ? (
+                <div className="flex shrink-0 items-center gap-2">
+                  {headerAction}
+                  {showCloseButton ? (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label={closeLabel}
+                      title={closeLabel}
+                      className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
-            {showCloseButton ? (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={closeLabel}
-                title={closeLabel}
-                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            ) : null}
-          </div>
+          ) : (
+            <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                {icon ? (
+                  <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-surface-muted text-accent">
+                    {icon}
+                  </div>
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  {eyebrow ? (
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+                      {eyebrow}
+                    </p>
+                  ) : null}
+                  {title || headerBadge ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {title ? (
+                        <h2 id={titleId} className="text-base font-semibold tracking-tight text-ink">
+                          {title}
+                        </h2>
+                      ) : null}
+                      {headerBadge ? <span className="shrink-0">{headerBadge}</span> : null}
+                    </div>
+                  ) : null}
+                  {description ? (
+                    <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-muted">
+                      {description}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+              {headerAction || showCloseButton ? (
+                <div className="flex shrink-0 items-center gap-2">
+                  {headerAction}
+                  {showCloseButton ? (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label={closeLabel}
+                      title={closeLabel}
+                      className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )
         ) : null}
 
         <div className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", bodyClassName)}>

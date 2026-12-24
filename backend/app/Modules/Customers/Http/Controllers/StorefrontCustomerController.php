@@ -969,6 +969,8 @@ class StorefrontCustomerController extends Controller
             'lines.*.color' => ['nullable', 'string', 'max:60'],
             'lines.*.note' => ['nullable', 'string', 'max:160'],
             'coupon_code' => ['nullable', 'string', 'max:40'],
+            'gift_card_code' => ['nullable', 'string', 'max:32'],
+            'gift_card_pin' => ['nullable', 'string', 'max:12'],
             'loyalty_points' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'redeem_points' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'delivery_slot_id' => ['nullable', 'uuid'],
@@ -1016,6 +1018,8 @@ class StorefrontCustomerController extends Controller
             $isScheduled,
             $tipPaise,
             $fulfillmentType,
+            $data['gift_card_code'] ?? null,
+            $data['gift_card_pin'] ?? null,
         );
 
         return ApiResponse::ok($quote);

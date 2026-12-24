@@ -506,7 +506,7 @@ class SalesReportController
             ->sum('amount_paise');
         $purchaseDue = (int) DB::table('supplier_ledger_entries')->where('tenant_id', $tenantId)->where('direction', 'credit')->sum('amount_paise')
             - (int) DB::table('supplier_ledger_entries')->where('tenant_id', $tenantId)->where('direction', 'debit')->sum('amount_paise');
-        $salesDue = (int) DB::table('customers')->where('tenant_id', $tenantId)->whereNull('deleted_at')->sum('khata_balance_paise');
+        $salesDue = 0;
 
         $salesPaise = (int) (clone $sales)->sum('total_paise') + (int) (clone $ordersInPeriod)->sum('total_paise');
         $bills = (clone $sales)->count() + (clone $ordersInPeriod)->count();
@@ -991,15 +991,7 @@ class SalesReportController
             $ordersPaidQ->whereIn('store_id', $storeFilter);
         }
         $ordersPaidPaise = (int) $ordersPaidQ->sum('total_paise');
-        $khataCollectedPeriod = DB::table('khata_entries')
-            ->where('tenant_id', $tenantId)
-            ->where('direction', 'collect')
-            ->where('created_at', '>=', $rangeStartUtc)
-            ->where('created_at', '<', $rangeEndExclusiveUtc);
-        if (Schema::hasColumn('khata_entries', 'source')) {
-            $khataCollectedPeriod->where('source', '!=', 'return_reversal');
-        }
-        $inPeriodPaise += $ordersPaidPaise + (int) $khataCollectedPeriod->sum('amount_paise');
+        $inPeriodPaise += $ordersPaidPaise;
 
         // Compute real COGS from period non-voided POS sale lines + online order lines
         $posCogsQ = DB::table('sale_lines')
@@ -1526,33 +1518,6 @@ class SalesReportController
             ])
             ->values();
 
-        $khataCollectQ = DB::table('khata_entries')
-            ->where('tenant_id', $tenantId)
-            ->where('direction', 'collect');
-        if (Schema::hasColumn('khata_entries', 'source')) {
-            $khataCollectQ->where('source', '!=', 'return_reversal');
-        }
-        if ($from) {
-            $khataCollectQ->where('created_at', '>=', $from);
-        }
-        if ($to) {
-            $khataCollectQ->where('created_at', '<=', $to);
-        }
-        if ($warehouse && $warehouse !== 'ALL' && isset($storeIds) && $storeIds->isNotEmpty() && Schema::hasColumn('khata_entries', 'store_id')) {
-            $khataCollectQ->whereIn('store_id', $storeIds);
-        }
-        $khataCollectStats = $khataCollectQ
-            ->selectRaw('count(*) as bills, coalesce(sum(amount_paise), 0) as amount_paise')
-            ->first();
-        if ((int) ($khataCollectStats->amount_paise ?? 0) > 0) {
-            $rows->push([
-                'method' => 'khata_collection',
-                'amount_paise' => (int) $khataCollectStats->amount_paise,
-                'change_paise' => 0,
-                'bills' => (int) $khataCollectStats->bills,
-            ]);
-        }
-
         return ApiResponse::ok($rows->values());
     }
 
@@ -1733,7 +1698,7 @@ class SalesReportController
         $customers = DB::table('customers')
             ->where('tenant_id', $tenantId)
             ->whereNull('deleted_at')
-            ->get(['id', 'name', 'phone_e164', 'email', 'khata_balance_paise', 'loyalty_points', 'created_at']);
+            ->get(['id', 'name', 'phone_e164', 'email', 'loyalty_points', 'created_at']);
 
         $customerIds = $customers->pluck('id')->all();
 
@@ -2053,34 +2018,16 @@ class SalesReportController
             ->whereBetween('sales.created_at', [$start, $end])
             ->sum('sale_payments.amount_paise');
 
-        $khataCash = 0;
-        $khataDigital = 0;
-        $khataQ = DB::table('khata_entries')
-            ->where('tenant_id', $tenantId)
-            ->where('direction', 'collect')
-            ->whereBetween('created_at', [$start, $end]);
-        if (Schema::hasColumn('khata_entries', 'source')) {
-            $khataQ->where('source', '!=', 'return_reversal');
-        }
-        foreach ($khataQ->get() as $kr) {
-            if (strtolower((string) ($kr->payment_method ?? 'cash')) === 'cash') {
-                $khataCash += (int) $kr->amount_paise;
-            } else {
-                $khataDigital += (int) $kr->amount_paise;
-            }
-        }
-
         $openingFloat = (int) $shifts->sum('opening_cash_paise');
-        $closingCash = (int) $shifts->sum('actual_cash_paise') ?: ($openingFloat + $cashSales + $khataCash);
+        $closingCash = (int) $shifts->sum('actual_cash_paise') ?: ($openingFloat + $cashSales);
 
         return ApiResponse::ok([
             'date' => $date,
             'opening_cash_paise' => $openingFloat,
-            'cash_sales_paise' => $cashSales + $khataCash,
-            'upi_sales_paise' => $upiSales + $khataDigital,
+            'cash_sales_paise' => $cashSales,
+            'upi_sales_paise' => $upiSales,
             'card_sales_paise' => $cardSales,
-            'khata_collections_paise' => $khataCash + $khataDigital,
-            'total_inflow_paise' => $cashSales + $upiSales + $cardSales + $khataCash + $khataDigital,
+            'total_inflow_paise' => $cashSales + $upiSales + $cardSales,
             'closing_cash_paise' => $closingCash,
             'shifts_count' => $shifts->count(),
         ]);
@@ -2351,10 +2298,26 @@ class SalesReportController
     public function schedules(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        $rows = DB::table('report_schedules')
+        $cols = ['id', 'email', 'next_run_at', 'created_at'];
+        foreach (['frequency', 'report_type'] as $extra) {
+            if (Schema::hasColumn('report_schedules', $extra)) {
+                $cols[] = $extra;
+            }
+        }
+        $query = DB::table('report_schedules')
             ->where('tenant_id', $tenantId)
-            ->orderByDesc('created_at')
-            ->get(['id', 'email', 'next_run_at', 'created_at']);
+            ->orderByDesc('created_at');
+
+        if ($request->filled('page') || $request->filled('per_page')) {
+            $page = max(1, (int) $request->query('page', 1));
+            $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
+            $total = (clone $query)->count();
+            $rows = $query->forPage($page, $perPage)->get($cols);
+
+            return ApiResponse::paginated($rows, $total, $page, $perPage);
+        }
+
+        $rows = $query->get($cols);
 
         return ApiResponse::ok($rows);
     }
@@ -2775,40 +2738,68 @@ class SalesReportController
             return ApiResponse::error('server.error', 'Unable to create GST audit zip file.', 500);
         }
 
-        // 1. GSTR-1 Outward Supplies Summary (B2B + B2C)
+        // 1. GSTR-1 Outward Supplies Summary (Accurate B2B / B2CL / B2CS split + true taxable_paise)
         $sales = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', ['voided', 'cancelled'])
             ->whereBetween('sales.created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])
             ->orderBy('sales.created_at')
             ->get([
                 'sales.id', 'sales.number', 'sales.created_at', 'sales.subtotal_paise',
                 'sales.discount_paise', 'sales.cgst_paise', 'sales.sgst_paise',
-                'sales.igst_paise', 'sales.total_paise', 'sales.status',
+                'sales.igst_paise', 'sales.cess_paise', 'sales.round_off_paise',
+                'sales.total_paise', 'sales.status',
                 'customers.name as customer_name', 'customers.phone_e164 as customer_phone',
+                'customers.gstin as customer_gstin',
             ]);
 
+        $saleIds = $sales->pluck('id')->all();
+        $trueTaxableBySale = $saleIds !== []
+            ? DB::table('sale_lines')
+                ->whereIn('sale_id', $saleIds)
+                ->groupBy('sale_id')
+                ->selectRaw('sale_id, SUM(taxable_paise) as sum_taxable')
+                ->pluck('sum_taxable', 'sale_id')
+                ->all()
+            : [];
+
         $gstr1Stream = fopen('php://temp', 'r+');
-        fputcsv($gstr1Stream, ['Invoice Number', 'Date', 'Type', 'Customer Name', 'Customer Contact', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Total Value (INR)', 'Status']);
+        fputcsv($gstr1Stream, ['Invoice Number', 'Date', 'Type', 'Customer Name', 'Customer GSTIN', 'Customer Contact', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Cess (INR)', 'Total Value (INR)', 'Status']);
         foreach ($sales as $s) {
-            $type = 'B2CS (Consumer)';
-            $taxable = ($s->subtotal_paise) / 100;
-            $cgst = $s->cgst_paise / 100;
-            $sgst = $s->sgst_paise / 100;
-            $igst = $s->igst_paise / 100;
-            $total = $s->total_paise / 100;
+            $custGstin = strtoupper(trim((string) ($s->customer_gstin ?? '')));
+            $igstPaise = (int) ($s->igst_paise ?? 0);
+            $cgstPaise = (int) ($s->cgst_paise ?? 0);
+            $sgstPaise = (int) ($s->sgst_paise ?? 0);
+            $cessPaise = (int) ($s->cess_paise ?? 0);
+            $roundOffPaise = (int) ($s->round_off_paise ?? 0);
+            $totalPaise = (int) ($s->total_paise ?? 0);
+
+            if ($custGstin !== '') {
+                $type = 'B2B (Registered)';
+            } elseif ($igstPaise > 0 && $totalPaise > 25000000) {
+                $type = 'B2CL (Interstate >2.5L)';
+            } else {
+                $type = 'B2CS (Consumer)';
+            }
+
+            $taxablePaise = isset($trueTaxableBySale[$s->id])
+                ? (int) $trueTaxableBySale[$s->id]
+                : max(0, $totalPaise - $cgstPaise - $sgstPaise - $igstPaise - $cessPaise - $roundOffPaise);
+
             fputcsv($gstr1Stream, [
                 SpreadsheetSanitizer::cell($s->number),
                 SpreadsheetSanitizer::cell($s->created_at),
                 $type,
                 SpreadsheetSanitizer::cell($s->customer_name ?? 'Walk-in'),
+                SpreadsheetSanitizer::cell($custGstin),
                 SpreadsheetSanitizer::cell($s->customer_phone ?? ''),
-                $taxable,
-                $cgst,
-                $sgst,
-                $igst,
-                $total,
+                round($taxablePaise / 100, 2),
+                round($cgstPaise / 100, 2),
+                round($sgstPaise / 100, 2),
+                round($igstPaise / 100, 2),
+                round($cessPaise / 100, 2),
+                round($totalPaise / 100, 2),
                 SpreadsheetSanitizer::cell($s->status),
             ]);
         }
@@ -2983,8 +2974,12 @@ class SalesReportController
             ],
         ];
         $saved = is_array($profile['report_preferences'] ?? null) ? $profile['report_preferences'] : [];
+        $mergedPrefs = array_merge($defaults, $saved);
+        if (($mergedPrefs['cost_valuation_method'] ?? '') === 'lifo') {
+            $mergedPrefs['cost_valuation_method'] = 'weighted_avg';
+        }
 
-        return ApiResponse::ok(array_merge($defaults, $saved));
+        return ApiResponse::ok($mergedPrefs);
     }
 
     public function saveReportPreferences(Request $request): JsonResponse
@@ -3001,7 +2996,7 @@ class SalesReportController
             'include_zero_stock' => ['sometimes', 'boolean'],
             'dead_stock_days' => ['sometimes', 'integer', 'min:7', 'max:730'],
             'aging_buckets' => ['sometimes', 'string', 'max:120'],
-            'cost_valuation_method' => ['sometimes', 'string', Rule::in(['weighted_average', 'fifo', 'lifo'])],
+            'cost_valuation_method' => ['sometimes', 'string', Rule::in(['weighted_avg', 'weighted_average', 'fifo'])],
             'scheduled_digest_email' => ['sometimes', 'nullable', 'email', 'max:160'],
             'scheduled_digest_frequency' => ['sometimes', 'string', Rule::in(['off', 'daily', 'weekly', 'monthly'])],
             'print_paper_size' => ['sometimes', 'string', Rule::in(['A4', 'Letter', 'Legal'])],
@@ -3022,7 +3017,11 @@ class SalesReportController
         $current = is_array($profile['report_preferences'] ?? null) ? $profile['report_preferences'] : [];
         $merged = array_merge($current, $data);
 
-        TenantSettings::merge($tenantId, ['report_preferences' => $merged]);
+        $patch = ['report_preferences' => $merged];
+        if (isset($data['cost_valuation_method'])) {
+            $patch['valuation_method'] = $data['cost_valuation_method'] === 'fifo' ? 'fifo' : 'weighted_avg';
+        }
+        TenantSettings::merge($tenantId, $patch);
 
         // Sync scheduled digest preference directly into report_schedules so SendReportSchedules dispatches it
         $digestEmail = trim((string) ($merged['scheduled_digest_email'] ?? ''));

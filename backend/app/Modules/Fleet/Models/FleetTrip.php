@@ -21,6 +21,7 @@ class FleetTrip extends Model
         'customer_delivery',
         'branch_replenishment',
         'mixed',
+        'morning_subscription',
     ];
 
     /** @var list<string> */

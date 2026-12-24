@@ -477,11 +477,6 @@ export function PosSettingsPanel({
                   "Allow applying bill discounts directly on the counter.",
                 ],
                 [
-                  "enableKhata",
-                  "Khata / Credit billing",
-                  "Allow putting counter bills on customer khata account.",
-                ],
-                [
                   "quickAdd",
                   "Quick add customer",
                   "Create a new customer directly inside the POS customer dialog.",
@@ -585,7 +580,6 @@ export function PosSettingsPanel({
               <option value="cash">Cash</option>
               <option value="upi">UPI</option>
               <option value="card">Card</option>
-              <option value="khata">Khata</option>
             </select>
           </label>
           <label className="block text-xs font-medium text-muted">

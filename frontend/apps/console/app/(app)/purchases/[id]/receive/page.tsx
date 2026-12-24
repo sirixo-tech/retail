@@ -101,6 +101,37 @@ export default function ReviewGrnReceivePage() {
         const purchase = j?.data?.purchase;
         const rawLines = j?.data?.lines ?? [];
         setPo(purchase ?? null);
+
+        // Enrich shelf_life_value/unit from store catalog so Date of Mfg auto-calculates Expiry
+        const shelfLifeByItem = new Map<string, { value: number | null; unit: string | null }>();
+        if (purchase?.store_id) {
+          try {
+            const itemsRes = await fetch(`/api/v1/stores/${purchase.store_id}/items`, {
+              credentials: "include",
+              headers: { Accept: "application/json" },
+            });
+            if (itemsRes.ok) {
+              const itemsJson = (await itemsRes.json().catch(() => null)) as {
+                data?: Array<{
+                  id: string;
+                  shelf_life_value?: number | null;
+                  shelf_life_unit?: string | null;
+                }>;
+              } | null;
+              for (const it of itemsJson?.data ?? []) {
+                if (it.shelf_life_value) {
+                  shelfLifeByItem.set(it.id, {
+                    value: it.shelf_life_value,
+                    unit: it.shelf_life_unit ?? "days",
+                  });
+                }
+              }
+            }
+          } catch {
+            // optional enrichment
+          }
+        }
+
         const remMap: Record<string, number> = {};
         setLines(
           rawLines.map(
@@ -114,7 +145,10 @@ export default function ReviewGrnReceivePage() {
               remaining_qty?: number;
               cost_paise: number;
               batch_number?: string | null;
+              manufacturing_date?: string | null;
               expires_on?: string | null;
+              shelf_life_value?: number | null;
+              shelf_life_unit?: string | null;
             }) => {
               const ordered = Number(l.qty || 0);
               const alreadyRec = Number(l.received_qty || 0);
@@ -123,6 +157,7 @@ export default function ReviewGrnReceivePage() {
                   ? Math.max(0, Number(l.remaining_qty))
                   : Math.max(0, ordered - alreadyRec);
               remMap[l.id] = remaining;
+              const sl = shelfLifeByItem.get(l.store_item_id);
               return {
                 id: l.id,
                 store_item_id: l.store_item_id,
@@ -134,7 +169,10 @@ export default function ReviewGrnReceivePage() {
                 exception: "",
                 exception_qty: 0,
                 batch_number: l.batch_number || "",
+                manufacturing_date: l.manufacturing_date || "",
                 expires_on: l.expires_on || "",
+                shelf_life_value: l.shelf_life_value ?? sl?.value ?? null,
+                shelf_life_unit: l.shelf_life_unit ?? sl?.unit ?? null,
                 notes: "",
               };
             },

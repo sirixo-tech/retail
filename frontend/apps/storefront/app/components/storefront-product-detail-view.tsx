@@ -12,6 +12,7 @@ import {
   Moon,
   Package,
   Plus,
+  Repeat,
   RotateCcw,
   Ruler,
   Share2,
@@ -25,7 +26,14 @@ import {
   Truck,
 } from "lucide-react";
 import { type TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  extractProductMasterSpecs,
+  readActiveStoreSlug,
+  type StorefrontAddress,
+} from "../lib/storefront-client";
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
+import { ProductReviewsSection } from "./product-reviews-section";
+import { SubscriptionDrawerModal } from "./subscription-drawer-modal";
 
 export interface ProductDetailItem {
   id: string;
@@ -70,6 +78,23 @@ export interface ProductDetailItem {
   translations?: Record<string, { name?: string; description?: string }> | null;
   is_returnable?: boolean;
   return_window_days?: number | null;
+  pack_size?: string | null;
+  pack_config_units?: string | null;
+  packaging_type?: string | null;
+  product_form?: string | null;
+  selling_format?: string | null;
+  shelf_life?: string | null;
+  shelf_life_value?: number | null;
+  shelf_life_unit?: string | null;
+  storage_type?: string | null;
+  fssai_license_no?: string | null;
+  manufacturer?: string | null;
+  inventory_classification?: string | null;
+  avg_rating?: number | null;
+  review_count?: number | null;
+  is_subscribable?: boolean;
+  subscription_discount_bps?: number | null;
+  subscription_frequencies?: string[] | null;
 }
 
 export interface StorefrontProductDetailViewProps {
@@ -77,6 +102,7 @@ export interface StorefrontProductDetailViewProps {
   allProducts?: ProductDetailItem[];
   relatedProducts?: ProductDetailItem[];
   storeName: string;
+  storeSlug?: string;
   brandPrimaryColor: string;
   darkMode?: boolean;
   hasCustomPageBackground?: boolean;
@@ -105,8 +131,10 @@ export interface StorefrontProductDetailViewProps {
   onSelectBrand?: (brand: string) => void;
   onOpenTryOn?: (item: ProductDetailItem) => void;
   onSelectFashionSize?: (item: ProductDetailItem) => void;
-  ratingInfo?: { avg: number; count: number; userRating: number } | null;
-  onRateProduct?: (productId: string, stars: number) => void;
+  isSignedIn?: boolean;
+  customerAddresses?: StorefrontAddress[];
+  onRequestSignIn?: () => void;
+  onRatingUpdated?: (productId: string, avgRating: number, reviewCount: number) => void;
 }
 
 function parseDetailsSafe(raw: unknown): Record<string, any> {
@@ -175,6 +203,7 @@ export function StorefrontProductDetailView({
   allProducts = [],
   relatedProducts,
   storeName,
+  storeSlug,
   brandPrimaryColor,
   darkMode = false,
   hasCustomPageBackground = false,
@@ -203,22 +232,38 @@ export function StorefrontProductDetailView({
   onSelectBrand,
   onOpenTryOn,
   onSelectFashionSize,
-  ratingInfo,
-  onRateProduct,
+  isSignedIn = false,
+  customerAddresses = [],
+  onRequestSignIn,
+  onRatingUpdated,
 }: StorefrontProductDetailViewProps) {
   const [selectedQty, setSelectedQty] = useState(1);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [descExpanded, setDescExpanded] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
+  const [subscribeDrawerOpen, setSubscribeDrawerOpen] = useState(false);
+  const [liveRating, setLiveRating] = useState<{ avg: number; count: number }>({
+    avg: typeof product.avg_rating === "number" && Number.isFinite(product.avg_rating) ? product.avg_rating : 0,
+    count: typeof product.review_count === "number" && Number.isFinite(product.review_count) ? product.review_count : 0,
+  });
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const resolvedSlug = useMemo(
+    () => storeSlug?.trim() || readActiveStoreSlug("").trim(),
+    [storeSlug],
+  );
 
   useEffect(() => {
     setSelectedQty(1);
     setActiveImageIdx(0);
     setDescExpanded(false);
     setJustAdded(false);
-  }, [product.id]);
+    setSubscribeDrawerOpen(false);
+    setLiveRating({
+      avg: typeof product.avg_rating === "number" && Number.isFinite(product.avg_rating) ? product.avg_rating : 0,
+      count: typeof product.review_count === "number" && Number.isFinite(product.review_count) ? product.review_count : 0,
+    });
+  }, [product.id, product.avg_rating, product.review_count]);
 
   const primary = brandPrimaryColor?.trim() || "#f26b21";
   const details = useMemo(() => parseDetailsSafe(product.details), [product.details]);
@@ -441,6 +486,26 @@ export function StorefrontProductDetailView({
   const sizeGuideNote = isFashion && typeof details.size_guide_note === "string"
     ? details.size_guide_note.trim()
     : "";
+
+  // Real Product Master Specifications (hides all empty fields cleanly)
+  const productMasterSpecs = useMemo(
+    () => extractProductMasterSpecs(product, details),
+    [product, details],
+  );
+  const isSubscribable = product.is_subscribable === true;
+  const subDiscountBps = Math.max(0, Number(product.subscription_discount_bps ?? 0));
+  const subDiscountPct =
+    subDiscountBps > 0
+      ? +(subDiscountBps / 100).toFixed(subDiscountBps % 100 === 0 ? 0 : 1)
+      : 0;
+
+  const handleReviewsSummaryUpdated = useCallback(
+    (summary: { avg_rating: number; review_count: number }) => {
+      setLiveRating({ avg: summary.avg_rating, count: summary.review_count });
+      onRatingUpdated?.(product.id, summary.avg_rating, summary.review_count);
+    },
+    [onRatingUpdated, product.id],
+  );
 
   // Return & Refund Policy (ONLY when store returns are enabled)
   const returnPolicy = onlineSettings?.returns;
@@ -707,40 +772,24 @@ export function StorefrontProductDetailView({
         ) : null}
       </div>
 
-      {/* Interactive Rating Strip (when ratings handler provided) */}
-      {ratingInfo && onRateProduct ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-0.5" role="group" aria-label="Rate this product">
-            {[1, 2, 3, 4, 5].map((starVal) => {
-              const filled = starVal <= (ratingInfo.userRating || Math.round(ratingInfo.avg));
-              return (
-                <button
-                  key={starVal}
-                  type="button"
-                  onClick={() => onRateProduct(product.id, starVal)}
-                  aria-label={`Rate ${starVal} star${starVal > 1 ? "s" : ""}`}
-                  className="p-0.5 transition hover:scale-110 cursor-pointer"
-                >
-                  <Star
-                    size={15}
-                    className={
-                      filled
-                        ? "fill-amber-400 text-amber-400"
-                        : darkMode
-                          ? "text-slate-600 hover:text-amber-400"
-                          : "text-slate-300 hover:text-amber-400"
-                    }
-                  />
-                </button>
-              );
-            })}
-          </div>
-          <span className={`text-xs font-semibold ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
-            {ratingInfo.count > 0
-              ? `${ratingInfo.avg.toFixed(1)} (${ratingInfo.count})`
-              : "Tap stars to rate"}
+      {/* Real Persistent Product Rating Badge (from Storefront Reviews API) */}
+      {liveRating.count > 0 ? (
+        <a
+          href="#product-reviews-section"
+          className="inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold transition hover:opacity-85"
+          style={{
+            borderColor: darkMode ? "#2A303C" : "#E2E8F0",
+            backgroundColor: darkMode ? "#1C212E" : "#F8FAFC",
+          }}
+        >
+          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+            <span>{liveRating.avg.toFixed(1)}</span>
+            <Star size={10} className="fill-white text-white" />
           </span>
-        </div>
+          <span className={darkMode ? "text-slate-300" : "text-slate-600"}>
+            {liveRating.count} verified review{liveRating.count === 1 ? "" : "s"}
+          </span>
+        </a>
       ) : null}
 
       {/* Image 5 Pack Size Variant Cards (when sibling items share variant_group_id) */}
@@ -1177,8 +1226,75 @@ export function StorefrontProductDetailView({
               <span>{tStorefront(selectedLanguage, "buyNow")}</span>
             </button>
           ) : null}
+
+          {/* Subscribe & Save CTA (shown whenever product.is_subscribable === true) */}
+          {!outOfStock && isSubscribable ? (
+            <button
+              type="button"
+              onClick={() => setSubscribeDrawerOpen(true)}
+              className={`flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border-[1.5px] text-[13.5px] font-extrabold transition active:scale-[0.98] ${
+                darkMode
+                  ? "border-emerald-500/60 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/60"
+                  : "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/75"
+              }`}
+            >
+              <Repeat size={15.5} strokeWidth={2.3} />
+              <span>Subscribe &amp; Save</span>
+              {subDiscountPct > 0 ? (
+                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
+                  Save {subDiscountPct}%
+                </span>
+              ) : null}
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {/* Product Master Specifications (strictly non-empty fields only) */}
+      {productMasterSpecs.length > 0 ? (
+        <div
+          className={`rounded-2xl border p-4 space-y-2.5 ${
+            darkMode
+              ? "border-[#2A303C] bg-[#1A1F2C]/85"
+              : "border-slate-200/80 bg-slate-50/75"
+          }`}
+        >
+          <h2
+            className={`text-[13px] font-extrabold tracking-tight ${
+              darkMode ? "text-slate-100" : "text-slate-900"
+            }`}
+          >
+            Product Specifications
+          </h2>
+          <dl className="grid grid-cols-2 gap-2">
+            {productMasterSpecs.map((spec) => (
+              <div
+                key={spec.key}
+                className={`rounded-xl border px-3 py-2 ${
+                  darkMode
+                    ? "border-[#2A303C] bg-[#151923]"
+                    : "border-slate-200/75 bg-white"
+                }`}
+              >
+                <dt
+                  className={`text-[10.5px] font-medium ${
+                    darkMode ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  {spec.label}
+                </dt>
+                <dd
+                  className={`mt-0.5 text-[12.5px] font-bold leading-snug break-words ${
+                    darkMode ? "text-slate-100" : "text-slate-900"
+                  }`}
+                >
+                  {spec.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
 
       {/* Compact Product Metadata & Trust Strip */}
       <div
@@ -1606,6 +1722,26 @@ export function StorefrontProductDetailView({
       </div>
 
       {/* ================================================================ */}
+      {/* PERSISTENT VERIFIED PRODUCT REVIEWS SECTION                      */}
+      {/* ================================================================ */}
+      {resolvedSlug ? (
+        <div id="product-reviews-section" className="mx-auto max-w-6xl px-4 lg:px-6 pt-6 lg:pt-10">
+          <ProductReviewsSection
+            storeSlug={resolvedSlug}
+            productId={product.id}
+            productName={displayName}
+            initialAvgRating={product.avg_rating}
+            initialReviewCount={product.review_count}
+            brandPrimaryColor={primary}
+            darkMode={darkMode}
+            isSignedIn={isSignedIn}
+            onRequestSignIn={onRequestSignIn}
+            onSummaryUpdated={handleReviewsSummaryUpdated}
+          />
+        </div>
+      ) : null}
+
+      {/* ================================================================ */}
       {/* RELATED / CROSS-SELL PRODUCTS CAROUSEL                           */}
       {/* ================================================================ */}
       {computedRelated.length > 0 ? (
@@ -1713,6 +1849,19 @@ export function StorefrontProductDetailView({
           </div>
         </section>
       ) : null}
+      {/* Daily Essentials / Milk Subscription Drawer */}
+      <SubscriptionDrawerModal
+        open={subscribeDrawerOpen}
+        storeSlug={resolvedSlug}
+        product={product}
+        brandPrimaryColor={primary}
+        darkMode={darkMode}
+        isSignedIn={isSignedIn}
+        addresses={customerAddresses}
+        formatPrice={formatPrice}
+        onRequestSignIn={onRequestSignIn}
+        onClose={() => setSubscribeDrawerOpen(false)}
+      />
     </div>
   );
 }

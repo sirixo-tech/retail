@@ -1,6 +1,6 @@
 "use client";
 
-import { confirmAction, DatePicker, ErrorStateBanner, Modal, notify } from "@selfx/ui";
+import { confirmAction, DatePicker, ErrorStateBanner, Modal, notify, StatusBadge } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,27 +9,45 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Cpu,
+  Gauge,
+  KeyRound,
   Package,
   PauseCircle,
   Play,
   Plus,
+  Radio,
+  RefreshCw,
   Route,
   Search,
+  ShieldCheck,
   ShoppingBag,
   SkipForward,
+  Snowflake,
   Trash2,
   Truck,
+  Unlink,
   UserCheck,
   Warehouse,
+  Wifi,
+  WifiOff,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type {
+  DetectedTracker,
   FleetDispatchableItem,
   FleetDriverRowDto,
   FleetFuelType,
+  FleetGpsAuthMode,
+  FleetGpsDevice,
+  FleetGpsDevicePingStatus,
+  FleetGpsDevicesIndexPayload,
+  FleetGpsProvider,
   FleetStopStatus,
   FleetStopType,
+  FleetTelemetryPriority,
   FleetTripDto,
   FleetTripStatus,
   FleetTripStopDto,
@@ -37,6 +55,7 @@ import type {
   FleetVehicleStatus,
   FleetVehicleType,
 } from "@/components/fleet/types";
+import { formatRelativeAge } from "@/components/fleet/telemetry-status";
 import {
   FLEET_LIVERY_COLORS,
   FleetVehicleSvg,
@@ -155,6 +174,30 @@ interface VehicleModalProps {
   onSaved: () => void;
 }
 
+const GPS_PROVIDERS: Array<{ value: FleetGpsProvider; label: string }> = [
+  { value: "traccar", label: "Traccar Server (JSON)" },
+  { value: "osmand", label: "OsmAnd / HTTP Query" },
+  { value: "teltonika", label: "Teltonika (FMB/FMC)" },
+  { value: "concox_gt06", label: "Concox / GT06N" },
+  { value: "ais140", label: "AIS-140 (India IRNSS)" },
+  { value: "obd2", label: "OBD-II Plug & Play" },
+  { value: "fleetx", label: "Fleetx Bridge" },
+  { value: "loconav", label: "LocoNav Bridge" },
+  { value: "generic_webhook", label: "Generic JSON Webhook" },
+];
+
+const GPS_AUTH_MODES: Array<{ value: FleetGpsAuthMode; label: string }> = [
+  { value: "device_token", label: "Per-Device Bearer Token" },
+  { value: "hmac_sha256", label: "HMAC-SHA256 Signed Webhook" },
+  { value: "tenant_webhook_imei", label: "Tenant Webhook + IMEI" },
+];
+
+const TELEMETRY_PRIORITIES: Array<{ value: FleetTelemetryPriority; label: string; hint: string }> = [
+  { value: "hardware_primary", label: "Hardware GPS Primary", hint: "Hardware GPS preferred; falls back to Driver App if stale" },
+  { value: "driver_primary", label: "Driver App Primary", hint: "Driver PWA preferred; falls back to Hardware GPS if stale" },
+  { value: "latest_wins", label: "Latest Signal Wins", hint: "Always use whichever source pinged most recently" },
+];
+
 export function VehicleModal({
   open,
   vehicle,
@@ -180,13 +223,113 @@ export function VehicleModal({
   const [notes, setNotes] = useState("");
   const [loadTouched, setLoadTouched] = useState(false);
   const [colorTouched, setColorTouched] = useState(false);
+
+  // Cold-Chain & Safety fields
+  const [isColdChain, setIsColdChain] = useState(false);
+  const [targetTempMinC, setTargetTempMinC] = useState("");
+  const [targetTempMaxC, setTargetTempMaxC] = useState("");
+  const [speedLimitKmh, setSpeedLimitKmh] = useState("");
+  const [telemetryPriority, setTelemetryPriority] = useState<FleetTelemetryPriority>("hardware_primary");
+
+  // GPS Hardware Tracker state
+  const [pairedDevice, setPairedDevice] = useState<FleetGpsDevice | null>(null);
+  const [deviceLoading, setDeviceLoading] = useState(false);
+  const [deviceSaving, setDeviceSaving] = useState(false);
+  const [trackerImei, setTrackerImei] = useState("");
+  const [trackerModel, setTrackerModel] = useState("");
+  const [trackerProvider, setTrackerProvider] = useState<FleetGpsProvider>("traccar");
+  const [trackerAuthMode, setTrackerAuthMode] = useState<FleetGpsAuthMode>("device_token");
+  const [hasIgnitionSensor, setHasIgnitionSensor] = useState(true);
+  const [hasTempSensor, setHasTempSensor] = useState(false);
+  const [hasDoorSensor, setHasDoorSensor] = useState(false);
+  const [hasFuelSensor, setHasFuelSensor] = useState(false);
+  const [hasObd2, setHasObd2] = useState(false);
+  const [ingestEndpoints, setIngestEndpoints] = useState<FleetGpsDevicesIndexPayload["ingest_endpoints"] | null>(null);
+  const [detectedTrackers, setDetectedTrackers] = useState<DetectedTracker[]>([]);
+  const [detectedLoading, setDetectedLoading] = useState(false);
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [pingStatus, setPingStatus] = useState<FleetGpsDevicePingStatus | null>(null);
+  const [pingLoading, setPingLoading] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [newlySavedVehicleId, setNewlySavedVehicleId] = useState<string | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchPingStatus = useCallback(async (deviceId: string) => {
+    setPingLoading(true);
+    try {
+      const data = await fleetApiRequest<FleetGpsDevicePingStatus>(
+        `/api/v1/fleet/devices/${deviceId}/ping-status`,
+      );
+      setPingStatus(data);
+    } catch {
+      // non-fatal
+    } finally {
+      setPingLoading(false);
+    }
+  }, []);
+
+  const fetchDetectedTrackers = useCallback(async () => {
+    setDetectedLoading(true);
+    try {
+      const res = await fleetApiRequest<{ detected?: DetectedTracker[] }>("/api/v1/fleet/devices/detected");
+      setDetectedTrackers(Array.isArray(res?.detected) ? res.detected : []);
+    } catch {
+      setDetectedTrackers([]);
+    } finally {
+      setDetectedLoading(false);
+    }
+  }, []);
+
+  const loadPairedDevice = useCallback(
+    async (vehicleId: string | null) => {
+      setDeviceLoading(true);
+      try {
+        const url = vehicleId
+          ? `/api/v1/fleet/devices?vehicle_id=${encodeURIComponent(vehicleId)}`
+          : "/api/v1/fleet/devices";
+        const res = await fleetApiRequest<FleetGpsDevicesIndexPayload>(url);
+        if (res?.ingest_endpoints) {
+          setIngestEndpoints(res.ingest_endpoints);
+        }
+        const dev = vehicleId ? (res?.devices ?? []).find((d) => d.vehicle_id === vehicleId) ?? null : null;
+        setPairedDevice(dev);
+        if (dev) {
+          setTrackerImei(dev.imei);
+          setTrackerModel(dev.device_model ?? "");
+          setTrackerProvider(dev.provider);
+          setTrackerAuthMode(dev.auth_mode);
+          setHasIgnitionSensor(Boolean(dev.has_ignition_sensor));
+          setHasTempSensor(Boolean(dev.has_temp_sensor));
+          setHasDoorSensor(Boolean(dev.has_door_sensor));
+          setHasFuelSensor(Boolean(dev.has_fuel_sensor));
+          setHasObd2(Boolean(dev.has_obd2));
+          void fetchPingStatus(dev.id);
+        } else {
+          setPingStatus(null);
+        }
+      } catch {
+        setPairedDevice(null);
+      } finally {
+        setDeviceLoading(false);
+      }
+    },
+    [fetchPingStatus],
+  );
+
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setRevealedToken(null);
+    setRevealedSecret(null);
+    setPingStatus(null);
+    setNewlySavedVehicleId(null);
+    void fetchDetectedTrackers();
+
     if (vehicle) {
       setVehicleType(vehicle.vehicle_type);
       setColorHex(vehicle.color_hex || "#6D28D9");
@@ -201,8 +344,35 @@ export function VehicleModal({
       setRcNumber(vehicle.rc_number ?? "");
       setInsuranceExpiresOn(vehicle.insurance_expires_on ?? "");
       setNotes(vehicle.notes ?? "");
+      setIsColdChain(Boolean(vehicle.is_cold_chain));
+      setTargetTempMinC(
+        vehicle.target_temp_min_c !== null && vehicle.target_temp_min_c !== undefined
+          ? String(vehicle.target_temp_min_c)
+          : "",
+      );
+      setTargetTempMaxC(
+        vehicle.target_temp_max_c !== null && vehicle.target_temp_max_c !== undefined
+          ? String(vehicle.target_temp_max_c)
+          : "",
+      );
+      setSpeedLimitKmh(
+        vehicle.speed_limit_kmh !== null && vehicle.speed_limit_kmh !== undefined
+          ? String(vehicle.speed_limit_kmh)
+          : "",
+      );
+      setTelemetryPriority(vehicle.telemetry_priority ?? "hardware_primary");
+      setTrackerImei("");
+      setTrackerModel("");
+      setTrackerProvider("traccar");
+      setTrackerAuthMode("device_token");
+      setHasIgnitionSensor(true);
+      setHasTempSensor(Boolean(vehicle.is_cold_chain));
+      setHasDoorSensor(Boolean(vehicle.is_cold_chain));
+      setHasFuelSensor(false);
+      setHasObd2(false);
       setLoadTouched(true);
       setColorTouched(true);
+      void loadPairedDevice(vehicle.id);
     } else {
       const def = VEHICLE_TYPE_META.box_truck;
       setVehicleType("box_truck");
@@ -218,10 +388,26 @@ export function VehicleModal({
       setRcNumber("");
       setInsuranceExpiresOn("");
       setNotes("");
+      setIsColdChain(false);
+      setTargetTempMinC("");
+      setTargetTempMaxC("");
+      setSpeedLimitKmh("80");
+      setTelemetryPriority("hardware_primary");
+      setPairedDevice(null);
+      setTrackerImei("");
+      setTrackerModel("");
+      setTrackerProvider("traccar");
+      setTrackerAuthMode("device_token");
+      setHasIgnitionSensor(true);
+      setHasTempSensor(false);
+      setHasDoorSensor(false);
+      setHasFuelSensor(false);
+      setHasObd2(false);
       setLoadTouched(false);
       setColorTouched(false);
+      void loadPairedDevice(null);
     }
-  }, [open, vehicle, stores]);
+  }, [open, vehicle, stores, fetchDetectedTrackers, loadPairedDevice]);
 
   function handleSelectType(nextType: FleetVehicleType) {
     setVehicleType(nextType);
@@ -238,6 +424,158 @@ export function VehicleModal({
       } else if (nextType === "two_wheeler") {
         setFuelType("petrol");
       }
+      if (nextType === "reefer_truck") {
+        setIsColdChain(true);
+        setHasTempSensor(true);
+        setHasDoorSensor(true);
+        if (!targetTempMinC) setTargetTempMinC("2");
+        if (!targetTempMaxC) setTargetTempMaxC("8");
+      }
+    }
+  }
+
+  const webhookUrlForProvider = useMemo(() => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    if (trackerProvider === "traccar") {
+      return ingestEndpoints?.traccar || `${origin}/api/v1/telematics/ingest/traccar`;
+    }
+    if (trackerProvider === "osmand") {
+      return ingestEndpoints?.osmand || `${origin}/api/v1/telematics/ingest/osmand`;
+    }
+    const tpl = ingestEndpoints?.webhook || `${origin}/api/v1/telematics/ingest/webhook/{provider}`;
+    return tpl.replace("{provider}", trackerProvider);
+  }, [ingestEndpoints, trackerProvider]);
+
+  function copyValue(key: string, val: string) {
+    if (!val) return;
+    void navigator.clipboard.writeText(val);
+    setCopiedField(key);
+    notify.success("Copied to clipboard.");
+    setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 2000);
+  }
+
+  async function saveOrPairTracker(targetVehicleId: string): Promise<{ tokenIssued: boolean }> {
+    const cleanImei = trackerImei.trim();
+    if (!cleanImei) {
+      return { tokenIssued: false };
+    }
+    const devicePayload = {
+      vehicle_id: targetVehicleId,
+      device_model: trackerModel.trim() || null,
+      provider: trackerProvider,
+      auth_mode: trackerAuthMode,
+      has_ignition_sensor: hasIgnitionSensor,
+      has_temp_sensor: hasTempSensor,
+      has_door_sensor: hasDoorSensor,
+      has_fuel_sensor: hasFuelSensor,
+      has_obd2: hasObd2,
+    };
+
+    if (pairedDevice) {
+      const updated = await fleetApiRequest<FleetGpsDevice>(`/api/v1/fleet/devices/${pairedDevice.id}`, {
+        method: "PUT",
+        body: devicePayload,
+      });
+      setPairedDevice(updated);
+      return { tokenIssued: false };
+    }
+
+    const created = await fleetApiRequest<FleetGpsDevice>("/api/v1/fleet/devices", {
+      method: "POST",
+      body: {
+        ...devicePayload,
+        imei: cleanImei,
+      },
+    });
+    setPairedDevice(created);
+    setRevealedToken(created.ingest_token ?? null);
+    setRevealedSecret(created.webhook_secret ?? null);
+    void fetchPingStatus(created.id);
+    void fetchDetectedTrackers();
+    return { tokenIssued: Boolean(created.ingest_token) };
+  }
+
+  async function handleSaveTrackerOnly() {
+    const targetVehicleId = vehicle?.id ?? newlySavedVehicleId;
+    if (!targetVehicleId) {
+      setError("Save the vehicle first (or enter IMEI and click Add Vehicle to pair automatically).");
+      return;
+    }
+    if (!trackerImei.trim()) {
+      setError("Enter a GPS tracker IMEI or pick a detected unpaired tracker.");
+      return;
+    }
+    setDeviceSaving(true);
+    setError(null);
+    try {
+      const { tokenIssued } = await saveOrPairTracker(targetVehicleId);
+      notify.success(
+        tokenIssued
+          ? "GPS hardware tracker paired! Copy the one-time token below."
+          : "GPS hardware tracker settings updated.",
+      );
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save GPS hardware tracker.");
+    } finally {
+      setDeviceSaving(false);
+    }
+  }
+
+  async function handleRotateToken() {
+    if (!pairedDevice) return;
+    const confirmed = await confirmAction({
+      title: "Rotate GPS device token?",
+      message:
+        "The existing ingest token will immediately stop authenticating pings. Update your hardware tracker config with the new token.",
+      confirmLabel: "Rotate Token",
+      tone: "warning",
+    });
+    if (!confirmed) return;
+    setRotatingToken(true);
+    try {
+      const res = await fleetApiRequest<{
+        id: string;
+        imei: string;
+        ingest_token: string;
+        webhook_secret?: string | null;
+      }>(`/api/v1/fleet/devices/${pairedDevice.id}/rotate-token`, {
+        method: "POST",
+        body: { rotate_webhook_secret: true },
+      });
+      setRevealedToken(res.ingest_token ?? null);
+      setRevealedSecret(res.webhook_secret ?? null);
+      notify.success("Rotated GPS tracker token. Copy and update your device now.");
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Failed to rotate tracker token.");
+    } finally {
+      setRotatingToken(false);
+    }
+  }
+
+  async function handleUnpairTracker() {
+    if (!pairedDevice) return;
+    const confirmed = await confirmAction({
+      title: `Unpair GPS tracker ${pairedDevice.imei}?`,
+      message: "This disconnects and disables the hardware tracker from this vehicle.",
+      confirmLabel: "Unpair Tracker",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+    setDeviceSaving(true);
+    try {
+      await fleetApiRequest(`/api/v1/fleet/devices/${pairedDevice.id}`, { method: "DELETE" });
+      setPairedDevice(null);
+      setTrackerImei("");
+      setRevealedToken(null);
+      setRevealedSecret(null);
+      setPingStatus(null);
+      notify.success("GPS hardware tracker unpaired.");
+      onSaved();
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Failed to unpair GPS tracker.");
+    } finally {
+      setDeviceSaving(false);
     }
   }
 
@@ -260,6 +598,26 @@ export function VehicleModal({
       return;
     }
 
+    const parsedMinTemp = targetTempMinC.trim() !== "" ? Number(targetTempMinC) : null;
+    const parsedMaxTemp = targetTempMaxC.trim() !== "" ? Number(targetTempMaxC) : null;
+    if (
+      isColdChain &&
+      parsedMinTemp !== null &&
+      parsedMaxTemp !== null &&
+      Number.isFinite(parsedMinTemp) &&
+      Number.isFinite(parsedMaxTemp) &&
+      parsedMinTemp > parsedMaxTemp
+    ) {
+      setError("Cold-chain Min °C must be less than or equal to Max °C.");
+      return;
+    }
+
+    const parsedSpeedLimit = speedLimitKmh.trim() !== "" ? parseInt(speedLimitKmh, 10) : null;
+    if (parsedSpeedLimit !== null && (!Number.isFinite(parsedSpeedLimit) || parsedSpeedLimit < 10 || parsedSpeedLimit > 200)) {
+      setError("Overspeed limit must be between 10 and 200 km/h.");
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
@@ -277,23 +635,41 @@ export function VehicleModal({
         rc_number: rcNumber.trim() || null,
         insurance_expires_on: insuranceExpiresOn || null,
         notes: notes.trim() || null,
+        is_cold_chain: isColdChain,
+        target_temp_min_c: isColdChain && parsedMinTemp !== null && Number.isFinite(parsedMinTemp) ? parsedMinTemp : null,
+        target_temp_max_c: isColdChain && parsedMaxTemp !== null && Number.isFinite(parsedMaxTemp) ? parsedMaxTemp : null,
+        speed_limit_kmh: parsedSpeedLimit,
+        telemetry_priority: telemetryPriority,
       };
 
-      if (vehicle) {
-        await fleetApiRequest(`/api/v1/fleet/vehicles/${vehicle.id}`, {
+      let savedVehicleId = vehicle?.id ?? newlySavedVehicleId;
+      if (savedVehicleId) {
+        await fleetApiRequest<FleetVehicleDto>(`/api/v1/fleet/vehicles/${savedVehicleId}`, {
           method: "PUT",
           body: payload,
         });
-        notify.success(`Updated vehicle ${cleanCode}.`);
       } else {
-        await fleetApiRequest("/api/v1/fleet/vehicles", {
+        const createdVeh = await fleetApiRequest<FleetVehicleDto>("/api/v1/fleet/vehicles", {
           method: "POST",
           body: payload,
         });
-        notify.success(`Added vehicle ${cleanCode} to fleet.`);
+        savedVehicleId = createdVeh.id;
+        setNewlySavedVehicleId(createdVeh.id);
       }
+
+      let tokenIssued = false;
+      if (savedVehicleId && trackerImei.trim()) {
+        const res = await saveOrPairTracker(savedVehicleId);
+        tokenIssued = res.tokenIssued;
+      }
+
       onSaved();
-      onClose();
+      if (tokenIssued) {
+        notify.success(`Saved ${cleanCode} & paired GPS tracker! Copy your one-time token before closing.`);
+      } else {
+        notify.success(isEdit ? `Updated vehicle ${cleanCode}.` : `Added vehicle ${cleanCode} to fleet.`);
+        onClose();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save vehicle.");
     } finally {
@@ -329,20 +705,52 @@ export function VehicleModal({
     }
   }
 
+  const pingBadge = useMemo(() => {
+    if (!pairedDevice) return null;
+    if (pingLoading && !pingStatus) {
+      return {
+        text: "Checking GPS signal...",
+        cls: "border-line bg-surface-muted text-muted",
+        live: false,
+      };
+    }
+    if (pingStatus?.is_live) {
+      const satsPart =
+        typeof pingStatus.last_satellites === "number" ? ` · ${pingStatus.last_satellites} sats` : "";
+      const agePart =
+        pingStatus.seconds_since_last_ping !== null
+          ? ` · ${formatRelativeAge(pingStatus.seconds_since_last_ping)}`
+          : "";
+      return {
+        text: `Connected${satsPart}${agePart}`,
+        cls: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300",
+        live: true,
+      };
+    }
+    if (pingStatus?.last_seen_at && pingStatus.seconds_since_last_ping !== null) {
+      return {
+        text: `Last seen ${formatRelativeAge(pingStatus.seconds_since_last_ping)}`,
+        cls: "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300",
+        live: false,
+      };
+    }
+    return {
+      text: "Waiting for GPS signal...",
+      cls: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300",
+      live: false,
+    };
+  }, [pairedDevice, pingStatus, pingLoading]);
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       size="lg"
-      title={
-        <div className="flex items-center gap-2.5">
-          <div className="flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
-            <Truck className="size-4" />
-          </div>
-          <span>{isEdit ? `Edit Vehicle · ${vehicle?.code}` : "Add Fleet Vehicle"}</span>
-        </div>
-      }
-      description="Configure vehicle class, livery accent, capacity, assigned driver, and compliance dates."
+      tone="brand"
+      icon={<Truck className="size-5" />}
+      eyebrow="Fleet Telematics & Asset Setup"
+      title={isEdit ? `Edit Vehicle · ${vehicle?.code}` : "Add Fleet Vehicle"}
+      description="Configure vehicle class, cold-chain safety thresholds, and live hardware GPS tracker pairing."
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div>
@@ -365,7 +773,7 @@ export function VehicleModal({
               disabled={submitting || deleting}
               className="h-9 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink transition hover:bg-surface-muted cursor-pointer"
             >
-              Cancel
+              {revealedToken ? "Done" : "Cancel"}
             </button>
             <button
               type="submit"
@@ -374,7 +782,7 @@ export function VehicleModal({
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
             >
               <Check className="size-3.5" />
-              <span>{submitting ? "Saving..." : isEdit ? "Save Changes" : "Add Vehicle"}</span>
+              <span>{submitting ? "Saving..." : isEdit || newlySavedVehicleId ? "Save Changes" : "Add Vehicle"}</span>
             </button>
           </div>
         </div>
@@ -608,6 +1016,463 @@ export function VehicleModal({
             placeholder="Cold-chain capability, service reminders, depot bay..."
             className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-accent"
           />
+        </div>
+
+        {/* ================================================================
+         * COLD-CHAIN & SAFETY THRESHOLDS
+         * ============================================================== */}
+        <div className="space-y-3.5 rounded-2xl border border-line bg-surface-muted/35 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex size-8 items-center justify-center rounded-xl bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                <Snowflake className="size-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-ink">Cold-Chain &amp; Safety</h4>
+                <p className="text-[11px] text-muted">
+                  Configure refrigerated cargo temperature bounds, overspeed alerts, and GPS failover priority.
+                </p>
+              </div>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink">
+              <input
+                type="checkbox"
+                checked={isColdChain}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setIsColdChain(checked);
+                  if (checked) {
+                    setHasTempSensor(true);
+                    if (!targetTempMinC) setTargetTempMinC("2");
+                    if (!targetTempMaxC) setTargetTempMaxC("8");
+                  }
+                }}
+                className="size-3.5 rounded accent-accent"
+              />
+              <span>Cold-Chain Refrigerated</span>
+            </label>
+          </div>
+
+          {isColdChain ? (
+            <div className="space-y-2.5 rounded-xl border border-sky-200/80 bg-sky-50/50 p-3 dark:border-sky-900/60 dark:bg-sky-950/25">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
+                  Target Temperature Envelope (°C)
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetTempMinC("2");
+                      setTargetTempMaxC("8");
+                    }}
+                    className="rounded-lg border border-sky-200 bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 cursor-pointer"
+                  >
+                    Chilled (2° to 8°C)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetTempMinC("-22");
+                      setTargetTempMaxC("-18");
+                    }}
+                    className="rounded-lg border border-sky-200 bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 cursor-pointer"
+                  >
+                    Frozen (-22° to -18°C)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetTempMinC("12");
+                      setTargetTempMaxC("18");
+                    }}
+                    className="rounded-lg border border-sky-200 bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-300 cursor-pointer"
+                  >
+                    Fresh Produce (12° to 18°C)
+                  </button>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">Target Min °C</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={-50}
+                    max={50}
+                    value={targetTempMinC}
+                    onChange={(e) => setTargetTempMinC(e.target.value)}
+                    placeholder="e.g. 2"
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">Target Max °C</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={-50}
+                    max={50}
+                    value={targetTempMaxC}
+                    onChange={(e) => setTargetTempMaxC(e.target.value)}
+                    placeholder="e.g. 8"
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-ink">
+                <Gauge className="size-3.5 text-muted" />
+                Overspeed Alert Limit (km/h)
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={200}
+                step={1}
+                value={speedLimitKmh}
+                onChange={(e) => setSpeedLimitKmh(e.target.value)}
+                placeholder="e.g. 80"
+                className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+              />
+            </div>
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-ink">
+                <Radio className="size-3.5 text-muted" />
+                Telemetry Source Priority
+              </label>
+              <select
+                value={telemetryPriority}
+                onChange={(e) => setTelemetryPriority(e.target.value as FleetTelemetryPriority)}
+                className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+              >
+                {TELEMETRY_PRIORITIES.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* ================================================================
+         * GPS HARDWARE TRACKER PAIRING & LIVE SIGNAL STATUS
+         * ============================================================== */}
+        <div className="space-y-3.5 rounded-2xl border border-line bg-surface-muted/35 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex size-8 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                <Cpu className="size-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-xs font-bold text-ink">GPS Hardware Tracker</h4>
+                  {pairedDevice ? (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      Paired · {pairedDevice.imei}
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-semibold text-muted">
+                      Optional · Driver App fallback active
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-muted">
+                  Bind an AIS-140, Teltonika, Concox, Traccar, OsmAnd, or OBD-II GPS device for real-time telemetry.
+                </p>
+              </div>
+            </div>
+
+            {pairedDevice && pingBadge ? (
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${pingBadge.cls}`}
+                >
+                  {pingBadge.live ? <Wifi className="size-3" /> : <WifiOff className="size-3" />}
+                  <span>{pingBadge.text}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void fetchPingStatus(pairedDevice.id)}
+                  disabled={pingLoading}
+                  title="Test / Refresh GPS signal status"
+                  className="inline-flex size-7 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:text-ink cursor-pointer"
+                >
+                  <RefreshCw className={`size-3.5 ${pingLoading ? "animate-spin" : ""}`} />
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* 1-Click Detected Unpaired Trackers Picker */}
+          {!pairedDevice ? (
+            <div className="rounded-xl border border-dashed border-line bg-surface/70 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-ink">
+                  Detected Unpaired Trackers ({detectedTrackers.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void fetchDetectedTrackers()}
+                  disabled={detectedLoading}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline cursor-pointer"
+                >
+                  <RefreshCw className={`size-3 ${detectedLoading ? "animate-spin" : ""}`} />
+                  Scan Pings
+                </button>
+              </div>
+              {detectedTrackers.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {detectedTrackers.map((t) => (
+                    <button
+                      key={t.imei}
+                      type="button"
+                      onClick={() => {
+                        setTrackerImei(t.imei);
+                        if (GPS_PROVIDERS.some((p) => p.value === t.provider)) {
+                          setTrackerProvider(t.provider as FleetGpsProvider);
+                        }
+                        notify.info(`Selected detected tracker IMEI ${t.imei}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer"
+                    >
+                      <span className="size-1.5 rounded-full bg-emerald-500" />
+                      <span className="font-mono">{t.imei}</span>
+                      <span className="opacity-75">· {t.provider}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-[11px] text-muted">
+                  Point any new tracker at your ingest URL — unpaired IMEIs appear here automatically for 1-click pairing.
+                </p>
+              )}
+            </div>
+          ) : null}
+
+          {deviceLoading ? (
+            <div className="h-20 animate-pulse rounded-xl bg-surface-muted" />
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">
+                    Tracker IMEI / Unique ID
+                  </label>
+                  <input
+                    type="text"
+                    value={trackerImei}
+                    disabled={Boolean(pairedDevice)}
+                    onChange={(e) => setTrackerImei(e.target.value)}
+                    placeholder="e.g. 865412051234567"
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs font-semibold text-ink outline-none focus:border-accent disabled:opacity-70"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">
+                    Device Model
+                  </label>
+                  <input
+                    type="text"
+                    value={trackerModel}
+                    onChange={(e) => setTrackerModel(e.target.value)}
+                    placeholder="e.g. Teltonika FMB920 / Concox GT06N"
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">
+                    Protocol / Provider
+                  </label>
+                  <select
+                    value={trackerProvider}
+                    onChange={(e) => setTrackerProvider(e.target.value as FleetGpsProvider)}
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+                  >
+                    {GPS_PROVIDERS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink">
+                    Auth Mode
+                  </label>
+                  <select
+                    value={trackerAuthMode}
+                    onChange={(e) => setTrackerAuthMode(e.target.value as FleetGpsAuthMode)}
+                    className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+                  >
+                    {GPS_AUTH_MODES.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Hardware Sensor Toggles */}
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold text-ink">Connected Hardware Sensors</p>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { key: "ign", label: "Ignition (ACC)", checked: hasIgnitionSensor, set: setHasIgnitionSensor },
+                    { key: "temp", label: "Cold-Chain Temp", checked: hasTempSensor, set: setHasTempSensor },
+                    { key: "door", label: "Cargo Door", checked: hasDoorSensor, set: setHasDoorSensor },
+                    { key: "fuel", label: "Fuel Level", checked: hasFuelSensor, set: setHasFuelSensor },
+                    { key: "obd", label: "OBD-II CAN", checked: hasObd2, set: setHasObd2 },
+                  ].map((s) => (
+                    <label
+                      key={s.key}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        s.checked
+                          ? "border-accent/40 bg-accent-soft/60 text-accent"
+                          : "border-line bg-surface text-muted hover:text-ink"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={s.checked}
+                        onChange={(e) => s.set(e.target.checked)}
+                        className="size-3.5 rounded accent-accent"
+                      />
+                      <span>{s.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Copyable Webhook URL & One-Time Device Token */}
+              <div className="space-y-2 rounded-xl border border-line bg-surface p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-muted">Ingest Webhook URL</span>
+                  <button
+                    type="button"
+                    onClick={() => copyValue("webhook_url", webhookUrlForProvider)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline cursor-pointer"
+                  >
+                    {copiedField === "webhook_url" ? <Check className="size-3" /> : <Copy className="size-3" />}
+                    {copiedField === "webhook_url" ? "Copied" : "Copy URL"}
+                  </button>
+                </div>
+                <p className="truncate rounded-lg bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] text-ink">
+                  {webhookUrlForProvider}
+                </p>
+
+                {revealedToken ? (
+                  <div className="mt-2 space-y-2 rounded-xl border border-amber-300/80 bg-amber-50/70 p-2.5 dark:border-amber-800/70 dark:bg-amber-950/35">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                        <ShieldCheck className="size-3.5" />
+                        One-Time Device Token (save now — shown once)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyValue("device_token", revealedToken)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                      >
+                        {copiedField === "device_token" ? <Check className="size-3" /> : <Copy className="size-3" />}
+                        {copiedField === "device_token" ? "Copied" : "Copy Token"}
+                      </button>
+                    </div>
+                    <p className="break-all rounded-lg bg-surface px-2.5 py-1.5 font-mono text-[11px] font-semibold text-ink">
+                      {revealedToken}
+                    </p>
+                    {revealedSecret && trackerAuthMode === "hmac_sha256" ? (
+                      <div className="pt-1">
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
+                            HMAC-SHA256 Webhook Secret
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyValue("webhook_secret", revealedSecret)}
+                            className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
+                          >
+                            {copiedField === "webhook_secret" ? <Check className="size-3" /> : <Copy className="size-3" />}
+                            Copy Secret
+                          </button>
+                        </div>
+                        <p className="break-all rounded-lg bg-surface px-2.5 py-1 font-mono text-[11px] text-ink">
+                          {revealedSecret}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* Live ping metadata strip when paired */}
+                {pairedDevice && pingStatus ? (
+                  <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-muted">
+                    {pingStatus.last_satellites !== null ? (
+                      <span>Sats: <strong className="text-ink">{pingStatus.last_satellites}</strong></span>
+                    ) : null}
+                    {pingStatus.last_battery_v !== null ? (
+                      <span>Battery: <strong className="text-ink">{pingStatus.last_battery_v}V</strong></span>
+                    ) : null}
+                    {pingStatus.last_gsm_signal_pct !== null ? (
+                      <span>GSM: <strong className="text-ink">{pingStatus.last_gsm_signal_pct}%</strong></span>
+                    ) : null}
+                    {pingStatus.last_ip ? (
+                      <span className="font-mono">IP: {pingStatus.last_ip}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* Tracker Action Buttons */}
+                {isEdit || newlySavedVehicleId ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={deviceSaving || !trackerImei.trim()}
+                        onClick={() => void handleSaveTrackerOnly()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11.5px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="size-3.5" />
+                        <span>{deviceSaving ? "Saving..." : pairedDevice ? "Update Tracker" : "Pair Tracker & Generate Token"}</span>
+                      </button>
+
+                      {pairedDevice ? (
+                        <button
+                          type="button"
+                          disabled={rotatingToken}
+                          onClick={() => void handleRotateToken()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-50 cursor-pointer"
+                        >
+                          <KeyRound className="size-3.5 text-amber-500" />
+                          <span>{rotatingToken ? "Rotating..." : "Rotate Token"}</span>
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {pairedDevice ? (
+                      <button
+                        type="button"
+                        disabled={deviceSaving}
+                        onClick={() => void handleUnpairTracker()}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 cursor-pointer"
+                      >
+                        <Unlink className="size-3.5" />
+                        <span>Unpair</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </>
+          )}
         </div>
       </form>
     </Modal>
@@ -1538,11 +2403,9 @@ export function UpdateTripModal({
           <div className="flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
             <Route className="size-4" />
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <span>Update Trip · {trip.trip_number}</span>
-            <span className="ml-2 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold capitalize text-muted">
-              {status.replace("_", " ")}
-            </span>
+            <StatusBadge status={status} />
           </div>
         </div>
       }

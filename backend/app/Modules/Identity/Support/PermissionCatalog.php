@@ -264,7 +264,7 @@ final class PermissionCatalog
                 ],
             ],
             [
-                'group' => 'Customers & Credit (Khata)',
+                'group' => 'Customers',
                 'items' => [
                     [
                         'key' => 'customers.view',
@@ -275,11 +275,6 @@ final class PermissionCatalog
                         'key' => 'customers.manage',
                         'label' => 'Create, Edit & Import Customers',
                         'desc' => 'Add, edit, merge, and import/export customer records and addresses',
-                    ],
-                    [
-                        'key' => 'customers.khata',
-                        'label' => 'Manage Customer Khata (Credit Ledger)',
-                        'desc' => 'Post credit sales and record Khata balance repayments',
                     ],
                 ],
             ],
@@ -505,7 +500,7 @@ final class PermissionCatalog
                 'warehouse.bins', 'warehouse.putaway',
                 'orders.view', 'orders.manage', 'orders.allocate', 'orders.pick', 'delivery.dispatch',
                 'storefront.manage', 'coupons.manage', 'fashion.manage', 'marketing.manage', 'loyalty.manage',
-                'customers.view', 'customers.manage', 'customers.khata',
+                'customers.view', 'customers.manage',
                 'devices.terminals', 'warehouse.manage', 'settings.printer',
                 'staff.view', 'staff.manage', 'staff.attendance', 'hrm.view', 'hrm.manage',
                 'reports.view', 'reports.export', 'finance.accounting_export',
@@ -516,7 +511,7 @@ final class PermissionCatalog
                 'pos.sell', 'pos.discount', 'pos.shift', 'pos.offline_sales.view',
                 'catalog.view',
                 'orders.view', 'orders.manage',
-                'customers.view', 'customers.manage', 'customers.khata',
+                'customers.view', 'customers.manage',
                 'staff.attendance',
             ],
             'inventory' => [
@@ -587,7 +582,6 @@ final class PermissionCatalog
             ['orders.manage', 'orders.manage_status'],
             ['orders.delivery', 'delivery.driver_app'],
             ['delivery.dispatch', 'orders.assign_delivery'],
-            ['customers.khata', 'customers.manage_khata'],
             ['loyalty.manage', 'customers.manage_loyalty'],
             ['devices.terminals', 'kiosk.manage', 'kiosk.validate_qr'],
             ['reports.view', 'reports.sales', 'reports.inventory', 'reports.profit_loss', 'reports.tax_gst'],

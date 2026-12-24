@@ -112,13 +112,26 @@ export default function NotificationsPage() {
     return () => clearTimeout(timer);
   }, [fetchNotifications]);
 
+  const getXsrfToken = () => {
+    if (typeof document === "undefined") return "";
+    return decodeURIComponent(
+      document.cookie
+        .split("; ")
+        .find((row) => row.startsWith("XSRF-TOKEN="))
+        ?.slice("XSRF-TOKEN=".length) ?? "",
+    );
+  };
+
   const handleDelete = async (id: string) => {
     setDeletingId(id);
     try {
       const res = await fetch(`/api/v1/notifications/${id}`, {
         method: "DELETE",
         credentials: "include",
-        headers: { Accept: "application/json" },
+        headers: {
+          Accept: "application/json",
+          "X-XSRF-TOKEN": getXsrfToken(),
+        },
       });
       if (res.ok) {
         setRows((prev) => prev.filter((r) => r.id !== id));
@@ -144,7 +157,10 @@ export default function NotificationsPage() {
       const res = await fetch("/api/v1/notifications/clear", {
         method: "POST",
         credentials: "include",
-        headers: { Accept: "application/json" },
+        headers: {
+          Accept: "application/json",
+          "X-XSRF-TOKEN": getXsrfToken(),
+        },
       });
       if (res.ok) {
         setRows([]);

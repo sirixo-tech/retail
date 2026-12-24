@@ -1,6 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
+import { StatusBadge } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,7 +22,7 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { renderCode128Svg } from "../../barcode-generator/page";
+import { renderCode128Svg } from "../../../lib/barcode-utils";
 
 type ProductDetailPayload = {
   product: {
@@ -268,7 +269,10 @@ export default function ProductDetailsPage() {
 
           <div className="flex-1 space-y-4">
             <div>
-              <h2 className="text-[22px] font-bold tracking-tight text-ink">{p.name}</h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-[22px] font-bold tracking-tight text-ink">{p.name}</h2>
+                <StatusBadge status={p.status || "active"} />
+              </div>
               <div className="mt-0.5 font-mono text-[13px] text-muted">{p.sku}</div>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <span className="rounded-lg bg-violet-50 px-2.5 py-1 text-[11.5px] font-semibold text-violet-700">
@@ -359,8 +363,8 @@ export default function ProductDetailsPage() {
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs lg:col-span-2">
           <h3 className="mb-4 text-[14.5px] font-semibold text-ink">Details</h3>
-          <div className="overflow-hidden rounded-xl border border-line">
-            <table className="w-full text-left text-[13px]">
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full min-w-[540px] text-left text-[13px]">
               <tbody className="divide-y divide-line">
                 <tr>
                   <td className="bg-surface-2/40 px-4 py-2.5 text-muted w-1/4">Code Product</td>

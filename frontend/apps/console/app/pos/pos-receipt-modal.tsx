@@ -19,6 +19,7 @@ import type {
   PrintStatusBanner,
   VariantModalGroup,
 } from "./pos-types";
+import { getEffectiveAvailable, isItemOutOfStock } from "./pos-helpers";
 
 export type PosVariantPickerModalProps = {
   group: VariantModalGroup | null;
@@ -29,7 +30,7 @@ export type PosVariantPickerModalProps = {
   lines: Record<string, number>;
   isDark: boolean;
   onClose: () => void;
-  onAdd: (variantId: string, qty: number, label: string) => void;
+  onAdd: (variantId: string, qty: number, label: string) => boolean | void;
 };
 
 export function PosVariantPickerModal({
@@ -45,8 +46,12 @@ export function PosVariantPickerModal({
 }: PosVariantPickerModalProps) {
   if (!group) return null;
 
+  const firstInStockVariant = group.variants.find((v) => !isItemOutOfStock(v));
   const selectedVariant =
-    group.variants.find((v) => v.id === selectedVariantId) || group.variants[0];
+    group.variants.find((v) => v.id === selectedVariantId) ||
+    firstInStockVariant ||
+    group.variants[0];
+  const selectedVariantOos = selectedVariant ? isItemOutOfStock(selectedVariant) : true;
   const selectedVariantPrice = selectedVariant?.paise ?? 0;
   const modalTotalPaise = selectedVariantPrice * variantQty;
 
@@ -139,39 +144,51 @@ export function PosVariantPickerModal({
 
             <div className="space-y-2">
               {group.variants.map((v) => {
-                const isSelected = (selectedVariantId || group.variants[0]?.id) === v.id;
+                const vOos = isItemOutOfStock(v);
+                const vAvail = getEffectiveAvailable(v);
+                const isSelected = selectedVariant?.id === v.id;
                 const inCart = lines[v.id] ?? 0;
                 return (
-                  <div
+                  <button
                     key={v.id}
-                    onClick={() => setSelectedVariantId(v.id)}
-                    className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
-                      isSelected
+                    type="button"
+                    disabled={vOos}
+                    onClick={() => {
+                      if (!vOos) setSelectedVariantId(v.id);
+                    }}
+                    className={`flex w-full items-center justify-between p-3 rounded-xl border text-left transition ${
+                      vOos
                         ? isDark
-                          ? "border-indigo-500 bg-indigo-950/30 ring-1 ring-indigo-500/50"
-                          : "border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/20 shadow-2xs"
-                        : isDark
-                          ? "border-slate-800 bg-slate-900/40 hover:border-slate-700 hover:bg-slate-900"
-                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
+                          ? "border-slate-800 bg-slate-900/30 opacity-60 cursor-not-allowed"
+                          : "border-slate-200 bg-slate-50/70 opacity-60 cursor-not-allowed"
+                        : isSelected
+                          ? isDark
+                            ? "border-indigo-500 bg-indigo-950/30 ring-1 ring-indigo-500/50 cursor-pointer"
+                            : "border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/20 shadow-2xs cursor-pointer"
+                          : isDark
+                            ? "border-slate-800 bg-slate-900/40 hover:border-slate-700 hover:bg-slate-900 cursor-pointer"
+                            : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60 cursor-pointer"
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       {/* Custom Radio Circle */}
                       <div
                         className={`size-4.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          isSelected
-                            ? "border-indigo-600 dark:border-indigo-400"
-                            : isDark
-                              ? "border-slate-600"
-                              : "border-slate-300"
+                          vOos
+                            ? "border-slate-400/50"
+                            : isSelected
+                              ? "border-indigo-600 dark:border-indigo-400"
+                              : isDark
+                                ? "border-slate-600"
+                                : "border-slate-300"
                         }`}
                       >
-                        {isSelected && (
+                        {!vOos && isSelected && (
                           <div className="size-2 rounded-full bg-indigo-600 dark:bg-indigo-400" />
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span
                             className={`text-xs sm:text-[13px] font-bold truncate ${
                               isDark ? "text-white" : "text-slate-900"
@@ -179,6 +196,11 @@ export function PosVariantPickerModal({
                           >
                             {v.variant_label || v.name}
                           </span>
+                          {vOos ? (
+                            <span className="rounded-full bg-rose-600 px-1.5 py-0.2 text-[9.5px] font-bold text-white">
+                              Out of Stock
+                            </span>
+                          ) : null}
                           {inCart > 0 && (
                             <span className="rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 px-1.5 py-0.2 text-[9.5px] font-bold">
                               {inCart} in cart
@@ -188,12 +210,18 @@ export function PosVariantPickerModal({
                         <div className="text-[10.5px] text-slate-500 flex items-center gap-2 mt-0.5">
                           <span className="font-mono">SKU: {v.sku}</span>
                           <span>·</span>
-                          <span>
-                            Stock:{" "}
-                            <strong className={isDark ? "text-slate-300" : "text-slate-700"}>
-                              {v.onHand ?? 0}
-                            </strong>
-                          </span>
+                          {vOos ? (
+                            <span className="font-semibold text-rose-500">Out of Stock</span>
+                          ) : v.trackStock === false ? (
+                            <span className="font-medium text-emerald-600 dark:text-emerald-400">In Stock</span>
+                          ) : (
+                            <span>
+                              Stock:{" "}
+                              <strong className={isDark ? "text-slate-300" : "text-slate-700"}>
+                                {Number.isInteger(vAvail) ? vAvail : Number(vAvail.toFixed(2))}
+                              </strong>
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -203,7 +231,7 @@ export function PosVariantPickerModal({
                         {formatInr(v.paise)}
                       </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -289,17 +317,21 @@ export function PosVariantPickerModal({
 
           <button
             type="button"
+            disabled={selectedVariantOos || !selectedVariant}
             onClick={() => {
-              const vid = selectedVariantId || group.variants[0]?.id;
-              if (vid) {
-                const found = group.variants.find((v) => v.id === vid);
-                onAdd(vid, variantQty, found?.variant_label || found?.name || "variant");
+              if (!selectedVariant || selectedVariantOos) return;
+              const added = onAdd(
+                selectedVariant.id,
+                variantQty,
+                selectedVariant.variant_label || selectedVariant.name || "variant",
+              );
+              if (added !== false) {
+                onClose();
               }
-              onClose();
             }}
-            className="rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-98 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md hover:shadow-indigo-500/20 transition cursor-pointer"
+            className="rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-98 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md hover:shadow-indigo-500/20 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            Add to ticket
+            {selectedVariantOos ? "Out of Stock" : "Add to ticket"}
           </button>
         </div>
       </div>

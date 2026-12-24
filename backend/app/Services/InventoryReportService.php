@@ -10,6 +10,172 @@ use Illuminate\Support\Facades\Schema;
 class InventoryReportService
 {
     /**
+     * Convert shelf life value + unit into days (used for expiry auto-calc and perishable reorder capping).
+     */
+    public static function shelfLifeInDays(?int $value, ?string $unit): ?int
+    {
+        if ($value === null || $value <= 0) {
+            return null;
+        }
+
+        return match (strtolower(trim((string) ($unit ?? 'days')))) {
+            'day', 'days', 'd' => $value,
+            'week', 'weeks', 'w' => $value * 7,
+            'month', 'months', 'm' => $value * 30,
+            'year', 'years', 'y' => $value * 365,
+            default => $value,
+        };
+    }
+
+    /**
+     * Resolve effective inventory valuation method ('weighted_avg' or 'fifo').
+     */
+    public static function resolveValuationMethod(string $tenantId, ?string $override = null): string
+    {
+        $raw = strtolower(trim((string) ($override ?? '')));
+        if ($raw === '') {
+            $profile = TenantSettings::forTenant($tenantId);
+            $raw = strtolower(trim((string) (
+                $profile['report_preferences']['cost_valuation_method']
+                ?? $profile['valuation_method']
+                ?? 'weighted_avg'
+            )));
+        }
+
+        return $raw === 'fifo' ? 'fifo' : 'weighted_avg';
+    }
+
+    /**
+     * Compute true FIFO batch-layer valuation (in paise) for a set of store_items.
+     *
+     * Priority:
+     *  1. Active unexpired `stock_batches` layers (oldest created_at / expiry first) valued at `batch.cost_paise`.
+     *  2. If `on_hand` exceeds tracked batch qty (or item has no batches), reconstruct remaining layers
+     *     from latest positive `stock_ledger_entries` (GRN / opening / purchase receipts) in LIFO-remaining (= FIFO-consumed) order.
+     *  3. Any remaining unlayered units fall back to `store_items.cost_paise`.
+     *
+     * @param  iterable<object|array<string, mixed>>  $items  Each item provides id, on_hand, cost_paise
+     * @return array<string, int>  Map of store_item_id => fifo_value_paise
+     */
+    public static function computeFifoValues(string $tenantId, iterable $items): array
+    {
+        $normalized = [];
+        foreach ($items as $it) {
+            $id = (string) (is_array($it) ? ($it['id'] ?? $it['store_item_id'] ?? '') : ($it->id ?? $it->store_item_id ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $onHand = max(0.0, (float) (is_array($it) ? ($it['on_hand'] ?? 0) : ($it->on_hand ?? 0)));
+            $cost = (int) (is_array($it) ? ($it['cost_paise'] ?? 0) : ($it->cost_paise ?? 0));
+            $normalized[$id] = ['on_hand' => $onHand, 'cost_paise' => $cost];
+        }
+
+        if ($normalized === []) {
+            return [];
+        }
+
+        $itemIds = array_keys($normalized);
+        $today = now()->toDateString();
+
+        $batchesByItem = [];
+        if (Schema::hasTable('stock_batches')) {
+            foreach (array_chunk($itemIds, 1000) as $chunk) {
+                $rows = DB::table('stock_batches')
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('store_item_id', $chunk)
+                    ->where('status', 'active')
+                    ->where('qty_remaining', '>', 0)
+                    ->where(function ($q) use ($today): void {
+                        $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $today);
+                    })
+                    ->orderBy('created_at')
+                    ->get(['store_item_id', 'qty_remaining', 'cost_paise']);
+
+                foreach ($rows as $row) {
+                    $batchesByItem[(string) $row->store_item_id][] = [
+                        'qty' => (float) $row->qty_remaining,
+                        'cost_paise' => (int) ($row->cost_paise ?? 0),
+                    ];
+                }
+            }
+        }
+
+        $receiptsByItem = [];
+        if (Schema::hasTable('stock_ledger_entries')) {
+            $unbatchedIds = [];
+            foreach ($normalized as $iid => $meta) {
+                $batchedQty = 0.0;
+                foreach ($batchesByItem[$iid] ?? [] as $b) {
+                    $batchedQty += $b['qty'];
+                }
+                if ($meta['on_hand'] > $batchedQty + 0.0001) {
+                    $unbatchedIds[] = $iid;
+                }
+            }
+
+            foreach (array_chunk($unbatchedIds, 1000) as $chunk) {
+                // Under FIFO, remaining inventory comes from the MOST RECENT inbound cost layers
+                $rows = DB::table('stock_ledger_entries')
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('store_item_id', $chunk)
+                    ->where('qty_delta', '>', 0)
+                    ->whereNotNull('unit_cost_paise')
+                    ->where('unit_cost_paise', '>', 0)
+                    ->orderByDesc('occurred_at')
+                    ->orderByDesc('created_at')
+                    ->get(['store_item_id', 'qty_delta', 'unit_cost_paise']);
+
+                foreach ($rows as $row) {
+                    $receiptsByItem[(string) $row->store_item_id][] = [
+                        'qty' => (float) $row->qty_delta,
+                        'cost_paise' => (int) $row->unit_cost_paise,
+                    ];
+                }
+            }
+        }
+
+        $result = [];
+        foreach ($normalized as $iid => $meta) {
+            $remaining = $meta['on_hand'];
+            if ($remaining <= 0.0001) {
+                $result[$iid] = 0;
+
+                continue;
+            }
+
+            $value = 0.0;
+            foreach ($batchesByItem[$iid] ?? [] as $b) {
+                if ($remaining <= 0.0001) {
+                    break;
+                }
+                $take = min($remaining, $b['qty']);
+                $layerCost = $b['cost_paise'] > 0 ? $b['cost_paise'] : $meta['cost_paise'];
+                $value += $take * $layerCost;
+                $remaining -= $take;
+            }
+
+            if ($remaining > 0.0001) {
+                foreach ($receiptsByItem[$iid] ?? [] as $r) {
+                    if ($remaining <= 0.0001) {
+                        break;
+                    }
+                    $take = min($remaining, $r['qty']);
+                    $value += $take * $r['cost_paise'];
+                    $remaining -= $take;
+                }
+            }
+
+            if ($remaining > 0.0001) {
+                $value += $remaining * $meta['cost_paise'];
+            }
+
+            $result[$iid] = (int) round($value);
+        }
+
+        return $result;
+    }
+
+    /**
      * Dead Stock Analysis: items with positive balance but no sales in $days.
      */
     public function deadStockAnalysis(string $tenantId, ?int $days = null): array
@@ -154,43 +320,64 @@ class InventoryReportService
         // INV-11: Use stock_ledger_entries as the primary shrinkage/loss source and avoid double-counting
         // items already deducted via stock_ledger_entries when checking stock_condition_buckets.
         if (Schema::hasTable('stock_ledger_entries')) {
-            $adjustments = DB::table('stock_ledger_entries')
+            $hasReasonCode = Schema::hasColumn('stock_ledger_entries', 'reason_code');
+            $adjustmentsQ = DB::table('stock_ledger_entries')
                 ->join('store_items', 'stock_ledger_entries.store_item_id', '=', 'store_items.id')
                 ->where('stock_ledger_entries.tenant_id', $tenantId)
                 ->whereBetween('stock_ledger_entries.created_at', [$start, $end])
                 ->where('stock_ledger_entries.qty_delta', '<', 0)
-                ->whereIn('stock_ledger_entries.reason', [
-                    'damage', 'damaged', 'expiry', 'expired', 'shrinkage', 'wastage', 'write_off', 'loss', 'adjustment',
-                ])
-                ->select([
-                    'stock_ledger_entries.id',
-                    'stock_ledger_entries.store_item_id',
-                    'stock_ledger_entries.reason as reason',
-                    'stock_ledger_entries.qty_delta as delta_qty',
-                    'stock_ledger_entries.created_at',
-                    'store_items.sku',
-                    'store_items.name_override',
-                    'store_items.cost_paise',
-                    DB::raw('ABS(stock_ledger_entries.qty_delta) * COALESCE(store_items.cost_paise, 0) as lost_value_paise'),
-                ])
+                ->where(function ($q) use ($hasReasonCode): void {
+                    $q->whereIn('stock_ledger_entries.reason', [
+                        'damage', 'damaged', 'expiry', 'expired', 'shrinkage', 'wastage', 'write_off', 'loss', 'adjustment',
+                        'batch_expired', 'batch_recall', 'batch_write_off', 'spoilage', 'theft',
+                    ]);
+                    if ($hasReasonCode) {
+                        $q->orWhereIn('stock_ledger_entries.reason_code', [
+                            'damage', 'damaged', 'expiry', 'expired', 'shrinkage', 'wastage', 'write_off', 'loss', 'lost', 'theft', 'spoilage',
+                        ]);
+                    }
+                });
+
+            $selectCols = [
+                'stock_ledger_entries.id',
+                'stock_ledger_entries.store_item_id',
+                'stock_ledger_entries.reason as reason',
+                'stock_ledger_entries.qty_delta as delta_qty',
+                'stock_ledger_entries.unit_cost_paise as ledger_unit_cost_paise',
+                'stock_ledger_entries.created_at',
+                'store_items.sku',
+                'store_items.name_override',
+                'store_items.cost_paise',
+                DB::raw('ABS(stock_ledger_entries.qty_delta) * COALESCE(stock_ledger_entries.unit_cost_paise, store_items.cost_paise, 0) as lost_value_paise'),
+            ];
+            if ($hasReasonCode) {
+                $selectCols[] = 'stock_ledger_entries.reason_code';
+            }
+
+            $adjustments = $adjustmentsQ
+                ->select($selectCols)
                 ->orderByDesc('stock_ledger_entries.created_at')
                 ->get();
 
             foreach ($adjustments as $adj) {
                 $lostQty = abs((float) $adj->delta_qty);
-                $lostVal = (int) $adj->lost_value_paise;
+                $lostVal = (int) round((float) $adj->lost_value_paise);
                 $totalLostQty += $lostQty;
                 $totalLostValue += $lostVal;
                 $dayKey = $adj->store_item_id.'|'.substr((string) $adj->created_at, 0, 10).'|'.round($lostQty, 3);
                 $seenKeys[$dayKey] = ($seenKeys[$dayKey] ?? 0) + 1;
 
+                $effectiveReason = (! empty($adj->reason_code ?? null)) ? (string) $adj->reason_code : (string) $adj->reason;
+                $unitCost = $adj->ledger_unit_cost_paise !== null ? (int) $adj->ledger_unit_cost_paise : (int) ($adj->cost_paise ?? 0);
+
                 $records[] = [
                     'id' => $adj->id,
                     'sku' => $adj->sku,
                     'name' => $adj->name_override,
-                    'reason' => $adj->reason,
+                    'reason' => $effectiveReason,
+                    'reason_code' => $adj->reason_code ?? null,
                     'qty_lost' => $lostQty,
-                    'cost_paise' => (int) ($adj->cost_paise ?? 0),
+                    'cost_paise' => $unitCost,
                     'lost_value_paise' => $lostVal,
                     'date' => $adj->created_at,
                 ];

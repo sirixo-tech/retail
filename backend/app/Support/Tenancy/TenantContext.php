@@ -99,10 +99,10 @@ class TenantContext
         if (DB::getDriverName() === 'pgsql') {
             $isLocal = DB::transactionLevel() > 0;
             if ($id !== null) {
-                DB::statement("SELECT set_config('app.current_tenant_id', ?, ?)", [$id, $isLocal]);
-                DB::statement("SELECT set_config('app.bypass_rls', 'off', ?)", [$isLocal]);
+                $this->safeSetConfig('app.current_tenant_id', $id, $isLocal);
+                $this->safeSetConfig('app.bypass_rls', 'off', $isLocal);
             } else {
-                DB::statement("SELECT set_config('app.current_tenant_id', '', ?)", [$isLocal]);
+                $this->safeSetConfig('app.current_tenant_id', '', $isLocal);
             }
         }
     }
@@ -113,11 +113,7 @@ class TenantContext
 
         if (DB::getDriverName() === 'pgsql') {
             $isLocal = DB::transactionLevel() > 0;
-            if ($bypassed) {
-                DB::statement("SELECT set_config('app.bypass_rls', 'on', ?)", [$isLocal]);
-            } else {
-                DB::statement("SELECT set_config('app.bypass_rls', 'off', ?)", [$isLocal]);
-            }
+            $this->safeSetConfig('app.bypass_rls', $bypassed ? 'on' : 'off', $isLocal);
         }
     }
 
@@ -135,8 +131,27 @@ class TenantContext
         $this->cachedTenantId = null;
 
         if (DB::getDriverName() === 'pgsql') {
-            DB::statement("SELECT set_config('app.current_tenant_id', '', false)");
-            DB::statement("SELECT set_config('app.bypass_rls', 'off', false)");
+            $this->safeSetConfig('app.current_tenant_id', '', false);
+            $this->safeSetConfig('app.bypass_rls', 'off', false);
+        }
+    }
+
+    /**
+     * Execute PostgreSQL set_config safely: ignore SQLSTATE[25P02] when the current
+     * PG transaction is already aborted (rolling back automatically clears local config
+     * and avoids masking the original exception inside finally / terminate blocks).
+     */
+    private function safeSetConfig(string $key, string $value, bool $isLocal): void
+    {
+        try {
+            DB::statement('SELECT set_config(?, ?, ?)', [$key, $value, $isLocal]);
+        } catch (\Throwable $e) {
+            $code = (string) $e->getCode();
+            $msg = $e->getMessage();
+            if ($code === '25P02' || str_contains($msg, '25P02') || str_contains($msg, 'current transaction is aborted')) {
+                return;
+            }
+            throw $e;
         }
     }
 

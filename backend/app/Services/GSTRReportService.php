@@ -558,4 +558,246 @@ class GSTRReportService
             'details' => $gstr,
         ];
     }
+
+    /**
+     * Generate GSTR-3B Monthly Summary Return:
+     *  - Table 3.1 (a–e) Outward Supplies & Tax Liability (net of credit notes)
+     *  - Table 4A Eligible Input Tax Credit (ITC) from goods_receipts / purchase_orders
+     *  - Table 6.1 Net Tax Payable (Output - Eligible ITC) & ITC carry-forward
+     *
+     * @return array<string, mixed>
+     */
+    public function generateGSTR3B(string $tenantId, string $month): array
+    {
+        return Tenant::acting($tenantId, function () use ($tenantId, $month): array {
+            $date = Carbon::parse($month.'-01');
+            $start = (clone $date)->startOfMonth();
+            $end = (clone $date)->endOfMonth();
+
+            [$gstin, $homeState] = $this->resolveTenantGstinAndState($tenantId);
+
+            // Table 3.1(a): Outward taxable supplies (gst_bps > 0)
+            $taxableOut = DB::table('sale_lines')
+                ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
+                ->where('sales.tenant_id', $tenantId)
+                ->whereBetween('sales.created_at', [$start, $end])
+                ->whereNotIn('sales.status', ['voided', 'cancelled'])
+                ->where('sale_lines.gst_bps', '>', 0)
+                ->selectRaw('
+                    COALESCE(SUM(sale_lines.taxable_paise), 0) as taxable_paise,
+                    COALESCE(SUM(sale_lines.igst_paise), 0) as igst_paise,
+                    COALESCE(SUM(sale_lines.cgst_paise), 0) as cgst_paise,
+                    COALESCE(SUM(sale_lines.sgst_paise), 0) as sgst_paise,
+                    COALESCE(SUM(COALESCE(sale_lines.cess_paise, 0)), 0) as cess_paise
+                ')
+                ->first();
+
+            // Table 3.1(c): Nil-rated / exempted outward supplies (gst_bps = 0)
+            $exemptOut = DB::table('sale_lines')
+                ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
+                ->where('sales.tenant_id', $tenantId)
+                ->whereBetween('sales.created_at', [$start, $end])
+                ->whereNotIn('sales.status', ['voided', 'cancelled'])
+                ->where(function ($q): void {
+                    $q->where('sale_lines.gst_bps', '=', 0)->orWhereNull('sale_lines.gst_bps');
+                })
+                ->selectRaw('COALESCE(SUM(sale_lines.taxable_paise), 0) as taxable_paise')
+                ->first();
+
+            // Subtract credit notes issued in the same filing period
+            $cnTaxable = 0;
+            $cnIgst = 0;
+            $cnCgst = 0;
+            $cnSgst = 0;
+            $cnCess = 0;
+            if (Schema::hasTable('sale_credit_notes')) {
+                $notes = DB::table('sale_credit_notes as cn')
+                    ->join('sales as s', 's.id', '=', 'cn.sale_id')
+                    ->where('cn.tenant_id', $tenantId)
+                    ->whereBetween('cn.created_at', [$start, $end])
+                    ->get([
+                        'cn.id',
+                        'cn.total_paise',
+                        's.total_paise as sale_total_paise',
+                        's.igst_paise as sale_igst_paise',
+                        's.cgst_paise as sale_cgst_paise',
+                        's.sgst_paise as sale_sgst_paise',
+                        's.cess_paise as sale_cess_paise',
+                    ]);
+
+                if ($notes->isNotEmpty()) {
+                    $cnLines = Schema::hasTable('sale_credit_note_lines')
+                        ? DB::table('sale_credit_note_lines as cnl')
+                            ->join('sale_lines as sl', 'sl.id', '=', 'cnl.sale_line_id')
+                            ->whereIn('cnl.credit_note_id', $notes->pluck('id')->all())
+                            ->get([
+                                'cnl.credit_note_id',
+                                'cnl.qty as return_qty',
+                                'sl.qty as sold_qty',
+                                'sl.taxable_paise',
+                                'sl.igst_paise',
+                                'sl.cgst_paise',
+                                'sl.sgst_paise',
+                                'sl.cess_paise',
+                            ])
+                            ->groupBy('credit_note_id')
+                        : collect();
+
+                    foreach ($notes as $cn) {
+                        $lines = $cnLines->get($cn->id, collect());
+                        if ($lines->isNotEmpty()) {
+                            foreach ($lines as $nl) {
+                                $ratio = min(1.0, (float) $nl->return_qty / max(0.0001, (float) $nl->sold_qty));
+                                $cnTaxable += (int) round(((int) ($nl->taxable_paise ?? 0)) * $ratio);
+                                $cnIgst += (int) round(((int) ($nl->igst_paise ?? 0)) * $ratio);
+                                $cnCgst += (int) round(((int) ($nl->cgst_paise ?? 0)) * $ratio);
+                                $cnSgst += (int) round(((int) ($nl->sgst_paise ?? 0)) * $ratio);
+                                $cnCess += (int) round(((int) ($nl->cess_paise ?? 0)) * $ratio);
+                            }
+                        } else {
+                            $cnTot = (int) ($cn->total_paise ?? 0);
+                            $saleTot = max(1, (int) ($cn->sale_total_paise ?? $cnTot));
+                            $ratio = min(1.0, $cnTot / $saleTot);
+                            $ig = (int) round(((int) ($cn->sale_igst_paise ?? 0)) * $ratio);
+                            $cg = (int) round(((int) ($cn->sale_cgst_paise ?? 0)) * $ratio);
+                            $sg = (int) round(((int) ($cn->sale_sgst_paise ?? 0)) * $ratio);
+                            $cs = (int) round(((int) ($cn->sale_cess_paise ?? 0)) * $ratio);
+                            $cnIgst += $ig;
+                            $cnCgst += $cg;
+                            $cnSgst += $sg;
+                            $cnCess += $cs;
+                            $cnTaxable += max(0, $cnTot - $ig - $cg - $sg - $cs);
+                        }
+                    }
+                }
+            }
+
+            $out31aTaxable = max(0, (int) ($taxableOut->taxable_paise ?? 0) - $cnTaxable);
+            $out31aIgst = max(0, (int) ($taxableOut->igst_paise ?? 0) - $cnIgst);
+            $out31aCgst = max(0, (int) ($taxableOut->cgst_paise ?? 0) - $cnCgst);
+            $out31aSgst = max(0, (int) ($taxableOut->sgst_paise ?? 0) - $cnSgst);
+            $out31aCess = max(0, (int) ($taxableOut->cess_paise ?? 0) - $cnCess);
+            $out31cExempt = max(0, (int) ($exemptOut->taxable_paise ?? 0));
+
+            // Table 4A: Eligible ITC from inward purchases (goods_receipts + purchase_orders + suppliers)
+            $itcIgst = 0;
+            $itcCgst = 0;
+            $itcSgst = 0;
+            $itcCess = 0;
+            $itcTaxable = 0;
+            $grnCount = 0;
+
+            if (Schema::hasTable('goods_receipts') && Schema::hasTable('purchase_orders')) {
+                $grns = DB::table('goods_receipts as gr')
+                    ->join('purchase_orders as po', 'po.id', '=', 'gr.purchase_order_id')
+                    ->leftJoin('suppliers as sup', 'sup.id', '=', 'po.supplier_id')
+                    ->where('po.tenant_id', $tenantId)
+                    ->whereBetween('gr.created_at', [$start, $end])
+                    ->get([
+                        'gr.id',
+                        DB::raw('COALESCE(gr.good_total_paise, 0) as good_total_paise'),
+                        DB::raw('COALESCE(po.order_tax_paise, 0) as order_tax_paise'),
+                        'sup.gstin as supplier_gstin',
+                    ]);
+
+                foreach ($grns as $grn) {
+                    $grnCount++;
+                    $tot = (int) $grn->good_total_paise;
+                    $tax = (int) $grn->order_tax_paise;
+                    if ($tax <= 0 || $tax >= $tot) {
+                        continue;
+                    }
+                    $itcTaxable += ($tot - $tax);
+                    $supState = $this->extractStateCode('', (string) ($grn->supplier_gstin ?? ''));
+                    if ($homeState !== '' && $supState !== '' && $homeState !== $supState) {
+                        $itcIgst += $tax;
+                    } else {
+                        $half = intdiv($tax, 2);
+                        $itcCgst += $half;
+                        $itcSgst += ($tax - $half);
+                    }
+                }
+            }
+
+            $totalOutputTax = $out31aIgst + $out31aCgst + $out31aSgst + $out31aCess;
+            $totalEligibleItc = $itcIgst + $itcCgst + $itcSgst + $itcCess;
+
+            $netIgst = max(0, $out31aIgst - $itcIgst);
+            $netCgst = max(0, $out31aCgst - $itcCgst);
+            $netSgst = max(0, $out31aSgst - $itcSgst);
+            $netCess = max(0, $out31aCess - $itcCess);
+            $netTotalPayable = $netIgst + $netCgst + $netSgst + $netCess;
+            $itcCarryForward = max(0, $totalEligibleItc - $totalOutputTax);
+
+            return [
+                'gstin' => $gstin,
+                'month' => $month,
+                'ret_period' => $date->format('mY'),
+                'outward_supplies' => [
+                    '3_1_a' => [
+                        'label' => 'Outward taxable supplies (other than zero rated, nil rated and exempted)',
+                        'taxable_paise' => $out31aTaxable,
+                        'igst_paise' => $out31aIgst,
+                        'cgst_paise' => $out31aCgst,
+                        'sgst_paise' => $out31aSgst,
+                        'cess_paise' => $out31aCess,
+                    ],
+                    '3_1_b' => [
+                        'label' => 'Outward taxable supplies (zero rated)',
+                        'taxable_paise' => 0,
+                        'igst_paise' => 0,
+                        'cgst_paise' => 0,
+                        'sgst_paise' => 0,
+                        'cess_paise' => 0,
+                    ],
+                    '3_1_c' => [
+                        'label' => 'Other outward supplies (Nil rated, exempted)',
+                        'taxable_paise' => $out31cExempt,
+                        'igst_paise' => 0,
+                        'cgst_paise' => 0,
+                        'sgst_paise' => 0,
+                        'cess_paise' => 0,
+                    ],
+                    '3_1_d' => [
+                        'label' => 'Inward supplies (liable to reverse charge)',
+                        'taxable_paise' => 0,
+                        'igst_paise' => 0,
+                        'cgst_paise' => 0,
+                        'sgst_paise' => 0,
+                        'cess_paise' => 0,
+                    ],
+                    '3_1_e' => [
+                        'label' => 'Non-GST outward supplies',
+                        'taxable_paise' => 0,
+                        'igst_paise' => 0,
+                        'cgst_paise' => 0,
+                        'sgst_paise' => 0,
+                        'cess_paise' => 0,
+                    ],
+                ],
+                'eligible_itc' => [
+                    '4_a' => [
+                        'label' => 'All other ITC (Inward supplies from registered vendors)',
+                        'grn_count' => $grnCount,
+                        'taxable_paise' => $itcTaxable,
+                        'igst_paise' => $itcIgst,
+                        'cgst_paise' => $itcCgst,
+                        'sgst_paise' => $itcSgst,
+                        'cess_paise' => $itcCess,
+                        'total_paise' => $totalEligibleItc,
+                    ],
+                ],
+                'net_tax_payable' => [
+                    'output_tax_paise' => $totalOutputTax,
+                    'eligible_itc_paise' => $totalEligibleItc,
+                    'igst_paise' => $netIgst,
+                    'cgst_paise' => $netCgst,
+                    'sgst_paise' => $netSgst,
+                    'cess_paise' => $netCess,
+                    'total_payable_paise' => $netTotalPayable,
+                    'itc_carry_forward_paise' => $itcCarryForward,
+                ],
+            ];
+        });
+    }
 }

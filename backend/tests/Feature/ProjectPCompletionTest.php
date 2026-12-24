@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\CatalogTable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -36,8 +37,8 @@ class ProjectPCompletionTest extends TestCase
         $created = $this->postJson('/api/v1/platform/catalog/products', [
             'name' => 'Sona Masoori Rice 5kg',
             'gtin' => '8901001000254',
-            'category_id' => DB::table('catalog_categories')->where('slug', 'staples')->value('id'),
-            'tax_class_id' => DB::table('catalog_tax_classes')->where('hsn', '1006')->value('id'),
+            'category_id' => DB::table(CatalogTable::name('categories'))->where('slug', 'staples')->value('id'),
+            'tax_class_id' => DB::table(CatalogTable::name('tax_classes'))->where('hsn', '1006')->value('id'),
             'reference_mrp_paise' => 32000,
             'description' => 'Premium aged Sona Masoori rice pack.',
         ])->assertCreated();
@@ -153,12 +154,17 @@ class ProjectPCompletionTest extends TestCase
 
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 0])->assertCreated();
 
-        // 1. Null pick_rule must NOT silently default to FEFO
-        $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
+        // 1. Default pick_rule is FEFO (never throws pick_rule.unset) and picks earliest-expiring batch
+        $defaultSale = $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'cash_tender_paise' => 50000,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
-        ])->assertStatus(422)->assertJsonPath('error.code', 'pick_rule.unset');
+        ])->assertCreated();
+        $defaultSaleLineId = DB::table('sale_lines')->where('sale_id', $defaultSale->json('data.id'))->value('id');
+        $this->assertSame(
+            $newerCreatedEarlierExpiry,
+            DB::table('sale_line_batches')->where('sale_line_id', $defaultSaleLineId)->value('batch_id')
+        );
 
         // 2. FIFO picks the earliest-created batch
         $this->patchJson('/api/v1/tenant/operating-profile', ['pick_rule' => 'FIFO'])->assertOk();

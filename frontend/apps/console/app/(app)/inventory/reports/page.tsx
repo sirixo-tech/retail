@@ -12,13 +12,15 @@ import {
   Download,
   PackageX,
   RefreshCw,
+  Settings,
   ShoppingBag,
   TrendingUp,
   Wallet,
   Zap,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 
 interface LocationOption {
   id: string;
@@ -28,10 +30,21 @@ interface LocationOption {
 }
 
 interface InventoryAnalyticsPayload {
-  range: { from: string; to: string; days: number; store_id: string | null };
+  range: {
+    from: string;
+    to: string;
+    days: number;
+    store_id: string | null;
+    valuation_method?: "fifo" | "weighted_average" | string;
+    dead_stock_days?: number;
+    inventory_classification?: string;
+  };
   stock_value: {
     kpis: {
+      valuation_method?: "fifo" | "weighted_average" | string;
       total_stock_value_paise: number;
+      weighted_avg_stock_value_paise?: number;
+      fifo_stock_value_paise?: number;
       total_skus: number;
       in_stock_skus: number;
       low_stock_skus: number;
@@ -178,21 +191,57 @@ const TABS: Array<{ id: ReportTab; label: string; subtitle: string }> = [
 
 const CHART_PALETTE = ["#7c3aed", "#10b981", "#f59e0b", "#0ea5e9", "#f43f5e", "#6366f1", "#14b8a6", "#ec4899"];
 
+type InventoryClassFilter = "" | "company_perishable" | "company_non_food";
+
+function resolveTabParam(raw: string | null): ReportTab {
+  if (!raw) return "stock_value";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "dead-stock" || normalized === "dead_stock" || normalized === "turnover") return "turnover";
+  if (normalized === "shrinkage" || normalized === "waste") return "waste";
+  const match = TABS.find((t) => t.id === normalized);
+  return match ? match.id : "stock_value";
+}
+
 export default function InventoryReportsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="rounded-2xl border border-line bg-surface p-16 text-center text-xs text-muted">
+          Loading inventory reports...
+        </div>
+      }
+    >
+      <InventoryReportsContent />
+    </Suspense>
+  );
+}
+
+function InventoryReportsContent() {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [storeId, setStoreId] = useState("ALL");
+  const [classification, setClassification] = useState<InventoryClassFilter>("");
   const [preset, setPreset] = useState("30d");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [activeTab, setActiveTab] = useState<ReportTab>("stock_value");
+  const [activeTab, setActiveTab] = useState<ReportTab>(() => resolveTabParam(tabParam));
   const [data, setData] = useState<InventoryAnalyticsPayload | null>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (tabParam) {
+      setActiveTab(resolveTabParam(tabParam));
+    }
+  }, [tabParam]);
 
   const loadReport = useCallback(async () => {
     setLoading(true);
     try {
       const qs = new URLSearchParams();
       if (storeId && storeId !== "ALL") qs.set("store_id", storeId);
+      if (classification) qs.set("inventory_classification", classification);
       if (fromDate) qs.set("from", fromDate);
       if (toDate) qs.set("to", toDate);
       if (!fromDate && !toDate) qs.set("preset", preset);
@@ -212,7 +261,7 @@ export default function InventoryReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, [storeId, preset, fromDate, toDate]);
+  }, [storeId, classification, preset, fromDate, toDate]);
 
   useEffect(() => {
     void Promise.all([
@@ -483,6 +532,11 @@ export default function InventoryReportsPage() {
     URL.revokeObjectURL(url);
   }
 
+  const valuationMethod =
+    data?.stock_value?.kpis?.valuation_method ?? data?.range?.valuation_method ?? "weighted_average";
+  const valuationLabel =
+    valuationMethod === "fifo" ? "True FIFO (Batch Layers)" : "Weighted Average";
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -491,10 +545,18 @@ export default function InventoryReportsPage() {
         description="Stock valuation, consumption velocity, dead stock turnover, reorder forecast, COGS & margin, shrinkage, and supplier purchasing spend."
         chips={[
           { label: activeTab === "stock_value" ? "Live snapshot" : `${data?.range.days ?? 30}d window`, tone: "ok" },
+          { label: `Valuation: ${valuationLabel}`, tone: valuationMethod === "fifo" ? "ok" : "neutral" },
           { label: activeLocationName, tone: "neutral" },
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/reports/settings"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-bg"
+            >
+              <Settings className="h-3.5 w-3.5 text-muted" />
+              Valuation Basis
+            </Link>
             <Button variant="secondary" onClick={() => void loadReport()}>
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               Refresh
@@ -507,7 +569,7 @@ export default function InventoryReportsPage() {
         }
       />
 
-      {/* Tabs + Location & Date Filters Bar (Image 8 style) */}
+      {/* Tabs + Location, Classification & Date Filters Bar */}
       <div className="space-y-3 rounded-2xl border border-line bg-surface p-4 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-bg p-1">
@@ -529,6 +591,33 @@ export default function InventoryReportsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Filter by inventory classification"
+              className="inline-flex items-center gap-1 rounded-xl border border-line bg-bg p-1"
+            >
+              {(
+                [
+                  { id: "", label: "All Classes" },
+                  { id: "company_perishable", label: "Perishable (Class 1)" },
+                  { id: "company_non_food", label: "Non-Food (Class 2)" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id || "all"}
+                  type="button"
+                  onClick={() => setClassification(opt.id)}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    classification === opt.id
+                      ? "bg-accent text-accent-ink shadow-2xs"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <select
               value={storeId}
               onChange={(e) => setStoreId(e.target.value)}
@@ -587,7 +676,19 @@ export default function InventoryReportsPage() {
           {activeTab === "stock_value" ? (
             <div className="space-y-5">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <KpiCard icon={Wallet} tone="emerald" label="Stock Value" value={formatInr(data.stock_value.kpis.total_stock_value_paise)} />
+                <KpiCard
+                  icon={Wallet}
+                  tone="emerald"
+                  label={`Stock Value (${valuationMethod === "fifo" ? "FIFO" : "WAC"})`}
+                  value={formatInr(data.stock_value.kpis.total_stock_value_paise)}
+                  sub={
+                    valuationMethod === "fifo" && typeof data.stock_value.kpis.weighted_avg_stock_value_paise === "number"
+                      ? `Weighted Avg basis: ${formatInr(data.stock_value.kpis.weighted_avg_stock_value_paise)}`
+                      : typeof data.stock_value.kpis.fifo_stock_value_paise === "number"
+                        ? `True FIFO basis: ${formatInr(data.stock_value.kpis.fifo_stock_value_paise)}`
+                        : valuationLabel
+                  }
+                />
                 <KpiCard icon={Boxes} tone="accent" label="Total SKUs" value={`${data.stock_value.kpis.total_skus}`} sub={`${data.stock_value.kpis.total_units_on_hand} units`} />
                 <KpiCard icon={AlertTriangle} tone="amber" label="Low Stock" value={`${data.stock_value.kpis.low_stock_skus}`} />
                 <KpiCard icon={PackageX} tone="rose" label="Out of Stock" value={`${data.stock_value.kpis.out_of_stock_skus}`} />
@@ -789,13 +890,14 @@ export default function InventoryReportsPage() {
                 <KpiCard icon={Wallet} tone="emerald" label="Est. Restock Budget" value={formatInr(data.forecast.kpis.estimated_restock_cost_paise)} />
               </div>
 
-              <div className="rounded-2xl border border-line bg-surface shadow-2xs overflow-x-auto">
+              <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
                 <div className="flex items-center justify-between border-b border-line px-4 py-3">
                   <h3 className="text-sm font-semibold text-ink">Replenishment Priority Queue</h3>
                   <Link href="/inventory/purchase-orders" className="cursor-pointer text-xs font-semibold text-accent hover:underline">
                     Open Purchase Orders →
                   </Link>
                 </div>
+                <div className="overflow-x-auto">
                 <table className="w-full min-w-[780px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-line bg-surface-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -828,6 +930,7 @@ export default function InventoryReportsPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           ) : null}

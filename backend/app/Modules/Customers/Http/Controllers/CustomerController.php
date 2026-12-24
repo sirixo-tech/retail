@@ -2,11 +2,9 @@
 
 namespace App\Modules\Customers\Http\Controllers;
 
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use App\Support\PhoneNumber;
 use App\Support\SpreadsheetSanitizer;
 use App\Support\Tenancy\TenantContext;
@@ -44,59 +42,6 @@ class CustomerController
         return '';
     }
 
-    /**
-     * Resolve effective store_id & decoded settings for Khata/shift attribution across
-     * session, X-Store-Id header, token attribute, explicit input, or primary retail store fallback.
-     *
-     * @return array{0: ?string, 1: array<string, mixed>}
-     */
-    private function resolveStoreContext(Request $request, string $tenantId, ?string $explicitStoreId = null): array
-    {
-        $candidates = [
-            $explicitStoreId,
-            $request->header('X-Store-Id'),
-            $request->attributes->get('token_store_id'),
-            $request->hasSession() ? $request->session()->get('active_store_id') : null,
-            $request->query('store_id'),
-        ];
-
-        $storeRow = null;
-        foreach ($candidates as $cand) {
-            $id = is_string($cand) ? trim($cand) : '';
-            if ($id !== '' && Str::isUuid($id)) {
-                $found = DB::table('stores')
-                    ->where('id', $id)
-                    ->where('tenant_id', $tenantId)
-                    ->whereNull('deleted_at')
-                    ->first(['id', 'settings']);
-                if ($found) {
-                    $storeRow = $found;
-                    break;
-                }
-            }
-        }
-
-        if (! $storeRow) {
-            $storeRow = DB::table('stores')
-                ->where('tenant_id', $tenantId)
-                ->whereNull('deleted_at')
-                ->orderByRaw("CASE WHEN location_role = 'store' THEN 0 ELSE 1 END")
-                ->orderByDesc('is_default')
-                ->orderBy('created_at')
-                ->first(['id', 'settings']);
-        }
-
-        if (! $storeRow) {
-            return [null, []];
-        }
-
-        $decoded = is_string($storeRow->settings ?? null)
-            ? json_decode($storeRow->settings, true)
-            : (is_array($storeRow->settings ?? null) ? $storeRow->settings : []);
-
-        return [(string) $storeRow->id, is_array($decoded) ? $decoded : []];
-    }
-
     public function index(Request $request): JsonResponse
     {
         $tenantId = $this->resolveTenantId($request);
@@ -121,7 +66,7 @@ class CustomerController
         $total = (clone $query)->count();
         $rows = $query->orderBy('name')
             ->forPage($page, $perPage)
-            ->get(['id', 'tenant_id', 'name', 'phone_e164', 'email', 'gstin', 'khata_balance_paise', 'credit_limit_paise', 'loyalty_points', 'created_at']);
+            ->get(['id', 'tenant_id', 'name', 'phone_e164', 'email', 'gstin', 'loyalty_points', 'created_at']);
 
         // Gather sales and online orders aggregates for these customers
         $customerIds = $rows->pluck('id')->all();
@@ -179,8 +124,6 @@ class CustomerController
                 'phone_e164' => $c->phone_e164,
                 'email' => $c->email,
                 'gstin' => $c->gstin,
-                'khata_balance_paise' => (int) $c->khata_balance_paise,
-                'credit_limit_paise' => isset($c->credit_limit_paise) && $c->credit_limit_paise !== null ? (int) $c->credit_limit_paise : null,
                 'loyalty_points' => (int) $c->loyalty_points,
                 'orders_count' => $totalOrders,
                 'total_spend_paise' => $totalSpend,
@@ -223,8 +166,7 @@ class CustomerController
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:160'],
             'gstin' => ['nullable', 'string', 'max:20'],
-            'opening_khata_paise' => ['nullable', 'integer', 'min:0'],
-            'credit_limit_paise' => ['nullable', 'integer', 'min:0'],
+            'price_list_id' => ['nullable', 'uuid'],
             'portal_password' => ['nullable', 'string', 'min:6', 'max:120'],
         ]);
         $tenantId = $this->resolveTenantId($request);
@@ -237,14 +179,11 @@ class CustomerController
                 'phone_e164' => $existing->phone_e164,
                 'email' => $existing->email,
                 'gstin' => $existing->gstin,
-                'khata_balance_paise' => (int) $existing->khata_balance_paise,
-                'credit_limit_paise' => isset($existing->credit_limit_paise) && $existing->credit_limit_paise !== null ? (int) $existing->credit_limit_paise : null,
                 'loyalty_points' => (int) $existing->loyalty_points,
             ]);
         }
 
         $id = (string) Str::uuid7();
-        $openingBalance = (int) ($data['opening_khata_paise'] ?? 0);
 
         $insert = [
             'id' => $id,
@@ -253,8 +192,6 @@ class CustomerController
             'phone_e164' => $phone,
             'email' => $data['email'] ?? null,
             'gstin' => $data['gstin'] ?? null,
-            'khata_balance_paise' => 0,
-            'credit_limit_paise' => $data['credit_limit_paise'] ?? null,
             'loyalty_points' => 0,
             'created_at' => now(),
             'updated_at' => now(),
@@ -262,21 +199,12 @@ class CustomerController
         if (! empty($data['portal_password']) && Schema::hasColumn('customers', 'portal_password_hash')) {
             $insert['portal_password_hash'] = Hash::make((string) $data['portal_password']);
         }
+        if (array_key_exists('price_list_id', $data) && Schema::hasColumn('customers', 'price_list_id')) {
+            $insert['price_list_id'] = $data['price_list_id'];
+        }
 
-        // DB-22: Wrap customer creation, opening Khata posting, and welcome loyalty bonus atomically.
-        $welcomeBonus = DB::transaction(function () use ($insert, $openingBalance, $tenantId, $id, $request): int {
+        $welcomeBonus = DB::transaction(function () use ($insert, $tenantId, $id): int {
             DB::table('customers')->insert($insert);
-
-            if ($openingBalance > 0) {
-                KhataLedger::post($tenantId, $id, 'charge', $openingBalance, [
-                    'note' => 'Opening Khata Balance',
-                    'payment_method' => 'khata',
-                    'source' => 'console',
-                    'store_id' => $request->hasSession() ? ($request->session()->get('active_store_id') ?: null) : ($request->attributes->get('token_store_id') ?: null),
-                    'recorded_by' => $request->user()?->id ? (string) $request->user()->id : null,
-                    'skip_limit' => true,
-                ]);
-            }
 
             return app(LoyaltyProgramService::class)
                 ->creditWelcomeBonus($tenantId, $id);
@@ -288,8 +216,6 @@ class CustomerController
             'phone_e164' => $phone,
             'email' => $data['email'] ?? null,
             'gstin' => $data['gstin'] ?? null,
-            'khata_balance_paise' => $openingBalance,
-            'credit_limit_paise' => isset($data['credit_limit_paise']) ? (int) $data['credit_limit_paise'] : null,
             'loyalty_points' => $welcomeBonus,
         ], 201);
     }
@@ -307,7 +233,7 @@ class CustomerController
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:160'],
             'gstin' => ['nullable', 'string', 'max:20'],
-            'credit_limit_paise' => ['nullable', 'integer', 'min:0'],
+            'price_list_id' => ['nullable', 'uuid'],
             'portal_password' => ['nullable', 'string', 'min:6', 'max:120'],
         ]);
 
@@ -340,8 +266,8 @@ class CustomerController
             'gstin' => $data['gstin'] ?? null,
             'updated_at' => now(),
         ];
-        if (array_key_exists('credit_limit_paise', $data)) {
-            $updates['credit_limit_paise'] = $data['credit_limit_paise'] !== null ? (int) $data['credit_limit_paise'] : null;
+        if (array_key_exists('price_list_id', $data) && Schema::hasColumn('customers', 'price_list_id')) {
+            $updates['price_list_id'] = $data['price_list_id'];
         }
         if (! empty($data['portal_password']) && Schema::hasColumn('customers', 'portal_password_hash')) {
             $updates['portal_password_hash'] = Hash::make((string) $data['portal_password']);
@@ -355,7 +281,7 @@ class CustomerController
 
         $updated = DB::table('customers')->where('id', $customer)->first();
         if ($updated) {
-            unset($updated->portal_password_hash);
+            unset($updated->portal_password_hash, $updated->khata_balance_paise, $updated->credit_limit_paise);
         }
 
         return ApiResponse::ok($updated);
@@ -369,11 +295,7 @@ class CustomerController
             return ApiResponse::error('resource.not_found', 'Customer not found.', 404);
         }
 
-        // DB-42: Block customer deletion with 409 if unpaid Khata, non-zero wallet balance, or open orders exist.
-        if ((int) ($row->khata_balance_paise ?? 0) !== 0) {
-            return ApiResponse::error('conflict.in_use', 'Cannot delete customer with an unpaid Khata balance. Settle Khata first.', 409);
-        }
-
+        // DB-42: Block customer deletion with 409 if non-zero wallet balance or open orders exist.
         if (Schema::hasTable('customer_wallets')) {
             $walletBalance = (int) DB::table('customer_wallets')
                 ->where('tenant_id', $tenantId)
@@ -426,15 +348,14 @@ class CustomerController
             ->where('tenant_id', $this->resolveTenantId($request))
             ->whereNull('deleted_at')
             ->orderBy('name')
-            ->get(['name', 'phone_e164', 'khata_balance_paise', 'loyalty_points']);
+            ->get(['name', 'phone_e164', 'loyalty_points']);
 
         $stream = fopen('php://temp', 'r+');
-        fputcsv($stream, ['name', 'phone', 'khata_balance_paise', 'loyalty_points']);
+        fputcsv($stream, ['name', 'phone', 'loyalty_points']);
         foreach ($rows as $row) {
             fputcsv($stream, [
                 SpreadsheetSanitizer::cell($row->name),
                 SpreadsheetSanitizer::cell($row->phone_e164),
-                (int) $row->khata_balance_paise,
                 (int) $row->loyalty_points,
             ]);
         }
@@ -542,43 +463,7 @@ class CustomerController
             return $row;
         }
         $addresses = DB::table('customer_addresses')->where('customer_id', $row->id)->orderBy('created_at')->get(['id', 'line1', 'city', 'pincode']);
-        $entries = DB::table('khata_entries')
-            ->where('customer_id', $row->id)
-            ->orderByDesc('created_at')
-            ->limit(25)
-            ->get([
-                'id',
-                'direction',
-                'amount_paise',
-                'payment_method',
-                'reference',
-                'source',
-                'sale_id',
-                'balance_after_paise',
-                'note',
-                'created_at',
-            ]);
-
-        $earned = (int) DB::table('loyalty_entries')
-            ->leftJoin('sales', 'sales.id', '=', 'loyalty_entries.sale_id')
-            ->where('loyalty_entries.customer_id', $row->id)
-            ->whereIn('loyalty_entries.direction', ['earn', 'bonus'])
-            ->where(function ($query) {
-                $query->whereNull('sales.id')->orWhere('sales.status', '!=', 'voided');
-            })
-            ->sum('loyalty_entries.points');
         $loyalty = DB::table('loyalty_entries')->where('customer_id', $row->id)->orderByDesc('created_at')->limit(20)->get(['id', 'direction', 'points', 'created_at']);
-
-        [, $storeSettings] = $this->resolveStoreContext($request, (string) $row->tenant_id);
-
-        $portalPayments = Schema::hasTable('customer_portal_payments')
-            ? DB::table('customer_portal_payments')
-                ->where('tenant_id', $row->tenant_id)
-                ->where('customer_id', $row->id)
-                ->orderByDesc('created_at')
-                ->limit(50)
-                ->get()
-            : collect();
 
         return ApiResponse::ok([
             'id' => $row->id,
@@ -586,16 +471,11 @@ class CustomerController
             'phone_e164' => $row->phone_e164,
             'email' => $row->email ?? null,
             'gstin' => $row->gstin ?? null,
-            'khata_balance_paise' => (int) $row->khata_balance_paise,
-            'credit_limit_paise' => isset($row->credit_limit_paise) && $row->credit_limit_paise !== null ? (int) $row->credit_limit_paise : null,
-            'effective_credit_limit_paise' => KhataLedger::effectiveLimitPaise($row, $storeSettings),
             'loyalty_points' => (int) $row->loyalty_points,
             'loyalty_enrolled_at' => $row->loyalty_enrolled_at ?? null,
             'loyalty_tier' => null,
             'loyalty_tier_name' => null,
             'addresses' => $addresses,
-            'khata' => $entries,
-            'portal_payments' => $portalPayments,
             'loyalty' => $loyalty,
             'feedback' => DB::table('customer_feedback')->where('customer_id', $row->id)->orderByDesc('created_at')->limit(10)->get(['id', 'rating', 'comment', 'created_at']),
         ]);
@@ -625,288 +505,6 @@ class CustomerController
         ]);
 
         return ApiResponse::ok(['id' => $id], 201);
-    }
-
-    public function khata(Request $request, string $customer): JsonResponse
-    {
-        $row = $this->customer($request, $customer);
-        if ($row instanceof JsonResponse) {
-            return $row;
-        }
-        if (! $this->entitlements->allows((string) $row->tenant_id, 'module.khata')) {
-            return ApiResponse::error('entitlement.module_disabled', 'Khata is not on this plan.', 403);
-        }
-        $data = $request->validate([
-            'direction' => ['required', 'in:charge,collect'],
-            'amount_paise' => ['required', 'integer', 'min:1'],
-            'payment_method' => ['nullable', 'in:khata,cash,upi,card,bank_transfer,adjustment'],
-            'reference' => ['nullable', 'string', 'max:120'],
-            'store_id' => ['nullable', 'uuid'],
-            'shift_id' => ['nullable', 'uuid'],
-            'note' => ['nullable', 'string', 'max:160'],
-        ]);
-
-        if ($data['direction'] === 'collect' && ($data['payment_method'] ?? null) === 'khata') {
-            return ApiResponse::error('validation.failed', 'Khata collection must use a settlement payment method (cash, upi, card, bank_transfer, or adjustment).', 422);
-        }
-
-        [$storeId, $storeSettings] = $this->resolveStoreContext(
-            $request,
-            (string) $row->tenant_id,
-            $data['store_id'] ?? null,
-        );
-
-        $paymentMethod = $data['payment_method'] ?? ($data['direction'] === 'charge' ? 'khata' : 'cash');
-        $shiftId = $data['shift_id'] ?? null;
-        if ($shiftId !== null) {
-            // SEC-41: Validate shift_id strictly belongs to this tenant.
-            $validShift = DB::table('shifts')
-                ->where('id', $shiftId)
-                ->where('tenant_id', $row->tenant_id)
-                ->exists();
-            if (! $validShift) {
-                return ApiResponse::error('validation.failed', 'Selected shift does not belong to this tenant.', 422);
-            }
-        }
-        if (! $shiftId && $storeId && $paymentMethod === 'cash' && $data['direction'] === 'collect') {
-            $shiftId = DB::table('shifts')
-                ->where('store_id', $storeId)
-                ->where('tenant_id', $row->tenant_id)
-                ->where('status', 'open')
-                ->orderByDesc('opened_at')
-                ->value('id');
-        }
-
-        try {
-            $result = KhataLedger::post(
-                (string) $row->tenant_id,
-                (string) $row->id,
-                $data['direction'],
-                (int) $data['amount_paise'],
-                [
-                    'store_id' => $storeId,
-                    'shift_id' => $shiftId,
-                    'payment_method' => $paymentMethod,
-                    'reference' => $data['reference'] ?? null,
-                    'note' => $data['note'] ?? null,
-                    'source' => 'console',
-                    'recorded_by' => $request->user()?->id,
-                    'store_settings' => $storeSettings,
-                ]
-            );
-        } catch (\RuntimeException $e) {
-            if ($e->getMessage() === 'khata.exceeds_due') {
-                return ApiResponse::error('validation.failed', 'A collection cannot be more than the amount due.', 422);
-            }
-            if ($e->getMessage() === 'khata.limit_exceeded') {
-                return ApiResponse::error('khata.limit_exceeded', 'Charge exceeds customer Khata credit limit.', 422);
-            }
-
-            return ApiResponse::error('validation.failed', $e->getMessage(), 422);
-        }
-
-        AuditLog::write((string) $row->tenant_id, $request->user()?->id, 'khata.'.$data['direction'], $result['id']);
-
-        return ApiResponse::ok($result);
-    }
-
-    public function approvePortalPayment(Request $request, string $customer, string $payment): JsonResponse
-    {
-        $row = $this->customer($request, $customer);
-        if ($row instanceof JsonResponse) {
-            return $row;
-        }
-
-        try {
-            // SEC-15 / FLOW-39: Atomic DB::transaction + lockForUpdate() on customer_portal_payments prevents double-credit race.
-            $result = DB::transaction(function () use ($request, $row, $payment): array {
-                $portalPay = DB::table('customer_portal_payments')
-                    ->where('id', $payment)
-                    ->where('tenant_id', $row->tenant_id)
-                    ->where('customer_id', $row->id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $portalPay) {
-                    return ['error' => 'not_found'];
-                }
-                if ($portalPay->status === 'verified') {
-                    $freshBalance = (int) (DB::table('customers')->where('id', $row->id)->value('khata_balance_paise') ?? $row->khata_balance_paise);
-
-                    return ['already_verified' => true, 'khata_balance_paise' => $freshBalance];
-                }
-                if ($portalPay->status === 'rejected') {
-                    return ['error' => 'already_rejected'];
-                }
-
-                $posted = KhataLedger::post(
-                    (string) $row->tenant_id,
-                    (string) $row->id,
-                    'collect',
-                    (int) $portalPay->amount_paise,
-                    [
-                        'store_id' => $portalPay->store_id ?: ($request->hasSession() ? ($request->session()->get('active_store_id') ?: null) : null),
-                        'payment_method' => $portalPay->payment_method ?: 'upi',
-                        'reference' => $portalPay->reference ?: $portalPay->id,
-                        'note' => 'Verified customer portal UTR'.($portalPay->reference ? ' ('.$portalPay->reference.')' : ''),
-                        'source' => 'customer_portal',
-                        'recorded_by' => $request->user()?->id,
-                        'cap_to_balance' => true,
-                    ]
-                );
-
-                DB::table('customer_portal_payments')->where('id', $portalPay->id)->update([
-                    'status' => 'verified',
-                    'khata_entry_id' => $posted['id'],
-                    'verified_at' => now(),
-                    'updated_at' => now(),
-                ]);
-
-                AuditLog::write((string) $row->tenant_id, $request->user()?->id, 'khata.portal_payment_approved', $portalPay->id);
-
-                return [
-                    'payment_id' => $portalPay->id,
-                    'status' => 'verified',
-                    'khata_balance_paise' => $posted['khata_balance_paise'],
-                ];
-            });
-        } catch (\RuntimeException $e) {
-            return ApiResponse::error('validation.failed', $e->getMessage(), 422);
-        }
-
-        if (($result['error'] ?? null) === 'not_found') {
-            return ApiResponse::error('resource.not_found', 'Portal payment not found.', 404);
-        }
-        if (($result['error'] ?? null) === 'already_rejected') {
-            return ApiResponse::error('conflict.already_rejected', 'Rejected payments cannot be approved.', 409);
-        }
-
-        return ApiResponse::ok($result);
-    }
-
-    public function rejectPortalPayment(Request $request, string $customer, string $payment): JsonResponse
-    {
-        $row = $this->customer($request, $customer);
-        if ($row instanceof JsonResponse) {
-            return $row;
-        }
-
-        $data = $request->validate([
-            'note' => ['nullable', 'string', 'max:255'],
-            'reason' => ['nullable', 'string', 'max:255'],
-        ]);
-        $noteText = trim((string) ($data['note'] ?? ($data['reason'] ?? '')));
-        $note = $noteText !== '' ? $noteText : null;
-
-        $result = DB::transaction(function () use ($request, $row, $payment, $note): array {
-            $portalPay = DB::table('customer_portal_payments')
-                ->where('id', $payment)
-                ->where('tenant_id', $row->tenant_id)
-                ->where('customer_id', $row->id)
-                ->lockForUpdate()
-                ->first();
-
-            if (! $portalPay) {
-                return ['error' => 'not_found'];
-            }
-            if ($portalPay->status === 'verified') {
-                return ['error' => 'already_verified'];
-            }
-            if ($portalPay->status === 'rejected') {
-                return [
-                    'payment_id' => $portalPay->id,
-                    'status' => 'rejected',
-                    'note' => $portalPay->note ?? $note,
-                    'already_rejected' => true,
-                ];
-            }
-
-            $payload = is_string($portalPay->gateway_payload ?? null)
-                ? (json_decode($portalPay->gateway_payload, true) ?: [])
-                : (is_array($portalPay->gateway_payload ?? null) ? $portalPay->gateway_payload : []);
-            $payload['rejection_note'] = $note;
-            $payload['rejected_by'] = $request->user()?->id ? (string) $request->user()->id : null;
-            $payload['rejected_at'] = now()->toIso8601String();
-
-            $updates = [
-                'status' => 'rejected',
-                'gateway_payload' => json_encode($payload),
-                'updated_at' => now(),
-            ];
-            if (Schema::hasColumn('customer_portal_payments', 'note')) {
-                $updates['note'] = $note;
-            }
-
-            DB::table('customer_portal_payments')->where('id', $portalPay->id)->update($updates);
-
-            AuditLog::write((string) $row->tenant_id, $request->user()?->id, 'khata.portal_payment_rejected', $portalPay->id, [
-                'note' => $note,
-            ]);
-
-            return [
-                'payment_id' => $portalPay->id,
-                'status' => 'rejected',
-                'note' => $note,
-                'khata_balance_paise' => (int) $row->khata_balance_paise,
-            ];
-        });
-
-        if (($result['error'] ?? null) === 'not_found') {
-            return ApiResponse::error('resource.not_found', 'Portal payment not found.', 404);
-        }
-        if (($result['error'] ?? null) === 'already_verified') {
-            return ApiResponse::error('conflict.already_verified', 'Verified payments cannot be rejected.', 409);
-        }
-
-        return ApiResponse::ok($result);
-    }
-
-    public function khataLedger(Request $request, string $customer): JsonResponse
-    {
-        $row = $this->customer($request, $customer);
-        if ($row instanceof JsonResponse) {
-            return $row;
-        }
-
-        [, $storeSettings] = $this->resolveStoreContext($request, (string) $row->tenant_id);
-
-        $entries = DB::table('khata_entries as ke')
-            ->leftJoin('sales as s', 's.id', '=', 'ke.sale_id')
-            ->where('ke.customer_id', $row->id)
-            ->orderByDesc('ke.created_at')
-            ->limit(200)
-            ->get([
-                'ke.id',
-                'ke.direction',
-                'ke.amount_paise',
-                'ke.payment_method',
-                'ke.reference',
-                'ke.source',
-                'ke.sale_id',
-                's.number as sale_number',
-                'ke.store_id',
-                'ke.balance_after_paise',
-                'ke.note',
-                'ke.created_at',
-            ]);
-
-        $portalPayments = Schema::hasTable('customer_portal_payments')
-            ? DB::table('customer_portal_payments')
-                ->where('tenant_id', $row->tenant_id)
-                ->where('customer_id', $row->id)
-                ->orderByDesc('created_at')
-                ->limit(50)
-                ->get()
-            : collect();
-
-        return ApiResponse::ok([
-            'customer_id' => $row->id,
-            'khata_balance_paise' => (int) $row->khata_balance_paise,
-            'credit_limit_paise' => isset($row->credit_limit_paise) && $row->credit_limit_paise !== null ? (int) $row->credit_limit_paise : null,
-            'effective_credit_limit_paise' => KhataLedger::effectiveLimitPaise($row, $storeSettings),
-            'entries' => $entries,
-            'portal_payments' => $portalPayments,
-        ]);
     }
 
     public function feedback(Request $request, string $customer): JsonResponse

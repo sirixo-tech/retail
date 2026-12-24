@@ -1895,11 +1895,11 @@ class TenantController
             }
         }
 
-        // P0-1 FIX: plans table uses `status = 'active'` (NOT `is_active`)
+        // P0-1 FIX: plans table uses `status = 'active'` and `sort` (NOT `is_active` / `sort_order`)
         $planCode = DB::table('plans')
             ->where('target_kind', 'single_store')
             ->where('status', 'active')
-            ->orderBy('sort_order')
+            ->orderBy('sort')
             ->value('code') ?: 'starter';
 
         // P0-4 FIX: run CreateTenant + member store sync under withoutTenantScope so PostgreSQL FORCE RLS passes

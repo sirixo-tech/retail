@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { Button, DatePicker, notify } from "@selfx/ui";
+import { Button, DatePicker, Modal, notify } from "@selfx/ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -9,18 +9,15 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Bike,
-  Box,
+  Building2,
   Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
   Clock,
-  Columns3,
   ExternalLink,
   FileText,
-  Globe,
   Inbox,
-  LayoutGrid,
   Lock,
   MapPin,
   Maximize2,
@@ -75,8 +72,10 @@ type StoreLocation = {
   location_role?: string | null;
   warehouse_type?: string | null;
   show_kiosk_pickup?: boolean;
+  show_pos_orders?: boolean;
   settings?: {
     show_kiosk_pickup?: boolean;
+    show_pos_orders?: boolean;
     [key: string]: unknown;
   } | null;
 };
@@ -287,8 +286,6 @@ type CatalogSearchItem = {
 };
 
 type FulfillmentColumn = "incoming" | "packing" | "ready" | "dispatched";
-type QuickFilter = "all" | "prepaid" | "cod" | "urgent";
-type ChannelScope = "all" | "online" | "kiosk";
 
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const FAILOVER_ALERT_WINDOW_MS = 30 * 60 * 1000;
@@ -352,6 +349,14 @@ function resolveOrderColumn(order: DisplayOrder): FulfillmentColumn | "ignored" 
   if (["voided", "cancelled", "rejected", "awaiting_payment", "draft"].includes(s)) {
     return "ignored";
   }
+  if (isCounterOrder(order)) {
+    const p = (order.packing_status || "new").toLowerCase();
+    if (p === "cancelled") return "ignored";
+    if (p === "packing" || p === "preparing") return "packing";
+    if (p === "ready" || p === "prepared") return "ready";
+    if (p === "completed" || p === "collected") return "dispatched";
+    return "incoming";
+  }
   if (s === "placed" || s === "accepted") return "incoming";
   if (s === "packing") return "packing";
   if (s === "ready" || s === "ready_for_pickup" || s === "partner_assigned") return "ready";
@@ -390,6 +395,7 @@ function formatFrozenTimestamp(order: DisplayOrder): string {
     d && !Number.isNaN(d.getTime())
       ? d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true })
       : "";
+  if (isCounterOrder(order)) return timeStr ? `Collected at ${timeStr}` : "Collected";
   if (s === "delivered") return timeStr ? `Delivered at ${timeStr}` : "Delivered";
   if (s === "picked_up" || s === "completed") return timeStr ? `Picked up at ${timeStr}` : "Picked up";
   if (s === "arrived") return timeStr ? `Arrived at ${timeStr}` : "Arrived";
@@ -430,6 +436,9 @@ function formatPromiseLabel(order: DisplayOrder): { label: string; isExpress: bo
   }
   if (order.estimated_delivery_date) {
     return { label: `Est: ${formatShortDate(order.estimated_delivery_date)}`, isExpress: false };
+  }
+  if (isCounterOrder(order)) {
+    return { label: "POS Counter", isExpress: true };
   }
   if (isKioskOrder(order)) {
     return { label: "Kiosk Pickup", isExpress: true };
@@ -539,6 +548,7 @@ function StoreDisplayContent() {
   const [logoWidthPx, setLogoWidthPx] = useState<number>(40);
   const [showStoreNameWithLogo, setShowStoreNameWithLogo] = useState<boolean>(true);
   const [apiShowKioskPickup, setApiShowKioskPickup] = useState<boolean>(false);
+  const [apiShowPosOrders, setApiShowPosOrders] = useState<boolean>(false);
 
   // Orders & metadata state
   const [orders, setOrders] = useState<DisplayOrder[]>([]);
@@ -552,16 +562,15 @@ function StoreDisplayContent() {
 
   // Filters & view state
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [viewMode, setViewMode] = useState<"columns" | "grid">("columns");
   const [search, setSearch] = useState<string>("");
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
-  const [channelScope, setChannelScope] = useState<ChannelScope>("all");
-  const [stageFilter, setStageFilter] = useState<"all" | FulfillmentColumn>("all");
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [storeMenuOpen, setStoreMenuOpen] = useState<boolean>(false);
   const [departmentFilter, setDepartmentFilter] = useState<string>("all");
-  const [showOlder, setShowOlder] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [browserFallbackAutoPrint, setBrowserFallbackAutoPrint] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const storeMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Action busy states & modals / drawers
   const [busyOrderIds, setBusyOrderIds] = useState<Record<string, boolean>>({});
@@ -680,12 +689,42 @@ function StoreDisplayContent() {
     );
   }, [isWarehouseHub, apiShowKioskPickup, activeStore]);
 
-  // Reset channel scope if kiosk mode turns off or switching to warehouse
+  const posOrdersEnabled = useMemo(() => {
+    if (isWarehouseHub) return false;
+    return Boolean(
+      apiShowPosOrders ||
+        activeStore?.show_pos_orders === true ||
+        activeStore?.settings?.show_pos_orders === true,
+    );
+  }, [isWarehouseHub, apiShowPosOrders, activeStore]);
+
+  // Close custom store switcher menu on outside click or Escape
   useEffect(() => {
-    if (!kioskPickupEnabled && channelScope !== "all") {
-      setChannelScope("all");
+    if (!storeMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (!storeMenuRef.current?.contains(e.target as Node)) {
+        setStoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setStoreMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [storeMenuOpen]);
+
+  // Auto-focus inline search input when expanded
+  useEffect(() => {
+    if (searchOpen) {
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
     }
-  }, [kioskPickupEnabled, channelScope]);
+  }, [searchOpen]);
 
   // ============================================================================
   // Audio Chimes
@@ -1055,6 +1094,20 @@ function StoreDisplayContent() {
       // Always dispatch to the location's cloud printer whenever >= 1 printer is registered (works from any tablet!)
       if (registeredPrinters.length > 0 && activeStoreId) {
         try {
+          const counter = isCounterOrder(order);
+          const payload: Record<string, unknown> = {
+            kind: "receipt",
+            store_id: activeStoreId,
+            copy_type: mode,
+            purpose: "reprint",
+            ...(mode === "store_copy" && departmentFilter !== "all" ? { department_id: departmentFilter } : {}),
+          };
+          if (counter) {
+            payload.sale_id = order.sale_id || order.id;
+          } else {
+            payload.order_id = order.id;
+          }
+
           const res = await fetch("/api/v1/print-jobs", {
             method: "POST",
             credentials: "include",
@@ -1063,14 +1116,7 @@ function StoreDisplayContent() {
               "Content-Type": "application/json",
               "X-XSRF-TOKEN": readCsrf(),
             },
-            body: JSON.stringify({
-              kind: "receipt",
-              order_id: order.id,
-              store_id: activeStoreId,
-              copy_type: mode,
-              purpose: "reprint",
-              ...(mode === "store_copy" && departmentFilter !== "all" ? { department_id: departmentFilter } : {}),
-            }),
+            body: JSON.stringify(payload),
           });
           if (res.ok) {
             notify.ok(
@@ -1158,9 +1204,10 @@ function StoreDisplayContent() {
 
         if (ordersRes.ok) {
           const body = (await ordersRes.json()) as {
-            data?: DisplayOrder[] | { orders?: DisplayOrder[]; show_kiosk_pickup?: boolean };
-            meta?: { show_kiosk_pickup?: boolean };
+            data?: DisplayOrder[] | { orders?: DisplayOrder[]; show_kiosk_pickup?: boolean; show_pos_orders?: boolean };
+            meta?: { show_kiosk_pickup?: boolean; show_pos_orders?: boolean };
             show_kiosk_pickup?: boolean;
+            show_pos_orders?: boolean;
           };
 
           const rawOrders: DisplayOrder[] = Array.isArray(body?.data)
@@ -1177,14 +1224,22 @@ function StoreDisplayContent() {
             setApiShowKioskPickup(kioskFlag);
           }
 
-          // Strictly strip POS Counter orders client-side as well
-          const onlineBoardOrders = rawOrders.filter((o) => !isCounterOrder(o));
-          setOrders(onlineBoardOrders);
+          const posFlag =
+            body?.meta?.show_pos_orders ??
+            body?.show_pos_orders ??
+            (!Array.isArray(body?.data) ? body?.data?.show_pos_orders : undefined);
+          if (typeof posFlag === "boolean") {
+            setApiShowPosOrders(posFlag);
+          }
+
+          const allowPos = posFlag === true;
+          const boardOrders = rawOrders.filter((o) => !isCounterOrder(o) || allowPos);
+          setOrders(boardOrders);
 
           // New incoming order detection for audio chime & optional browser fallback auto-print
-          const nextIds = new Set(onlineBoardOrders.map((o) => o.id));
+          const nextIds = new Set(boardOrders.map((o) => o.id));
           if (previousOrderIdsRef.current.size > 0) {
-            const newlyArrivedIncoming = onlineBoardOrders.filter(
+            const newlyArrivedIncoming = boardOrders.filter(
               (o) => !previousOrderIdsRef.current.has(o.id) && resolveOrderColumn(o) === "incoming",
             );
             if (newlyArrivedIncoming.length > 0) {
@@ -1433,6 +1488,7 @@ function StoreDisplayContent() {
 
   // Location switch handler
   const handleSwitchLocation = (nextStoreId: string) => {
+    setStoreMenuOpen(false);
     if (!nextStoreId || nextStoreId === storeId) return;
     storeIdRef.current = nextStoreId;
     setStoreId(nextStoreId);
@@ -1443,7 +1499,7 @@ function StoreDisplayContent() {
     setPrintJobs([]);
     setDismissedFailoverIds({});
     setApiShowKioskPickup(false);
-    setChannelScope("all");
+    setApiShowPosOrders(false);
     previousOrderIdsRef.current = new Set();
     setLoadingOrders(true);
     if (typeof window !== "undefined") {
@@ -1539,6 +1595,48 @@ function StoreDisplayContent() {
     await withOrderBusy(order.id, async () => {
       const ok = await transitionOrder(order, toStatus, undefined, `${order.number} ${label}`);
       if (!ok) void loadBoardData();
+    });
+  };
+
+  // POS Counter Order packing stage transitions (POST /api/v1/sales/{id}/packing)
+  const transitionCounterPacking = async (
+    order: DisplayOrder,
+    nextPackingStatus: "new" | "packing" | "ready" | "collected",
+    label: string,
+  ) => {
+    await withOrderBusy(order.id, async () => {
+      const res = await fetch(`/api/v1/sales/${encodeURIComponent(order.id)}/packing`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": readCsrf(),
+        },
+        body: JSON.stringify({ packing_status: nextPackingStatus }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: { message?: string }; message?: string } | null;
+        notify.error(body?.error?.message || body?.message || `Could not update ${order.number}.`);
+        void loadBoardData();
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                packing_status: nextPackingStatus,
+                updated_at: nowIso,
+                ...(nextPackingStatus === "collected" ? { delivered_at: nowIso } : {}),
+              }
+            : o,
+        ),
+      );
+      playTransitionChime();
+      notify.ok(`${order.number} ${label}`);
+      notifySyncChannel();
     });
   };
 
@@ -2058,36 +2156,22 @@ function StoreDisplayContent() {
   // Filtering & Column Bucketing (Client-side Dept Filtering -> Accurate Counts!)
   // ============================================================================
 
-  // Step 1: Channel & Kiosk scope + non-ignored statuses
+  // Step 1: Channel, Kiosk & POS Counter scope + non-ignored statuses
   const channelScopedOrders = useMemo(() => {
     return orders.filter((order) => {
-      if (isCounterOrder(order)) return false;
+      if (isCounterOrder(order)) {
+        if (!posOrdersEnabled || isWarehouseHub) return false;
+      }
       const col = resolveOrderColumn(order);
       if (col === "ignored") return false;
       const kiosk = isKioskOrder(order);
       if (!kioskPickupEnabled && kiosk) return false;
-      if (kioskPickupEnabled) {
-        if (channelScope === "online" && kiosk) return false;
-        if (channelScope === "kiosk" && !kiosk) return false;
-      }
       return true;
     });
-  }, [orders, kioskPickupEnabled, channelScope]);
+  }, [orders, kioskPickupEnabled, posOrdersEnabled, isWarehouseHub]);
 
   // Step 2: 12-hour window filter (eliminates stale 30-day zombies by default!)
-  const olderHiddenCount = useMemo(() => {
-    return channelScopedOrders.filter((order) => {
-      const col = resolveOrderColumn(order);
-      const refTs =
-        col === "dispatched"
-          ? order.delivered_at || order.dispatched_at || order.updated_at || order.created_at
-          : order.created_at;
-      return !isWithinHours(refTs, TWELVE_HOURS_MS);
-    }).length;
-  }, [channelScopedOrders]);
-
   const timeScopedOrders = useMemo(() => {
-    if (showOlder) return channelScopedOrders;
     return channelScopedOrders.filter((order) => {
       const col = resolveOrderColumn(order);
       const refTs =
@@ -2096,46 +2180,18 @@ function StoreDisplayContent() {
           : order.created_at;
       return isWithinHours(refTs, TWELVE_HOURS_MS);
     });
-  }, [channelScopedOrders, showOlder]);
+  }, [channelScopedOrders]);
 
-  // Step 3: Department badge counts (ALWAYS accurate across ALL departments!)
-  const departmentCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: timeScopedOrders.length };
-    for (const dept of warehouseDepts) {
-      counts[dept.id] = timeScopedOrders.filter((o) => orderMatchesDepartment(o, dept.id)).length;
-    }
-    return counts;
-  }, [timeScopedOrders, warehouseDepts]);
-
-  // Step 4: Quick filter counts (scoped by selected department)
+  // Step 3: Department filter (via URL ?department= if set)
   const deptFilteredOrders = useMemo(() => {
     if (departmentFilter === "all") return timeScopedOrders;
     return timeScopedOrders.filter((o) => orderMatchesDepartment(o, departmentFilter));
   }, [timeScopedOrders, departmentFilter]);
 
-  const quickCounts = useMemo(() => {
-    let prepaid = 0;
-    let cod = 0;
-    let urgent = 0;
-    for (const o of deptFilteredOrders) {
-      if (isPrepaidPaid(o)) prepaid += 1;
-      if (isCodOrder(o)) cod += 1;
-      const col = resolveOrderColumn(o);
-      if (col !== "dispatched" && elapsedMinutesSince(o.created_at) >= 10) urgent += 1;
-    }
-    return { all: deptFilteredOrders.length, prepaid, cod, urgent };
-  }, [deptFilteredOrders]);
-
-  // Step 5: Final filtered list (quick filter + search)
+  // Step 4: Final filtered list (search)
   const visibleOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return deptFilteredOrders.filter((order) => {
-      const col = resolveOrderColumn(order);
-      if (quickFilter === "prepaid" && !isPrepaidPaid(order)) return false;
-      if (quickFilter === "cod" && !isCodOrder(order)) return false;
-      if (quickFilter === "urgent" && (col === "dispatched" || elapsedMinutesSince(order.created_at) < 10)) {
-        return false;
-      }
       if (q) {
         const token = plainToken(order.token_number, order.token_display || order.display_token);
         const hit =
@@ -2154,7 +2210,7 @@ function StoreDisplayContent() {
       }
       return true;
     });
-  }, [deptFilteredOrders, quickFilter, search]);
+  }, [deptFilteredOrders, search]);
 
   // Bucketed columns (oldest active first for FIFO picking; newest dispatched first)
   const incomingOrders = useMemo(
@@ -2189,14 +2245,6 @@ function StoreDisplayContent() {
         }),
     [visibleOrders],
   );
-
-  const gridOrders = useMemo(() => {
-    if (stageFilter === "incoming") return incomingOrders;
-    if (stageFilter === "packing") return packingOrders;
-    if (stageFilter === "ready") return readyOrders;
-    if (stageFilter === "dispatched") return dispatchedOrders;
-    return [...incomingOrders, ...packingOrders, ...readyOrders, ...dispatchedOrders];
-  }, [stageFilter, incomingOrders, packingOrders, readyOrders, dispatchedOrders]);
 
   // Printer status summary for Top Header Pill
   const printerPillMeta = useMemo(() => {
@@ -2377,17 +2425,45 @@ function StoreDisplayContent() {
           setRejectReason(REJECT_PRESETS[0]);
           setRejectModalOrder(order);
         }}
-        onStartPacking={() => void handleSingleTransition(order, "packing", "moved to Packing")}
+        onStartPacking={() => {
+          if (isCounterOrder(order)) {
+            void transitionCounterPacking(order, "packing", "moved to Packing");
+          } else {
+            void handleSingleTransition(order, "packing", "moved to Packing");
+          }
+        }}
         onMarkReady={() => {
+          if (isCounterOrder(order)) {
+            void transitionCounterPacking(order, "ready", "marked Ready for Handover");
+            return;
+          }
           const target = order.fulfillment === "pickup" ? "ready_for_pickup" : "ready";
           const msg = target === "ready_for_pickup" ? "marked Ready for Pickup" : "marked Ready for Dispatch";
           void handleSingleTransition(order, target, msg);
         }}
-        onRevertToAccepted={() => void handleSingleTransition(order, "accepted", "moved back to Incoming")}
-        onRevertToPacking={() => void handleSingleTransition(order, "packing", "moved back to Packing")}
+        onRevertToAccepted={() => {
+          if (isCounterOrder(order)) {
+            void transitionCounterPacking(order, "new", "moved back to Incoming");
+          } else {
+            void handleSingleTransition(order, "accepted", "moved back to Incoming");
+          }
+        }}
+        onRevertToPacking={() => {
+          if (isCounterOrder(order)) {
+            void transitionCounterPacking(order, "packing", "moved back to Packing");
+          } else {
+            void handleSingleTransition(order, "packing", "moved back to Packing");
+          }
+        }}
         onAssignDriver={() => void openDriverModal(order)}
         onHandOverToDriver={() => void handleSingleTransition(order, "out_for_delivery", "handed over to driver")}
-        onMarkPickedUp={() => void handleSingleTransition(order, "picked_up", "marked as Picked Up")}
+        onMarkPickedUp={() => {
+          if (isCounterOrder(order)) {
+            void transitionCounterPacking(order, "collected", "marked Collected");
+          } else {
+            void handleSingleTransition(order, "picked_up", "marked as Picked Up");
+          }
+        }}
         onRecallToReady={() => void handleSingleTransition(order, "ready", "recalled to Ready for Dispatch")}
         onEditEstDelivery={() => openEstDeliveryModal(order)}
         onInspectRouting={() => setRoutingModalOrder(order)}
@@ -2428,17 +2504,6 @@ function StoreDisplayContent() {
               <h1 className="truncate text-[14.5px] font-semibold tracking-tight text-ink">
                 {showStoreNameWithLogo ? activeLocationTitle : "Fulfillment"}
               </h1>
-              <span
-                title={isWarehouseHub ? "Warehouse Fulfillment Hub" : "Retail Store Fulfillment"}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                  isWarehouseHub
-                    ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
-                    : "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300"
-                }`}
-              >
-                {isWarehouseHub ? <Warehouse size={10} /> : <Store size={10} />}
-                <span className="hidden sm:inline">{isWarehouseHub ? "Warehouse" : "Store"}</span>
-              </span>
               {!canManageOrders ? (
                 <span className="inline-flex shrink-0 items-center rounded-md border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted">
                   View Only
@@ -2463,27 +2528,78 @@ function StoreDisplayContent() {
             </div>
           </div>
 
-          {/* Location Switcher or Locked Scoped Warehouse Badge */}
+          {/* Sleek Custom Store/Warehouse Switcher Popover */}
           {availableStores.length > 1 ? (
-            <div className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-xl border border-line bg-surface-muted px-2 text-[12px] font-semibold text-ink">
-              {isWarehouseHub ? (
-                <Warehouse size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
-              ) : (
-                <Store size={13} className="shrink-0 text-accent" />
-              )}
-              <select
-                value={storeId}
+            <div ref={storeMenuRef} className="relative ml-1">
+              <button
+                type="button"
+                onClick={() => setStoreMenuOpen((v) => !v)}
+                aria-haspopup="listbox"
+                aria-expanded={storeMenuOpen}
                 aria-label="Switch store or warehouse"
-                onChange={(e) => handleSwitchLocation(e.target.value)}
-                className="max-w-[130px] cursor-pointer truncate bg-transparent pr-1 text-[12px] font-semibold text-ink outline-none"
+                className="inline-flex h-8 max-w-[240px] cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface-muted px-2.5 text-[12px] font-semibold text-ink transition hover:border-accent/50 hover:bg-surface"
               >
-                {availableStores.map((st) => (
-                  <option key={st.id} value={st.id} className="bg-surface text-ink">
-                    {st.name}
-                    {isWarehouseLocation(st) ? " (Warehouse)" : ""}
-                  </option>
-                ))}
-              </select>
+                <Building2 size={13.5} className="shrink-0 text-accent" />
+                <span className="truncate">{activeStore?.name || "Select location"}</span>
+                <ChevronDown
+                  size={13}
+                  className={`shrink-0 text-muted transition-transform ${storeMenuOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+
+              {storeMenuOpen ? (
+                <div
+                  role="listbox"
+                  aria-label="Available stores and warehouses"
+                  className="absolute left-0 top-full z-40 mt-1.5 w-64 overflow-hidden rounded-2xl border border-line bg-surface p-1.5 shadow-2xl"
+                >
+                  <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Switch Location ({availableStores.length})
+                  </div>
+                  <div className="max-h-72 space-y-0.5 overflow-y-auto">
+                    {availableStores.map((st) => {
+                      const selected = st.id === storeId;
+                      const isWh = isWarehouseLocation(st);
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => handleSwitchLocation(st.id)}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                            selected
+                              ? "bg-accent-soft font-semibold text-accent"
+                              : "text-ink hover:bg-surface-muted"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`grid size-7 shrink-0 place-items-center rounded-lg ${
+                                selected
+                                  ? "bg-accent text-accent-ink"
+                                  : isWh
+                                    ? "bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300"
+                                    : "bg-surface-muted text-muted"
+                              }`}
+                            >
+                              {isWh ? <Warehouse size={13} /> : <Building2 size={13} />}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold">{st.name}</div>
+                              <div className="truncate text-[10.5px] font-normal text-muted">
+                                {isWh ? "Warehouse Hub" : "Retail Store"}
+                                {st.code ? ` · ${st.code}` : ""}
+                              </div>
+                            </div>
+                          </div>
+                          {selected ? <Check size={14} className="shrink-0 text-accent" /> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : isLocationScoped && activeStore ? (
             <div
@@ -2491,34 +2607,54 @@ function StoreDisplayContent() {
               className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-xl border border-line bg-surface-muted px-2.5 text-[12px] font-semibold text-muted"
             >
               <Lock size={12} className="shrink-0" />
-              <span className="max-w-[130px] truncate">{activeStore.name}</span>
+              <span className="max-w-[150px] truncate">{activeStore.name}</span>
             </div>
           ) : null}
         </div>
 
-        {/* Right: Compact Search + Icon-Only Printer Status & Utility Controls */}
+        {/* Right: Expandable Compact Search + Printer Status & Utility Controls */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Search Input */}
-          <div className="relative hidden w-44 md:block lg:w-52">
-            <Search size={13.5} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
-              placeholder="Order #, customer, SKU..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-8 w-full rounded-xl border border-line bg-surface-muted pl-8 pr-6 text-[12px] font-medium text-ink placeholder:text-faint outline-none transition focus:border-accent focus:bg-surface"
-            />
-            {search ? (
+          {/* Expandable Inline Search */}
+          {searchOpen || search ? (
+            <div className="relative flex w-44 items-center transition-all sm:w-56">
+              <Search size={13.5} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder="Order #, customer, SKU..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setSearch("");
+                    setSearchOpen(false);
+                  }
+                }}
+                className="h-8 w-full rounded-xl border border-accent/60 bg-surface pl-8 pr-7 text-[12px] font-medium text-ink placeholder:text-faint shadow-2xs outline-none focus:border-accent"
+              />
               <button
                 type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted hover:text-ink"
+                aria-label="Close search"
+                onClick={() => {
+                  setSearch("");
+                  setSearchOpen(false);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-0.5 text-muted hover:bg-surface-muted hover:text-ink"
               >
-                <X size={12} />
+                <X size={12.5} />
               </button>
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              title="Search orders (Order #, customer, SKU)"
+              aria-label="Search orders"
+              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:border-accent/50 hover:bg-surface-muted hover:text-ink"
+            >
+              <Search size={14.5} />
+            </button>
+          )}
 
           {/* Compact Icon Printer Status Pill (Full details on hover & drawer) */}
           {(() => {
@@ -2571,17 +2707,6 @@ function StoreDisplayContent() {
               </button>
             );
           })()}
-
-          {/* View Mode Toggle (Kanban 4-Col vs Compact Grid) */}
-          <button
-            type="button"
-            onClick={() => setViewMode((v) => (v === "columns" ? "grid" : "columns"))}
-            title={viewMode === "columns" ? "Switch to Compact Grid View" : "Switch to 4-Column Kanban Board"}
-            aria-label={viewMode === "columns" ? "Switch to Compact Grid View" : "Switch to 4-Column Kanban Board"}
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-          >
-            {viewMode === "columns" ? <Columns3 size={14.5} /> : <LayoutGrid size={14.5} />}
-          </button>
 
           {/* Sound Chime Toggle */}
           <button
@@ -2645,227 +2770,17 @@ function StoreDisplayContent() {
       </header>
 
       {/* =====================================================================
-          ROW 2: SINGLE-LINE FILTER & DEPARTMENT BAR
-         ===================================================================== */}
-      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-line bg-surface/95 px-4 py-1.5 lg:px-5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {/* Mobile Search Input */}
-          <div className="relative w-40 shrink-0 md:hidden">
-            <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
-              placeholder="Search..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-7.5 w-full rounded-xl border border-line bg-surface-muted pl-7.5 pr-6 text-[11.5px] font-medium text-ink placeholder:text-faint outline-none focus:border-accent"
-            />
-          </div>
-
-          {/* Kiosk Pickup Filter (ONLY on Retail Stores with show_kiosk_pickup === true) */}
-          {kioskPickupEnabled ? (
-            <div className="inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-line bg-surface-muted p-0.5">
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "online", label: "Online" },
-                  { id: "kiosk", label: "Kiosk" },
-                ] as const
-              ).map((tab) => {
-                const active = channelScope === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setChannelScope(tab.id)}
-                    className={`inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                      active
-                        ? "bg-surface text-ink shadow-2xs"
-                        : "text-muted hover:text-ink"
-                    }`}
-                  >
-                    {tab.id === "online" ? <Globe size={11} /> : tab.id === "kiosk" ? <ShoppingBag size={11} /> : null}
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {/* Quick Filter Chips: All | Prepaid | COD | Urgent */}
-          <div className="inline-flex shrink-0 items-center gap-1">
-            {(
-              [
-                { id: "all" as const, label: "All", count: quickCounts.all, dotClass: "", title: "All orders" },
-                { id: "prepaid" as const, label: "Prepaid", count: quickCounts.prepaid, dotClass: "bg-emerald-500", title: "Prepaid online orders" },
-                { id: "cod" as const, label: "COD", count: quickCounts.cod, dotClass: "bg-amber-500", title: "Cash on Delivery orders" },
-                { id: "urgent" as const, label: "Urgent", count: quickCounts.urgent, dotClass: "bg-rose-500", title: "Urgent / SLA (>20 min)" },
-              ] as const
-            ).map((chip) => {
-              const active = quickFilter === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  title={chip.title}
-                  onClick={() => setQuickFilter(chip.id)}
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-semibold whitespace-nowrap transition ${
-                    active
-                      ? "border-accent bg-accent-soft text-accent-strong"
-                      : "border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
-                  }`}
-                >
-                  {chip.dotClass ? <span className={`size-1.5 rounded-full ${chip.dotClass}`} /> : null}
-                  <span>{chip.label}</span>
-                  <span
-                    className={`rounded-md px-1 py-0.2 text-[10px] font-bold tabular-nums ${
-                      active ? "bg-accent text-accent-ink" : "bg-surface-muted text-muted"
-                    }`}
-                  >
-                    {chip.count}
-                  </span>
-                </button>
-              );
-            })}
-
-            {/* Compact Icon + Count Toggle for Orders Older Than 12h */}
-            <button
-              type="button"
-              onClick={() => setShowOlder((v) => !v)}
-              title={showOlder ? "Showing orders older than 12h (click to hide)" : "Show orders older than 12 hours"}
-              className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                showOlder
-                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300"
-                  : "border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
-              }`}
-            >
-              <Clock size={12} />
-              <span>&gt;12h</span>
-              {olderHiddenCount > 0 ? (
-                <span className="rounded-md bg-surface-muted px-1 py-0.2 text-[10px] font-bold tabular-nums text-muted">
-                  {olderHiddenCount}
-                </span>
-              ) : null}
-            </button>
-          </div>
-
-          {/* Grid Stage Filter Pills (shown only in Grid mode) */}
-          {viewMode === "grid" ? (
-            <>
-              <span className="h-4 w-px shrink-0 bg-line" />
-              <div className="inline-flex shrink-0 items-center gap-1">
-                {(
-                  [
-                    { id: "all" as const, label: "All" },
-                    { id: "incoming" as const, label: `New (${incomingOrders.length})` },
-                    { id: "packing" as const, label: `Packing (${packingOrders.length})` },
-                    { id: "ready" as const, label: `Ready (${readyOrders.length})` },
-                    { id: "dispatched" as const, label: `Done (${dispatchedOrders.length})` },
-                  ] as const
-                ).map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setStageFilter(st.id)}
-                    className={`inline-flex h-7 cursor-pointer items-center rounded-lg border px-2 text-[11px] font-semibold whitespace-nowrap transition ${
-                      stageFilter === st.id
-                        ? "border-accent bg-accent-btn text-accent-ink"
-                        : "border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : null}
-
-          {/* Department Filter Tabs (Shown when >1 department exists, or compact single dept badge) */}
-          {warehouseDepts.length > 1 ? (
-            <>
-              <span className="h-4 w-px shrink-0 bg-line" />
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setDepartmentFilter("all")}
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-semibold whitespace-nowrap transition ${
-                    departmentFilter === "all"
-                      ? "border-accent bg-accent-btn text-accent-ink shadow-2xs"
-                      : "border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
-                  }`}
-                >
-                  <span>All Depts</span>
-                  <span
-                    className={`rounded-md px-1 py-0.2 text-[10px] font-bold tabular-nums ${
-                      departmentFilter === "all" ? "bg-white/20 text-accent-ink" : "bg-surface-muted text-muted"
-                    }`}
-                  >
-                    {departmentCounts.all ?? 0}
-                  </span>
-                </button>
-
-                {warehouseDepts.map((dept) => {
-                  const active = departmentFilter === dept.id;
-                  const count = departmentCounts[dept.id] ?? 0;
-                  return (
-                    <button
-                      key={dept.id}
-                      type="button"
-                      onClick={() => setDepartmentFilter(dept.id)}
-                      className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-semibold whitespace-nowrap transition ${
-                        active
-                          ? "border-accent bg-accent-btn text-accent-ink shadow-2xs"
-                          : "border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
-                      }`}
-                    >
-                      <span>{dept.counter_name || dept.name}</span>
-                      <span
-                        className={`rounded-md px-1 py-0.2 text-[10px] font-bold tabular-nums ${
-                          active ? "bg-white/20 text-accent-ink" : "bg-surface-muted text-muted"
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : null}
-        </div>
-
-        {/* Right: 4-Stage Live Queue Pace Strip */}
-        <div className="hidden shrink-0 items-center gap-1.5 text-[11px] font-semibold 2xl:flex">
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-sky-700 tabular-nums dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300">
-            <span className="size-1.5 rounded-full bg-sky-600" />
-            {incomingOrders.length} Incoming
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-amber-700 tabular-nums dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
-            <span className="size-1.5 rounded-full bg-amber-600" />
-            {packingOrders.length} Packing
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-violet-700 tabular-nums dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300">
-            <span className="size-1.5 rounded-full bg-violet-600" />
-            {readyOrders.length} Ready
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-700 tabular-nums dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-            <span className="size-1.5 rounded-full bg-emerald-600" />
-            {dispatchedOrders.length} Dispatched
-          </span>
-        </div>
-      </div>
-
-      {/* =====================================================================
-          MAIN BOARD: 4-COLUMN FULFILLMENT KANBAN OR COMPACT GRID
+          MAIN BOARD: 4-COLUMN FULFILLMENT KANBAN
          ===================================================================== */}
       <main className="min-h-0 flex-1 overflow-y-auto p-3.5 lg:p-4">
         {loadingOrders ? (
           <div className="flex h-full items-center justify-center">
             <div className="flex flex-col items-center gap-2.5 text-muted">
               <RefreshCw size={22} className="animate-spin text-accent" />
-              <span className="text-xs font-semibold">Loading online fulfillment orders...</span>
+              <span className="text-xs font-semibold">Loading fulfillment orders...</span>
             </div>
           </div>
-        ) : viewMode === "columns" ? (
+        ) : (
           <div className="grid h-full min-h-[540px] grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
             <BoardColumn
               id="col-incoming"
@@ -2926,7 +2841,7 @@ function StoreDisplayContent() {
 
             <BoardColumn
               id="col-dispatched"
-              title={showOlder ? "Dispatched (All)" : "Dispatched (Last 12h)"}
+              title="Dispatched (Last 12h)"
               subtitle="Out for Delivery & Completed"
               count={dispatchedOrders.length}
               icon={Truck}
@@ -2943,489 +2858,409 @@ function StoreDisplayContent() {
               )}
             </BoardColumn>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 items-start gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-            {gridOrders.length === 0 ? (
-              <div className="col-span-full py-16">
-                <EmptyColumn
-                  icon={Box}
-                  title="No matching orders"
-                  description="Adjust your search or filters to view fulfillment orders."
-                />
-              </div>
-            ) : (
-              gridOrders.map((o) => renderCard(o))
-            )}
-          </div>
         )}
       </main>
 
       {/* =====================================================================
-          MODAL 1: ESTIMATED DELIVERY DATE (@selfx/ui <DatePicker />)
+          MODAL 1: ESTIMATED DELIVERY DATE (@selfx/ui <Modal tone="info" />)
          ===================================================================== */}
-      {estModalOrder ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => !savingEstDelivery && setEstModalOrder(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl border border-line bg-surface p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                  <Calendar size={18} />
-                </span>
-                <div>
-                  <h2 className="text-[16px] font-semibold tracking-tight text-ink">
-                    Estimated Delivery Date
-                  </h2>
-                  <p className="text-xs text-muted">
-                    {estModalOrder.number} · {estModalOrder.customer_name || "Customer"}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setEstModalOrder(null)}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted hover:bg-surface-muted hover:text-ink"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-3.5">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-ink">Delivery Date</label>
-                <DatePicker
-                  value={estDateValue}
-                  onChange={setEstDateValue}
-                  placeholder="Choose estimated delivery date"
-                  allowClear={false}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="est-delivery-note" className="mb-1.5 block text-xs font-semibold text-ink">
-                  Promise Note / Slot Label (Optional)
-                </label>
-                <input
-                  id="est-delivery-note"
-                  type="text"
-                  value={estNoteValue}
-                  onChange={(e) => setEstNoteValue(e.target.value)}
-                  maxLength={240}
-                  placeholder="e.g. Evening slot 5 PM – 8 PM, fragile item"
-                  className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-faint outline-none focus:border-accent"
-                />
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-surface-muted/60 px-3 py-2.5 text-xs font-medium text-ink">
-                <input
-                  type="checkbox"
-                  checked={estNotifyCustomer}
-                  onChange={(e) => setEstNotifyCustomer(e.target.checked)}
-                />
-                <span>Notify customer about updated delivery estimate</span>
-              </label>
-            </div>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <Button variant="secondary" onClick={() => setEstModalOrder(null)} disabled={savingEstDelivery}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={() => void handleSaveEstDelivery()} disabled={savingEstDelivery}>
-                {savingEstDelivery ? "Saving..." : "Save Estimate"}
-              </Button>
-            </div>
+      <Modal
+        open={Boolean(estModalOrder)}
+        onClose={() => {
+          if (!savingEstDelivery) setEstModalOrder(null);
+        }}
+        size="sm"
+        tone="info"
+        eyebrow="FULFILLMENT PROMISE"
+        icon={<Calendar size={18} />}
+        title="Estimated Delivery Date"
+        description={
+          estModalOrder
+            ? `${estModalOrder.number} · ${estModalOrder.customer_name || "Customer"}`
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEstModalOrder(null)} disabled={savingEstDelivery}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void handleSaveEstDelivery()} disabled={savingEstDelivery}>
+              {savingEstDelivery ? "Saving..." : "Save Estimate"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3.5">
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-ink">Delivery Date</label>
+            <DatePicker
+              value={estDateValue}
+              onChange={setEstDateValue}
+              placeholder="Choose estimated delivery date"
+              allowClear={false}
+            />
           </div>
+
+          <div>
+            <label htmlFor="est-delivery-note" className="mb-1.5 block text-xs font-semibold text-ink">
+              Promise Note / Slot Label (Optional)
+            </label>
+            <input
+              id="est-delivery-note"
+              type="text"
+              value={estNoteValue}
+              onChange={(e) => setEstNoteValue(e.target.value)}
+              maxLength={240}
+              placeholder="e.g. Evening slot 5 PM – 8 PM, fragile item"
+              className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-faint outline-none focus:border-accent"
+            />
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-surface-muted/60 px-3 py-2.5 text-xs font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={estNotifyCustomer}
+              onChange={(e) => setEstNotifyCustomer(e.target.checked)}
+            />
+            <span>Notify customer about updated delivery estimate</span>
+          </label>
         </div>
-      ) : null}
+      </Modal>
 
       {/* =====================================================================
-          MODAL 2: REJECT ORDER CONFIRMATION
+          MODAL 2: REJECT ORDER CONFIRMATION (@selfx/ui <Modal tone="danger" />)
          ===================================================================== */}
-      {rejectModalOrder ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => !rejectSubmitting && setRejectModalOrder(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl border border-line bg-surface p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-10 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
-                  <XCircle size={18} />
-                </span>
-                <div>
-                  <h2 className="text-[16px] font-semibold tracking-tight text-ink">Reject Order</h2>
-                  <p className="text-xs text-muted">
-                    {rejectModalOrder.number} · {formatInr(rejectModalOrder.total_paise || 0)}
-                  </p>
-                </div>
-              </div>
+      <Modal
+        open={Boolean(rejectModalOrder)}
+        onClose={() => {
+          if (!rejectSubmitting) setRejectModalOrder(null);
+        }}
+        size="sm"
+        tone="danger"
+        eyebrow="ORDER REJECTION"
+        icon={<XCircle size={18} />}
+        title="Reject Order"
+        description={
+          rejectModalOrder
+            ? `${rejectModalOrder.number} · ${formatInr(rejectModalOrder.total_paise || 0)}`
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRejectModalOrder(null)} disabled={rejectSubmitting}>
+              Keep Order
+            </Button>
+            <Button variant="danger" onClick={() => void handleConfirmReject()} disabled={rejectSubmitting}>
+              {rejectSubmitting ? "Rejecting..." : "Confirm Reject"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            {REJECT_PRESETS.map((preset) => (
               <button
+                key={preset}
                 type="button"
-                aria-label="Close modal"
-                onClick={() => setRejectModalOrder(null)}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted hover:bg-surface-muted hover:text-ink"
+                onClick={() => setRejectReason(preset)}
+                className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition ${
+                  rejectReason === preset
+                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                    : "border-line bg-surface-muted text-muted hover:text-ink"
+                }`}
               >
-                <X size={16} />
+                {preset}
               </button>
-            </div>
-
-            <div className="mt-4 space-y-3">
-              <div className="flex flex-wrap gap-1.5">
-                {REJECT_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setRejectReason(preset)}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition ${
-                      rejectReason === preset
-                        ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
-                        : "border-line bg-surface-muted text-muted hover:text-ink"
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-              <div>
-                <label htmlFor="reject-reason-input" className="mb-1 block text-xs font-semibold text-ink">
-                  Rejection Reason
-                </label>
-                <textarea
-                  id="reject-reason-input"
-                  rows={2}
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                  placeholder="Enter reason for rejecting this order..."
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-faint outline-none focus:border-rose-500"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <Button variant="secondary" onClick={() => setRejectModalOrder(null)} disabled={rejectSubmitting}>
-                Keep Order
-              </Button>
-              <Button variant="danger" onClick={() => void handleConfirmReject()} disabled={rejectSubmitting}>
-                {rejectSubmitting ? "Rejecting..." : "Confirm Reject"}
-              </Button>
-            </div>
+            ))}
+          </div>
+          <div>
+            <label htmlFor="reject-reason-input" className="mb-1 block text-xs font-semibold text-ink">
+              Rejection Reason
+            </label>
+            <textarea
+              id="reject-reason-input"
+              rows={2}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Enter reason for rejecting this order..."
+              className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-faint outline-none focus:border-rose-500"
+            />
           </div>
         </div>
-      ) : null}
+      </Modal>
 
       {/* =====================================================================
-          MODAL 3: LINE ITEM OOS / SUBSTITUTION PICKER
+          MODAL 3: LINE ITEM OOS / SUBSTITUTION PICKER (@selfx/ui <Modal tone="warning" />)
          ===================================================================== */}
-      {pickExceptionTarget ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => !pickExceptionSubmitting && setPickExceptionTarget(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl border border-line bg-surface p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-10 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
-                  <AlertTriangle size={18} />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="text-[16px] font-semibold tracking-tight text-ink">Item Pick Exception</h2>
-                  <p className="truncate text-xs text-muted">
-                    {pickExceptionTarget.line.qty}× {pickExceptionTarget.line.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setPickExceptionTarget(null)}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted hover:bg-surface-muted hover:text-ink"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      <Modal
+        open={Boolean(pickExceptionTarget)}
+        onClose={() => {
+          if (!pickExceptionSubmitting) setPickExceptionTarget(null);
+        }}
+        size="sm"
+        tone="warning"
+        eyebrow="PICKING EXCEPTION"
+        icon={<AlertTriangle size={18} />}
+        title="Item Pick Exception"
+        description={
+          pickExceptionTarget
+            ? `${pickExceptionTarget.line.qty}× ${pickExceptionTarget.line.name}`
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPickExceptionTarget(null)} disabled={pickExceptionSubmitting}>
+              Cancel
+            </Button>
+            <Button
+              variant={pickExceptionMode === "substituted" ? "primary" : "danger"}
+              onClick={() => void handleSubmitPickException()}
+              disabled={pickExceptionSubmitting}
+            >
+              {pickExceptionSubmitting
+                ? "Saving..."
+                : pickExceptionMode === "substituted"
+                  ? "Save Substitute"
+                  : pickExceptionMode === "damaged"
+                    ? "Mark Damaged"
+                    : "Mark Out of Stock"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: "unavailable" as const, label: "Out of Stock", tone: "rose" },
+                { id: "substituted" as const, label: "Substitute", tone: "amber" },
+                { id: "damaged" as const, label: "Damaged", tone: "rose" },
+              ] as const
+            ).map((opt) => {
+              const active = pickExceptionMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPickExceptionMode(opt.id)}
+                  className={`h-9 cursor-pointer rounded-xl border text-xs font-semibold transition ${
+                    active
+                      ? opt.tone === "amber"
+                        ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                        : "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                      : "border-line bg-surface-muted text-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: "unavailable" as const, label: "Out of Stock", tone: "rose" },
-                  { id: "substituted" as const, label: "Substitute", tone: "amber" },
-                  { id: "damaged" as const, label: "Damaged", tone: "rose" },
-                ] as const
-              ).map((opt) => {
-                const active = pickExceptionMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setPickExceptionMode(opt.id)}
-                    className={`h-9 cursor-pointer rounded-xl border text-xs font-semibold transition ${
-                      active
-                        ? opt.tone === "amber"
-                          ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                          : "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
-                        : "border-line bg-surface-muted text-muted hover:text-ink"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-4 space-y-3">
-              {pickExceptionMode === "substituted" ? (
-                <>
-                  <div>
-                    <label htmlFor="sub-search-input" className="mb-1 block text-xs font-semibold text-ink">
-                      Search Replacement Item in Catalog
-                    </label>
-                    <div className="relative">
-                      <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                      <input
-                        id="sub-search-input"
-                        type="text"
-                        value={subCatalogQuery}
-                        onChange={(e) => setSubCatalogQuery(e.target.value)}
-                        placeholder="Search by product name or SKU..."
-                        className="h-9.5 w-full rounded-xl border border-line bg-surface pl-8 pr-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
-                      />
-                    </div>
-                    {subCatalogLoading ? (
-                      <p className="mt-1.5 text-[11px] text-muted">Searching inventory...</p>
-                    ) : subCatalogResults.length > 0 ? (
-                      <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted p-1.5">
-                        {subCatalogResults.map((item) => {
-                          const selected = substituteItemId === item.id;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => {
-                                setSubstituteItemId(item.id);
-                                setSubstituteName(item.name);
-                              }}
-                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                                selected
-                                  ? "bg-accent text-accent-ink font-semibold"
-                                  : "bg-surface text-ink hover:bg-accent-soft"
-                              }`}
-                            >
-                              <span className="truncate">
-                                {item.name}
-                                {item.sku ? <span className="ml-1.5 font-mono text-[10px] opacity-75">{item.sku}</span> : null}
-                              </span>
-                              {item.selling_price_paise != null ? (
-                                <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                                  {formatInr(item.selling_price_paise)}
-                                </span>
-                              ) : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div>
-                    <label htmlFor="sub-name-input" className="mb-1 block text-xs font-semibold text-ink">
-                      Substitute Item Name
-                    </label>
+          <div className="space-y-3">
+            {pickExceptionMode === "substituted" ? (
+              <>
+                <div>
+                  <label htmlFor="sub-search-input" className="mb-1 block text-xs font-semibold text-ink">
+                    Search Replacement Item in Catalog
+                  </label>
+                  <div className="relative">
+                    <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
                     <input
-                      id="sub-name-input"
+                      id="sub-search-input"
                       type="text"
-                      value={substituteName}
-                      onChange={(e) => {
-                        setSubstituteName(e.target.value);
-                        if (!e.target.value.trim()) setSubstituteItemId(null);
-                      }}
-                      placeholder="e.g. Organic Whole Milk 1L"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
+                      value={subCatalogQuery}
+                      onChange={(e) => setSubCatalogQuery(e.target.value)}
+                      placeholder="Search by product name or SKU..."
+                      className="h-9.5 w-full rounded-xl border border-line bg-surface pl-8 pr-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
                     />
                   </div>
-                </>
-              ) : null}
-
-              <div>
-                <label htmlFor="pick-exception-note" className="mb-1 block text-xs font-semibold text-ink">
-                  Packer Note (Optional)
-                </label>
-                <input
-                  id="pick-exception-note"
-                  type="text"
-                  value={pickExceptionNote}
-                  onChange={(e) => setPickExceptionNote(e.target.value)}
-                  placeholder="e.g. Bin empty, customer approved substitute"
-                  className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <Button variant="secondary" onClick={() => setPickExceptionTarget(null)} disabled={pickExceptionSubmitting}>
-                Cancel
-              </Button>
-              <Button
-                variant={pickExceptionMode === "substituted" ? "primary" : "danger"}
-                onClick={() => void handleSubmitPickException()}
-                disabled={pickExceptionSubmitting}
-              >
-                {pickExceptionSubmitting
-                  ? "Saving..."
-                  : pickExceptionMode === "substituted"
-                    ? "Save Substitute"
-                    : pickExceptionMode === "damaged"
-                      ? "Mark Damaged"
-                      : "Mark Out of Stock"}
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* =====================================================================
-          MODAL 4: ASSIGN / CHANGE DRIVER (GET /api/v1/delivery/drivers)
-         ===================================================================== */}
-      {driverModalOrder ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => !assigningDriverId && setDriverModalOrder(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl border border-line bg-surface p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                  <Bike size={18} />
-                </span>
-                <div>
-                  <h2 className="text-[16px] font-semibold tracking-tight text-ink">
-                    {driverModalOrder.delivery_staff_id ? "Change Delivery Driver" : "Assign Delivery Driver"}
-                  </h2>
-                  <p className="text-xs text-muted">
-                    {driverModalOrder.number} · {driverModalOrder.customer_name || "Customer"}
-                  </p>
+                  {subCatalogLoading ? (
+                    <p className="mt-1.5 text-[11px] text-muted">Searching inventory...</p>
+                  ) : subCatalogResults.length > 0 ? (
+                    <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted p-1.5">
+                      {subCatalogResults.map((item) => {
+                        const selected = substituteItemId === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSubstituteItemId(item.id);
+                              setSubstituteName(item.name);
+                            }}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                              selected
+                                ? "bg-accent text-accent-ink font-semibold"
+                                : "bg-surface text-ink hover:bg-accent-soft"
+                            }`}
+                          >
+                            <span className="truncate">
+                              {item.name}
+                              {item.sku ? <span className="ml-1.5 font-mono text-[10px] opacity-75">{item.sku}</span> : null}
+                            </span>
+                            {item.selling_price_paise != null ? (
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                                {formatInr(item.selling_price_paise)}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setDriverModalOrder(null)}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-xl text-muted hover:bg-surface-muted hover:text-ink"
-              >
-                <X size={16} />
-              </button>
-            </div>
 
-            <div className="relative mt-4">
-              <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                <div>
+                  <label htmlFor="sub-name-input" className="mb-1 block text-xs font-semibold text-ink">
+                    Substitute Item Name
+                  </label>
+                  <input
+                    id="sub-name-input"
+                    type="text"
+                    value={substituteName}
+                    onChange={(e) => {
+                      setSubstituteName(e.target.value);
+                      if (!e.target.value.trim()) setSubstituteItemId(null);
+                    }}
+                    placeholder="e.g. Organic Whole Milk 1L"
+                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
+                  />
+                </div>
+              </>
+            ) : null}
+
+            <div>
+              <label htmlFor="pick-exception-note" className="mb-1 block text-xs font-semibold text-ink">
+                Packer Note (Optional)
+              </label>
               <input
+                id="pick-exception-note"
                 type="text"
-                value={driverSearch}
-                onChange={(e) => setDriverSearch(e.target.value)}
-                placeholder="Search driver by name, phone, vehicle..."
-                className="h-9.5 w-full rounded-xl border border-line bg-surface-muted pl-8 pr-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent focus:bg-surface"
+                value={pickExceptionNote}
+                onChange={(e) => setPickExceptionNote(e.target.value)}
+                placeholder="e.g. Bin empty, customer approved substitute"
+                className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent"
               />
             </div>
-
-            <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-0.5">
-              {driversLoading ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted">
-                  <RefreshCw size={14} className="animate-spin text-accent" />
-                  <span>Loading drivers...</span>
-                </div>
-              ) : filteredDrivers.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-line bg-surface-muted/40 py-8 text-center">
-                  <p className="text-xs font-semibold text-ink">No delivery drivers available</p>
-                  <p className="mt-1 text-[11px] text-muted">Add drivers in Delivery Desk to assign dispatches.</p>
-                </div>
-              ) : (
-                filteredDrivers.map((driver) => {
-                  const name = driver.name || driver.display_name || "Driver";
-                  const isAssigned = driverModalOrder.delivery_staff_id === driver.id;
-                  const isBusy = assigningDriverId === driver.id;
-                  return (
-                    <button
-                      key={driver.id}
-                      type="button"
-                      disabled={Boolean(assigningDriverId)}
-                      onClick={() => void handleAssignDriver(driver)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                        isAssigned
-                          ? "border-accent bg-accent-soft/70"
-                          : "border-line bg-surface hover:border-accent/50 hover:bg-surface-muted/60"
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                            isAssigned ? "bg-accent text-accent-ink" : "bg-surface-muted text-ink"
-                          }`}
-                        >
-                          {name.slice(0, 2).toUpperCase()}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-semibold text-ink">{name}</span>
-                            <span
-                              className={`size-2 shrink-0 rounded-full ${
-                                driver.is_online !== false ? "bg-emerald-500" : "bg-slate-400"
-                              }`}
-                              title={driver.is_online !== false ? "Online" : "Offline"}
-                            />
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                            {driver.phone ? <span>{driver.phone}</span> : null}
-                            {driver.vehicle_type || driver.vehicle ? (
-                              <span>· {driver.vehicle_type || driver.vehicle}</span>
-                            ) : null}
-                            {driver.vehicle_number ? (
-                              <span className="font-mono">{driver.vehicle_number}</span>
-                            ) : null}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        {isBusy ? (
-                          <RefreshCw size={14} className="animate-spin text-accent" />
-                        ) : isAssigned ? (
-                          <span className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-ink">
-                            Assigned
-                          </span>
-                        ) : (
-                          <span className="rounded-md border border-line bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-muted tabular-nums">
-                            {driver.active_orders_count ?? 0} active
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="mt-4 flex justify-end">
-              <Button variant="secondary" onClick={() => setDriverModalOrder(null)} disabled={Boolean(assigningDriverId)}>
-                Cancel
-              </Button>
-            </div>
           </div>
         </div>
-      ) : null}
+      </Modal>
+
+      {/* =====================================================================
+          MODAL 4: ASSIGN / CHANGE DRIVER (@selfx/ui <Modal tone="brand" />)
+         ===================================================================== */}
+      <Modal
+        open={Boolean(driverModalOrder)}
+        onClose={() => {
+          if (!assigningDriverId) setDriverModalOrder(null);
+        }}
+        size="sm"
+        tone="brand"
+        eyebrow="DISPATCH & DELIVERY"
+        icon={<Bike size={18} />}
+        title={driverModalOrder?.delivery_staff_id ? "Change Delivery Driver" : "Assign Delivery Driver"}
+        description={
+          driverModalOrder
+            ? `${driverModalOrder.number} · ${driverModalOrder.customer_name || "Customer"}`
+            : undefined
+        }
+        footer={
+          <Button variant="secondary" onClick={() => setDriverModalOrder(null)} disabled={Boolean(assigningDriverId)}>
+            Cancel
+          </Button>
+        }
+      >
+        <div className="space-y-3">
+          <div className="relative">
+            <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              type="text"
+              value={driverSearch}
+              onChange={(e) => setDriverSearch(e.target.value)}
+              placeholder="Search driver by name, phone, vehicle..."
+              className="h-9.5 w-full rounded-xl border border-line bg-surface-muted pl-8 pr-3 text-xs text-ink placeholder:text-faint outline-none focus:border-accent focus:bg-surface"
+            />
+          </div>
+
+          <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
+            {driversLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted">
+                <RefreshCw size={14} className="animate-spin text-accent" />
+                <span>Loading drivers...</span>
+              </div>
+            ) : filteredDrivers.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-line bg-surface-muted/40 py-8 text-center">
+                <p className="text-xs font-semibold text-ink">No delivery drivers available</p>
+                <p className="mt-1 text-[11px] text-muted">Add drivers in Delivery Desk to assign dispatches.</p>
+              </div>
+            ) : (
+              filteredDrivers.map((driver) => {
+                const name = driver.name || driver.display_name || "Driver";
+                const isAssigned = driverModalOrder?.delivery_staff_id === driver.id;
+                const isBusy = assigningDriverId === driver.id;
+                return (
+                  <button
+                    key={driver.id}
+                    type="button"
+                    disabled={Boolean(assigningDriverId)}
+                    onClick={() => void handleAssignDriver(driver)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isAssigned
+                        ? "border-accent bg-accent-soft/70"
+                        : "border-line bg-surface hover:border-accent/50 hover:bg-surface-muted/60"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                          isAssigned ? "bg-accent text-accent-ink" : "bg-surface-muted text-ink"
+                        }`}
+                      >
+                        {name.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[13px] font-semibold text-ink">{name}</span>
+                          <span
+                            className={`size-2 shrink-0 rounded-full ${
+                              driver.is_online !== false ? "bg-emerald-500" : "bg-slate-400"
+                            }`}
+                            title={driver.is_online !== false ? "Online" : "Offline"}
+                          />
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                          {driver.phone ? <span>{driver.phone}</span> : null}
+                          {driver.vehicle_type || driver.vehicle ? (
+                            <span>· {driver.vehicle_type || driver.vehicle}</span>
+                          ) : null}
+                          {driver.vehicle_number ? (
+                            <span className="font-mono">{driver.vehicle_number}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      {isBusy ? (
+                        <RefreshCw size={14} className="animate-spin text-accent" />
+                      ) : isAssigned ? (
+                        <span className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-ink">
+                          Assigned
+                        </span>
+                      ) : (
+                        <span className="rounded-md border border-line bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-muted tabular-nums">
+                          {driver.active_orders_count ?? 0} active
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </Modal>
 
       {/* =====================================================================
           MODAL 5 & 6: WHY THIS LOCATION? & REASSIGN FULFILLMENT LOCATION
@@ -3468,20 +3303,23 @@ function StoreDisplayContent() {
             className="flex h-full w-full max-w-md flex-col border-l border-line bg-surface shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-9 items-center justify-center rounded-xl bg-accent text-accent-ink">
-                  <Printer size={17} />
+            {/* Vivid Gradient Drawer Header */}
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-accent via-accent to-accent-strong px-5 py-4 text-accent-ink">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/20 bg-white/15 text-white backdrop-blur-xs">
+                  <Printer size={18} />
                 </span>
-                <div>
-                  <h2 className="text-[15px] font-semibold tracking-tight text-ink">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/80">
+                    PRINT DISPATCH
+                  </p>
+                  <h2 className="truncate text-[16px] font-bold leading-tight tracking-tight text-white">
                     {isWarehouseHub ? "Warehouse Printers & Queue" : "Store Printers & Queue"}
                   </h2>
-                  <p className="text-[11.5px] text-muted">{activeLocationTitle}</p>
+                  <p className="truncate text-[11.5px] text-white/85">{activeLocationTitle}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -3489,7 +3327,7 @@ function StoreDisplayContent() {
                     void loadPrintJobs(storeId);
                   }}
                   title="Refresh printers & queue"
-                  className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
+                  className="grid size-8 cursor-pointer place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
                 >
                   <RefreshCw size={14} className={loadingPrintJobs ? "animate-spin" : ""} />
                 </button>
@@ -3497,7 +3335,7 @@ function StoreDisplayContent() {
                   type="button"
                   onClick={() => setPrinterDrawerOpen(false)}
                   aria-label="Close printer drawer"
-                  className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
+                  className="grid size-8 cursor-pointer place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
                 >
                   <X size={15} />
                 </button>
@@ -3949,6 +3787,7 @@ function FulfillmentOrderCard({
   }, [printMenuOpen]);
 
   const status = (order.status || "").toLowerCase();
+  const packingStatus = (order.packing_status || "new").toLowerCase();
   const token = plainToken(order.token_number, order.token_display || order.display_token);
   const cod = isCodOrder(order);
   const prepaid = isPrepaidPaid(order);
@@ -3956,7 +3795,8 @@ function FulfillmentOrderCard({
   const addressSnippet = buildAddressSnippet(order);
   const lines = order.lines || [];
   const isKiosk = isKioskOrder(order);
-  const routingSummary = !isKiosk ? getRoutingSummary(order) : null;
+  const isCounter = isCounterOrder(order);
+  const routingSummary = !isKiosk && !isCounter ? getRoutingSummary(order) : null;
 
   // Pick progress for Column 2 (Packing) & summary for Column 3 (Ready)
   const pickedCount = lines.filter((l) => {
@@ -3972,8 +3812,9 @@ function FulfillmentOrderCard({
 
   // Compact Dispatched Card (Column 4)
   if (column === "dispatched") {
-    const statusLabel =
-      status === "delivered"
+    const statusLabel = isCounter
+      ? "Collected"
+      : status === "delivered"
         ? "Delivered"
         : status === "picked_up" || status === "completed"
           ? "Picked Up"
@@ -3990,14 +3831,21 @@ function FulfillmentOrderCard({
               </span>
             ) : null}
             <div className="min-w-0">
-              <a
-                href={`/orders/${order.id}`}
-                className="block truncate text-[13.5px] font-bold tracking-tight text-ink hover:text-accent hover:underline"
-              >
-                {order.number}
-              </a>
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={`/orders/${order.id}`}
+                  className="block truncate text-[13.5px] font-bold tracking-tight text-ink hover:text-accent hover:underline"
+                >
+                  {order.number}
+                </a>
+                {isCounter ? (
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.2 text-[9.5px] font-bold uppercase text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-300">
+                    POS Counter
+                  </span>
+                ) : null}
+              </div>
               <p className="truncate text-[11px] text-muted">
-                {order.customer_name || "Customer"} · {order.items_count ?? lines.length} items ·{" "}
+                {order.customer_name || (isCounter ? "Walk-in Customer" : "Customer")} · {order.items_count ?? lines.length} items ·{" "}
                 <span className="font-semibold text-ink tabular-nums">{formatInr(order.total_paise || 0)}</span>
               </p>
             </div>
@@ -4014,7 +3862,7 @@ function FulfillmentOrderCard({
               <Clock size={10.5} />
               {formatFrozenTimestamp(order)}
             </span>
-            {!isKiosk && (routingSummary?.distanceLabel || routingSummary?.hasLog) ? (
+            {!isKiosk && !isCounter && (routingSummary?.distanceLabel || routingSummary?.hasLog) ? (
               <button
                 type="button"
                 onClick={onInspectRouting}
@@ -4026,7 +3874,7 @@ function FulfillmentOrderCard({
               </button>
             ) : null}
           </div>
-          {order.delivery_staff_name ? (
+          {!isCounter && order.delivery_staff_name ? (
             <span className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-semibold text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300">
               <Bike size={10.5} className="shrink-0" />
               <span className="truncate">{order.delivery_staff_name}</span>
@@ -4048,7 +3896,7 @@ function FulfillmentOrderCard({
             </button>
             {printMenuOpen ? (
               <PrintSplitPopover
-                hasSaleId={Boolean(order.sale_id)}
+                hasSaleId={Boolean(order.sale_id || isCounter)}
                 onSelect={(m) => {
                   setPrintMenuOpen(false);
                   onPrint(m);
@@ -4058,7 +3906,7 @@ function FulfillmentOrderCard({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {status === "out_for_delivery" && canManageOrders ? (
+            {!isCounter && status === "out_for_delivery" && canManageOrders ? (
               <button
                 type="button"
                 disabled={busy}
@@ -4090,8 +3938,13 @@ function FulfillmentOrderCard({
         ? "bg-amber-600 text-white"
         : "bg-accent text-accent-ink";
 
-  const statusMicroBadge =
-    status === "placed"
+  const statusMicroBadge = isCounter
+    ? packingStatus === "packing" || packingStatus === "preparing"
+      ? { label: "Packing", cls: "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300" }
+      : packingStatus === "ready" || packingStatus === "prepared"
+        ? { label: "Ready", cls: "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300" }
+        : { label: "New", cls: "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300" }
+    : status === "placed"
       ? { label: "New", cls: "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300" }
       : status === "accepted"
         ? { label: "Accepted", cls: "border-sky-200 bg-surface-muted text-sky-700 dark:border-sky-500/30 dark:text-sky-300" }
@@ -4113,24 +3966,31 @@ function FulfillmentOrderCard({
             <span className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${statusMicroBadge.cls}`}>
               {statusMicroBadge.label}
             </span>
-            <span className="inline-flex items-center gap-1 truncate text-[10.5px] font-semibold uppercase tracking-wide text-muted">
-              {isKioskOrder(order) ? (
-                <>
-                  <ShoppingBag size={11} className="shrink-0 text-accent" />
-                  <span>Kiosk</span>
-                </>
-              ) : order.fulfillment === "pickup" ? (
-                <>
-                  <ShoppingBag size={11} className="shrink-0 text-sky-600 dark:text-sky-400" />
-                  <span>Pickup</span>
-                </>
-              ) : (
-                <>
-                  <Truck size={11} className="shrink-0 text-sky-600 dark:text-sky-400" />
-                  <span>Delivery</span>
-                </>
-              )}
-            </span>
+            {isCounter ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-300">
+                <Receipt size={10} className="shrink-0" />
+                <span>POS Counter</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 truncate text-[10.5px] font-semibold uppercase tracking-wide text-muted">
+                {isKioskOrder(order) ? (
+                  <>
+                    <ShoppingBag size={11} className="shrink-0 text-accent" />
+                    <span>Kiosk</span>
+                  </>
+                ) : order.fulfillment === "pickup" ? (
+                  <>
+                    <ShoppingBag size={11} className="shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span>Pickup</span>
+                  </>
+                ) : (
+                  <>
+                    <Truck size={11} className="shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span>Delivery</span>
+                  </>
+                )}
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -4149,7 +4009,7 @@ function FulfillmentOrderCard({
               {printMenuOpen ? (
                 <PrintSplitPopover
                   alignRight
-                  hasSaleId={Boolean(order.sale_id)}
+                  hasSaleId={Boolean(order.sale_id || isCounter)}
                   onSelect={(m) => {
                     setPrintMenuOpen(false);
                     onPrint(m);
@@ -4182,8 +4042,13 @@ function FulfillmentOrderCard({
             </div>
           </div>
 
-          {/* Payment Pill: PREPAID ✓ vs COD ₹... */}
-          {cod ? (
+          {/* Payment Pill: PAID / PREPAID ✓ vs COD ₹... */}
+          {isCounter ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-bold text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300">
+              <span>{(order.payment_status || "paid").toLowerCase() === "paid" ? "PAID" : (order.payment_status || "PAID").toUpperCase()}</span>
+              <Check size={10.5} strokeWidth={2.5} />
+            </span>
+          ) : cod ? (
             <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-bold text-amber-800 tabular-nums dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300">
               COD {formatInr(order.total_paise || 0)}
             </span>
@@ -4212,7 +4077,7 @@ function FulfillmentOrderCard({
             <span>{promise.label}</span>
           </span>
 
-          {canManageOrders && order.fulfillment === "delivery" ? (
+          {!isCounter && canManageOrders && order.fulfillment === "delivery" ? (
             <button
               type="button"
               onClick={onEditEstDelivery}
@@ -4223,7 +4088,7 @@ function FulfillmentOrderCard({
             </button>
           ) : null}
 
-          {!isKiosk && (routingSummary?.distanceLabel || routingSummary?.hasLog) ? (
+          {!isKiosk && !isCounter && (routingSummary?.distanceLabel || routingSummary?.hasLog) ? (
             <button
               type="button"
               onClick={onInspectRouting}
@@ -4285,7 +4150,7 @@ function FulfillmentOrderCard({
       ) : null}
 
       {/* Stage-Specific Body */}
-      {column === "packing" ? (
+      {column === "packing" && !isCounter ? (
         <div className="flex-1 px-3.5 py-3">
           {/* Live Pick Progress Bar */}
           <div className="mb-2.5">
@@ -4522,7 +4387,61 @@ function FulfillmentOrderCard({
 
       {/* Action Footer */}
       <div className="space-y-2 border-t border-line bg-surface-muted/30 p-3">
-        {column === "incoming" && status === "placed" ? (
+        {isCounter && column === "incoming" ? (
+          <button
+            type="button"
+            disabled={busy || !canManageOrders}
+            onClick={onStartPacking}
+            className="flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 text-[12.5px] font-semibold text-white shadow-2xs transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy ? <RefreshCw size={13.5} className="animate-spin" /> : null}
+            <span>Start Packing</span>
+            <ArrowRight size={14} />
+          </button>
+        ) : isCounter && column === "packing" ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy || !canManageOrders}
+              onClick={onRevertToAccepted}
+              className="flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-muted transition hover:bg-surface-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ArrowLeft size={12.5} />
+              <span>Back</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || !canManageOrders}
+              onClick={onMarkReady}
+              className="flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 text-[12.5px] font-semibold text-white shadow-2xs transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {busy ? <RefreshCw size={13.5} className="animate-spin" /> : null}
+              <span>Mark Ready</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        ) : isCounter && column === "ready" ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy || !canManageOrders}
+              onClick={onRevertToPacking}
+              className="flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-muted transition hover:bg-surface-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ArrowLeft size={12.5} />
+              <span>Back</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || !canManageOrders}
+              onClick={onMarkPickedUp}
+              className="flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[12.5px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {busy ? <RefreshCw size={13.5} className="animate-spin" /> : <Check size={14} />}
+              <span>Mark Collected</span>
+            </button>
+          </div>
+        ) : column === "incoming" && status === "placed" ? (
           <>
             <button
               type="button"

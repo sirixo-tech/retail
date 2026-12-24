@@ -68,7 +68,6 @@ export default function PosSalesReportPage() {
           <option value="cash">Cash</option>
           <option value="upi">UPI</option>
           <option value="card">Card</option>
-          <option value="khata">Khata</option>
         </select>
       }
     >

@@ -17,6 +17,7 @@ import type {
   FleetVehicleDto,
   FleetVehicleStatus,
 } from "./types";
+import { getTelemetryBadgeInfo, isColdChainBreached } from "./telemetry-status";
 
 export type FleetDispatchMapProps = {
   googleMapsApiKey: string | null;
@@ -427,13 +428,17 @@ function getVehicleBadgeColor(status: FleetVehicleStatus, isSelected: boolean): 
 
 function formatCapsuleText(vehicle: FleetVehicleDto): string {
   const speed = Math.round(vehicle.last_speed_kmh || 0);
+  const tempSuffix =
+    vehicle.is_cold_chain && typeof vehicle.last_temp_c === "number"
+      ? ` · ${vehicle.last_temp_c.toFixed(1)}°C`
+      : "";
   if (vehicle.status === "in_transit" || vehicle.status === "delayed") {
-    return `${vehicle.code} · ${speed} km/h`;
+    return `${vehicle.code} · ${speed} km/h${tempSuffix}`;
   }
   if (vehicle.status === "maintenance") {
-    return `${vehicle.code} · Maint.`;
+    return `${vehicle.code} · Maint.${tempSuffix}`;
   }
-  return `${vehicle.code} · Idle`;
+  return `${vehicle.code} · Idle${tempSuffix}`;
 }
 
 function createVehicleMarkerIcon(params: {
@@ -442,18 +447,30 @@ function createVehicleMarkerIcon(params: {
   isSelected: boolean;
   isHovered: boolean;
   labelText: string;
+  telemetryText?: string;
+  telemetryDotHex?: string;
+  coldChainBreached?: boolean;
 }): { url: string; width: number; height: number; anchorX: number; anchorY: number } {
-  const { status, headingDeg, isSelected, isHovered, labelText } = params;
+  const {
+    status,
+    headingDeg,
+    isSelected,
+    isHovered,
+    labelText,
+    telemetryText,
+    telemetryDotHex = "#94A3B8",
+    coldChainBreached = false,
+  } = params;
   const isMoving = status === "in_transit" || status === "delayed";
   const circleFill = getVehicleBadgeColor(status, isSelected);
   const showCapsule = isSelected || isHovered;
   const roundedHeading = Math.round(headingDeg);
   const radius = isSelected ? 15.5 : 13.5;
 
-  const width = showCapsule ? 184 : 52;
-  const height = showCapsule ? 86 : 52;
+  const width = showCapsule ? 228 : 52;
+  const height = showCapsule ? 102 : 52;
   const cx = width / 2;
-  const cy = showCapsule ? 58 : 26;
+  const cy = showCapsule ? 74 : 26;
 
   const pulseHalo =
     isSelected && isMoving
@@ -479,18 +496,27 @@ function createVehicleMarkerIcon(params: {
         <circle cx="11.8" cy="10.2" r="1.5" fill="#E2E8F0"/>
       </g>`;
 
-  const statusDotColor =
-    status === "in_transit" ? "#34D399" : status === "delayed" ? "#FBBF24" : "#94A3B8";
+  const statusDotColor = coldChainBreached
+    ? "#F43F5E"
+    : status === "in_transit"
+      ? "#34D399"
+      : status === "delayed"
+        ? "#FBBF24"
+        : "#94A3B8";
   const safeLabel = escapeXml(labelText);
-  const pillWidth = Math.min(176, Math.max(92, labelText.length * 6.8 + 26));
+  const safeTelemetry = escapeXml(telemetryText || "No GPS Yet");
+  const longestLen = Math.max(labelText.length, (telemetryText || "No GPS Yet").length);
+  const pillWidth = Math.min(220, Math.max(126, longestLen * 6.4 + 28));
   const pillX = cx - pillWidth / 2;
 
   const capsule = showCapsule
     ? `<g>
-        <rect x="${pillX}" y="6" width="${pillWidth}" height="24" rx="12" fill="#0F172A" fill-opacity="0.94" stroke="#334155" stroke-width="1"/>
-        <path d="M${cx - 5} 30 L${cx} 35 L${cx + 5} 30 Z" fill="#0F172A" fill-opacity="0.94"/>
-        <circle cx="${pillX + 12}" cy="18" r="3.2" fill="${statusDotColor}"/>
-        <text x="${pillX + 21}" y="21.8" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#F8FAFC">${safeLabel}</text>
+        <rect x="${pillX}" y="6" width="${pillWidth}" height="38" rx="11" fill="#0F172A" fill-opacity="0.95" stroke="${coldChainBreached ? "#F43F5E" : "#334155"}" stroke-width="${coldChainBreached ? "1.4" : "1"}"/>
+        <path d="M${cx - 5} 44 L${cx} 49 L${cx + 5} 44 Z" fill="#0F172A" fill-opacity="0.95"/>
+        <circle cx="${pillX + 12}" cy="18.5" r="3" fill="${statusDotColor}"/>
+        <text x="${pillX + 20}" y="22" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#F8FAFC">${safeLabel}</text>
+        <circle cx="${pillX + 12}" cy="33.5" r="2.6" fill="${telemetryDotHex}"/>
+        <text x="${pillX + 20}" y="36.5" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#CBD5E1">${safeTelemetry}</text>
       </g>`
     : "";
 
@@ -756,12 +782,16 @@ export function FleetDispatchMap({
       if (!gMaps) return;
       const isSelected = selectedIdRef.current === vehicle.id;
       const isHovered = hoveredIdRef.current === vehicle.id;
+      const telemetryBadge = getTelemetryBadgeInfo(vehicle);
       const iconSpec = createVehicleMarkerIcon({
         status: vehicle.status,
         headingDeg,
         isSelected,
         isHovered,
         labelText: formatCapsuleText(vehicle),
+        telemetryText: telemetryBadge.label,
+        telemetryDotHex: telemetryBadge.dotHex,
+        coldChainBreached: isColdChainBreached(vehicle),
       });
       marker.setIcon({
         url: iconSpec.url,
@@ -1879,9 +1909,13 @@ export function FleetDispatchMap({
                 const r = isSelected ? 15.5 : 13.5;
                 const showCapsule = isSelected || isHovered;
                 const label = formatCapsuleText(vehicle);
-                const pillW = Math.min(176, Math.max(94, label.length * 6.8 + 26));
-                const dotColor =
-                  vehicle.status === "in_transit"
+                const telemetryBadge = getTelemetryBadgeInfo(vehicle);
+                const breached = isColdChainBreached(vehicle);
+                const longestLen = Math.max(label.length, telemetryBadge.label.length);
+                const pillW = Math.min(220, Math.max(126, longestLen * 6.4 + 28));
+                const dotColor = breached
+                  ? "#F43F5E"
+                  : vehicle.status === "in_transit"
                     ? "#34D399"
                     : vehicle.status === "delayed"
                       ? "#FBBF24"
@@ -1925,28 +1959,38 @@ export function FleetDispatchMap({
 
                     {/* Floating Dark Capsule Label on Selected / Hovered */}
                     {showCapsule && (
-                      <g transform="translate(0, -34)">
+                      <g transform="translate(0, -40)">
                         <rect
                           x={-pillW / 2}
-                          y={-18}
+                          y={-26}
                           width={pillW}
-                          height={24}
-                          rx={12}
+                          height={38}
+                          rx={11}
                           fill="#0F172A"
-                          fillOpacity="0.94"
-                          stroke="#334155"
-                          strokeWidth="1"
+                          fillOpacity="0.95"
+                          stroke={breached ? "#F43F5E" : "#334155"}
+                          strokeWidth={breached ? "1.4" : "1"}
                         />
-                        <path d="M-5 6 L0 11 L5 6 Z" fill="#0F172A" fillOpacity="0.94" />
-                        <circle cx={-pillW / 2 + 12} cy={-6} r={3.2} fill={dotColor} />
+                        <path d="M-5 12 L0 17 L5 12 Z" fill="#0F172A" fillOpacity="0.95" />
+                        <circle cx={-pillW / 2 + 12} cy={-13.5} r={3} fill={dotColor} />
                         <text
-                          x={-pillW / 2 + 21}
-                          y={-2.2}
+                          x={-pillW / 2 + 20}
+                          y={-10}
                           fontSize="11"
                           fontWeight="600"
                           fill="#F8FAFC"
                         >
                           {label}
+                        </text>
+                        <circle cx={-pillW / 2 + 12} cy={1.5} r={2.6} fill={telemetryBadge.dotHex} />
+                        <text
+                          x={-pillW / 2 + 20}
+                          y={4.5}
+                          fontSize="9.5"
+                          fontWeight="600"
+                          fill="#CBD5E1"
+                        >
+                          {telemetryBadge.label}
                         </text>
                       </g>
                     )}

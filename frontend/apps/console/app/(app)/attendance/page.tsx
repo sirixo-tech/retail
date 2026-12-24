@@ -142,8 +142,8 @@ export default function AttendancePage() {
       </div>
 
       {/* Attendance Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs">
+      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+        <table className="w-full min-w-[560px] text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/70 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <th className="px-5 py-3">Staff Member</th>

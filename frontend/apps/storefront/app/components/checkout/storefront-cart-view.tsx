@@ -30,6 +30,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -37,12 +38,14 @@ import {
 import { StorefrontSchedulePanel } from "./storefront-schedule-modal";
 import {
   formatPaise,
+  lookupStorefrontGiftCard,
   type CartQuote,
   type DeliveryPromiseInfo,
   type GuestDeliveryDetails,
   type StorefrontAddress,
   type StorefrontCoupon,
   type StorefrontCustomer,
+  type StorefrontPublicPromotion,
   type ThemePalette,
 } from "../../lib/storefront-client";
 
@@ -101,9 +104,14 @@ interface StorefrontCartViewProps {
   onRetryQuote?: () => void;
   deliveryPromise?: DeliveryPromiseInfo | null;
   coupons: StorefrontCoupon[];
+  promotions?: StorefrontPublicPromotion[];
   appliedCouponCode: string;
   onApplyCoupon: (code: string) => void;
   onRemoveCoupon: () => void;
+  appliedGiftCardCode?: string;
+  appliedGiftCardPin?: string;
+  onApplyGiftCard?: (code: string, pin?: string) => void;
+  onRemoveGiftCard?: () => void;
   recommendations: CartRecommendationItem[];
   recommendationHeadline?: string;
   showRuleRecommendations?: boolean;
@@ -171,9 +179,14 @@ export function StorefrontCartView({
   onRetryQuote,
   deliveryPromise,
   coupons,
+  promotions = [],
   appliedCouponCode,
   onApplyCoupon,
   onRemoveCoupon,
+  appliedGiftCardCode = "",
+  appliedGiftCardPin = "",
+  onApplyGiftCard,
+  onRemoveGiftCard,
   recommendations,
   recommendationHeadline,
   showRuleRecommendations = false,
@@ -212,6 +225,17 @@ export function StorefrontCartView({
 }: StorefrontCartViewProps) {
   const [couponsModalOpen, setCouponsModalOpen] = useState(false);
   const [manualCouponInput, setManualCouponInput] = useState("");
+  const [giftCardExpanded, setGiftCardExpanded] = useState(Boolean(appliedGiftCardCode));
+  const [giftCardCodeInput, setGiftCardCodeInput] = useState(appliedGiftCardCode);
+  const [giftCardPinInput, setGiftCardPinInput] = useState(appliedGiftCardPin);
+  const [giftCardChecking, setGiftCardChecking] = useState(false);
+  const [giftCardLookupError, setGiftCardLookupError] = useState<string | null>(null);
+  const [giftCardRequiresPin, setGiftCardRequiresPin] = useState(false);
+  const [giftCardLookupInfo, setGiftCardLookupInfo] = useState<{
+    code: string;
+    balance_paise: number;
+    expires_at: string | null;
+  } | null>(null);
   const [gstExpanded, setGstExpanded] = useState(Boolean(gstin));
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
@@ -327,6 +351,48 @@ export function StorefrontCartView({
     [recommendations, cart],
   );
 
+  useEffect(() => {
+    if (!appliedGiftCardCode) {
+      setGiftCardLookupInfo(null);
+      setGiftCardLookupError(null);
+      setGiftCardRequiresPin(false);
+    } else {
+      setGiftCardCodeInput(appliedGiftCardCode);
+      setGiftCardExpanded(true);
+    }
+  }, [appliedGiftCardCode]);
+
+  const handleLookupAndApplyGiftCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = giftCardCodeInput.trim().toUpperCase();
+    const cleanPin = giftCardPinInput.trim();
+    if (!cleanCode) {
+      setGiftCardLookupError("Enter your gift card code.");
+      return;
+    }
+    if (!storeSlug.trim() || !onApplyGiftCard) return;
+    setGiftCardChecking(true);
+    setGiftCardLookupError(null);
+    try {
+      const res = await lookupStorefrontGiftCard(storeSlug, cleanCode, cleanPin || undefined);
+      if (!res.valid) {
+        setGiftCardLookupInfo(null);
+        setGiftCardRequiresPin(Boolean(res.requires_pin));
+        setGiftCardLookupError(res.error);
+        return;
+      }
+      setGiftCardRequiresPin(false);
+      setGiftCardLookupInfo({
+        code: res.code,
+        balance_paise: res.balance_paise,
+        expires_at: res.expires_at,
+      });
+      onApplyGiftCard(res.code, cleanPin || undefined);
+    } finally {
+      setGiftCardChecking(false);
+    }
+  };
+
   if (!open) return null;
 
   const isLoggedIn = Boolean(customer);
@@ -344,7 +410,43 @@ export function StorefrontCartView({
   const unavailableLines = quote?.unavailable_lines ?? [];
   const hasUnavailable = unavailableLines.length > 0;
   const grandTotalPaise = quote?.grand_total_paise ?? 0;
+  const promoDiscountPaise = quote?.promo_discount_paise ?? 0;
+  const appliedPromotions = Array.isArray(quote?.applied_promotions) ? quote.applied_promotions : [];
+  const freeItems = Array.isArray(quote?.free_items) ? quote.free_items : [];
+  const lineDiscounts = (quote?.line_discounts && typeof quote.line_discounts === "object"
+    ? quote.line_discounts
+    : {}) as Record<string, number>;
+  const giftCardDiscountPaise = quote?.gift_card_discount_paise ?? 0;
+  const appliedGiftCard = quote?.applied_gift_card ?? null;
+  const payableTotalPaise =
+    typeof quote?.payable_total_paise === "number"
+      ? quote.payable_total_paise
+      : Math.max(0, grandTotalPaise - giftCardDiscountPaise);
   const totalSavingsPaise = quote?.total_savings_paise ?? 0;
+  const freeQtyByItemId = new Map<string, { qty: number; promoName: string }>();
+  for (const fi of freeItems) {
+    if (!fi?.store_item_id) continue;
+    const prev = freeQtyByItemId.get(fi.store_item_id);
+    freeQtyByItemId.set(fi.store_item_id, {
+      qty: (prev?.qty ?? 0) + Math.max(1, Number(fi.qty || 1)),
+      promoName: fi.promotion_name || prev?.promoName || "Offer",
+    });
+  }
+  const availableItemIdSet = new Set(availableLines.map((l) => l.store_item_id));
+  const standaloneFreeItems = freeItems.filter(
+    (fi) => fi?.store_item_id && !availableItemIdSet.has(fi.store_item_id),
+  );
+  const mintBadgeStyle = palette.isDark
+    ? {
+        backgroundColor: "#102B1E",
+        borderColor: "#2F9E66",
+        color: "#7AE2A8",
+      }
+    : {
+        backgroundColor: "#EBF9F1",
+        borderColor: "#2F9E66",
+        color: "#146C43",
+      };
   const etaLabel =
     quote?.delivery_promise?.estimated_delivery_label ||
     deliveryPromise?.estimated_delivery_label ||
@@ -622,6 +724,63 @@ export function StorefrontCartView({
           ) : null}
         </div>
 
+        {/* Auto-Applied BOGO / Buy X Get Y / Slab Promotions Banner Strip (Mint Green) */}
+        {appliedPromotions.length > 0 ? (
+          <div
+            className="border-b px-3 py-2.5 sm:px-4 sm:py-3 space-y-1.5"
+            style={{
+              borderColor: palette.border,
+              backgroundColor: palette.isDark ? "#0D2318" : "#F0FDF4",
+            }}
+          >
+            {appliedPromotions.map((ap) => (
+              <div
+                key={`${ap.id}-${ap.name}`}
+                className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11.5px] sm:text-[12.5px] font-bold"
+                style={mintBadgeStyle}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {ap.name}
+                    {ap.discount_paise > 0
+                      ? ` — Saved ${formatPaise(ap.discount_paise, currencySymbol)}`
+                      : " Applied"}
+                  </span>
+                </div>
+                <span className="shrink-0 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide text-white">
+                  {ap.auto_applied ? "Auto" : ap.code || "Offer"}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : promotions.length > 0 ? (
+          <div
+            className="border-b px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar"
+            style={{
+              borderColor: palette.border,
+              backgroundColor: palette.isDark ? "#131C18" : "#F7FEF9",
+            }}
+          >
+            <span
+              className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-extrabold uppercase tracking-wide"
+              style={{ color: palette.success }}
+            >
+              <Sparkles className="size-3" />
+              <span>Offers:</span>
+            </span>
+            {promotions.slice(0, 4).map((p) => (
+              <span
+                key={p.id}
+                className="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap"
+                style={mintBadgeStyle}
+              >
+                {p.name}
+              </span>
+            ))}
+          </div>
+        ) : null}
+
         {/* Image 3 Item Rows */}
         {quoteLoading && availableLines.length === 0 ? (
           <div className="px-3 py-6 sm:px-4 sm:py-8 text-center text-[12px] sm:text-[13px]" style={{ color: palette.muted }}>
@@ -631,6 +790,9 @@ export function StorefrontCartView({
           <div className="divide-y px-3 sm:px-4" style={{ borderColor: palette.border }}>
             {availableLines.map((line) => {
               const isPopping = poppedLineId === line.store_item_id;
+              const freeInfo = freeQtyByItemId.get(line.store_item_id);
+              const linePromoDiscPaise = Math.max(0, Number(lineDiscounts[line.store_item_id] ?? 0));
+              const effectiveLinePaise = Math.max(0, line.line_total_paise - linePromoDiscPaise);
               return (
                 <div
                   key={line.store_item_id}
@@ -652,17 +814,33 @@ export function StorefrontCartView({
                       )}
                     </div>
                     <div className="min-w-0 pt-0.5">
-                      <div
-                        className="line-clamp-2 text-[12px] sm:text-[13.5px] font-semibold leading-snug"
-                        style={{ color: palette.text }}
-                      >
-                        {line.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="line-clamp-2 text-[12px] sm:text-[13.5px] font-semibold leading-snug"
+                          style={{ color: palette.text }}
+                        >
+                          {line.name}
+                        </span>
+                        {freeInfo ? (
+                          <span
+                            className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide"
+                            style={mintBadgeStyle}
+                          >
+                            {freeInfo.qty > 1 ? `${freeInfo.qty} FREE` : "FREE"}
+                          </span>
+                        ) : null}
                       </div>
                       {(line.unit || line.size || line.color) ? (
                         <div className="mt-0.5 sm:mt-1 flex flex-wrap items-center gap-1 sm:gap-1.5 text-[10.5px] sm:text-[12px] font-medium" style={{ color: palette.muted }}>
                           {line.unit ? <span>{line.unit}</span> : null}
                           {line.size ? <span>· Size: {line.size}</span> : null}
                           {line.color ? <span>· {line.color}</span> : null}
+                        </div>
+                      ) : null}
+                      {linePromoDiscPaise > 0 ? (
+                        <div className="mt-1 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold" style={mintBadgeStyle}>
+                          <Sparkles className="size-2.5" />
+                          <span>Offer saved {formatPaise(linePromoDiscPaise, currencySymbol)}</span>
                         </div>
                       ) : null}
                     </div>
@@ -709,19 +887,61 @@ export function StorefrontCartView({
                     </div>
 
                     <div className="flex items-center gap-1 sm:gap-1.5 text-[12.5px] sm:text-[13.5px] tabular-nums">
-                      {line.line_mrp_total_paise > line.line_total_paise ? (
+                      {line.line_mrp_total_paise > effectiveLinePaise ? (
                         <span className="text-[10.5px] sm:text-[12px] line-through" style={{ color: palette.muted }}>
-                          {formatPaise(line.line_mrp_total_paise, currencySymbol)}
+                          {formatPaise(
+                            Math.max(line.line_mrp_total_paise, line.line_total_paise),
+                            currencySymbol,
+                          )}
                         </span>
                       ) : null}
                       <span className="font-extrabold" style={{ color: palette.success }}>
-                        {formatPaise(line.line_total_paise, currencySymbol)}
+                        {effectiveLinePaise === 0
+                          ? "FREE"
+                          : formatPaise(effectiveLinePaise, currencySymbol)}
                       </span>
                     </div>
                   </div>
                 </div>
               );
             })}
+
+            {/* Standalone Qualifying Free Items (from Cart Threshold / Cross-Item Freebies) */}
+            {standaloneFreeItems.map((fi, idx) => (
+              <div
+                key={`free-${fi.store_item_id}-${idx}`}
+                className="flex items-center justify-between gap-3 py-2.5 sm:py-3.5"
+                style={{ borderColor: palette.border }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="flex size-10 sm:size-12 shrink-0 items-center justify-center rounded-xl border"
+                    style={mintBadgeStyle}
+                  >
+                    <Gift className="size-4 sm:size-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[12.5px] sm:text-[13.5px] font-bold truncate" style={{ color: palette.text }}>
+                        {fi.qty}× {fi.name}
+                      </span>
+                      <span
+                        className="rounded-md border px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide"
+                        style={mintBadgeStyle}
+                      >
+                        FREE
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] font-medium" style={{ color: palette.success }}>
+                      {fi.promotion_name}
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 text-[13px] font-extrabold" style={{ color: palette.success }}>
+                  FREE
+                </span>
+              </div>
+            ))}
           </div>
         )}
 
@@ -1002,6 +1222,160 @@ export function StorefrontCartView({
               }`}
             />
           </button>
+        </div>
+      ) : null}
+
+      {/* Have a Gift Card? Collapsible Redemption Card (Pack 3) */}
+      {onApplyGiftCard ? (
+        <div
+          className="overflow-hidden rounded-2xl border p-3 sm:p-3.5 shadow-2xs"
+          style={{
+            backgroundColor: palette.surface,
+            borderColor: appliedGiftCard ? palette.success : palette.border,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => setGiftCardExpanded((p) => !p)}
+              className="flex flex-1 items-center gap-2.5 text-left min-w-0 cursor-pointer"
+            >
+              <span
+                className="flex size-8 shrink-0 items-center justify-center rounded-xl border"
+                style={
+                  appliedGiftCard
+                    ? mintBadgeStyle
+                    : {
+                        borderColor: palette.border,
+                        backgroundColor: palette.primarySoft,
+                        color: palette.primary,
+                      }
+                }
+              >
+                <Gift className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[12.5px] sm:text-[13.5px] font-extrabold" style={{ color: palette.text }}>
+                    {appliedGiftCard ? `Gift Card (${appliedGiftCard.code})` : "Have a Gift Card?"}
+                  </span>
+                  {appliedGiftCard && giftCardDiscountPaise > 0 ? (
+                    <span
+                      className="rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums"
+                      style={mintBadgeStyle}
+                    >
+                      -{formatPaise(giftCardDiscountPaise, currencySymbol)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="truncate text-[10.5px] sm:text-[11.5px]" style={{ color: appliedGiftCard ? palette.success : palette.muted }}>
+                  {appliedGiftCard
+                    ? `Balance: ${formatPaise(appliedGiftCard.balance_paise, currencySymbol)} · Remaining after order: ${formatPaise(appliedGiftCard.remaining_balance_paise, currencySymbol)}`
+                    : "Enter gift card code & optional 4-digit PIN to redeem"}
+                </div>
+              </div>
+            </button>
+
+            {appliedGiftCardCode && onRemoveGiftCard ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setGiftCardCodeInput("");
+                  setGiftCardPinInput("");
+                  setGiftCardLookupInfo(null);
+                  setGiftCardLookupError(null);
+                  setGiftCardRequiresPin(false);
+                  onRemoveGiftCard();
+                }}
+                className="shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-600 hover:bg-rose-100 cursor-pointer"
+              >
+                Remove
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setGiftCardExpanded((p) => !p)}
+                aria-label="Toggle gift card input"
+                className="p-1 cursor-pointer"
+                style={{ color: palette.muted }}
+              >
+                <ChevronDown
+                  className={`size-4 transition-transform ${giftCardExpanded ? "rotate-180" : ""}`}
+                />
+              </button>
+            )}
+          </div>
+
+          {giftCardExpanded ? (
+            <form onSubmit={(e) => void handleLookupAndApplyGiftCard(e)} className="mt-3 space-y-2">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={giftCardCodeInput}
+                  onChange={(e) => {
+                    setGiftCardCodeInput(e.target.value.toUpperCase());
+                    setGiftCardLookupError(null);
+                  }}
+                  placeholder="Gift Card Code (e.g. GC-XXXX)"
+                  className="h-9.5 min-w-[150px] flex-1 rounded-xl border px-3 font-mono text-[12px] font-bold uppercase outline-none"
+                  style={{ borderColor: palette.border, backgroundColor: palette.canvas, color: palette.text }}
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={12}
+                  value={giftCardPinInput}
+                  onChange={(e) => {
+                    setGiftCardPinInput(e.target.value.replace(/\s/g, ""));
+                    setGiftCardLookupError(null);
+                  }}
+                  placeholder={giftCardRequiresPin ? "PIN (Required)" : "4-digit PIN"}
+                  className="h-9.5 w-28 shrink-0 rounded-xl border px-2.5 font-mono text-[12px] outline-none"
+                  style={{
+                    borderColor: giftCardRequiresPin ? palette.primary : palette.border,
+                    backgroundColor: palette.canvas,
+                    color: palette.text,
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={giftCardChecking || !giftCardCodeInput.trim()}
+                  className="h-9.5 shrink-0 rounded-xl px-4 text-[12px] font-extrabold shadow-2xs transition hover:opacity-95 disabled:opacity-55 cursor-pointer"
+                  style={{ backgroundColor: palette.primary, color: palette.primaryInk }}
+                >
+                  {giftCardChecking ? "Checking..." : "Apply"}
+                </button>
+              </div>
+
+              {giftCardLookupInfo ? (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] font-semibold"
+                  style={mintBadgeStyle}
+                >
+                  <span>
+                    Available balance: <strong>{formatPaise(giftCardLookupInfo.balance_paise, currencySymbol)}</strong>
+                  </span>
+                  {giftCardLookupInfo.expires_at ? (
+                    <span>
+                      Expires{" "}
+                      {new Date(giftCardLookupInfo.expires_at).toLocaleDateString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {(giftCardLookupError || quote?.gift_card_error) ? (
+                <p className="text-[11px] font-semibold text-rose-600">
+                  {giftCardLookupError || quote?.gift_card_error}
+                </p>
+              ) : null}
+            </form>
+          ) : null}
         </div>
       ) : null}
 
@@ -1388,6 +1762,21 @@ export function StorefrontCartView({
               </div>
             ) : null}
 
+            {/* Auto-Applied Promotions Row (BOGO / Buy X Get Y / Slab) */}
+            {promoDiscountPaise > 0 ? (
+              <div className="flex items-center justify-between gap-2 font-semibold" style={{ color: palette.success }}>
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <Sparkles className="size-3.5 sm:size-4 shrink-0" />
+                  <span className="truncate">
+                    {appliedPromotions.length === 1
+                      ? appliedPromotions[0].name
+                      : `Auto-applied offers (${appliedPromotions.length})`}
+                  </span>
+                </div>
+                <span className="tabular-nums">-{formatPaise(promoDiscountPaise, currencySymbol)}</span>
+              </div>
+            ) : null}
+
             {/* Coupon Discount Row */}
             {(quote?.coupon_discount_paise ?? 0) > 0 ? (
               <div className="flex items-center justify-between gap-2 font-semibold" style={{ color: palette.success }}>
@@ -1409,12 +1798,25 @@ export function StorefrontCartView({
                 <span className="tabular-nums">-{formatPaise(quote?.loyalty_discount_paise ?? 0, currencySymbol)}</span>
               </div>
             ) : null}
+
+            {/* Gift Card Deduction Row */}
+            {giftCardDiscountPaise > 0 ? (
+              <div className="flex items-center justify-between gap-2 font-semibold" style={{ color: palette.success }}>
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <Gift className="size-3.5 sm:size-4 shrink-0" />
+                  <span className="truncate">
+                    Gift Card{appliedGiftCard?.code ? ` (${appliedGiftCard.code})` : ""}
+                  </span>
+                </div>
+                <span className="tabular-nums">-{formatPaise(giftCardDiscountPaise, currencySymbol)}</span>
+              </div>
+            ) : null}
           </div>
 
-          {/* Grand Total Row (Image 2) */}
+          {/* Grand Total / Net Payable Row (Image 2) */}
           <div className="flex items-center justify-between pt-1 sm:pt-1.5 text-[13.5px] sm:text-[15.5px] font-extrabold" style={{ color: palette.text }}>
             <div className="flex items-center gap-1.5">
-              <span>Grand total</span>
+              <span>{giftCardDiscountPaise > 0 ? "To pay" : "Grand total"}</span>
               <button
                 type="button"
                 onClick={() => setActiveBillTip((cur) => (cur === "grand" ? null : "grand"))}
@@ -1425,7 +1827,14 @@ export function StorefrontCartView({
                 <Info className="size-3 sm:size-3.5" />
               </button>
             </div>
-            <span className="tabular-nums text-[14px] sm:text-[16px]">{formatPaise(grandTotalPaise, currencySymbol)}</span>
+            <div className="flex items-center gap-2 tabular-nums">
+              {giftCardDiscountPaise > 0 && grandTotalPaise > payableTotalPaise ? (
+                <span className="text-[12px] font-semibold line-through" style={{ color: palette.muted }}>
+                  {formatPaise(grandTotalPaise, currencySymbol)}
+                </span>
+              ) : null}
+              <span className="text-[14px] sm:text-[16px]">{formatPaise(payableTotalPaise, currencySymbol)}</span>
+            </div>
           </div>
           {activeBillTip === "grand" ? (
             <p className="text-[10.5px] sm:text-[11.5px]" style={{ color: palette.muted }}>
@@ -1664,7 +2073,7 @@ export function StorefrontCartView({
             <div className="flex items-center justify-between gap-3 sm:gap-4">
               <div className="shrink-0">
                 <div className="text-[15.5px] sm:text-[18px] font-extrabold leading-tight tabular-nums" style={{ color: palette.text }}>
-                  {formatPaise(grandTotalPaise, currencySymbol)}
+                  {formatPaise(payableTotalPaise, currencySymbol)}
                 </div>
                 <button
                   type="button"
@@ -1731,7 +2140,7 @@ export function StorefrontCartView({
             <div className="flex items-center justify-between gap-3 sm:gap-4">
               <div className="shrink-0">
                 <div className="text-[15.5px] sm:text-[18px] font-extrabold leading-tight tabular-nums" style={{ color: palette.text }}>
-                  {formatPaise(grandTotalPaise, currencySymbol)}
+                  {formatPaise(payableTotalPaise, currencySymbol)}
                 </div>
                 <button
                   type="button"

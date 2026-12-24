@@ -1,7 +1,7 @@
 "use client";
 
-import { notify } from "@selfx/ui";
-import { ArrowRight, CheckCircle2, Download, X } from "lucide-react";
+import { Modal, notify } from "@selfx/ui";
+import { ArrowRight, CheckCircle2, Download } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -235,46 +235,51 @@ export function PoQuickReceiveModal({
     }
   }
 
-  if (!po) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Receive stock for ${po.number}`}
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
-      >
-        {/* Header (Image 7 aesthetic in Console Purple) */}
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
-          <div className="flex items-start gap-3">
-            <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-accent/25 bg-accent-soft text-accent">
-              <Download className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-[16px] font-semibold text-ink">Receive stock</h2>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted">
-                Record what actually arrived from <strong className="font-semibold text-ink">{supplierName}</strong>.
-                Stock is added to <strong className="font-semibold text-ink">{storeName}</strong>.
-              </p>
-            </div>
+    <Modal
+      open={Boolean(po)}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
+      closeOnBackdrop={!submitting}
+      closeOnEscape={!submitting}
+      title="Receive Stock"
+      eyebrow="GOODS RECEIPT"
+      description={
+        po
+          ? `Record what actually arrived from ${supplierName}. Stock is added to ${storeName}.`
+          : undefined
+      }
+      icon={<Download className="size-4" />}
+      headerBadge={po?.number}
+      tone="success"
+      size="md"
+      footer={
+        po ? (
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="h-9.5 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={loading || submitting || unreceivedLines.length === 0 || totalToReceive <= 0}
+              onClick={() => void handleSubmit()}
+              className="inline-flex h-9.5 cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {submitting ? "Receiving..." : "Receive into stock"}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close receive modal"
-            className="cursor-pointer rounded-lg p-1.5 text-muted transition hover:bg-surface-muted hover:text-ink"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        ) : undefined
+      }
+    >
+      {po ? (
+        <div className="space-y-4">
           {loading ? (
             <div className="space-y-2.5 py-4">
               {[1, 2, 3].map((n) => (
@@ -295,7 +300,6 @@ export function PoQuickReceiveModal({
             </div>
           ) : (
             <>
-              {/* ITEMS header + Fill remaining */}
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
                   Items ({unreceivedLines.length})
@@ -309,7 +313,6 @@ export function PoQuickReceiveModal({
                 </button>
               </div>
 
-              {/* Line Items */}
               <div className="space-y-2">
                 {unreceivedLines.map((line) => (
                   <div
@@ -348,7 +351,6 @@ export function PoQuickReceiveModal({
                 ))}
               </div>
 
-              {/* Toggle card: Update item costs */}
               <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-bg/70 px-3.5 py-3">
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-semibold text-ink">
@@ -378,7 +380,6 @@ export function PoQuickReceiveModal({
             </>
           )}
 
-          {/* Subtle link to full GRN */}
           <div className="flex items-center justify-end">
             <Link
               href={`/purchases/${po.id}/receive`}
@@ -390,27 +391,7 @@ export function PoQuickReceiveModal({
             </Link>
           </div>
         </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-9.5 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink transition hover:bg-surface-muted"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={loading || submitting || unreceivedLines.length === 0 || totalToReceive <= 0}
-            onClick={() => void handleSubmit()}
-            className="inline-flex h-9.5 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {submitting ? "Receiving..." : "Receive into stock"}
-          </button>
-        </div>
-      </div>
-    </div>
+      ) : null}
+    </Modal>
   );
 }

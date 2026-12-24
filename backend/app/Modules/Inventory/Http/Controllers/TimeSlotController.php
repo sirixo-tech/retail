@@ -9,6 +9,7 @@ use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class TimeSlotController
 {
@@ -42,13 +43,17 @@ class TimeSlotController
 
         $slots = $query->get();
 
-        // Count linked items per time slot
+        // Count linked items per time slot (filter non-UUID category ids cleanly for PostgreSQL uuid columns)
         $categoryIds = $slots->pluck('category_ids')->flatten()->filter()->unique()->values()->all();
+        $uuidCategoryIds = array_values(array_filter(
+            $categoryIds,
+            static fn ($id): bool => is_string($id) && Str::isUuid($id),
+        ));
         $counts = [];
-        if (! empty($categoryIds)) {
+        if (! empty($uuidCategoryIds)) {
             $counts = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
-                ->whereIn('category_id', $categoryIds)
+                ->whereIn('category_id', $uuidCategoryIds)
                 ->whereNull('deleted_at')
                 ->groupBy('category_id')
                 ->selectRaw('category_id, count(*) as total')

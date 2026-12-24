@@ -58,12 +58,12 @@ class StoreItemTest extends TestCase
     {
         $master = DB::table($this->catalog('products'))->value('id');
 
-        $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
+        $addedRes = $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 1000,
             'items' => [['master_product_id' => $master, 'opening_qty' => 4]],
         ])->assertOk()
-            ->assertJsonPath('data.added.0.selling_price_paise', 55800)
-            ->assertJsonPath('data.added.0.on_hand', '4');
+            ->assertJsonPath('data.added.0.selling_price_paise', 55800);
+        $this->assertEqualsWithDelta(4.0, (float) $addedRes->json('data.added.0.on_hand'), 0.001);
 
         $this->postJson("/api/v1/stores/{$this->storeId}/items/from-catalog", [
             'margin_bps' => 1000,

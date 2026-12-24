@@ -1147,7 +1147,9 @@ class PurchaseController
             'lines.*.exception' => ['nullable', 'string', 'in:short,excess,damaged,rejected,substituted'],
             'lines.*.exception_qty' => ['nullable', 'numeric', 'min:0'],
             'lines.*.batch_number' => ['nullable', 'string', 'max:80'],
+            'lines.*.manufacturing_date' => ['nullable', 'date'],
             'lines.*.expires_on' => ['nullable', 'date'],
+            'lines.*.expiry_date' => ['nullable', 'date'],
             'lines.*.notes' => ['nullable', 'string', 'max:255'],
         ]);
         $po = DB::table('purchase_orders')->where('id', $purchase)->where('tenant_id', $tenantId)->first();
@@ -1785,23 +1787,36 @@ class PurchaseController
         $days = max(1, (int) $request->query('within_days', 30));
         $cutoff = now()->addDays($days)->toDateString();
 
+        $batchCols = [
+            'si.id',
+            'sb.id as batch_id',
+            'si.sku',
+            'si.name_override',
+            'sb.batch_number',
+            'sb.manufacturing_date',
+            'sb.expiry_date as expires_on',
+            'sb.qty_remaining as qty',
+            'sb.status',
+        ];
+        if (Schema::hasTable('stock_batches') && Schema::hasColumn('stock_batches', 'markdown_price_paise')) {
+            $batchCols[] = 'sb.markdown_price_paise';
+            $batchCols[] = 'sb.markdown_pct';
+            $batchCols[] = 'sb.markdown_applied_at';
+        }
         $batchRows = Schema::hasTable('stock_batches')
             ? DB::table('stock_batches as sb')
                 ->join('store_items as si', 'si.id', '=', 'sb.store_item_id')
                 ->where('si.store_id', $model->id)
-                ->where('sb.status', 'active')
-                ->where('sb.qty_remaining', '>', 0)
-                ->whereNotNull('sb.expiry_date')
-                ->where('sb.expiry_date', '<=', $cutoff)
-                ->orderBy('sb.expiry_date')
-                ->get([
-                    'si.id',
-                    'si.sku',
-                    'si.name_override',
-                    'sb.batch_number',
-                    'sb.expiry_date as expires_on',
-                    'sb.qty_remaining as qty',
-                ])
+                ->whereIn('sb.status', ['active', 'expired', 'recalled'])
+                ->where(function ($q) use ($cutoff): void {
+                    $q->where(function ($exp) use ($cutoff): void {
+                        $exp->where('sb.qty_remaining', '>', 0)
+                            ->whereNotNull('sb.expiry_date')
+                            ->where('sb.expiry_date', '<=', $cutoff);
+                    })->orWhere('sb.status', 'recalled');
+                })
+                ->orderByRaw('sb.expiry_date ASC NULLS LAST')
+                ->get($batchCols)
             : collect();
 
         $grnRows = DB::table('goods_receipt_lines')

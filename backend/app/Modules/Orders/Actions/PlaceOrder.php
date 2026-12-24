@@ -23,6 +23,8 @@ use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Organizations\Services\OrganizationCentralSupplyService;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
@@ -94,7 +96,22 @@ class PlaceOrder
                 static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
                 $lines
             ))));
-            $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
+            $qtyByItemId = [];
+            foreach ($lines as $l) {
+                $iid = (string) ($l['store_item_id'] ?? '');
+                if ($iid !== '') {
+                    $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) ($l['qty'] ?? 0));
+                }
+            }
+            $preAuthCustomerId = ! empty($addressData['authenticated_customer_id'])
+                ? (string) $addressData['authenticated_customer_id']
+                : null;
+            $resolvedPriceListId = ActiveItemPrice::resolvePriceListId(
+                (string) $store->tenant_id,
+                $preAuthCustomerId,
+                $isKiosk ? 'pos' : 'online',
+            );
+            $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
 
             foreach ($lines as $line) {
                 $itemQuery = StoreItem::query()->where('store_id', $store->id);
@@ -399,8 +416,35 @@ class PlaceOrder
                 ? (string) $addressData['authenticated_customer_id']
                 : null;
 
-            $couponApplied = $this->applyCoupon($store->tenant_id, $subtotal, $couponCode, $authenticatedCustomerId, $phone);
-            $discount = (int) $couponApplied['discount_paise'];
+            $promoLines = array_map(static fn (array $b): array => [
+                'store_item_id' => (string) $b[0]->id,
+                'qty' => (float) $b[1],
+                'unit_price_paise' => (int) $b[2],
+                'line_total_paise' => (int) round(((int) $b[2]) * ((float) $b[1])),
+                'category_id' => $b[0]->category_id ? (string) $b[0]->category_id : null,
+                'brand_id' => $b[0]->brand_id ? (string) $b[0]->brand_id : null,
+                'name' => (string) $b[3],
+            ], $built);
+            $promoEngine = app(PromotionEngineService::class);
+            $promoEval = $promoEngine->evaluate(
+                (string) $store->tenant_id,
+                (string) $store->id,
+                $isKiosk ? 'kiosk' : 'online',
+                $promoLines,
+                $couponCode,
+                $authenticatedCustomerId,
+            );
+            $promoDiscountPaise = (int) $promoEval['promo_discount_paise'];
+            $appliedPromotions = $promoEval['applied_promotions'];
+            $cleanCouponCheck = strtoupper(trim((string) ($couponCode ?? '')));
+            $matchedPromoCode = $cleanCouponCheck !== '' && collect($appliedPromotions)->contains(
+                static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCouponCheck
+            );
+
+            $couponApplied = $matchedPromoCode
+                ? ['coupon_id' => null, 'coupon_code' => null, 'discount_paise' => 0]
+                : $this->applyCoupon($store->tenant_id, max(0, $subtotal - $promoDiscountPaise), $couponCode, $authenticatedCustomerId, $phone, $promoLines);
+            $discount = min($subtotal, $promoDiscountPaise + (int) $couponApplied['discount_paise']);
             $appliedCouponId = $couponApplied['coupon_id'];
             $appliedCouponCode = $couponApplied['coupon_code'];
 
@@ -512,6 +556,9 @@ class PlaceOrder
                 'packaging_fee_paise' => $packagingFee,
                 'tip_paise' => $resolvedTipPaise,
                 'coupon_code' => $appliedCouponCode,
+                'promo_discount_paise' => $promoDiscountPaise,
+                'applied_promotions' => $appliedPromotions,
+                'free_items' => $promoEval['free_items'],
             ];
 
             $finalTotal = $taxCalc['grand_total_paise'] + $resolvedTipPaise;
@@ -628,6 +675,9 @@ class PlaceOrder
             }
             if (Schema::hasColumn('orders', 'payment_expires_at') && $isPrepaid) {
                 $orderInsert['payment_expires_at'] = now()->addMinutes(15);
+            }
+            if (Schema::hasColumn('orders', 'promo_discount_paise')) {
+                $orderInsert['promo_discount_paise'] = $promoDiscountPaise;
             }
             if (Schema::hasColumn('orders', 'delivery_promise_mode')) {
                 $orderInsert['delivery_promise_mode'] = $deliveryPromise['delivery_promise_mode'];
@@ -841,6 +891,50 @@ class PlaceOrder
                 }
             }
 
+            // Record promotion redemptions
+            if ($appliedPromotions !== []) {
+                $promoEngine->recordRedemptions($appliedPromotions);
+            }
+
+            // Pack 3: Atomically redeem gift_card_code if provided on storefront checkout
+            $giftCardRedeemedPaise = 0;
+            $giftCardCodeIn = is_array($addressData) ? trim((string) ($addressData['gift_card_code'] ?? '')) : '';
+            $giftCardPinIn = is_array($addressData) ? (isset($addressData['gift_card_pin']) ? trim((string) $addressData['gift_card_pin']) : null) : null;
+            if ($giftCardCodeIn !== '' && $finalTotal > 0 && Schema::hasTable('gift_cards')) {
+                $gcRedeem = app(GiftCardService::class)->redeem(
+                    (string) $store->tenant_id,
+                    $giftCardCodeIn,
+                    $finalTotal,
+                    [
+                        'order_id' => $orderId,
+                        'store_id' => (string) $store->id,
+                        'note' => "Online checkout order #{$orderNumber}",
+                    ],
+                    $giftCardPinIn,
+                    allowPartial: true,
+                );
+                $giftCardRedeemedPaise = (int) $gcRedeem['redeemed_paise'];
+                $snapshotArray['gift_card_code'] = $gcRedeem['code'];
+                $snapshotArray['gift_card_redeemed_paise'] = $giftCardRedeemedPaise;
+                $gcOrderUpdate = [
+                    'address_snapshot' => json_encode($snapshotArray),
+                    'updated_at' => now(),
+                ];
+                if (Schema::hasColumn('orders', 'gift_card_discount_paise')) {
+                    $gcOrderUpdate['gift_card_discount_paise'] = $giftCardRedeemedPaise;
+                }
+                if ($giftCardRedeemedPaise >= $finalTotal) {
+                    $gcOrderUpdate['payment_status'] = 'captured';
+                    if ($isPrepaid) {
+                        $gcOrderUpdate['status'] = $this->openingStatus($store, false, $addressData, true);
+                    }
+                }
+                DB::table('orders')->where('id', $orderId)->update($gcOrderUpdate);
+                $created = DB::table('orders')->where('id', $orderId)->first();
+            }
+
+            $remainingPayableAfterGiftCard = max(0, $finalTotal - $giftCardRedeemedPaise);
+
             // Q3 Option A: Atomically validate & debit customer store wallet inside the checkout transaction
             if ($isWallet) {
                 if (! TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled')) {
@@ -849,11 +943,11 @@ class PlaceOrder
                 if ($authenticatedCustomerId === null) {
                     throw new RuntimeException('wallet.customer_required');
                 }
-                if ($finalTotal > 0) {
+                if ($remainingPayableAfterGiftCard > 0) {
                     app(CustomerWalletService::class)->debit(
                         (string) $store->tenant_id,
                         $authenticatedCustomerId,
-                        $finalTotal,
+                        $remainingPayableAfterGiftCard,
                         [
                             'store_id' => (string) $store->id,
                             'order_id' => $orderId,
@@ -1604,9 +1698,10 @@ class PlaceOrder
      * Validate and reserve a store coupon atomically under row lock.
      * NOTE (User Q5): `coupons.value` for `fixed` coupons stays in whole RUPEES (multiplied by 100 here for paise math).
      *
+     * @param  list<array<string, mixed>>  $lines
      * @return array{coupon_id: ?string, coupon_code: ?string, discount_paise: int}
      */
-    private function applyCoupon(string $tenantId, int $subtotal, ?string $code, ?string $customerId, string $phone): array
+    private function applyCoupon(string $tenantId, int $subtotal, ?string $code, ?string $customerId, string $phone, array $lines = []): array
     {
         $code = strtoupper(trim((string) $code));
         if ($code === '') {
@@ -1655,15 +1750,7 @@ class PlaceOrder
             }
         }
 
-        $off = $coupon->kind === 'percent'
-            ? intdiv($subtotal * (int) $coupon->value, 100)
-            : ((int) $coupon->value) * 100;
-
-        $maxDiscountPaise = (int) ($coupon->max_discount_paise ?? 0);
-        if ($maxDiscountPaise > 0 && $coupon->kind === 'percent') {
-            $off = min($off, $maxDiscountPaise);
-        }
-        $off = min($off, $subtotal);
+        $off = app(PromotionEngineService::class)->evaluateLineAwareCouponDiscount($coupon, $subtotal, $lines);
 
         $updated = DB::table('coupons')
             ->where('id', $coupon->id)

@@ -6,7 +6,7 @@ export interface ReportPrintPreferences {
   include_zero_stock: boolean;
   dead_stock_days: number;
   aging_buckets: string;
-  cost_valuation_method: "weighted_average" | "fifo" | "lifo";
+  cost_valuation_method: "weighted_average" | "fifo";
   scheduled_digest_email: string;
   scheduled_digest_frequency: "off" | "daily" | "weekly" | "monthly";
   // Print & PDF Layout

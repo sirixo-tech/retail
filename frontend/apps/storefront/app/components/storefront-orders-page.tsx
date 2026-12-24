@@ -16,7 +16,6 @@ import {
   Navigation,
   Package,
   Phone,
-  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -26,7 +25,6 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { PrintableStorefrontOrder } from "../../lib/invoice-actions";
 import {
   formatDriverVehicle,
   getOrderStatusMeta,
@@ -84,7 +82,6 @@ export interface StorefrontOrdersPageProps {
     displayNumber: string,
     opts?: { token?: string | null; phone?: string | null },
   ) => void;
-  onPrintReceipt: (order: PrintableStorefrontOrder) => void;
   onRequestReturn: (order: any) => void;
   onViewReturn: (returnId: string) => void;
   onCancelOrder: (order: any) => Promise<void>;
@@ -137,7 +134,7 @@ function formatPaymentMethodLabel(method?: string | null): string {
   if (m === "wallet" || m === "store_wallet") return "Store Wallet";
   if (m === "upi" || m === "phonepe" || m === "gpay" || m === "paytm") return "UPI";
   if (m === "razorpay" || m === "stripe" || m === "card" || m === "online") return "Online";
-  if (m === "khata" || m === "credit") return "Store Credit";
+  if (m === "credit" || m === "store_credit") return "Store Credit";
   return m.replace(/_/g, " ").toUpperCase();
 }
 
@@ -185,7 +182,6 @@ export function StorefrontOrdersPage({
   onOpenSignIn,
   onReorder,
   onDownloadInvoicePdf,
-  onPrintReceipt,
   onRequestReturn,
   onViewReturn,
   onCancelOrder,
@@ -1507,34 +1503,6 @@ export function StorefrontOrdersPage({
 
                           <button
                             type="button"
-                            onClick={() =>
-                              onPrintReceipt({
-                                ...ord,
-                                customer_name: ord.customer_name || customerName || "Customer",
-                                customer_phone: ord.customer_phone || customerPhone || null,
-                                customer_email: ord.customer_email || customerEmail || null,
-                                customer_gstin:
-                                  ord.customer_gstin ||
-                                  ord.buyer_gstin ||
-                                  ord.gstin ||
-                                  customerGstin ||
-                                  null,
-                              })
-                            }
-                            aria-label="Print receipt"
-                            title="Print receipt"
-                            className="grid size-9 shrink-0 place-items-center rounded-xl border transition hover:opacity-85 active:scale-95 cursor-pointer"
-                            style={{
-                              backgroundColor: palette.surface,
-                              borderColor: palette.border,
-                              color: palette.text,
-                            }}
-                          >
-                            <Printer size={13.5} />
-                          </button>
-
-                          <button
-                            type="button"
                             onClick={() => toggleExpanded(orderKey)}
                             aria-label={isExpanded ? "Hide order details" : "Show order details"}
                             title={isExpanded ? "Hide details" : "Bill & items"}
@@ -1749,34 +1717,6 @@ export function StorefrontOrdersPage({
                               <Download size={12.5} />
                             )}
                             <span>Invoice</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onPrintReceipt({
-                                ...ord,
-                                customer_name: ord.customer_name || customerName || "Customer",
-                                customer_phone: ord.customer_phone || customerPhone || null,
-                                customer_email: ord.customer_email || customerEmail || null,
-                                customer_gstin:
-                                  ord.customer_gstin ||
-                                  ord.buyer_gstin ||
-                                  ord.gstin ||
-                                  customerGstin ||
-                                  null,
-                              })
-                            }
-                            aria-label="Print receipt"
-                            title="Print receipt"
-                            className="grid size-9 shrink-0 place-items-center rounded-xl border transition hover:opacity-85 active:scale-95 cursor-pointer"
-                            style={{
-                              backgroundColor: palette.surface,
-                              borderColor: palette.border,
-                              color: palette.text,
-                            }}
-                          >
-                            <Printer size={13.5} />
                           </button>
 
                           {canReturnOrder ? (

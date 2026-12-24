@@ -2718,9 +2718,6 @@ class ReceiptDispatch
             if ($earned > 0 || (int) ($customer->loyalty_points ?? 0) > 0) {
                 $loyaltyBits[] = 'Loyalty Pts: '.(int) ($customer->loyalty_points ?? 0).($earned > 0 ? " (+{$earned})" : '');
             }
-            if ((int) ($customer->khata_balance_paise ?? 0) > 0) {
-                $loyaltyBits[] = 'Khata Bal: '.$this->money((int) $customer->khata_balance_paise);
-            }
         }
 
         $discountPaise = (int) ($sale->discount_paise ?? 0);
@@ -2866,15 +2863,8 @@ class ReceiptDispatch
                 if ($customerGstin === '' && ! empty($cust->gstin)) {
                     $customerGstin = trim((string) $cust->gstin);
                 }
-                if ((int) ($cust->loyalty_points ?? 0) > 0 || (int) ($cust->khata_balance_paise ?? 0) > 0) {
-                    $bits = [];
-                    if ((int) ($cust->loyalty_points ?? 0) > 0) {
-                        $bits[] = 'Loyalty Pts: '.(int) $cust->loyalty_points;
-                    }
-                    if ((int) ($cust->khata_balance_paise ?? 0) > 0) {
-                        $bits[] = 'Khata Bal: '.$this->money((int) $cust->khata_balance_paise);
-                    }
-                    $loyaltyLine = implode(' | ', $bits);
+                if ((int) ($cust->loyalty_points ?? 0) > 0) {
+                    $loyaltyLine = 'Loyalty Pts: '.(int) $cust->loyalty_points;
                 }
             }
         }

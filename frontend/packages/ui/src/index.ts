@@ -1,4 +1,4 @@
-export { AccountSettings } from "./account-settings";
+export { AccountSettings, type AccountSettingsProps } from "./account-settings";
 export { AppShell, type NavGroup, type NavItem, type AccentPalette, type SidebarLayout } from "./app-shell";
 export {
   UI_LANGUAGES,
@@ -128,7 +128,11 @@ export {
   type ErrorViewProps,
   type ErrorBoundaryProps,
 } from "./error-view";
-export { Modal, type ModalProps } from "./modal";
+export { Modal, type ModalProps, type ModalTone, type ModalVariant } from "./modal";
+export {
+  StickySettingsSaveBar,
+  type StickySettingsSaveBarProps,
+} from "./sticky-settings-save-bar";
 export {
   ConfirmDialog,
   GlobalConfirmHost,

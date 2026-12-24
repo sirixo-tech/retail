@@ -236,14 +236,18 @@ class WarehouseController
 
                     $destItem = $provisioner->resolveOrProvisionItem($targetStore, $sourceItem);
 
-                    // Carry over FEFO stock_batches from warehouse/backroom to linked retail store
+                    // Carry over FEFO stock_batches from warehouse/backroom to linked retail store (excluding expired batches)
                     $batchAllocations = [];
                     if ($hasBatchesTable) {
+                        $todayDate = now()->toDateString();
                         $sourceBatches = DB::table('stock_batches')
                             ->where('tenant_id', $tenantId)
                             ->where('store_item_id', $sourceItem->id)
                             ->where('status', 'active')
                             ->where('qty_remaining', '>', 0)
+                            ->where(function ($q) use ($todayDate): void {
+                                $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $todayDate);
+                            })
                             ->orderByRaw('expiry_date ASC NULLS LAST, created_at ASC')
                             ->lockForUpdate()
                             ->get();

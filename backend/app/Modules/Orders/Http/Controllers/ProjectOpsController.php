@@ -796,6 +796,14 @@ class ProjectOpsController
             return $b;
         });
 
+        if ($request->filled('page') || $request->filled('per_page')) {
+            $page = max(1, (int) $request->query('page', 1));
+            $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
+            $total = $payload->count();
+
+            return ApiResponse::paginated($payload->forPage($page, $perPage)->values(), $total, $page, $perPage);
+        }
+
         return ApiResponse::ok($payload);
     }
 
@@ -1044,7 +1052,40 @@ class ProjectOpsController
             DB::transaction(function () use ($id, $storeModel, $item, $data, $request) {
                 // Near-expiry remains sellable unless quarantined/expired; the other four segregate out of sellable on_hand via ledger.
                 if (in_array($data['condition'], ['damaged', 'expired', 'quarantined', 'write_off'], true)) {
-                    $this->stock->post($item, -1 * (float) $data['qty'], $data['condition'], (int) ($item->cost_paise ?? 0), false);
+                    $segCost = (int) ($item->cost_paise ?? 0);
+                    $this->stock->post(
+                        $item,
+                        -1 * (float) $data['qty'],
+                        $data['condition'],
+                        $segCost > 0 ? $segCost : null,
+                        false,
+                        'manual_segregation',
+                        $id,
+                        $request->user()?->id ? (string) $request->user()->id : null,
+                        null,
+                        $data['condition'],
+                        $data['reason'],
+                    );
+
+                    if (! empty($data['batch_id']) && Schema::hasTable('stock_batches')) {
+                        $batch = DB::table('stock_batches')
+                            ->where('id', $data['batch_id'])
+                            ->where('tenant_id', $storeModel->tenant_id)
+                            ->where('store_item_id', $item->id)
+                            ->lockForUpdate()
+                            ->first();
+                        if ($batch) {
+                            $newRem = max(0.0, (float) $batch->qty_remaining - (float) $data['qty']);
+                            $batchUpdate = [
+                                'qty_remaining' => $newRem <= 0.0001 ? 0.0 : $newRem,
+                                'updated_at' => now(),
+                            ];
+                            if ($newRem <= 0.0001) {
+                                $batchUpdate['status'] = $data['condition'] === 'expired' ? 'expired' : 'depleted';
+                            }
+                            DB::table('stock_batches')->where('id', $batch->id)->update($batchUpdate);
+                        }
+                    }
                 }
 
                 DB::table('stock_condition_buckets')->insert([
@@ -1346,9 +1387,25 @@ class ProjectOpsController
                 $q->where('st.status', $status);
             }
         }
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $needle = '%'.mb_strtolower($search).'%';
+            $q->where(function ($sub) use ($needle): void {
+                $sub->whereRaw("LOWER(COALESCE(st.transfer_number, '')) LIKE ?", [$needle])
+                    ->orWhereRaw("LOWER(COALESCE(src.name, '')) LIKE ?", [$needle])
+                    ->orWhereRaw("LOWER(COALESCE(dst.name, '')) LIKE ?", [$needle])
+                    ->orWhereRaw("LOWER(COALESCE(st.vehicle_number, '')) LIKE ?", [$needle])
+                    ->orWhereRaw("LOWER(COALESCE(st.driver_name, '')) LIKE ?", [$needle]);
+            });
+        }
+
+        $page = max(1, (int) $request->query('page', 1));
+        $defaultPerPage = ($request->has('page') || $request->has('per_page')) ? 25 : 100;
+        $perPage = max(1, min(100, (int) $request->query('per_page', $defaultPerPage)));
+        $total = (clone $q)->count();
 
         $rows = $q->orderByDesc('st.created_at')
-            ->limit(100)
+            ->forPage($page, $perPage)
             ->get([
                 'st.*',
                 'src.name as from_store_name',
@@ -1421,7 +1478,7 @@ class ProjectOpsController
             return $tr;
         })->values();
 
-        return ApiResponse::ok($enriched);
+        return ApiResponse::paginated($enriched, $total, $page, $perPage);
     }
 
     /**
@@ -1547,6 +1604,8 @@ class ProjectOpsController
                 'si.sku',
                 'si.name_override as item_name',
                 'si.cost_paise',
+                'si.hsn_code',
+                'si.gst_bps',
                 'sb.on_hand as warehouse_on_hand',
             ]);
 
@@ -1595,6 +1654,9 @@ class ProjectOpsController
                 'store_item_id' => $l->store_item_id,
                 'sku' => $l->sku,
                 'item_name' => $l->item_name ?: $l->sku ?: 'Item',
+                'hsn' => ! empty($l->hsn_code) ? (string) $l->hsn_code : '—',
+                'hsn_code' => $l->hsn_code ?? null,
+                'gst_bps' => (int) ($l->gst_bps ?? 0),
                 'unit_cost_paise' => $unitCost,
                 'warehouse_on_hand' => (float) ($l->warehouse_on_hand ?? 0),
                 'bin_locations' => ($binsByItem->get($l->store_item_id) ?? collect())->values()->all(),
@@ -1816,9 +1878,9 @@ class ProjectOpsController
                     foreach ($lines as $l) {
                         $si = StoreItem::query()->find($l->store_item_id);
                         if ($si && ! empty($si->enable_batch_tracking)) {
-                            $pickRule = trim((string) (TenantSettings::forTenant($storeModel->tenant_id)['pick_rule'] ?? ''));
+                            $pickRule = trim((string) (TenantSettings::forTenant($storeModel->tenant_id)['pick_rule'] ?? 'FEFO'));
                             if ($pickRule === '') {
-                                throw new \RuntimeException('pick_rule.unset:Pick rule is not set. Configure FEFO or FIFO in Business & Regional settings.');
+                                $pickRule = 'FEFO';
                             }
                             if (! in_array(strtoupper($pickRule), ['FEFO', 'FIFO'], true)) {
                                 throw new \RuntimeException('pick_rule.invalid:Configured pick rule must be FEFO or FIFO.');
@@ -1877,7 +1939,7 @@ class ProjectOpsController
                         'qty' => $dispQty,
                         'updated_at' => now(),
                     ];
-                    if (! empty($sourceItem->enable_batch_tracking)) {
+                    if (! empty($sourceItem->enable_batch_tracking) || $batchSvc->hasBatchesForItem((string) $sourceItem->id)) {
                         $pickRule = strtoupper(trim((string) (TenantSettings::forTenant($storeModel->tenant_id)['pick_rule'] ?? 'FEFO')));
                         $strategy = in_array($pickRule, ['FEFO', 'FIFO'], true) ? $pickRule : 'FEFO';
                         $allocated = $batchSvc->allocateBatch($sourceItem, $dispQty, $strategy);
@@ -2279,33 +2341,6 @@ class ProjectOpsController
             }
         }
 
-        // 4B. Customer Khata Charges & Collections
-        if (Schema::hasTable('khata_entries')) {
-            $kQuery = DB::table('khata_entries')->where('tenant_id', $tenantId);
-            if ($from !== '') {
-                $kQuery->whereDate('created_at', '>=', $from);
-            }
-            if ($to !== '') {
-                $kQuery->whereDate('created_at', '<=', $to);
-            }
-            foreach ($kQuery->get() as $ke) {
-                $entries[] = [
-                    'date' => (string) $ke->created_at,
-                    'ledger_family' => 'CUSTOMER_KHATA',
-                    'document_type' => $ke->direction === 'collect' ? 'KHATA_COLLECTION' : 'KHATA_CHARGE',
-                    'document_number' => (string) ($ke->reference ?? ('KHT-'.substr((string) $ke->id, 0, 8))),
-                    'document_id' => (string) $ke->id,
-                    'location' => isset($ke->store_id) ? (string) ($storeNames[$ke->store_id] ?? '') : '',
-                    'ownership_class' => 'company_purchased',
-                    'gross_amount_paise' => $ke->direction === 'collect' ? (int) $ke->amount_paise : -1 * (int) $ke->amount_paise,
-                    'tax_paise' => 0,
-                    'discount_paise' => 0,
-                    'is_external_sale' => false,
-                    'is_external_purchase' => false,
-                ];
-            }
-        }
-
         // 4C. Supplier Payments & Franchise Receipts
         if (Schema::hasTable('supplier_payments')) {
             $spQuery = DB::table('supplier_payments')->where('tenant_id', $tenantId);
@@ -2577,6 +2612,14 @@ class ProjectOpsController
 
             return $c;
         });
+
+        if ($request->filled('page') || $request->filled('per_page')) {
+            $page = max(1, (int) $request->query('page', 1));
+            $perPage = max(1, min(100, (int) $request->query('per_page', 20)));
+            $total = $payload->count();
+
+            return ApiResponse::paginated($payload->forPage($page, $perPage)->values(), $total, $page, $perPage);
+        }
 
         return ApiResponse::ok($payload);
     }

@@ -423,6 +423,25 @@ class StorefrontPublicCatalogController
                 $resolvedComboComponents = array_values($groupedComponents);
             }
 
+            $packSize = (property_exists($item, 'pack_size') && $item->pack_size !== null) ? (string) $item->pack_size : ($rawDetails['pack_size'] ?? null);
+            $packConfigUnits = (property_exists($item, 'pack_config_units') && $item->pack_config_units !== null) ? (string) $item->pack_config_units : ($rawDetails['pack_config_units'] ?? null);
+            $packagingType = (property_exists($item, 'packaging_type') && $item->packaging_type !== null) ? (string) $item->packaging_type : ($rawDetails['packaging_type'] ?? null);
+            $productForm = (property_exists($item, 'product_form') && $item->product_form !== null) ? (string) $item->product_form : ($rawDetails['product_form'] ?? null);
+            $sellingFormat = (property_exists($item, 'selling_format') && $item->selling_format !== null) ? (string) $item->selling_format : ($rawDetails['selling_format'] ?? null);
+            $shelfLifeValue = (property_exists($item, 'shelf_life_value') && $item->shelf_life_value !== null)
+                ? (int) $item->shelf_life_value
+                : (isset($rawDetails['shelf_life_value']) && is_numeric($rawDetails['shelf_life_value']) ? (int) $rawDetails['shelf_life_value'] : null);
+            $shelfLifeUnit = (property_exists($item, 'shelf_life_unit') && $item->shelf_life_unit !== null) ? (string) $item->shelf_life_unit : ($rawDetails['shelf_life_unit'] ?? null);
+            $shelfLifeLabel = ($shelfLifeValue !== null && $shelfLifeValue > 0 && $shelfLifeUnit)
+                ? ($shelfLifeValue.' '.$shelfLifeUnit)
+                : ($rawDetails['shelf_life'] ?? null);
+            $storageType = (property_exists($item, 'storage_type') && $item->storage_type !== null) ? (string) $item->storage_type : ($rawDetails['storage_type'] ?? null);
+            $fssaiLicenseNo = (property_exists($item, 'fssai_license_no') && $item->fssai_license_no !== null) ? (string) $item->fssai_license_no : ($rawDetails['fssai_license_no'] ?? null);
+            $manufacturer = (property_exists($item, 'manufacturer') && $item->manufacturer !== null) ? (string) $item->manufacturer : ($rawDetails['manufacturer'] ?? null);
+            $inventoryClassification = (property_exists($item, 'inventory_classification') && $item->inventory_classification !== null)
+                ? (string) $item->inventory_classification
+                : ($rawDetails['inventory_classification'] ?? 'company_non_food');
+
             $details = [];
             $isFashion = false;
             if (! empty($item->details)) {
@@ -453,6 +472,23 @@ class StorefrontPublicCatalogController
                     'modifiers' => is_array($rawDetails['modifiers'] ?? null) ? $rawDetails['modifiers'] : [],
                     'combo_components' => $resolvedComboComponents,
                 ];
+            }
+            $specFields = array_filter([
+                'pack_size' => $packSize,
+                'pack_config_units' => $packConfigUnits,
+                'packaging_type' => $packagingType,
+                'product_form' => $productForm,
+                'selling_format' => $sellingFormat,
+                'shelf_life' => $shelfLifeLabel,
+                'shelf_life_value' => $shelfLifeValue,
+                'shelf_life_unit' => $shelfLifeUnit,
+                'storage_type' => $storageType,
+                'fssai_license_no' => $fssaiLicenseNo,
+                'manufacturer' => $manufacturer,
+                'inventory_classification' => $inventoryClassification,
+            ], static fn ($v) => $v !== null);
+            if ($specFields !== []) {
+                $details = array_merge($details, $specFields);
             }
             $firstDetailImage = ProductMedia::firstDetailImage($rawDetails);
             $galleryImages = ProductMedia::mergeGallery(
@@ -494,12 +530,24 @@ class StorefrontPublicCatalogController
                 $mrpPaise = $masterRefMrp;
             }
 
+            $subFreqs = null;
+            if (property_exists($item, 'subscription_frequencies') && $item->subscription_frequencies !== null) {
+                $subFreqs = is_string($item->subscription_frequencies)
+                    ? (json_decode($item->subscription_frequencies, true) ?: null)
+                    : (is_array($item->subscription_frequencies) ? $item->subscription_frequencies : null);
+            }
+
             return [
                 'id' => $item->id,
                 'name' => $name ?: $item->sku,
                 'sku' => $item->sku,
                 'selling_price_paise' => $sellingPaise,
                 'mrp_paise' => $mrpPaise,
+                'avg_rating' => property_exists($item, 'avg_rating') && $item->avg_rating !== null ? round((float) $item->avg_rating, 2) : 0.0,
+                'review_count' => property_exists($item, 'review_count') && $item->review_count !== null ? (int) $item->review_count : 0,
+                'is_subscribable' => property_exists($item, 'is_subscribable') ? (bool) ($item->is_subscribable ?? false) : false,
+                'subscription_discount_bps' => property_exists($item, 'subscription_discount_bps') ? (int) ($item->subscription_discount_bps ?? 0) : 0,
+                'subscription_frequencies' => $subFreqs,
                 'category' => $item->category_id ? ($categories[$item->category_id] ?? null) : null,
                 'sub_category' => ! empty($item->sub_category_id) ? ($categories[$item->sub_category_id] ?? null) : null,
                 'brand' => $item->brand_id ? ($brands[$item->brand_id] ?? null) : null,
@@ -524,6 +572,18 @@ class StorefrontPublicCatalogController
                 'variant_parent_name' => $rawDetails['variant_parent_name'] ?? null,
                 'fashion_enabled' => $isFashion,
                 'combo_components' => $resolvedComboComponents,
+                'pack_size' => $packSize,
+                'pack_config_units' => $packConfigUnits,
+                'packaging_type' => $packagingType,
+                'product_form' => $productForm,
+                'selling_format' => $sellingFormat,
+                'shelf_life' => $shelfLifeLabel,
+                'shelf_life_value' => $shelfLifeValue,
+                'shelf_life_unit' => $shelfLifeUnit,
+                'storage_type' => $storageType,
+                'fssai_license_no' => $fssaiLicenseNo,
+                'manufacturer' => $manufacturer,
+                'inventory_classification' => $inventoryClassification,
                 'translations' => $translations,
                 'details' => $details,
             ];

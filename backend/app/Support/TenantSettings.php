@@ -29,7 +29,7 @@ class TenantSettings
             'reservation_expiry' => null,
             'approval_amount_paise' => null,
             'valuation_method' => null,
-            'pick_rule' => null,
+            'pick_rule' => 'FEFO',
             'delivery_providers' => [],
             'approvals' => [
                 'enabled' => true,
@@ -123,6 +123,9 @@ class TenantSettings
         }
 
         $merged['show_tracking_live_map'] = (bool) ($merged['show_tracking_live_map'] ?? true);
+        if (self::blank($merged['pick_rule'] ?? null)) {
+            $merged['pick_rule'] = 'FEFO';
+        }
 
         return $merged;
     }

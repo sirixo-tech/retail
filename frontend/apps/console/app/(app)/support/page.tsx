@@ -1,5 +1,6 @@
 "use client";
 
+import { Modal, getStatusStyle } from "@selfx/ui";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -99,34 +100,33 @@ function csrf() {
 
 function statusMeta(status: string, handlerLevel: string): { label: string; cls: string } {
   if (status === "escalated" || (handlerLevel === "platform" && status === "open")) {
+    const def = getStatusStyle("pending");
     return {
       label: status === "escalated" ? "Forwarded to Super Admin" : "With Super Admin",
-      cls: "border-amber-200 bg-amber-50 text-amber-800",
+      cls: def.pill,
     };
   }
-  switch (status) {
-    case "in_progress":
-      return { label: "In Progress", cls: "border-sky-200 bg-sky-50 text-sky-700" };
-    case "waiting_customer":
-      return { label: "Waiting Customer", cls: "border-indigo-200 bg-indigo-50 text-indigo-700" };
-    case "resolved":
-    case "closed":
-      return { label: status === "closed" ? "Closed" : "Resolved", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" };
-    default:
-      return { label: "Open", cls: "border-orange-200 bg-orange-50 text-orange-700" };
-  }
+  const map: Record<string, { key: string; label: string }> = {
+    in_progress: { key: "out_for_delivery", label: "In Progress" },
+    waiting_customer: { key: "packing", label: "Waiting Customer" },
+    resolved: { key: "completed", label: "Resolved" },
+    closed: { key: "completed", label: "Closed" },
+    open: { key: "placed", label: "Open" },
+  };
+  const entry = map[status] ?? { key: status, label: status.replaceAll("_", " ") };
+  return { label: entry.label, cls: getStatusStyle(entry.key).pill };
 }
 
 function priorityPill(priority: string): string {
   switch (priority) {
     case "urgent":
-      return "border-rose-300 bg-rose-50 text-rose-700";
+      return "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-200";
     case "high":
-      return "border-amber-300 bg-amber-50 text-amber-800";
+      return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200";
     case "low":
-      return "border-slate-200 bg-slate-50 text-slate-600";
+      return "border-line bg-surface-muted text-muted";
     default:
-      return "border-blue-200 bg-blue-50 text-blue-700";
+      return "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-200";
   }
 }
 
@@ -364,7 +364,7 @@ export default function TenantSupportPage() {
           <p className="text-[11.5px] font-medium text-muted">Analytics &amp; Setup / Helpdesk &amp; Escalations</p>
           <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
             <h1 className="text-xl font-semibold tracking-tight text-ink">Support Center</h1>
-            <span className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700">
+            <span className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700 dark:border-orange-800/70 dark:bg-orange-950/50 dark:text-orange-300">
               <LifeBuoy size={11} />
               3-Tier Support Desk
             </span>
@@ -397,7 +397,7 @@ export default function TenantSupportPage() {
       {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-orange-200 bg-orange-50 text-orange-600 dark:border-orange-800/70 dark:bg-orange-950/50 dark:text-orange-300">
             <User size={20} />
           </div>
           <div>
@@ -406,7 +406,7 @@ export default function TenantSupportPage() {
           </div>
         </div>
         <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-600">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
             <ArrowUpRight size={20} />
           </div>
           <div>
@@ -415,7 +415,7 @@ export default function TenantSupportPage() {
           </div>
         </div>
         <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300">
             <Building2 size={20} />
           </div>
           <div>
@@ -424,7 +424,7 @@ export default function TenantSupportPage() {
           </div>
         </div>
         <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4 shadow-xs">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-600">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
             <CheckCircle2 size={20} />
           </div>
           <div>
@@ -509,7 +509,7 @@ export default function TenantSupportPage() {
                   type="button"
                   onClick={() => setSelectedId(t.id)}
                   className={`w-full rounded-2xl border p-4 text-left transition cursor-pointer ${
-                    active ? "border-accent bg-accent-soft/20 shadow-xs" : "border-line bg-surface hover:border-slate-300"
+                    active ? "border-accent bg-accent-soft/20 shadow-xs" : "border-line bg-surface hover:border-accent/40"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -518,8 +518,8 @@ export default function TenantSupportPage() {
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
                           t.source === "customer"
-                            ? "bg-purple-50 text-purple-700 border border-purple-200"
-                            : "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                            ? "border border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-800/70 dark:bg-purple-950/50 dark:text-purple-300"
+                            : "border border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300"
                         }`}
                       >
                         {t.source === "customer" ? "Customer" : "Direct → Admin"}
@@ -603,12 +603,12 @@ export default function TenantSupportPage() {
               </div>
 
               {selectedTicket.handler_level === "platform" && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
-                  <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-700" />
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+                  <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                   <div>
                     <div className="font-bold">Assigned to Super Admin Platform Support</div>
                     {selectedTicket.escalation_reason && (
-                      <p className="mt-0.5 text-amber-800">Escalation reason: {selectedTicket.escalation_reason}</p>
+                      <p className="mt-0.5 text-amber-800 dark:text-amber-300">Escalation reason: {selectedTicket.escalation_reason}</p>
                     )}
                   </div>
                 </div>
@@ -625,13 +625,13 @@ export default function TenantSupportPage() {
                       key={m.id}
                       className={`rounded-xl p-3 text-xs ${
                         m.is_internal_note
-                          ? "border border-amber-300 bg-amber-50 text-amber-950"
+                          ? "border border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200"
                           : isSystem
-                            ? "border border-slate-200 bg-slate-100 text-slate-700"
+                            ? "border border-line bg-surface-muted text-ink-2"
                             : isPlatform
-                              ? "border border-indigo-200 bg-indigo-50 text-indigo-950"
+                              ? "border border-indigo-200 bg-indigo-50 text-indigo-950 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-200"
                               : isTenant
-                                ? "ml-8 bg-slate-900 text-white"
+                                ? "ml-8 bg-accent text-accent-ink"
                                 : "mr-8 border border-line bg-surface text-ink"
                       }`}
                     >
@@ -768,221 +768,196 @@ export default function TenantSupportPage() {
       </div>
 
       {/* MODAL 1: RAISE TICKET TO SUPER ADMIN */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl">
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <div>
-                <h2 className="text-base font-semibold">Raise Support Ticket to Super Admin</h2>
-                <p className="text-xs text-muted">
-                  Report a software bug, billing query, payment gateway issue, domain/SSL request, or feature enquiry.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className="rounded-lg p-1.5 text-muted hover:bg-surface-muted cursor-pointer"
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Raise Support Ticket to Super Admin"
+        eyebrow="PLATFORM SUPPORT"
+        description="Report a software bug, billing query, payment gateway issue, domain/SSL request, or feature enquiry."
+        icon={<LifeBuoy size={16} />}
+        tone="brand"
+        size="lg"
+      >
+        <form onSubmit={(e) => void handleCreatePlatformTicket(e)} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Issue Category *</label>
+              <select
+                value={newCat}
+                onChange={(e) => {
+                  setNewCat(e.target.value);
+                  setNewSubCat("");
+                }}
+                className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-medium text-ink outline-none focus:border-accent"
               >
-                <X size={16} />
-              </button>
+                {(tenantCategories.length > 0
+                  ? tenantCategories
+                  : [{ key: "platform_bug", label: "Software Bug / UI Crash", description: "" }]
+                ).map((cat) => (
+                  <option key={cat.key} value={cat.key}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={(e) => void handleCreatePlatformTicket(e)} className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Issue Category *</label>
-                  <select
-                    value={newCat}
-                    onChange={(e) => {
-                      setNewCat(e.target.value);
-                      setNewSubCat("");
-                    }}
-                    className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-medium outline-none focus:border-accent"
-                  >
-                    {(tenantCategories.length > 0
-                      ? tenantCategories
-                      : [{ key: "platform_bug", label: "Software Bug / UI Crash", description: "" }]
-                    ).map((cat) => (
-                      <option key={cat.key} value={cat.key}>
-                        {cat.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Affected Module</label>
-                  <select
-                    value={newModule}
-                    onChange={(e) => setNewModule(e.target.value)}
-                    className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-medium outline-none focus:border-accent"
-                  >
-                    {MODULES.map((m) => (
-                      <option key={m.key} value={m.key}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {activeCategoryMeta?.sub_issues && activeCategoryMeta.sub_issues.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="block text-[11px] font-semibold text-muted">Quick Sub-Category:</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeCategoryMeta.sub_issues.map((sub) => (
-                      <button
-                        key={sub}
-                        type="button"
-                        onClick={() => {
-                          setNewSubCat(sub);
-                          if (!newSubject.trim()) setNewSubject(sub);
-                        }}
-                        className={`rounded-full border px-3 py-1 text-[11px] font-medium cursor-pointer ${
-                          newSubCat === sub
-                            ? "border-accent bg-accent/10 text-accent"
-                            : "border-line bg-bg text-ink"
-                        }`}
-                      >
-                        {sub}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold">Subject *</label>
-                  <input
-                    required
-                    value={newSubject}
-                    onChange={(e) => setNewSubject(e.target.value)}
-                    placeholder="Concise summary of issue or request"
-                    className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Priority</label>
-                  <select
-                    value={newPriority}
-                    onChange={(e) => setNewPriority(e.target.value as any)}
-                    className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-semibold outline-none focus:border-accent"
-                  >
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="urgent">Urgent (Critical Blocker)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Detailed Description *</label>
-                <textarea
-                  required
-                  rows={4}
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Describe steps to reproduce, order/invoice numbers, or exact requirement..."
-                  className="w-full rounded-xl border border-line bg-bg p-3 text-xs outline-none focus:border-accent"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-line pt-3">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="h-9 rounded-xl border border-line px-4 text-xs font-semibold text-ink cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs disabled:opacity-50 cursor-pointer"
-                >
-                  <Send size={13} />
-                  {creating ? "Submitting..." : "Submit to Super Admin"}
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Affected Module</label>
+              <select
+                value={newModule}
+                onChange={(e) => setNewModule(e.target.value)}
+                className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+              >
+                {MODULES.map((m) => (
+                  <option key={m.key} value={m.key}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </div>
-      )}
+
+          {activeCategoryMeta?.sub_issues && activeCategoryMeta.sub_issues.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold text-muted">Quick Sub-Category:</span>
+              <div className="flex flex-wrap gap-1.5">
+                {activeCategoryMeta.sub_issues.map((sub) => (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => {
+                      setNewSubCat(sub);
+                      if (!newSubject.trim()) setNewSubject(sub);
+                    }}
+                    className={`rounded-full border px-3 py-1 text-[11px] font-medium cursor-pointer ${
+                      newSubCat === sub
+                        ? "border-accent bg-accent/10 text-accent"
+                        : "border-line bg-bg text-ink"
+                    }`}
+                  >
+                    {sub}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold text-ink">Subject *</label>
+              <input
+                required
+                value={newSubject}
+                onChange={(e) => setNewSubject(e.target.value)}
+                placeholder="Concise summary of issue or request"
+                className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Priority</label>
+              <select
+                value={newPriority}
+                onChange={(e) => setNewPriority(e.target.value as any)}
+                className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-semibold text-ink outline-none focus:border-accent"
+              >
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent (Critical Blocker)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-ink">Detailed Description *</label>
+            <textarea
+              required
+              rows={4}
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              placeholder="Describe steps to reproduce, order/invoice numbers, or exact requirement..."
+              className="w-full rounded-xl border border-line bg-bg p-3 text-xs text-ink outline-none focus:border-accent"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-line pt-3">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="h-9 rounded-xl border border-line px-4 text-xs font-semibold text-ink cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={creating}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs disabled:opacity-50 cursor-pointer"
+            >
+              <Send size={13} />
+              {creating ? "Submitting..." : "Submit to Super Admin"}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* MODAL 2: FORWARD / ESCALATE CUSTOMER TICKET TO SUPER ADMIN */}
-      {escalateTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 text-ink shadow-2xl space-y-4">
-            <div className="flex items-start justify-between">
-              <div className="flex items-start gap-3">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-200">
-                  <ArrowUpRight size={18} />
-                </span>
-                <div>
-                  <h3 className="text-sm font-bold">Forward {escalateTarget.ticket_number} to Super Admin</h3>
-                  <p className="mt-0.5 text-xs text-muted">
-                    Super Admin will see the full customer conversation and resolve platform/gateway/technical issues directly.
-                  </p>
-                </div>
-              </div>
+      <Modal
+        open={Boolean(escalateTarget)}
+        onClose={() => setEscalateTarget(null)}
+        title={escalateTarget ? `Forward ${escalateTarget.ticket_number} to Super Admin` : "Forward Ticket"}
+        eyebrow="ESCALATION"
+        description="Super Admin will see the full customer conversation and resolve platform/gateway/technical issues directly."
+        icon={<ArrowUpRight size={16} />}
+        tone="warning"
+        size="md"
+      >
+        {escalateTarget ? (
+          <form onSubmit={(e) => void handleEscalate(e)} className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Reason for Forwarding *</label>
+              <textarea
+                required
+                rows={3}
+                value={escalateReason}
+                onChange={(e) => setEscalateReason(e.target.value)}
+                placeholder="Explain what needs Super Admin attention (e.g. Payment debited on PhonePe webhook, need gateway trace)..."
+                className="w-full rounded-xl border border-line bg-bg p-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink">Escalation Priority</label>
+              <select
+                value={escalatePriority}
+                onChange={(e) => setEscalatePriority(e.target.value as any)}
+                className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-semibold text-ink outline-none"
+              >
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
               <button
                 type="button"
                 onClick={() => setEscalateTarget(null)}
-                className="rounded-lg p-1 text-muted hover:bg-surface-muted cursor-pointer"
+                className="h-9 rounded-xl border border-line px-4 text-xs font-semibold text-ink cursor-pointer"
               >
-                <X size={16} />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={escalating}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+              >
+                <AlertCircle size={13} />
+                {escalating ? "Forwarding..." : "Confirm Forward"}
               </button>
             </div>
-
-            <form onSubmit={(e) => void handleEscalate(e)} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Reason for Forwarding *</label>
-                <textarea
-                  required
-                  rows={3}
-                  value={escalateReason}
-                  onChange={(e) => setEscalateReason(e.target.value)}
-                  placeholder="Explain what needs Super Admin attention (e.g. Payment debited on PhonePe webhook, need gateway trace)..."
-                  className="w-full rounded-xl border border-line bg-bg p-3 text-xs outline-none focus:border-accent"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Escalation Priority</label>
-                <select
-                  value={escalatePriority}
-                  onChange={(e) => setEscalatePriority(e.target.value as any)}
-                  className="h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-semibold outline-none"
-                >
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEscalateTarget(null)}
-                  className="h-9 rounded-xl border border-line px-4 text-xs font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={escalating}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
-                >
-                  <AlertCircle size={13} />
-                  {escalating ? "Forwarding..." : "Confirm Forward"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </form>
+        ) : null}
+      </Modal>
     </div>
   );
 }

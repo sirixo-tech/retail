@@ -16,7 +16,6 @@ class OnlineReturnPolicyService
     public const VALID_REFUND_METHODS = [
         'original_gateway',
         'store_wallet',
-        'store_credit_khata',
         'upi',
         'cash',
         'bank_transfer',
@@ -237,6 +236,9 @@ class OnlineReturnPolicyService
                 continue;
             }
             $norm = strtolower(trim($val));
+            if ($norm === 'store_credit_khata') {
+                $norm = 'store_wallet';
+            }
             if ($norm !== '' && in_array($norm, $allowed, true) && ! in_array($norm, $clean, true)) {
                 $clean[] = $norm;
             }

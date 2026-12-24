@@ -8,7 +8,6 @@ use App\Jobs\PushExternalStockJob;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Actions\PostLoyalty;
 use App\Modules\Customers\Support\CustomerWalletService;
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Models\TimeSlot;
@@ -20,6 +19,8 @@ use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Pos\Support\Gst;
+use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Printing\Events\SaleCompleted;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\BatchManagementService;
@@ -121,7 +122,15 @@ class CompleteCashSale
                 static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
                 $lines
             ))));
-            $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
+            $qtyByItemId = [];
+            foreach ($lines as $l) {
+                $iid = (string) ($l['store_item_id'] ?? '');
+                if ($iid !== '') {
+                    $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) ($l['qty'] ?? 0));
+                }
+            }
+            $resolvedPriceListId = ActiveItemPrice::resolvePriceListId((string) $store->tenant_id, $customerId, 'pos');
+            $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
             $slotRestrictions = TimeSlot::evaluateRestrictions(
                 (string) $store->tenant_id,
                 (string) $store->id,
@@ -202,6 +211,7 @@ class CompleteCashSale
                     'split' => $split,
                     'cess_paise' => $split['cess_paise'],
                     'serial' => $serial !== '' ? $serial : null,
+                    'batch_id' => ! empty($line['batch_id']) ? (string) $line['batch_id'] : null,
                 ];
                 $subtotal += $split['taxable_paise'];
                 $cgst += $split['cgst_paise'];
@@ -229,11 +239,36 @@ class CompleteCashSale
                 }
             }
 
+            // Pack 2: Auto-apply & code-matched Promotions Engine (BOGO / Buy X Get Y / Slab / Happy Hour)
+            $promoLines = array_map(static fn (array $r): array => [
+                'store_item_id' => (string) $r['item']->id,
+                'qty' => (float) $r['qty'],
+                'unit_price_paise' => (int) $r['unit'],
+                'line_total_paise' => (int) $r['gross'],
+                'category_id' => $r['item']->category_id ? (string) $r['item']->category_id : null,
+                'brand_id' => $r['item']->brand_id ? (string) $r['item']->brand_id : null,
+                'name' => (string) $r['name'],
+            ], $built);
+            $promoEngine = app(PromotionEngineService::class);
+            $promoEval = $promoEngine->evaluate(
+                (string) $store->tenant_id,
+                (string) $store->id,
+                'pos',
+                $promoLines,
+                $couponCode,
+                $customerId,
+            );
+            $promoDiscount = min((int) $promoEval['promo_discount_paise'], max(0, $totalGross - $billDiscount));
+            $appliedPromotions = $promoEval['applied_promotions'];
+            $cleanCoupon = strtoupper(trim((string) ($couponCode ?? '')));
+            $matchedPromoCode = $cleanCoupon !== '' && collect($appliedPromotions)->contains(
+                static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCoupon
+            );
+
             // FLOW-17: Validate & atomically redeem coupon_code under row lock if provided.
             $couponDiscount = 0;
             $appliedCouponId = null;
-            $cleanCoupon = strtoupper(trim((string) ($couponCode ?? '')));
-            if ($cleanCoupon !== '') {
+            if ($cleanCoupon !== '' && ! $matchedPromoCode) {
                 $coupon = DB::table('coupons')
                     ->where('tenant_id', $store->tenant_id)
                     ->where('code', $cleanCoupon)
@@ -277,14 +312,8 @@ class CompleteCashSale
                         }
                     }
                 }
-                $rawCouponOff = $coupon->kind === 'percent'
-                    ? intdiv($totalGross * (int) $coupon->value, 100)
-                    : ((int) $coupon->value) * 100;
-                $maxCouponPaise = (int) ($coupon->max_discount_paise ?? 0);
-                if ($maxCouponPaise > 0 && $coupon->kind === 'percent') {
-                    $rawCouponOff = min($rawCouponOff, $maxCouponPaise);
-                }
-                $couponDiscount = min($rawCouponOff, max(0, $totalGross - $billDiscount));
+                $rawCouponOff = $promoEngine->evaluateLineAwareCouponDiscount($coupon, max(0, $totalGross - $promoDiscount), $promoLines);
+                $couponDiscount = min($rawCouponOff, max(0, $totalGross - $billDiscount - $promoDiscount));
                 $appliedCouponId = (string) $coupon->id;
 
                 DB::table('coupons')->where('id', $coupon->id)->update([
@@ -306,10 +335,13 @@ class CompleteCashSale
                     ]);
                 }
             }
+            if ($appliedPromotions !== []) {
+                $promoEngine->recordRedemptions($appliedPromotions);
+            }
 
-            // Section 15(3) CGST Act: distribute commercial discounts (bill + coupon) proportionally across lines
+            // Section 15(3) CGST Act: distribute commercial discounts (bill + promo + coupon) proportionally across lines
             // BEFORE GST + Cess calculation; clamp to $totalGross so header & line discounts never desync (FLOW-18 + F-32).
-            $commercialDiscount = min($billDiscount + $couponDiscount, $totalGross);
+            $commercialDiscount = min($billDiscount + $promoDiscount + $couponDiscount, $totalGross);
             if ($commercialDiscount > 0 && $totalGross > 0) {
                 $subtotal = 0;
                 $cgst = 0;
@@ -463,16 +495,25 @@ class CompleteCashSale
                     continue;
                 }
 
-                if (! empty($row['item']->enable_batch_tracking)) {
-                    $rawPickRule = trim((string) (TenantSettings::forTenant($store->tenant_id)['pick_rule'] ?? ''));
-                    if ($rawPickRule === '') {
-                        throw new RuntimeException('pick_rule.unset');
-                    }
-                    $strategy = strtoupper($rawPickRule);
+                $batchService = app(BatchManagementService::class);
+                $shouldAllocateBatches = Schema::hasTable('stock_batches')
+                    && (
+                        ! empty($row['item']->enable_batch_tracking)
+                        || ! empty($row['batch_id'])
+                        || $batchService->hasBatchesForItem((string) $row['item']->id)
+                    );
+                if ($shouldAllocateBatches) {
+                    $rawPickRule = trim((string) (TenantSettings::forTenant($store->tenant_id)['pick_rule'] ?? 'FEFO'));
+                    $strategy = $rawPickRule === '' ? 'FEFO' : strtoupper($rawPickRule);
                     if (! in_array($strategy, ['FEFO', 'FIFO'], true)) {
                         throw new RuntimeException('pick_rule.invalid');
                     }
-                    $batches = app(BatchManagementService::class)->allocateBatch($row['item'], (float) $row['qty'], $strategy);
+                    $batches = $batchService->allocateBatch(
+                        $row['item'],
+                        (float) $row['qty'],
+                        $strategy,
+                        $row['batch_id'] ?? null,
+                    );
                     foreach ($batches as $batch) {
                         DB::table('sale_line_batches')->insert([
                             'id' => (string) Str::uuid7(),
@@ -483,9 +524,32 @@ class CompleteCashSale
                             'updated_at' => now(),
                         ]);
                     }
+                    if ($batches !== []) {
+                        $primaryBatch = $batches[0];
+                        $batchLineUpdate = [];
+                        if (Schema::hasColumn('sale_lines', 'batch_number') && ! empty($primaryBatch['batch_number'])) {
+                            $batchLineUpdate['batch_number'] = (string) $primaryBatch['batch_number'];
+                        }
+                        if (Schema::hasColumn('sale_lines', 'expires_on') && ! empty($primaryBatch['expiry_date'])) {
+                            $batchLineUpdate['expires_on'] = (string) $primaryBatch['expiry_date'];
+                        }
+                        if ($batchLineUpdate !== []) {
+                            DB::table('sale_lines')->where('id', $lineId)->update($batchLineUpdate);
+                        }
+                    }
                 }
 
-                $this->stock->post($row['item'], -1 * $row['qty'], 'sale', null, $oversell);
+                $lineUnitCost = (int) ($lineInsert['unit_cost_paise'] ?? ($row['item']->cost_paise ?? 0));
+                $this->stock->post(
+                    $row['item'],
+                    -1 * $row['qty'],
+                    'sale',
+                    $lineUnitCost > 0 ? $lineUnitCost : null,
+                    $oversell,
+                    'sale',
+                    $saleId,
+                    $userId !== '' ? $userId : null,
+                );
 
                 // Keep warehouse_bin_balances in sync with sale deductions
                 if (Schema::hasTable('warehouse_bin_balances')) {
@@ -518,21 +582,20 @@ class CompleteCashSale
                 $cash = 0;
                 $nonExchangeOther = 0;
                 $exchangeCredit = 0;
-                $khata = 0;
                 $wallet = 0;
                 $hasWalletMethod = false;
                 foreach ($payments as $payment) {
                     $pMethod = (string) ($payment['method'] ?? '');
                     $pAmount = (int) ($payment['amount_paise'] ?? 0);
+                    if (strtolower($pMethod) === 'khata') {
+                        throw new RuntimeException('Khata payment method is no longer supported.');
+                    }
                     if ($pMethod === 'cash') {
                         $cash += $pAmount;
                     } elseif ($pMethod === 'exchange_credit') {
                         $exchangeCredit += $pAmount;
                     } else {
                         $nonExchangeOther += $pAmount;
-                    }
-                    if ($pMethod === 'khata') {
-                        $khata += $pAmount;
                     }
                     if ($pMethod === 'wallet') {
                         $hasWalletMethod = true;
@@ -541,12 +604,6 @@ class CompleteCashSale
                 }
                 if ($hasWalletMethod && empty($customerId)) {
                     throw new RuntimeException('validation.customer_required_for_wallet');
-                }
-                if ($khata > 0 && ! $customerId) {
-                    throw new RuntimeException('khata.customer');
-                }
-                if ($khata > 0 && (($store->settings['pos']['enableKhata'] ?? true) === false || ! $this->entitlements->allows($store->tenant_id, 'module.khata'))) {
-                    throw new RuntimeException('khata.disabled');
                 }
                 // R2-H05: Cap exchange_credit applied to this sale at remaining bill total so even & downgrade exchanges succeed cleanly.
                 $appliedExchangeCredit = min($exchangeCredit, max(0, $total - $nonExchangeOther));
@@ -585,6 +642,33 @@ class CompleteCashSale
                         $paymentRow['reference'] = mb_substr(trim((string) $payment['reference']), 0, 120);
                     }
                     DB::table('sale_payments')->insert($paymentRow);
+
+                    // Pack 3: Atomically validate & debit Gift Card when gift_voucher carries a card code
+                    if ($pMethod === 'gift_voucher' && $amount > 0 && Schema::hasTable('gift_cards')) {
+                        $gcCode = trim((string) ($payment['gift_card_code'] ?? ''));
+                        if ($gcCode === '' && ! empty($payment['reference'])) {
+                            $refCandidate = strtoupper(trim((string) $payment['reference']));
+                            if (str_starts_with($refCandidate, 'SXGC-') || DB::table('gift_cards')->where('tenant_id', $store->tenant_id)->where('code', $refCandidate)->exists()) {
+                                $gcCode = $refCandidate;
+                            }
+                        }
+                        if ($gcCode !== '') {
+                            $gcPin = isset($payment['gift_card_pin']) ? trim((string) $payment['gift_card_pin']) : null;
+                            app(GiftCardService::class)->redeem(
+                                (string) $store->tenant_id,
+                                $gcCode,
+                                $amount,
+                                [
+                                    'sale_id' => $saleId,
+                                    'store_id' => (string) $store->id,
+                                    'actor_user_id' => $userId !== '' ? $userId : null,
+                                    'note' => "POS sale {$number}",
+                                ],
+                                $gcPin,
+                                allowPartial: false,
+                            );
+                        }
+                    }
                 }
                 // R2-C05: Atomically lock and debit customer_wallets for POS wallet tender inside the sale transaction.
                 if ($wallet > 0) {
@@ -607,45 +691,6 @@ class CompleteCashSale
                         }
                         throw $e;
                     }
-                }
-                if ($khata > 0) {
-                    $customer = DB::table('customers')->where('id', $customerId)->lockForUpdate()->first();
-                    if (! $customer) {
-                        throw new RuntimeException('khata.customer');
-                    }
-                    $newBalance = (int) $customer->khata_balance_paise + $khata;
-                    $custLimit = KhataLedger::effectiveLimitPaise(
-                        $customer,
-                        is_array($store->settings) ? $store->settings : null,
-                    );
-                    if ($custLimit !== null && $newBalance > $custLimit) {
-                        throw new RuntimeException('khata.limit_exceeded');
-                    }
-
-                    DB::table('customers')->where('id', $customerId)->update([
-                        'khata_balance_paise' => $newBalance,
-                        'updated_at' => now(),
-                    ]);
-
-                    $entry = [
-                        'id' => (string) Str::uuid7(),
-                        'tenant_id' => $store->tenant_id,
-                        'customer_id' => $customerId,
-                        'direction' => 'charge',
-                        'amount_paise' => $khata,
-                        'note' => 'Counter sale',
-                        'sale_id' => $saleId,
-                        'created_at' => now(),
-                    ];
-                    if (Schema::hasColumn('khata_entries', 'store_id')) {
-                        $entry['store_id'] = $store->id;
-                        $entry['shift_id'] = $shift?->id;
-                        $entry['payment_method'] = 'khata';
-                        $entry['source'] = 'pos';
-                        $entry['balance_after_paise'] = $newBalance;
-                        $entry['recorded_by'] = $userId;
-                    }
-                    DB::table('khata_entries')->insert($entry);
                 }
             } else {
                 DB::table('sale_payments')->insert([

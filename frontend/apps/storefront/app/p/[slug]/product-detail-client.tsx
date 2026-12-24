@@ -103,6 +103,41 @@ function normalizeStoreItem(raw: any): ProductDetailItem {
       raw?.return_window_days !== undefined && raw?.return_window_days !== null
         ? Number(raw.return_window_days)
         : null,
+    pack_size: raw?.pack_size ?? detailsObj?.pack_size ?? null,
+    pack_config_units: raw?.pack_config_units ?? detailsObj?.pack_config_units ?? null,
+    packaging_type: raw?.packaging_type ?? detailsObj?.packaging_type ?? null,
+    product_form: raw?.product_form ?? detailsObj?.product_form ?? null,
+    selling_format: raw?.selling_format ?? detailsObj?.selling_format ?? null,
+    shelf_life: raw?.shelf_life ?? detailsObj?.shelf_life ?? null,
+    shelf_life_value:
+      raw?.shelf_life_value !== undefined && raw?.shelf_life_value !== null
+        ? Number(raw.shelf_life_value)
+        : detailsObj?.shelf_life_value !== undefined && detailsObj?.shelf_life_value !== null
+          ? Number(detailsObj.shelf_life_value)
+          : null,
+    shelf_life_unit: raw?.shelf_life_unit ?? detailsObj?.shelf_life_unit ?? null,
+    storage_type: raw?.storage_type ?? detailsObj?.storage_type ?? null,
+    fssai_license_no: raw?.fssai_license_no ?? detailsObj?.fssai_license_no ?? null,
+    manufacturer: raw?.manufacturer ?? detailsObj?.manufacturer ?? null,
+    inventory_classification:
+      raw?.inventory_classification ?? detailsObj?.inventory_classification ?? null,
+    avg_rating:
+      typeof raw?.avg_rating === "number" && Number.isFinite(raw.avg_rating)
+        ? raw.avg_rating
+        : 0,
+    review_count:
+      typeof raw?.review_count === "number" && Number.isFinite(raw.review_count)
+        ? raw.review_count
+        : 0,
+    is_subscribable: Boolean(raw?.is_subscribable),
+    subscription_discount_bps:
+      typeof raw?.subscription_discount_bps === "number" &&
+      Number.isFinite(raw.subscription_discount_bps)
+        ? raw.subscription_discount_bps
+        : 0,
+    subscription_frequencies: Array.isArray(raw?.subscription_frequencies)
+      ? raw.subscription_frequencies
+      : null,
   };
 }
 
@@ -392,6 +427,7 @@ export function ProductDetailClient({ initialStoreSlug = "" }: { initialStoreSlu
         product={product}
         allProducts={allProducts}
         storeName={storeName}
+        storeSlug={storeSlug}
         brandPrimaryColor={skin.primary}
         darkMode={darkMode}
         onlineSettings={storeSettings}

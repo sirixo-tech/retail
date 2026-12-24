@@ -191,7 +191,7 @@ export function PortalAuthSettingsPanel({
       key: "customer" as const,
       name: "Customer Portal",
       path: "/customer-portal",
-      desc: "Walk-in & online customer invoices, Khata credit ledger, returns, and instant repayments.",
+      desc: "Walk-in & online customer invoices, loyalty points, order tracking, and return requests.",
       icon: Users,
       iconBg: "bg-accent-soft text-accent border border-accent/20",
       toggles: [

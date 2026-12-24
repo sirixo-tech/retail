@@ -213,21 +213,23 @@ export function ShowcaseFeatureIllustration({
         </svg>
       );
 
-    case "khata":
-      // Khata Credit Ledger Book with Bookmark Ribbon
+    case "loyalty":
+      // Customer Loyalty & Store Wallet Rewards Card
       return (
         <svg viewBox="0 0 64 64" className={cls} fill="none" aria-hidden="true">
           <ellipse cx="32" cy="56" rx="17" ry="3" fill="#e2e8f0" />
-          {/* Book cover */}
-          <rect x="15" y="11" width="34" height="40" rx="5" fill={accent} stroke="#1e293b" strokeWidth="1.8" />
-          {/* Spine */}
-          <rect x="15" y="11" width="7" height="40" rx="2" fill="#1e293b" />
-          {/* Label plate */}
-          <rect x="26" y="19" width="17" height="12" rx="2.5" fill="#ffffff" />
-          <path d="M29.5 23.5H39.5M29.5 27.5H36" stroke="#334155" strokeWidth="1.8" strokeLinecap="round" />
-          {/* Gold coin accent */}
-          <circle cx="45" cy="45" r="8" fill="#f59e0b" stroke="#ffffff" strokeWidth="2.2" />
-          <text x="45" y="48.5" textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="700">₹</text>
+          {/* Rewards card */}
+          <rect x="13" y="14" width="38" height="34" rx="6" fill={accent} stroke="#1e293b" strokeWidth="1.8" />
+          <rect x="13" y="21" width="38" height="6" fill="#1e293b" opacity="0.2" />
+          {/* Star emblem */}
+          <rect x="20" y="31" width="16" height="10" rx="2.5" fill="#ffffff" />
+          <path d="M23.5 36H32.5" stroke="#334155" strokeWidth="1.8" strokeLinecap="round" />
+          {/* Gold reward badge */}
+          <circle cx="45" cy="44" r="8" fill="#f59e0b" stroke="#ffffff" strokeWidth="2.2" />
+          <path
+            d="M45 39.8L46.4 42.6L49.5 43L47.2 45.1L47.8 48.2L45 46.7L42.2 48.2L42.8 45.1L40.5 43L43.6 42.6L45 39.8Z"
+            fill="#ffffff"
+          />
         </svg>
       );
 

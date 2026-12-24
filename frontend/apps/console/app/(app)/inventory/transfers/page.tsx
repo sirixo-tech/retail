@@ -1,6 +1,6 @@
 "use client";
 
-import { HeaderKpiChips, PageHeader, StatusBadge, StatusStrip, confirmAction, notify } from "@selfx/ui";
+import { HeaderKpiChips, PageHeader, PaginationBar, StatusBadge, StatusStrip, confirmAction, notify } from "@selfx/ui";
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -59,6 +59,7 @@ interface TransferLine {
   received_qty?: number;
   damaged_qty?: number;
   batch_number?: string | null;
+  manufacturing_date?: string | null;
   expiry_date?: string | null;
 }
 
@@ -76,6 +77,8 @@ interface TransferRow {
   driver_name?: string | null;
   driver_phone?: string | null;
   discrepancy_status?: string | null;
+  eway_bill_no?: string | null;
+  total_value_paise?: number | null;
   notes?: string | null;
   created_at: string;
   lines?: TransferLine[];
@@ -150,8 +153,12 @@ function formatVehicleOptionLabel(v: FleetVehicleOption): string {
   return vType ? `${base} (${vType})` : base;
 }
 
+const TRANSFERS_PER_PAGE = 50;
+
 export default function InterBranchTransfersPage() {
   const [transfers, setTransfers] = useState<TransferRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalTransfers, setTotalTransfers] = useState(0);
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [destinationLocations, setDestinationLocations] = useState<LocationRow[]>([]);
   const [fleetVehicles, setFleetVehicles] = useState<FleetVehicleOption[]>([]);
@@ -184,13 +191,14 @@ export default function InterBranchTransfersPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const receiveReqRef = useRef(0);
 
-  async function loadAll() {
+  async function loadAll(targetPage = page) {
     setLoading(true);
     try {
       const [trRes, stRes, destRes, fleetRes] = await Promise.all([
-        fetch("/api/v1/transfers", { credentials: "include", headers: { Accept: "application/json" } }).then((r) =>
-          r.ok ? r.json() : null,
-        ),
+        fetch(`/api/v1/transfers?page=${targetPage}&per_page=${TRANSFERS_PER_PAGE}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).then((r) => (r.ok ? r.json() : null)),
         fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }).then((r) =>
           r.ok ? r.json() : null,
         ),
@@ -209,7 +217,13 @@ export default function InterBranchTransfersPage() {
       ]);
 
       const trList = trRes?.data?.transfers ?? trRes?.data ?? [];
-      setTransfers(Array.isArray(trList) ? trList : []);
+      const rows = Array.isArray(trList) ? trList : [];
+      setTransfers(rows);
+      const apiTotal =
+        trRes?.meta?.total ??
+        trRes?.meta?.pagination?.total ??
+        trRes?.data?.total;
+      setTotalTransfers(typeof apiTotal === "number" ? apiTotal : rows.length);
 
       const mapLoc = (s: any): LocationRow => ({
         id: String(s.id),
@@ -991,6 +1005,15 @@ export default function InterBranchTransfersPage() {
                               {t.vehicle_number}
                             </span>
                           ) : null}
+                          {t.eway_bill_no ? (
+                            <span className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              EWB {t.eway_bill_no}
+                            </span>
+                          ) : Number(t.total_value_paise ?? 0) >= 5000000 ? (
+                            <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                              E-Way Bill Required
+                            </span>
+                          ) : null}
                         </div>
                       </td>
 
@@ -1093,6 +1116,20 @@ export default function InterBranchTransfersPage() {
           })}
         </div>
       )}
+
+      {!loading && totalTransfers > TRANSFERS_PER_PAGE ? (
+        <div className="rounded-2xl border border-line bg-surface px-4 py-2">
+          <PaginationBar
+            page={page}
+            perPage={TRANSFERS_PER_PAGE}
+            total={totalTransfers}
+            onPageChange={(nextPage) => {
+              setPage(nextPage);
+              void loadAll(nextPage);
+            }}
+          />
+        </div>
+      ) : null}
 
       {/* Decluttered Create Transfer Modal */}
       {createOpen ? (
@@ -1456,6 +1493,25 @@ export default function InterBranchTransfersPage() {
                             {alreadyRec > 0 ? ` · Rec: ${alreadyRec}` : ""}
                             {` · Left: ${remaining}`}
                           </div>
+                          {l.batch_number || l.manufacturing_date || l.expiry_date ? (
+                            <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                              {l.batch_number ? (
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  Batch: {l.batch_number}
+                                </span>
+                              ) : null}
+                              {l.manufacturing_date ? (
+                                <span className="rounded bg-surface-muted px-1.5 py-0.5 text-ink-2">
+                                  Mfg: {String(l.manufacturing_date).slice(0, 10)}
+                                </span>
+                              ) : null}
+                              {l.expiry_date ? (
+                                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                  Exp: {String(l.expiry_date).slice(0, 10)}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </div>
                         <label className="text-[10px] font-medium text-muted">
                           Received

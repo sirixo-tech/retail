@@ -7,6 +7,7 @@ use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Retail POS Reports Controller (Part G).
@@ -209,57 +210,52 @@ class PosReportController
 
     private function salesChannel(ReportingContext $ctx, array $storeIds, bool $excludeInvalid, string $customerId): array
     {
-        $posQ = DB::table('sales')
-            ->where('tenant_id', $ctx->tenantId)
-            ->whereNull('order_id')
-            ->whereBetween('created_at', [$ctx->from, $ctx->to]);
+        // Reconcile 100% with salesSummary by slicing the exact same `sales` ledger via left-join on `orders.channel`
+        $salesQ = DB::table('sales')
+            ->leftJoin('orders', 'orders.id', '=', 'sales.order_id')
+            ->where('sales.tenant_id', $ctx->tenantId)
+            ->whereBetween('sales.created_at', [$ctx->from, $ctx->to]);
         if ($storeIds !== []) {
-            $posQ->whereIn('store_id', $storeIds);
+            $salesQ->whereIn('sales.store_id', $storeIds);
         }
         if ($excludeInvalid) {
-            $posQ->whereNotIn('status', ['voided', 'cancelled', 'failed', 'draft', 'abandoned']);
+            $salesQ->whereNotIn('sales.status', ['voided', 'cancelled', 'failed', 'draft', 'abandoned']);
         }
         if ($customerId !== '') {
-            $posQ->where('customer_id', $customerId);
+            $salesQ->where('sales.customer_id', $customerId);
         }
-        $posRow = $posQ->selectRaw('count(*) as cnt, coalesce(sum(total_paise), 0) as total')->first();
+        $rows = $salesQ->get(['sales.order_id', 'sales.total_paise', 'orders.channel as order_channel']);
 
-        $ordQ = DB::table('orders')
-            ->where('tenant_id', $ctx->tenantId)
-            ->whereBetween('created_at', [$ctx->from, $ctx->to]);
-        if ($storeIds !== []) {
-            $ordQ->whereIn('store_id', $storeIds);
-        }
-        if ($excludeInvalid) {
-            $ordQ->whereNotIn('status', ['cancelled', 'rejected', 'voided', 'abandoned', 'draft']);
-        }
-        if ($customerId !== '') {
-            $ordQ->where('customer_id', $customerId);
-        }
-        $orders = $ordQ->get(['channel', 'total_paise']);
+        $posCount = 0;
+        $posTotal = 0;
         $kioskCount = 0;
         $kioskTotal = 0;
         $onlineCount = 0;
         $onlineTotal = 0;
-        foreach ($orders as $o) {
-            if (strtolower((string) ($o->channel ?? '')) === 'kiosk') {
+
+        foreach ($rows as $r) {
+            $amt = (int) ($r->total_paise ?? 0);
+            if ($r->order_id === null) {
+                $posCount++;
+                $posTotal += $amt;
+            } elseif (strtolower((string) ($r->order_channel ?? '')) === 'kiosk') {
                 $kioskCount++;
-                $kioskTotal += (int) $o->total_paise;
+                $kioskTotal += $amt;
             } else {
                 $onlineCount++;
-                $onlineTotal += (int) $o->total_paise;
+                $onlineTotal += $amt;
             }
         }
 
         $channels = [
-            ['channel' => 'POS Counter', 'orders' => (int) ($posRow->cnt ?? 0), 'total_paise' => (int) ($posRow->total ?? 0)],
+            ['channel' => 'POS Counter', 'orders' => $posCount, 'total_paise' => $posTotal],
             ['channel' => 'Kiosk', 'orders' => $kioskCount, 'total_paise' => $kioskTotal],
             ['channel' => 'Online Store', 'orders' => $onlineCount, 'total_paise' => $onlineTotal],
         ];
 
         return [
             'channels' => $channels,
-            'grand_total_paise' => array_sum(array_column($channels, 'total_paise')),
+            'grand_total_paise' => $posTotal + $kioskTotal + $onlineTotal,
         ];
     }
 
@@ -327,6 +323,55 @@ class PosReportController
             ->map(fn ($p) => ['method' => (string) $p->method, 'amount_paise' => max(0, (int) $p->amount_paise)])
             ->values();
 
+        $cashSalesPaise = 0;
+        foreach ($payments as $p) {
+            if ($p['method'] === 'cash') {
+                $cashSalesPaise = (int) $p['amount_paise'];
+            }
+        }
+        $cashInPaise = 0;
+        $cashOutPaise = 0;
+        if (Schema::hasTable('shift_cash_movements')) {
+            $cashInPaise = (int) DB::table('shift_cash_movements')
+                ->where('shift_id', $shift->id)
+                ->where('direction', 'in')
+                ->sum('amount_paise');
+            $cashOutPaise = (int) DB::table('shift_cash_movements')
+                ->where('shift_id', $shift->id)
+                ->where('direction', 'out')
+                ->sum('amount_paise');
+        }
+        $cashRefundsPaise = 0;
+        if (Schema::hasTable('sale_credit_notes')) {
+            $shiftNotes = DB::table('sale_credit_notes as scn')
+                ->join('sales as s', 's.id', '=', 'scn.sale_id')
+                ->where('s.shift_id', $shift->id)
+                ->get(['scn.sale_id', 'scn.total_paise']);
+            if ($shiftNotes->isNotEmpty()) {
+                $cashSaleIds = DB::table('sale_payments')
+                    ->whereIn('sale_id', $shiftNotes->pluck('sale_id')->unique()->values()->all())
+                    ->where('method', 'cash')
+                    ->pluck('sale_id')
+                    ->flip()
+                    ->all();
+                foreach ($shiftNotes as $note) {
+                    if (isset($cashSaleIds[$note->sale_id])) {
+                        $cashRefundsPaise += (int) $note->total_paise;
+                    }
+                }
+            }
+        }
+
+        $openingCash = (int) ($shift->opening_cash_paise ?? 0);
+        $computedExpectedCash = $openingCash + $cashSalesPaise - $cashRefundsPaise + $cashInPaise - $cashOutPaise;
+        $expectedCash = (property_exists($shift, 'expected_cash_paise') && $shift->expected_cash_paise !== null)
+            ? (int) $shift->expected_cash_paise
+            : $computedExpectedCash;
+        $actualCash = (property_exists($shift, 'actual_cash_paise') && $shift->actual_cash_paise !== null)
+            ? (int) $shift->actual_cash_paise
+            : null;
+        $variancePaise = $actualCash !== null ? ($actualCash - $expectedCash) : null;
+
         return [
             'report_kind' => $reportKind,
             'shift' => [
@@ -334,8 +379,14 @@ class PosReportController
                 'status' => $shift->status,
                 'opened_at' => $shift->opened_at,
                 'closed_at' => $shift->closed_at ?? null,
-                'opening_cash_paise' => (int) ($shift->opening_cash_paise ?? 0),
-                'closing_cash_paise' => isset($shift->closing_cash_paise) ? (int) $shift->closing_cash_paise : null,
+                'opening_cash_paise' => $openingCash,
+                'expected_cash_paise' => $expectedCash,
+                'actual_cash_paise' => $actualCash,
+                'closing_cash_paise' => $actualCash,
+                'variance_paise' => $variancePaise,
+                'cash_in_paise' => $cashInPaise,
+                'cash_out_paise' => $cashOutPaise,
+                'cash_refunds_paise' => $cashRefundsPaise,
                 'bills_count' => (int) ($saleAgg->bills ?? 0),
                 'total_sales_paise' => (int) ($saleAgg->total_paise ?? 0),
                 'discount_paise' => (int) ($saleAgg->discount_paise ?? 0),

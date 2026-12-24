@@ -11,6 +11,8 @@ import {
   FilterSummaryBar,
   Modal,
   PageHeader,
+  PaginationBar,
+  StatusBadge,
   getStatusStyle,
   notify,
 } from "@selfx/ui";
@@ -166,6 +168,33 @@ function statusBadgeStyle(status: string) {
   return getStatusStyle(status).pill;
 }
 
+function paymentStatusStyle(status?: string | null): { label: string; pill: string; text: string } {
+  const s = (status || "unpaid").toLowerCase();
+  const mapped = s === "captured" ? "paid" : s === "due" ? "unpaid" : s;
+  const def = getStatusStyle(mapped);
+  const label =
+    s === "paid" || s === "captured"
+      ? "Paid"
+      : s === "refunded"
+        ? "Refunded"
+        : s === "voided"
+          ? "Voided"
+          : s === "partial"
+            ? "Partial"
+            : "Payment Pending";
+  const text =
+    def.color === "emerald"
+      ? "text-emerald-700 dark:text-emerald-400"
+      : def.color === "rose"
+        ? "text-rose-600 dark:text-rose-400"
+        : def.color === "violet"
+          ? "text-violet-700 dark:text-violet-400"
+          : "text-amber-700 dark:text-amber-400";
+  return { label, pill: def.pill, text };
+}
+
+const ORDERS_PER_PAGE = 50;
+
 type OrderReturnLineRow = {
   id: string;
   store_item_id: string;
@@ -272,12 +301,14 @@ export default function OrdersPage() {
   const [inspectTarget, setInspectTarget] = useState<OrderReturnRow | null>(null);
   const [inspectQtys, setInspectQtys] = useState<Record<string, { restock: string; damaged: string }>>({});
   const [inspectRefundMethod, setInspectRefundMethod] = useState<
-    "original_gateway" | "upi" | "cash" | "store_credit_khata" | "bank_transfer"
+    "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer"
   >("original_gateway");
   const [inspectRefundRef, setInspectRefundRef] = useState("");
   const [inspectRefundAmountRupees, setInspectRefundAmountRupees] = useState("");
   const [inspectNotes, setInspectNotes] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [totalOrders, setTotalOrders] = useState(0);
 
   useEffect(() => {
     void (async () => {
@@ -294,19 +325,19 @@ export default function OrdersPage() {
     })();
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetPage = page) => {
     setLoading(true);
     setLoadError(null);
     try {
       const [response, returnsRes] = await Promise.all([
-        fetch("/api/v1/orders", {
+        fetch(`/api/v1/orders?page=${targetPage}&per_page=${ORDERS_PER_PAGE}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
         }),
         fetch("/api/v1/order-returns", {
           credentials: "include",
           headers: { Accept: "application/json" },
-        }),
+        }).catch(() => null),
       ]);
       if (response.status === 401) {
         window.location.href = "/login";
@@ -337,10 +368,19 @@ export default function OrdersPage() {
         return;
       }
       if (response.ok) {
-        setOrders(((await response.json()) as { data: OrderRow[] }).data);
+        const body = (await response.json().catch(() => null)) as {
+          data?: OrderRow[];
+          meta?: { total?: number; pagination?: { total?: number } };
+        } | null;
+        const rows = Array.isArray(body?.data) ? body.data : [];
+        setOrders(rows);
+        const apiTotal = body?.meta?.total ?? body?.meta?.pagination?.total;
+        setTotalOrders(typeof apiTotal === "number" ? apiTotal : rows.length);
+      } else {
+        setLoadError("Could not load orders right now. Please try refreshing.");
       }
-      if (returnsRes.ok) {
-        const rBody = (await returnsRes.json()) as {
+      if (returnsRes && returnsRes.ok) {
+        const rBody = (await returnsRes.json().catch(() => ({}))) as {
           data?: OrderReturnRow[] | { items?: OrderReturnRow[]; returns?: OrderReturnRow[] };
         };
         const list = Array.isArray(rBody.data)
@@ -352,10 +392,12 @@ export default function OrdersPage() {
               : [];
         setOrderReturns(list);
       }
+    } catch {
+      setLoadError("Network error while loading orders. Check your connection and retry.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [page]);
 
   async function handleReviewReturn(returnId: string, action: "approve" | "reject") {
     const token = decodeURIComponent(
@@ -394,12 +436,13 @@ export default function OrdersPage() {
       };
     }
     setInspectQtys(map);
-    const method = (ret.refund_method || "original_gateway") as
-      | "original_gateway"
-      | "upi"
-      | "cash"
-      | "store_credit_khata"
-      | "bank_transfer";
+    const rawMethod = (ret.refund_method || "original_gateway").toLowerCase();
+    const method: "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer" =
+      rawMethod === "upi" || rawMethod === "cash" || rawMethod === "bank_transfer" || rawMethod === "original_gateway"
+        ? rawMethod
+        : rawMethod === "store_wallet" || rawMethod === "store_credit" || rawMethod.includes("credit")
+          ? "store_wallet"
+          : "original_gateway";
     setInspectRefundMethod(method);
     setInspectRefundAmountRupees((ret.refund_amount_paise / 100).toFixed(2));
     setInspectRefundRef("");
@@ -653,7 +696,6 @@ export default function OrdersPage() {
         if (paymentMethodFilter === "cash" && !method.includes("cash")) return false;
         if (paymentMethodFilter === "upi" && !method.includes("upi")) return false;
         if (paymentMethodFilter === "card" && !method.includes("card")) return false;
-        if (paymentMethodFilter === "khata" && !method.includes("khata")) return false;
       }
 
       // Payment status filtering
@@ -972,7 +1014,6 @@ export default function OrdersPage() {
                   <option value="cash">Cash Only</option>
                   <option value="upi">UPI / QR Code</option>
                   <option value="card">Card (POS Terminal)</option>
-                  <option value="khata">Customer Khata (Credit)</option>
                 </select>
               </div>
 
@@ -1216,7 +1257,9 @@ export default function OrdersPage() {
                   </div>
                   <div className="text-right">
                     <p className="num text-[14px] font-semibold text-ink">{formatInr(order.total_paise)}</p>
-                    <p className={`text-[10px] font-semibold uppercase ${payStatus === "paid" || payStatus === "captured" ? "text-emerald-700" : "text-amber-700"}`}>{payStatus}</p>
+                    <p className={`text-[10px] font-semibold uppercase ${paymentStatusStyle(payStatus).text}`}>
+                      {paymentStatusStyle(payStatus).label}
+                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {!isPos ? (
@@ -1426,8 +1469,8 @@ export default function OrdersPage() {
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Total</p>
                       <p className="num text-[18px] font-semibold leading-none text-ink">{formatInr(order.total_paise)}</p>
                     </div>
-                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${paidFull ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300" : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300"}`}>
-                      {paidFull ? "Paid" : "Payment pending"}
+                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${paymentStatusStyle(payStatus).pill}`}>
+                      {paymentStatusStyle(payStatus).label}
                     </span>
                   </div>
 
@@ -1507,6 +1550,20 @@ export default function OrdersPage() {
             })}
           </div>
         )}
+
+        {!showReturnsView && !loading && totalOrders > ORDERS_PER_PAGE ? (
+          <div className="mt-4 border-t border-line pt-4">
+            <PaginationBar
+              page={page}
+              perPage={ORDERS_PER_PAGE}
+              total={totalOrders}
+              onPageChange={(nextPage) => {
+                setPage(nextPage);
+                void load(nextPage);
+              }}
+            />
+          </div>
+        ) : null}
       </section>
 
       {/* Top-Right Notification Toasts matching Image 3 */}
@@ -1528,75 +1585,55 @@ export default function OrdersPage() {
         }
       />
 
-      {/* Comprehensive Order / Sale Detail Modal matching Image 1 */}
-      {selectedDetailOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 sm:p-6 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
-          <div className="relative w-full max-w-4xl rounded-2xl border border-line bg-surface p-6 sm:p-8 shadow-2xl space-y-6 max-h-[92vh] overflow-y-auto">
-            {/* Top Bar: Breadcrumb + Action Buttons */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
-              <div>
-                <nav className="flex items-center gap-1.5 text-xs text-muted mb-1">
-                  <span>{selectedDetailOrder.channel === "counter" ? "Sales" : "Orders"}</span>
-                  <span>/</span>
-                  <span className="font-semibold text-ink">
-                    {selectedDetailOrder.channel === "counter" ? "Sale Detail" : "Order Detail"}
-                  </span>
-                </nav>
-                <h2 className="text-xl font-semibold text-ink">
-                  {selectedDetailOrder.channel === "counter" ? "Sale Detail" : "Order Detail"}
-                </h2>
-              </div>
-
-              {/* Action buttons matching Image 1: < Back, Print, Close */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedDetailOrder(null)}
-                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-slate-50 cursor-pointer"
-                >
-                  <ArrowLeft size={14} />
-                  <span>Back</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const orderToPrint = selectedDetailOrder;
-                    void openReceipt(orderToPrint);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-slate-50 hover:border-indigo-300 hover:text-indigo-600 cursor-pointer"
-                >
-                  <Printer size={14} />
-                  <span>Print</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDetailOrder(null)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-surface text-muted hover:text-ink hover:bg-slate-50 cursor-pointer"
-                  aria-label="Close"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            {/* Main Content Box matching Image 1 */}
-            <div className="rounded-2xl border border-line/80 bg-white p-6 space-y-6 shadow-2xs">
+      {/* Comprehensive Order / Sale Detail Modal */}
+      <Modal
+        open={Boolean(selectedDetailOrder)}
+        onClose={() => setSelectedDetailOrder(null)}
+        title={selectedDetailOrder?.channel === "counter" ? "Sale Detail" : "Order Detail"}
+        eyebrow={selectedDetailOrder?.channel === "counter" ? "POS COUNTER SALE" : "ONLINE ORDER"}
+        description={
+          selectedDetailOrder
+            ? `${selectedDetailOrder.number} · ${selectedDetailOrder.customer_name || "Walk-in Customer"}`
+            : undefined
+        }
+        icon={<Package size={16} />}
+        headerBadge={selectedDetailOrder?.number}
+        headerAction={
+          selectedDetailOrder ? (
+            <button
+              type="button"
+              onClick={() => void openReceipt(selectedDetailOrder)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-white/15 px-3 text-xs font-semibold text-white transition hover:bg-white/25"
+            >
+              <Printer size={13} />
+              <span>Print</span>
+            </button>
+          ) : undefined
+        }
+        tone="info"
+        size="xl"
+      >
+        {selectedDetailOrder ? (() => {
+          const detailStyle = getStatusStyle(selectedDetailOrder.status);
+          const detailPayMeta = paymentStatusStyle(selectedDetailOrder.payment_status ?? "paid");
+          return (
+            <div className="space-y-6">
               {/* Emblem & Top Metadata Row */}
               <div className="flex flex-wrap items-center justify-between gap-4">
-                {/* Left Emblem Icon matching Image 1 */}
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white font-semibold text-lg shadow-sm">
+                <div
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl text-white font-semibold text-lg shadow-sm ${detailStyle.strip}`}
+                >
                   <Package size={22} />
                 </div>
 
-                {/* Right Meta Badges matching Image 1 */}
                 <div className="text-right space-y-1.5">
                   <div className="flex justify-end">
-                    <span className="inline-block rounded-md bg-purple-600 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-white shadow-2xs">
+                    <span className={`inline-block rounded-md px-3 py-1 text-xs font-semibold uppercase tracking-wider text-white shadow-2xs ${detailStyle.strip}`}>
                       {selectedDetailOrder.number}
                     </span>
                   </div>
                   <div className="flex items-center justify-end gap-2 text-xs text-muted">
-                    <span className="font-medium text-slate-500">Date</span>
+                    <span className="font-medium text-muted">Date</span>
                     <span className="font-semibold text-ink">
                       {selectedDetailOrder.created_at
                         ? new Date(selectedDetailOrder.created_at).toLocaleString("en-IN", {
@@ -1610,34 +1647,23 @@ export default function OrdersPage() {
                     </span>
                   </div>
                   <div className="flex items-center justify-end gap-2 text-xs">
-                    <span className="font-medium text-slate-500">Status</span>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${statusBadgeStyle(
-                        selectedDetailOrder.status,
-                      )}`}
-                    >
-                      {selectedDetailOrder.status.replaceAll("_", " ")}
-                    </span>
+                    <span className="font-medium text-muted">Status</span>
+                    <StatusBadge status={selectedDetailOrder.status} />
                   </div>
                   <div className="flex items-center justify-end gap-2 text-xs">
-                    <span className="font-medium text-slate-500">Payment Status</span>
+                    <span className="font-medium text-muted">Payment Status</span>
                     <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                        (selectedDetailOrder.payment_status ?? "paid") === "paid"
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                          : "bg-amber-50 text-amber-700 border-amber-200"
-                      }`}
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${detailPayMeta.pill}`}
                     >
-                      {(selectedDetailOrder.payment_status ?? "paid").replaceAll("_", " ")}
+                      {detailPayMeta.label}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Side-by-side 2 Boxes: CUSTOMER and COMPANY (matching Image 1) */}
+              {/* Side-by-side 2 Boxes: CUSTOMER and COMPANY */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* CUSTOMER Box */}
-                <div className="rounded-xl border border-line bg-slate-50/50 p-4 space-y-2">
+                <div className="rounded-xl border border-line bg-bg/50 p-4 space-y-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                     CUSTOMER
                   </span>
@@ -1646,14 +1672,14 @@ export default function OrdersPage() {
                   </h4>
                   {selectedDetailOrder.customer_phone ? (
                     <p className="text-xs text-muted flex items-center gap-1.5">
-                      <Phone size={12} className="text-slate-400" />
+                      <Phone size={12} className="text-muted" />
                       <span>Phone: {selectedDetailOrder.customer_phone}</span>
                     </p>
                   ) : null}
                   {selectedDetailOrder.channel !== "counter" && selectedDetailOrder.address ? (
                     <div className="pt-1 text-xs text-muted space-y-1">
-                      <p className="flex items-start gap-1 text-slate-700">
-                        <MapPin size={12} className="text-indigo-600 shrink-0 mt-0.5" />
+                      <p className="flex items-start gap-1 text-ink-2">
+                        <MapPin size={12} className="text-accent shrink-0 mt-0.5" />
                         <span>
                           {selectedDetailOrder.address}
                           {selectedDetailOrder.landmark ? ` (Near ${selectedDetailOrder.landmark})` : ""}
@@ -1668,7 +1694,7 @@ export default function OrdersPage() {
                           }
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline pt-0.5"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline pt-0.5"
                         >
                           <Navigation size={11} />
                           <span>Live GPS Navigation Map</span>
@@ -1681,8 +1707,7 @@ export default function OrdersPage() {
                   ) : null}
                 </div>
 
-                {/* COMPANY / STORE Box */}
-                <div className="rounded-xl border border-line bg-slate-50/50 p-4 space-y-1 text-xs text-muted">
+                <div className="rounded-xl border border-line bg-bg/50 p-4 space-y-1 text-xs text-muted">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted block mb-1">
                     COMPANY
                   </span>
@@ -1691,9 +1716,9 @@ export default function OrdersPage() {
                   </h4>
                   <p>Channel: {selectedDetailOrder.channel === "counter" ? "POS Counter Terminal" : `Online Store (${selectedDetailOrder.fulfillment})`}</p>
                   <p className="flex items-center gap-1.5 flex-wrap">
-                    Payment: <span className="font-semibold">{(selectedDetailOrder.payment_method ?? "cash").replaceAll("_", " ").toUpperCase()}</span>
+                    Payment: <span className="font-semibold text-ink">{(selectedDetailOrder.payment_method ?? "cash").replaceAll("_", " ").toUpperCase()}</span>
                     {selectedDetailOrder.upi_utr ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-mono font-semibold text-amber-800 border border-amber-300">
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-mono font-semibold text-amber-800 border border-amber-300 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
                         UTR: {selectedDetailOrder.upi_utr}
                       </span>
                     ) : null}
@@ -1701,10 +1726,10 @@ export default function OrdersPage() {
                 </div>
               </div>
 
-              {/* Product Items Table (matching Image 1) */}
+              {/* Product Items Table */}
               <div className="overflow-x-auto rounded-xl border border-line">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-line bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  <thead className="border-b border-line bg-bg/60 text-[11px] font-semibold uppercase tracking-wider text-muted">
                     <tr>
                       <th className="py-3 px-4">Product Name</th>
                       <th className="py-3 px-4 text-right">Price</th>
@@ -1717,22 +1742,16 @@ export default function OrdersPage() {
                   <tbody className="divide-y divide-line">
                     {selectedDetailOrder.lines && selectedDetailOrder.lines.length > 0 ? (
                       selectedDetailOrder.lines.map((line, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50/50">
-                          <td className="py-3 px-4 font-semibold text-ink">
-                            {line.name}
-                          </td>
-                          <td className="num py-3 px-4 text-right font-medium text-slate-700">
+                        <tr key={idx} className="hover:bg-bg/40">
+                          <td className="py-3 px-4 font-semibold text-ink">{line.name}</td>
+                          <td className="num py-3 px-4 text-right font-medium text-ink-2">
                             {formatInr(line.unit_price_paise)}
                           </td>
-                          <td className="num py-3 px-4 text-center font-medium text-slate-700">
+                          <td className="num py-3 px-4 text-center font-medium text-ink-2">
                             {line.qty} {line.qty === 1 ? "pc" : "pcs"}
                           </td>
-                          <td className="num py-3 px-4 text-right text-muted">
-                            {formatInr(0)}
-                          </td>
-                          <td className="num py-3 px-4 text-right text-muted">
-                            5.00%
-                          </td>
+                          <td className="num py-3 px-4 text-right text-muted">{formatInr(0)}</td>
+                          <td className="num py-3 px-4 text-right text-muted">5.00%</td>
                           <td className="num py-3 px-4 text-right font-semibold text-ink">
                             {formatInr(line.total_paise)}
                           </td>
@@ -1743,10 +1762,10 @@ export default function OrdersPage() {
                         <td className="py-3 px-4 font-semibold text-ink">
                           {selectedDetailOrder.lines_summary || "Order Items"}
                         </td>
-                        <td className="num py-3 px-4 text-right font-medium text-slate-700">
+                        <td className="num py-3 px-4 text-right font-medium text-ink-2">
                           {formatInr(selectedDetailOrder.subtotal_paise ?? selectedDetailOrder.total_paise)}
                         </td>
-                        <td className="num py-3 px-4 text-center font-medium text-slate-700">
+                        <td className="num py-3 px-4 text-center font-medium text-ink-2">
                           {selectedDetailOrder.items_count ?? 1}
                         </td>
                         <td className="num py-3 px-4 text-right text-muted">
@@ -1764,34 +1783,32 @@ export default function OrdersPage() {
                 </table>
               </div>
 
-              {/* Bottom Financial Summary matching Image 1 */}
+              {/* Bottom Financial Summary */}
               <div className="flex flex-col sm:flex-row items-start justify-between gap-6 pt-2">
-                {/* Left side: Notes / Pickup QR */}
                 <div className="flex-1 space-y-2">
                   {selectedDetailOrder.order_notes ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
                       <span className="font-semibold block mb-0.5">Special Instructions / Notes:</span>
                       <p>{selectedDetailOrder.order_notes}</p>
                     </div>
                   ) : null}
                   {selectedDetailOrder.pickup_qr ? (
-                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-indigo-900">
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-indigo-900 dark:border-indigo-800/70 dark:bg-indigo-950/40 dark:text-indigo-200">
                       <span className="font-semibold block mb-0.5">Pickup Verification Code:</span>
                       <span className="font-mono font-semibold tracking-wider">{selectedDetailOrder.pickup_qr}</span>
                     </div>
                   ) : null}
                 </div>
 
-                {/* Right side: Financial breakdown matching Image 1 */}
                 <div className="w-full sm:w-72 space-y-2 text-xs">
-                  <div className="flex justify-between text-slate-600">
+                  <div className="flex justify-between text-muted">
                     <span>Subtotal:</span>
                     <span className="num font-semibold text-ink">
                       {formatInr(selectedDetailOrder.subtotal_paise ?? selectedDetailOrder.total_paise)}
                     </span>
                   </div>
                   {((selectedDetailOrder.cgst_paise ?? 0) + (selectedDetailOrder.sgst_paise ?? 0)) > 0 ? (
-                    <div className="flex justify-between text-slate-600">
+                    <div className="flex justify-between text-muted">
                       <span>Order Tax:</span>
                       <span className="num font-semibold text-ink">
                         {formatInr((selectedDetailOrder.cgst_paise ?? 0) + (selectedDetailOrder.sgst_paise ?? 0))}
@@ -1799,7 +1816,7 @@ export default function OrdersPage() {
                     </div>
                   ) : null}
                   {(selectedDetailOrder.delivery_fee_paise ?? 0) > 0 ? (
-                    <div className="flex justify-between text-slate-600">
+                    <div className="flex justify-between text-muted">
                       <span>Delivery / Shipping:</span>
                       <span className="num font-semibold text-ink">
                         {formatInr(selectedDetailOrder.delivery_fee_paise ?? 0)}
@@ -1807,7 +1824,7 @@ export default function OrdersPage() {
                     </div>
                   ) : null}
                   {(selectedDetailOrder.discount_paise ?? 0) > 0 ? (
-                    <div className="flex justify-between text-emerald-700">
+                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
                       <span>Discount:</span>
                       <span className="num font-semibold">
                         -{formatInr(selectedDetailOrder.discount_paise ?? 0)}
@@ -1820,21 +1837,21 @@ export default function OrdersPage() {
                       {formatInr(selectedDetailOrder.total_paise)}
                     </span>
                   </div>
-                  <div className="flex justify-between text-emerald-700 pt-1 font-semibold">
+                  <div className="flex justify-between text-emerald-700 dark:text-emerald-400 pt-1 font-semibold">
                     <span>Paid:</span>
                     <span className="num font-semibold">
                       {formatInr(selectedDetailOrder.paid_paise ?? selectedDetailOrder.total_paise)}
                     </span>
                   </div>
                   {(selectedDetailOrder.due_paise ?? 0) > 0 ? (
-                    <div className="flex justify-between text-rose-600 font-semibold">
+                    <div className="flex justify-between text-rose-600 dark:text-rose-400 font-semibold">
                       <span>Due:</span>
                       <span className="num font-semibold">
                         {formatInr(selectedDetailOrder.due_paise ?? 0)}
                       </span>
                     </div>
                   ) : (
-                    <div className="flex justify-between text-slate-500">
+                    <div className="flex justify-between text-muted">
                       <span>Due:</span>
                       <span className="num font-medium">₹0.00</span>
                     </div>
@@ -1842,9 +1859,9 @@ export default function OrdersPage() {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })() : null}
+      </Modal>
 
       <RoutingDecisionModal
         open={Boolean(routingLogOrder)}
@@ -1878,145 +1895,140 @@ export default function OrdersPage() {
         onConfirm={confirmCancelOrder}
       />
 
-      {inspectTarget ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-xl rounded-2xl border border-line bg-surface p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-line pb-3">
-              <div>
-                <h2 className="text-[16px] font-semibold text-ink">
-                  Inspect &amp; Refund {inspectTarget.rma_number}
-                </h2>
-                <p className="text-[12px] text-muted">
-                  Order #{inspectTarget.order_number} · Allocate returned units to Saleable stock or Damaged bucket
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectTarget(null)}
-                className="rounded-lg p-1.5 text-muted hover:bg-bg hover:text-ink"
-              >
-                <X size={16} />
-              </button>
+      <Modal
+        open={Boolean(inspectTarget)}
+        onClose={() => {
+          if (returnBusyId !== inspectTarget?.id) setInspectTarget(null);
+        }}
+        title={inspectTarget ? `Inspect & Refund ${inspectTarget.rma_number}` : "Inspect & Refund"}
+        eyebrow="RETURN INSPECTION"
+        description={
+          inspectTarget
+            ? `Order #${inspectTarget.order_number} · Allocate returned units to Saleable stock or Damaged bucket`
+            : undefined
+        }
+        icon={<RotateCcw size={16} />}
+        tone="warning"
+        size="lg"
+      >
+        {inspectTarget ? (
+          <form onSubmit={(e) => void handleSubmitInspectRefund(e)} className="space-y-4">
+            <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
+              {(inspectTarget.lines ?? []).map((ln) => {
+                const val = inspectQtys[ln.id] ?? { restock: String(ln.qty_requested), damaged: "0" };
+                return (
+                  <div key={ln.id} className="rounded-xl border border-line bg-bg/50 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-ink">
+                      <span>{ln.name_snapshot}</span>
+                      <span className="text-muted">Requested: {ln.qty_requested}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        Restock (Saleable Qty)
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={val.restock}
+                          onChange={(e) =>
+                            setInspectQtys((cur) => ({
+                              ...cur,
+                              [ln.id]: { ...val, restock: e.target.value },
+                            }))
+                          }
+                          className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink"
+                        />
+                      </label>
+                      <label className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Damaged / Write-off Qty
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={val.damaged}
+                          onChange={(e) =>
+                            setInspectQtys((cur) => ({
+                              ...cur,
+                              [ln.id]: { ...val, damaged: e.target.value },
+                            }))
+                          }
+                          className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
-            <form onSubmit={(e) => void handleSubmitInspectRefund(e)} className="mt-4 space-y-4">
-              <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
-                {(inspectTarget.lines ?? []).map((ln) => {
-                  const val = inspectQtys[ln.id] ?? { restock: String(ln.qty_requested), damaged: "0" };
-                  return (
-                    <div key={ln.id} className="rounded-xl border border-line bg-bg/50 p-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs font-semibold text-ink">
-                        <span>{ln.name_snapshot}</span>
-                        <span className="text-muted">Requested: {ln.qty_requested}</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <label className="text-[11px] font-semibold text-emerald-700">
-                          Restock (Saleable Qty)
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={val.restock}
-                            onChange={(e) =>
-                              setInspectQtys((cur) => ({
-                                ...cur,
-                                [ln.id]: { ...val, restock: e.target.value },
-                              }))
-                            }
-                            className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink"
-                          />
-                        </label>
-                        <label className="text-[11px] font-semibold text-amber-700">
-                          Damaged / Write-off Qty
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={val.damaged}
-                            onChange={(e) =>
-                              setInspectQtys((cur) => ({
-                                ...cur,
-                                [ln.id]: { ...val, damaged: e.target.value },
-                              }))
-                            }
-                            className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-xs font-semibold text-ink">
+                Refund Method
+                <select
+                  value={inspectRefundMethod}
+                  onChange={(e) =>
+                    setInspectRefundMethod(
+                      e.target.value as "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer",
+                    )
+                  }
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
+                >
+                  <option value="original_gateway">Original Online Gateway (Auto Refund)</option>
+                  <option value="store_wallet">Store Credit / Wallet</option>
+                  <option value="upi">Manual UPI Payout</option>
+                  <option value="bank_transfer">Bank Transfer / NEFT</option>
+                  <option value="cash">Cash Counter Refund</option>
+                </select>
+              </label>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="text-xs font-semibold text-ink">
-                  Refund Method
-                  <select
-                    value={inspectRefundMethod}
-                    onChange={(e) =>
-                      setInspectRefundMethod(
-                        e.target.value as "original_gateway" | "upi" | "cash" | "store_credit_khata" | "bank_transfer",
-                      )
-                    }
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
-                  >
-                    <option value="original_gateway">Original Online Gateway (Auto Refund)</option>
-                    <option value="store_credit_khata">Store Credit (Credit Customer Khata)</option>
-                    <option value="upi">Manual UPI Payout</option>
-                    <option value="bank_transfer">Bank Transfer / NEFT</option>
-                    <option value="cash">Cash Counter Refund</option>
-                  </select>
-                </label>
+              <label className="text-xs font-semibold text-ink">
+                Refund Amount (₹)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={inspectRefundAmountRupees}
+                  onChange={(e) => setInspectRefundAmountRupees(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
+                />
+              </label>
+            </div>
 
-                <label className="text-xs font-semibold text-ink">
-                  Refund Amount (₹)
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={inspectRefundAmountRupees}
-                    onChange={(e) => setInspectRefundAmountRupees(e.target.value)}
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
-                  />
-                </label>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-xs font-semibold text-ink">
+                UTR / Refund Reference (Optional)
+                <input
+                  type="text"
+                  value={inspectRefundRef}
+                  onChange={(e) => setInspectRefundRef(e.target.value)}
+                  placeholder="e.g. RFD_982134"
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink"
+                />
+              </label>
+              <label className="text-xs font-semibold text-ink">
+                Inspection Notes
+                <input
+                  type="text"
+                  value={inspectNotes}
+                  onChange={(e) => setInspectNotes(e.target.value)}
+                  placeholder="Seal intact / damaged pack..."
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink"
+                />
+              </label>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="text-xs font-semibold text-ink">
-                  UTR / Refund Reference (Optional)
-                  <input
-                    type="text"
-                    value={inspectRefundRef}
-                    onChange={(e) => setInspectRefundRef(e.target.value)}
-                    placeholder="e.g. RFD_982134"
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink"
-                  />
-                </label>
-                <label className="text-xs font-semibold text-ink">
-                  Inspection Notes
-                  <input
-                    type="text"
-                    value={inspectNotes}
-                    onChange={(e) => setInspectNotes(e.target.value)}
-                    placeholder="Seal intact / damaged pack..."
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink"
-                  />
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-line pt-3">
-                <Button type="button" variant="secondary" size="sm" onClick={() => setInspectTarget(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm" disabled={returnBusyId === inspectTarget.id}>
-                  {returnBusyId === inspectTarget.id ? "Processing..." : "Finalize Restock & Refund"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setInspectTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={returnBusyId === inspectTarget.id}>
+                {returnBusyId === inspectTarget.id ? "Processing..." : "Finalize Restock & Refund"}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
 
       <Modal
         open={Boolean(deliveryOtpTarget)}
@@ -2026,6 +2038,9 @@ export default function OrdersPage() {
           setDeliveryOtpCode("");
         }}
         title="Confirm Customer Delivery OTP"
+        eyebrow="DELIVERY VERIFICATION"
+        icon={<CheckCircle2 size={16} />}
+        tone="success"
         description={
           deliveryOtpTarget?.number
             ? `Enter the delivery verification OTP provided by the customer for order ${deliveryOtpTarget.number}.`

@@ -158,7 +158,7 @@ const DEFAULT_CMS = {
         label: "Offline POS",
         title: "Offline-First Counter POS",
         description:
-          "Scan EAN/GTIN barcodes in milliseconds, split Cash/UPI/Card/Khata tenders, and keep billing even during internet outages.",
+          "Scan EAN/GTIN barcodes in milliseconds, split Cash/UPI/Card/Wallet tenders, and keep billing even during internet outages.",
         metric: "< 35ms scan · IndexedDB queue",
         icon: "pos",
         bullets: ["58mm & 80mm ESC/POS receipts", "Hold & recall baskets", "Shift float & Z-close"],
@@ -184,14 +184,14 @@ const DEFAULT_CMS = {
         bullets: ["Automated tax slabs", "Daily Z-report ledger", "Margin & shrinkage analytics"],
       },
       {
-        id: "khata",
-        label: "Khata Ledger",
-        title: "Customer CRM & Khata Credit",
+        id: "loyalty",
+        label: "Loyalty & CRM",
+        title: "Customer CRM, Wallet & Loyalty",
         description:
-          "Extend controlled credit limits at the POS counter and let walk-in customers track statements and settle dues via the Customer Portal.",
-        metric: "Credit Limits · OTP Portal",
-        icon: "khata",
-        bullets: ["Walk-in & registered profiles", "Partial & full repayments", "Loyalty points engine"],
+          "Reward repeat shoppers with tiered loyalty points, store wallet credits, personalized coupons, and OTP-verified customer accounts.",
+        metric: "Points · Tiers · Store Wallet",
+        icon: "loyalty",
+        bullets: ["Walk-in & registered profiles", "Store wallet credits", "Loyalty points engine"],
       },
       {
         id: "storefront",
@@ -248,7 +248,7 @@ const DEFAULT_CMS = {
       },
       {
         title: "Dedicated Partner Portals",
-        description: "Isolated web portals for Suppliers, Franchises, Staff, and Walk-In Khata Customers.",
+        description: "Isolated web portals for Suppliers, Franchises, Staff, and Registered Customers.",
         icon: "shield",
       },
     ],
@@ -328,7 +328,7 @@ const DEFAULT_CMS = {
         title: "Portals",
         links: [
           { label: "Driver App PWA", href: "/driver-app", external: true },
-          { label: "Customer Khata Portal", href: "/customer-portal", external: true },
+          { label: "Customer Portal", href: "/customer-portal", external: true },
           { label: "Franchise Portal", href: "/franchise-portal", external: true },
         ],
       },

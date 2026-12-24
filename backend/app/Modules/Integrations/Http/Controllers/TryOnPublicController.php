@@ -111,17 +111,19 @@ class TryOnPublicController
 
         if (! is_string($outputImageUrl) || $outputImageUrl === '') {
             try {
-                DB::table('integration_logs')->insert([
-                    'id' => (string) Str::uuid7(),
-                    'store_id' => $store->id,
-                    'provider' => 'tryon',
-                    'event' => 'tryon.generation',
-                    'direction' => 'inbound',
-                    'status' => 'failed',
-                    'http_status' => 422,
-                    'message' => 'Virtual try-on is not available. No try-on service returned an image.',
-                    'created_at' => now(),
-                ]);
+                DB::transaction(function () use ($store): void {
+                    DB::table('integration_logs')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $store->tenant_id,
+                        'store_id' => $store->id,
+                        'provider' => 'tryon',
+                        'action' => 'tryon.generation',
+                        'direction' => 'inbound',
+                        'status' => 'failed',
+                        'message' => 'Virtual try-on is not available. No try-on service returned an image.',
+                        'created_at' => now(),
+                    ]);
+                });
             } catch (\Throwable) {
             }
 
@@ -133,17 +135,19 @@ class TryOnPublicController
         }
 
         try {
-            DB::table('integration_logs')->insert([
-                'id' => (string) Str::uuid7(),
-                'store_id' => $store->id,
-                'provider' => 'tryon',
-                'event' => 'tryon.generation',
-                'direction' => 'inbound',
-                'status' => 'success',
-                'http_status' => 200,
-                'message' => "Generated try-on ({$integrationMode}) for ".($data['garment_name'] ?? 'Garment')." ({$category}, size: {$selectedSize}) in {$durationMs}ms",
-                'created_at' => now(),
-            ]);
+            DB::transaction(function () use ($store, $integrationMode, $data, $category, $selectedSize, $durationMs): void {
+                DB::table('integration_logs')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $store->tenant_id,
+                    'store_id' => $store->id,
+                    'provider' => 'tryon',
+                    'action' => 'tryon.generation',
+                    'direction' => 'inbound',
+                    'status' => 'success',
+                    'message' => "Generated try-on ({$integrationMode}) for ".($data['garment_name'] ?? 'Garment')." ({$category}, size: {$selectedSize}) in {$durationMs}ms",
+                    'created_at' => now(),
+                ]);
+            });
         } catch (\Throwable) {
         }
 

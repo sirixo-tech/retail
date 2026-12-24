@@ -41,6 +41,23 @@ export interface StorefrontProduct {
   translations?: Record<string, { name?: string; description?: string }> | null;
   is_returnable?: boolean;
   return_window_days?: number | null;
+  pack_size?: string | null;
+  pack_config_units?: string | null;
+  packaging_type?: string | null;
+  product_form?: string | null;
+  selling_format?: string | null;
+  shelf_life?: string | null;
+  shelf_life_value?: number | null;
+  shelf_life_unit?: string | null;
+  storage_type?: string | null;
+  fssai_license_no?: string | null;
+  manufacturer?: string | null;
+  inventory_classification?: string | null;
+  avg_rating?: number | null;
+  review_count?: number | null;
+  is_subscribable?: boolean;
+  subscription_discount_bps?: number | null;
+  subscription_frequencies?: string[] | null;
 }
 
 export interface PublicStoreSummary {

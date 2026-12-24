@@ -196,15 +196,17 @@ class Phase1SchemaAndTenancyTest extends TestCase
 
         $caughtBalanceDup = false;
         try {
-            DB::table('stock_balances')->insert([
-                'id' => (string) Str::uuid7(),
-                'store_item_id' => $itemId,
-                'store_id' => $storeId,
-                'on_hand' => 5,
-                'reserved' => 0,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            DB::transaction(function () use ($itemId, $storeId): void {
+                DB::table('stock_balances')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'store_item_id' => $itemId,
+                    'store_id' => $storeId,
+                    'on_hand' => 5,
+                    'reserved' => 0,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            });
         } catch (QueryException) {
             $caughtBalanceDup = true;
         }
@@ -226,18 +228,20 @@ class Phase1SchemaAndTenancyTest extends TestCase
 
         $caughtKeyDup = false;
         try {
-            DB::table('product_license_keys')->insert([
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $tenantId,
-                'store_id' => $storeId,
-                'store_item_id' => $itemId,
-                'key_ciphertext' => encrypt('LIC-KEY-ABC-1234'),
-                'key_hash' => $hash,
-                'key_last4' => '1234',
-                'status' => 'available',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            DB::transaction(function () use ($tenantId, $storeId, $itemId, $hash): void {
+                DB::table('product_license_keys')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'store_id' => $storeId,
+                    'store_item_id' => $itemId,
+                    'key_ciphertext' => encrypt('LIC-KEY-ABC-1234'),
+                    'key_hash' => $hash,
+                    'key_last4' => '1234',
+                    'status' => 'available',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            });
         } catch (QueryException) {
             $caughtKeyDup = true;
         }

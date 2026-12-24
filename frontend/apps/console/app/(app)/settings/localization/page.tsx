@@ -3,6 +3,7 @@
 import {
   Button,
   PageHeader,
+  StickySettingsSaveBar,
   countryCodeToFlagEmoji,
   formatMajorCurrency,
   notify,
@@ -1117,70 +1118,23 @@ export default function StoreLocalizationSettingsPage() {
             </div>
           )}
 
-          {/* Sticky Bottom Save Action Bar (100% Light & Dark Mode Safe) */}
-          <div className="sticky bottom-4 z-20 mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface/95 px-5 py-3.5 shadow-lg backdrop-blur-md">
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent">
-                <Languages size={16} />
+          <StickySettingsSaveBar
+            title={`Languages & Currency${storeName ? ` · ${storeName}` : ""}`}
+            icon={<Languages size={16} />}
+            badge={
+              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 tabular-nums">
+                {formatMajorCurrency(1499, selectedCurrency)}
               </span>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13.5px] font-semibold text-ink">
-                    Languages &amp; Currency{storeName ? ` · ${storeName}` : ""}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 tabular-nums">
-                    {formatMajorCurrency(1499, selectedCurrency)}
-                  </span>
-                </div>
-                <div
-                  className={`mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] ${
-                    isDirty
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-emerald-600 dark:text-emerald-400"
-                  }`}
-                >
-                  <CheckCircle2 size={13} className="shrink-0" />
-                  <span>
-                    {saving
-                      ? "Saving localization preferences..."
-                      : isDirty
-                        ? "You have unsaved changes"
-                        : "Saves changes across your store workspace"}
-                  </span>
-                  <span className="text-ink-3">
-                    · {countryCodeToFlagEmoji(selectedDefaultLang.flag)}{" "}
-                    {selectedDefaultLang.native_name || selectedDefaultLang.name}
-                    {switcherEffectivelyVisible
-                      ? ` (${enabledLanguageObjects.length} active)`
-                      : ""}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              {isDirty ? (
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  disabled={saving}
-                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink-2 transition hover:bg-bg hover:text-ink disabled:opacity-50"
-                >
-                  <RotateCcw size={14} />
-                  <span>Discard</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving || !storeId || !isDirty}
-                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-white shadow-xs transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-                <span>{saving ? "Saving..." : "Save Settings"}</span>
-              </button>
-            </div>
-          </div>
+            }
+            saving={saving}
+            isDirty={isDirty}
+            savingLabel="Saving localization preferences..."
+            cleanLabel={`Synced · ${countryCodeToFlagEmoji(selectedDefaultLang.flag)} ${selectedDefaultLang.native_name || selectedDefaultLang.name}${switcherEffectivelyVisible ? ` (${enabledLanguageObjects.length} active)` : ""}`}
+            saveLabel="Save Settings"
+            disabled={!storeId || !isDirty}
+            onSave={() => void handleSave()}
+            onDiscard={handleReset}
+          />
         </div>
       )}
     </div>

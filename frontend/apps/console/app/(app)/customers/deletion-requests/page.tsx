@@ -22,7 +22,6 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 type DeletionBlockers = {
-  khata_balance_paise: number;
   wallet_balance_paise: number;
   open_orders_count: number;
   open_returns_count: number;
@@ -71,15 +70,13 @@ function formatRequestedVia(via: string | null | undefined): string {
 }
 
 function normalizeBlockers(raw?: DeletionBlockers | null): DeletionBlockers {
-  const khata = Number(raw?.khata_balance_paise ?? 0);
   const wallet = Number(raw?.wallet_balance_paise ?? 0);
   const openOrders = Number(raw?.open_orders_count ?? 0);
   const openReturns = Number(raw?.open_returns_count ?? 0);
   const pendingUtrs = Number(raw?.pending_utrs_count ?? 0);
   const computedCanDelete =
-    khata === 0 && wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
+    wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
   return {
-    khata_balance_paise: khata,
     wallet_balance_paise: wallet,
     open_orders_count: openOrders,
     open_returns_count: openReturns,
@@ -90,9 +87,6 @@ function normalizeBlockers(raw?: DeletionBlockers | null): DeletionBlockers {
 
 function blockerTooltip(blockers: DeletionBlockers): string {
   const reasons: string[] = [];
-  if (blockers.khata_balance_paise !== 0) {
-    reasons.push(`Khata balance ${formatInr(blockers.khata_balance_paise)} must be cleared`);
-  }
   if (blockers.wallet_balance_paise !== 0) {
     reasons.push(`Wallet balance ${formatInr(blockers.wallet_balance_paise)} must be ₹0`);
   }
@@ -235,7 +229,7 @@ export default function CustomerDeletionRequestsPage() {
     const reason = await promptAction({
       title: "Reject Deletion Request",
       message: `Enter the reason for rejecting ${req.customer_name || req.customer_phone || "this customer"}'s account deletion request.`,
-      placeholder: "e.g. Pending warranty claim / unresolved Khata balance",
+      placeholder: "e.g. Pending warranty claim / unresolved return request",
       confirmLabel: "Reject Request",
       required: true,
     });
@@ -312,7 +306,7 @@ export default function CustomerDeletionRequestsPage() {
         <div className="space-y-0.5">
           <p className="font-semibold text-ink">Pre-Deletion Safety &amp; GST Compliance Checks</p>
           <p>
-            Accounts with unpaid Khata dues, non-zero wallet balances, open online orders, pending returns, or unverified portal UTR submissions are automatically blocked from erasure until resolved.
+            Accounts with non-zero wallet balances, open online orders, pending returns, or unverified portal UTR submissions are automatically blocked from erasure until resolved.
           </p>
         </div>
       </div>
@@ -538,19 +532,6 @@ export default function CustomerDeletionRequestsPage() {
                         Live Pre-Deletion Checklist
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {/* Khata */}
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
-                            blockers.khata_balance_paise === 0
-                              ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
-                              : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
-                          }`}
-                        >
-                          {blockers.khata_balance_paise === 0
-                            ? "Khata ₹0 ✓"
-                            : `Khata ${formatInr(blockers.khata_balance_paise)} Due ✗`}
-                        </span>
-
                         {/* Wallet */}
                         <span
                           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${

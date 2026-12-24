@@ -78,7 +78,7 @@ const FEATURED_MODULE_NAMES = [
   "Kiosk App",
   "Catalog",
   "Orders",
-  "Customers & Khata",
+  "Customers",
   "Delivery & Drivers",
   "Reports & Analytics",
   "Purchases & Procurement",

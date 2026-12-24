@@ -1,8 +1,9 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { Check, MapPin, MessageSquare, Send, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Modal, StatusBadge, getStatusStyle } from "@selfx/ui";
+import { Check, MapPin, MessageSquare, Package, Send } from "lucide-react";
+import { useState } from "react";
 import { PinMap, readPin } from "../../../components/pin-map";
 
 type Line = { name: string; qty: number; total_paise: number };
@@ -79,14 +80,6 @@ export function OrderInspectModal({
     { enabled: tab === "chat" },
   );
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   async function send() {
     const text = draft.trim();
     if (!text || sending) return;
@@ -108,114 +101,183 @@ export function OrderInspectModal({
     }
   }
 
+  const effectiveStatus = order.delivery_status || order.status;
+  const activeStyle = getStatusStyle(effectiveStatus);
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <Modal
+      open
+      onClose={onClose}
+      title={order.number}
+      eyebrow="DELIVERY DISPATCH"
+      description={`${activeStyle.label} · ${order.fulfillment}`}
+      icon={<Package size={16} />}
+      headerBadge={order.fulfillment}
+      tone="info"
+      size="lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Order ${order.number} details`}
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Order</p>
-            <h2 className="text-lg font-bold text-slate-900">{order.number}</h2>
-            <p className="mt-1 text-[12px] capitalize text-slate-500">{order.status.replaceAll("_", " ")} · {order.fulfillment}</p>
-          </div>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close order details"
-            title="Close order details"
-            className="cursor-pointer rounded-full p-2 text-slate-400 hover:bg-slate-100"
+            onClick={() => onTab("details")}
+            className={`h-8 cursor-pointer rounded-full px-3 text-[12px] font-semibold transition ${
+              tab === "details"
+                ? "bg-accent text-accent-ink"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
           >
-            <X size={16} />
+            Details
           </button>
+          <button
+            type="button"
+            onClick={() => onTab("chat")}
+            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition ${
+              tab === "chat"
+                ? "bg-accent text-accent-ink"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
+          >
+            <MessageSquare size={13} /> Chat
+          </button>
+          <StatusBadge status={effectiveStatus} />
+          {pin ? (
+            <button
+              type="button"
+              onClick={() => {
+                onTab("details");
+                setShowMap((v) => !v);
+              }}
+              className="ml-auto h-8 cursor-pointer rounded-full px-3 text-[12px] font-semibold text-accent hover:bg-accent-soft"
+            >
+              {showMap ? "Hide map" : "Show map"}
+            </button>
+          ) : null}
         </div>
-        <div className="flex gap-2 border-b border-slate-100 px-5 py-2">
-          <button type="button" onClick={() => onTab("details")} className={`h-8 cursor-pointer rounded-full px-3 text-[12px] font-semibold ${tab === "details" ? "bg-slate-900 text-white" : "text-slate-500"}`}>Details</button>
-          <button type="button" onClick={() => onTab("chat")} className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold ${tab === "chat" ? "bg-slate-900 text-white" : "text-slate-500"}`}><MessageSquare size={13} /> Chat</button>
-          {pin ? <button type="button" onClick={() => { onTab("details"); setShowMap((v) => !v); }} className="ml-auto h-8 cursor-pointer rounded-full px-3 text-[12px] font-semibold text-indigo-600">{showMap ? "Hide map" : "Show map"}</button> : null}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {tab === "chat" ? (
-            <div className="flex h-[420px] flex-col">
-              <div className="flex-1 space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
-                {messages.length === 0 ? <p className="py-8 text-center text-[12px] text-slate-400">No messages with this customer yet.</p> : messages.map((message) => (
-                  <div key={message.id} className={`max-w-[80%] rounded-2xl px-3 py-2 text-[13px] ${message.sender === "partner" ? "ml-auto bg-indigo-600 text-white" : "bg-white text-slate-800 shadow-sm"}`}>
+
+        {tab === "chat" ? (
+          <div className="flex h-[400px] flex-col">
+            <div className="flex-1 space-y-2 overflow-y-auto rounded-2xl border border-line bg-bg/60 p-3">
+              {messages.length === 0 ? (
+                <p className="py-8 text-center text-[12px] text-muted">No messages with this customer yet.</p>
+              ) : (
+                messages.map((message) => (
+                  <div
+                    key={message.id}
+                    className={`max-w-[80%] rounded-2xl px-3 py-2 text-[13px] ${
+                      message.sender === "partner"
+                        ? "ml-auto bg-accent text-accent-ink"
+                        : "border border-line bg-surface text-ink shadow-2xs"
+                    }`}
+                  >
                     {message.body}
                   </div>
+                ))
+              )}
+            </div>
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
+              <input
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="Message the customer"
+                className="h-11 flex-1 rounded-full border border-line bg-surface px-4 text-[13px] text-ink outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                disabled={sending}
+                aria-label="Send message"
+                title="Send message"
+                className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-ink transition hover:opacity-95 disabled:opacity-50"
+              >
+                <Send size={15} />
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
+            <div className="space-y-4">
+              <div>
+                <p className="text-[15px] font-semibold text-ink">{order.customer_name}</p>
+                <p className="text-[12px] text-muted">
+                  {order.customer_phone || "No phone"} · {order.store_name}
+                </p>
+              </div>
+              <div className="flex items-start gap-2 text-[13px] text-ink-2">
+                <MapPin size={14} className="mt-0.5 shrink-0 text-accent" />
+                <span>
+                  {[order.address, order.landmark, order.city, order.pincode].filter(Boolean).join(", ") ||
+                    "Pickup at store"}
+                </span>
+              </div>
+              <ol className="space-y-2">
+                {FLOW.map((step) => {
+                  const done = FLOW.indexOf(step) <= FLOW.indexOf(current as (typeof FLOW)[number]);
+                  const stepStyle = getStatusStyle(step);
+                  return (
+                    <li key={step} className="flex items-center gap-2 text-[13px]">
+                      <span
+                        className={`flex h-5 w-5 items-center justify-center rounded-full ${
+                          done ? `${stepStyle.strip} text-white` : "bg-surface-muted text-muted"
+                        }`}
+                      >
+                        {done ? <Check size={12} /> : null}
+                      </span>
+                      <span className={done ? "font-medium text-ink" : "text-muted"}>
+                        {stepStyle.label}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+              <div className="overflow-hidden rounded-2xl border border-line bg-surface">
+                {order.lines.map((line, index) => (
+                  <div
+                    key={`${line.name}-${index}`}
+                    className="flex items-center justify-between border-b border-line/70 px-3 py-2 text-[13px] text-ink last:border-0"
+                  >
+                    <span>
+                      {line.qty} × {line.name}
+                    </span>
+                    <span className="text-muted tabular-nums">{formatInr(line.total_paise)}</span>
+                  </div>
                 ))}
+                <div className="flex items-center justify-between bg-bg/60 px-3 py-2 text-[13px] text-ink">
+                  <span>Subtotal</span>
+                  <span className="tabular-nums">{formatInr(order.subtotal_paise || 0)}</span>
+                </div>
+                <div className="flex items-center justify-between px-3 py-1.5 text-[12px] text-muted">
+                  <span>Delivery</span>
+                  <span className="tabular-nums">{formatInr(order.delivery_fee_paise || 0)}</span>
+                </div>
+                <div className="flex items-center justify-between border-t border-line px-3 py-2 text-[14px] font-semibold text-ink">
+                  <span>Total · {order.payment_method.replaceAll("_", " ")}</span>
+                  <span className="tabular-nums">{formatInr(order.total_paise)}</span>
+                </div>
               </div>
-              <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-                <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Message the customer" className="h-11 flex-1 rounded-full border border-slate-200 px-4 text-[13px] outline-none" />
-                <button
-                  type="submit"
-                  disabled={sending}
-                  aria-label="Send message"
-                  title="Send message"
-                  className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-indigo-600 text-white"
-                >
-                  <Send size={15} />
-                </button>
-              </form>
-            </div>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
-              <div className="space-y-4">
-                <div>
-                  <p className="text-[15px] font-semibold text-slate-900">{order.customer_name}</p>
-                  <p className="text-[12px] text-slate-500">{order.customer_phone || "No phone"} · {order.store_name}</p>
-                </div>
-                <div className="flex items-start gap-2 text-[13px] text-slate-700">
-                  <MapPin size={14} className="mt-0.5 text-indigo-500" />
-                  <span>{[order.address, order.landmark, order.city, order.pincode].filter(Boolean).join(", ") || "Pickup at store"}</span>
-                </div>
-                <ol className="space-y-2">
-                  {FLOW.map((step) => {
-                    const done = FLOW.indexOf(step) <= FLOW.indexOf(current as typeof FLOW[number]);
-                    return (
-                      <li key={step} className="flex items-center gap-2 text-[13px]">
-                        <span className={`flex h-5 w-5 items-center justify-center rounded-full ${done ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-300"}`}>{done ? <Check size={12} /> : null}</span>
-                        <span className={done ? "font-medium text-slate-800" : "text-slate-400"}>{step.replaceAll("_", " ")}</span>
-                      </li>
-                    );
-                  })}
-                </ol>
-                <div className="rounded-2xl border border-slate-100">
-                  {order.lines.map((line, index) => (
-                    <div key={`${line.name}-${index}`} className="flex items-center justify-between border-b border-slate-50 px-3 py-2 text-[13px] last:border-0">
-                      <span>{line.qty} × {line.name}</span>
-                      <span className="text-slate-500">{formatInr(line.total_paise)}</span>
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-between bg-slate-50 px-3 py-2 text-[13px]">
-                    <span>Subtotal</span><span>{formatInr(order.subtotal_paise || 0)}</span>
-                  </div>
-                  <div className="flex items-center justify-between px-3 py-1.5 text-[12px] text-slate-500">
-                    <span>Delivery</span><span>{formatInr(order.delivery_fee_paise || 0)}</span>
-                  </div>
-                  <div className="flex items-center justify-between px-3 py-2 text-[14px] font-semibold">
-                    <span>Total · {order.payment_method.replaceAll("_", " ")}</span><span>{formatInr(order.total_paise)}</span>
-                  </div>
-                </div>
-                {order.order_notes ? <p className="rounded-xl bg-amber-50 px-3 py-2 text-[12px] text-amber-900">Note: {order.order_notes}</p> : null}
-                <p className="text-[12px] text-slate-500">Partner: {order.delivery_staff_name || "Not assigned"}{order.delivery_staff_phone ? ` · ${order.delivery_staff_phone}` : ""}</p>
-              </div>
-              {showMap && pin ? (
-                <div className="overflow-hidden rounded-2xl border border-slate-200">
-                  <PinMap lat={pin.lat} lng={pin.lng} className="h-56 w-full" />
-                </div>
+              {order.order_notes ? (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+                  Note: {order.order_notes}
+                </p>
               ) : null}
+              <p className="text-[12px] text-muted">
+                Partner: {order.delivery_staff_name || "Not assigned"}
+                {order.delivery_staff_phone ? ` · ${order.delivery_staff_phone}` : ""}
+              </p>
             </div>
-          )}
-        </div>
+            {showMap && pin ? (
+              <div className="overflow-hidden rounded-2xl border border-line">
+                <PinMap lat={pin.lat} lng={pin.lng} className="h-56 w-full" />
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

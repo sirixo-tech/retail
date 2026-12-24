@@ -24,8 +24,6 @@ class Customer extends Model
         'phone_e164',
         'email',
         'gstin',
-        'khata_balance_paise',
-        'credit_limit_paise',
         'loyalty_points',
         'loyalty_enrolled_at',
         'portal_password_hash',

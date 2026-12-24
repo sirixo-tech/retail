@@ -1046,11 +1046,7 @@ export default function ReturnsManagerPage() {
           }),
         });
 
-      let res = await sendInspect(reqType === "replacement" ? "none" : inspectRefundMethod);
-      // Graceful fallback if store_wallet maps to store_credit_khata on backend
-      if (res.status === 422 && reqType !== "replacement" && inspectRefundMethod === "store_wallet") {
-        res = await sendInspect("store_credit_khata");
-      }
+      const res = await sendInspect(reqType === "replacement" ? "none" : inspectRefundMethod);
 
       const body = (await res.json().catch(() => null)) as {
         data?: { return?: OrderReturnRecord; lines?: ReturnLineItem[] } | OrderReturnRecord;

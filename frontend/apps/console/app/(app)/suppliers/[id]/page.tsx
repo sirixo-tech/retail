@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { confirmAction, notify } from "@selfx/ui";
+import { StatusBadge, StatusStrip, confirmAction, notify } from "@selfx/ui";
 import {
   ArrowLeft,
   Building2,
@@ -366,22 +366,22 @@ export default function SupplierDetailPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-12">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
-        <div className="space-y-1.5">
-          <Link href="/inventory/suppliers" className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-ink">
-            <ArrowLeft className="h-3.5 w-3.5" />
-            All Suppliers
-          </Link>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-[22px] font-bold tracking-tight text-ink">{s.name}</h1>
-            {s.supplier_code ? (
-              <span className="rounded-lg bg-surface-2 px-2 py-0.5 font-mono text-[11.5px] font-semibold text-muted">
-                {s.supplier_code}
-              </span>
-            ) : null}
-            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase text-emerald-700">
-              {s.status || "active"}
-            </span>
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+        <StatusStrip status={s.status || "active"} />
+        <div className="flex flex-wrap items-start justify-between gap-4 p-6">
+          <div className="space-y-1.5">
+            <Link href="/inventory/suppliers" className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-ink">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All Suppliers
+            </Link>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-[22px] font-bold tracking-tight text-ink">{s.name}</h1>
+              {s.supplier_code ? (
+                <span className="rounded-lg bg-surface-2 px-2 py-0.5 font-mono text-[11.5px] font-semibold text-muted">
+                  {s.supplier_code}
+                </span>
+              ) : null}
+              <StatusBadge status={s.status || "active"} />
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase text-blue-700">
               {s.supplier_type || "general"}
             </span>
@@ -425,10 +425,11 @@ export default function SupplierDetailPage() {
           <button
             type="button"
             onClick={() => void deleteSupplier()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-[12.5px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-[12.5px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-300"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+        </div>
         </div>
       </div>
 
@@ -705,7 +706,7 @@ export default function SupplierDetailPage() {
                     <tr key={po.id}>
                       <td className="px-4 py-3 font-mono font-semibold text-ink">{po.number}</td>
                       <td className="px-4 py-3 text-muted">{po.store_name || "—"}</td>
-                      <td className="px-4 py-3"><span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-semibold uppercase">{po.status}</span></td>
+                      <td className="px-4 py-3"><StatusBadge status={po.status} /></td>
                       <td className="px-4 py-3 text-right font-mono">{formatInr(po.total_paise || 0)}</td>
                       <td className="px-4 py-3 text-right font-mono">{formatInr(po.good_received_paise || 0)}</td>
                       <td className="px-4 py-3 text-right font-mono text-emerald-700">{formatInr(po.paid_paise || 0)}</td>
@@ -738,8 +739,8 @@ export default function SupplierDetailPage() {
                     <tr key={g.id}>
                       <td className="px-4 py-3 font-mono font-semibold text-ink">{g.grn_number || g.id.slice(0, 8)}</td>
                       <td className="px-4 py-3 text-muted">{g.store_name || "—"}</td>
-                      <td className="px-4 py-3"><span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold uppercase text-emerald-700">{g.status}</span></td>
-                      <td className="px-4 py-3 text-right font-mono text-emerald-700">{formatInr(g.good_total_paise || 0)}</td>
+                      <td className="px-4 py-3"><StatusBadge status={g.status} /></td>
+                      <td className="px-4 py-3 text-right font-mono text-emerald-700 dark:text-emerald-400">{formatInr(g.good_total_paise || 0)}</td>
                       <td className="px-4 py-3 text-right font-mono text-rose-700">{formatInr(g.damaged_total_paise || 0)}</td>
                       <td className="px-4 py-3 text-muted">{g.created_at ? new Date(g.created_at).toLocaleDateString() : "—"}</td>
                     </tr>

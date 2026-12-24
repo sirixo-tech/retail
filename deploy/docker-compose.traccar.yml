@@ -1,0 +1,58 @@
+# SelfX Retail — Hardware GPS Telematics Sidecar (Traccar 6.x)
+#
+# Supports physical vehicle GPS trackers over TCP/UDP binary protocols:
+#   - Teltonika FMB/FMC/FMU series    -> TCP/UDP 5027
+#   - Concox / Jimi GT06 / WeTrack    -> TCP     5023
+#   - AIS-140 (Indian ARAI certified) -> TCP     5055 / 5172
+#   - OsmAnd / Mobile GPS HTTP        -> HTTP    5055
+#   - Sinotrack / H02 / OBD-II        -> TCP/UDP 5013, 5093
+#
+# Traccar decodes binary tracker packets and forwards normalized JSON via HTTPS + HMAC-SHA256
+# to SelfX Laravel: POST ${SELFX_API_URL}/api/v1/telematics/ingest/traccar
+#
+# Usage:
+#   SELFX_API_URL=https://api.yourdomain.com \
+#   SELFX_TENANT_ID=<tenant-uuid> \
+#   SELFX_TELEMATICS_TOKEN=sxf_gps_... \
+#   docker compose -f deploy/docker-compose.traccar.yml up -d
+
+services:
+  traccar:
+    image: traccar/traccar:6.5-alpine
+    container_name: selfx-traccar
+    restart: unless-stopped
+    ports:
+      - "${TRACCAR_WEB_PORT:-8082}:8082"
+      - "5013:5013"         # H02 / Sinotrack
+      - "5013:5013/udp"
+      - "5023:5023"         # Concox GT06
+      - "5027:5027"         # Teltonika (TCP)
+      - "5027:5027/udp"     # Teltonika (UDP)
+      - "5055:5055"         # OsmAnd / HTTP GPS
+      - "5093:5093"         # OBD-II trackers
+      - "5172:5172"         # AIS-140 Indian trackers
+    environment:
+      DATABASE_DRIVER: "org.h2.Driver"
+      DATABASE_URL: "jdbc:h2:/opt/traccar/data/database"
+      DATABASE_USER: "sa"
+      DATABASE_PASSWORD: ""
+      FORWARD_ENABLE: "true"
+      FORWARD_JSON: "true"
+      FORWARD_URL: "${SELFX_API_URL:-http://host.docker.internal:8000}/api/v1/telematics/ingest/traccar"
+      FORWARD_HEADER: "Authorization: Bearer ${SELFX_TELEMATICS_TOKEN:-replace-with-device-or-tenant-token}\nX-SelfX-Tenant: ${SELFX_TENANT_ID:-}\nX-SelfX-Secret: ${SELFX_TELEMATICS_WEBHOOK_SECRET:-}"
+      EVENT_FORWARD_ENABLE: "true"
+      EVENT_FORWARD_URL: "${SELFX_API_URL:-http://host.docker.internal:8000}/api/v1/telematics/ingest/traccar"
+      EVENT_FORWARD_HEADER: "Authorization: Bearer ${SELFX_TELEMATICS_TOKEN:-replace-with-device-or-tenant-token}\nX-SelfX-Tenant: ${SELFX_TENANT_ID:-}\nX-SelfX-Secret: ${SELFX_TELEMATICS_WEBHOOK_SECRET:-}"
+      LOGGER_LEVEL: "${TRACCAR_LOG_LEVEL:-info}"
+    volumes:
+      - traccar_data:/opt/traccar/data
+      - traccar_logs:/opt/traccar/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/api/server || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  traccar_data:
+  traccar_logs:

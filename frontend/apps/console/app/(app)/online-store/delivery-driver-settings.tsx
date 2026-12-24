@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { notify } from "@selfx/ui";
+import { StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   ArrowRight,
   Bike,
@@ -459,7 +459,7 @@ export function DeliveryDriversSettingsPanel() {
       </div>
 
       {/* Card 2: Store-wide Delivery Preferences */}
-      <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
+      <form id="delivery-driver-settings-form" onSubmit={(e) => void handleSave(e)} className="space-y-5">
         <div className="rounded-2xl border border-line bg-surface p-6 space-y-4">
           <div className="flex items-center gap-3 border-b border-line pb-4">
             <div className="grid size-10 place-items-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300">
@@ -550,21 +550,19 @@ export function DeliveryDriversSettingsPanel() {
               className="min-h-24 w-full rounded-xl border border-line bg-surface p-3.5 text-[14px] text-ink outline-none focus:border-accent"
             />
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
-            <span className="text-[13px] text-muted">
-              {hasChanges ? "Unsaved delivery preferences" : "Delivery preferences synced"}
-            </span>
-            <button
-              type="submit"
-              disabled={saving || !hasChanges}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-accent-ink shadow-2xs hover:opacity-95 disabled:opacity-45 cursor-pointer"
-            >
-              <Save size={15} />
-              <span>{saving ? "Saving..." : "Save delivery preferences"}</span>
-            </button>
-          </div>
         </div>
+
+        <StickySettingsSaveBar
+          saving={saving}
+          isDirty={hasChanges}
+          dirtyLabel="Unsaved delivery preferences"
+          cleanLabel="Delivery preferences synced"
+          saveLabel="Save delivery preferences"
+          formId="delivery-driver-settings-form"
+          disabled={!hasChanges}
+          onDiscard={hasChanges ? () => setSettings(initialSettings) : undefined}
+          unsavedGuardLabel="Delivery & Driver PWA settings"
+        />
       </form>
 
       {/* Edit Vehicle & Driver Details Modal */}

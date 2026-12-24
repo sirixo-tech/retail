@@ -458,7 +458,7 @@ class BatchS1StorefrontDashboardSettingsTest extends TestCase
             ->assertJsonPath('data.range.is_custom', false)
             ->assertJsonPath('data.sales_paise', 50000)
             ->assertJsonPath('data.bills', 1)
-            ->assertJsonPath('data.sales_due_paise', 12300);
+            ->assertJsonPath('data.sales_due_paise', 0);
         $this->assertCount(7, $defaultRes->json('data.days'));
 
         // 2. Explicit custom date range covering ONLY Window A
@@ -475,7 +475,7 @@ class BatchS1StorefrontDashboardSettingsTest extends TestCase
             // COGS = (2 * 4000 POS) + (3 * 2000 Online) + (1 * 4000 Online) = 18000; Profit = (40000 - 2000) - 18000 = 20000
             ->assertJsonPath('data.profit_paise', 20000)
             // Live snapshot metrics intact!
-            ->assertJsonPath('data.sales_due_paise', 12300)
+            ->assertJsonPath('data.sales_due_paise', 0)
             ->assertJsonPath('data.purchase_due_paise', 9000);
         $this->assertGreaterThan(0, (int) $windowARes->json('data.stock_cost_paise'));
 

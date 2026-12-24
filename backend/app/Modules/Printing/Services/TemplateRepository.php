@@ -169,7 +169,6 @@ class TemplateRepository
             'savings_total' => '₹60.00',
             'loyalty_points_earned' => 6,
             'loyalty_points_balance' => 142,
-            'khata_balance' => '₹0.00',
             'return_policy' => 'Goods once sold can be exchanged within 7 days with original tax invoice.',
             'thank_you' => 'THANK YOU FOR YOUR ORDER! VISIT AGAIN.',
             'line_items' => [

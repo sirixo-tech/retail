@@ -5,6 +5,7 @@ import {
   HeaderKpiChips,
   InfoTooltip,
   PageHeader,
+  StickySettingsSaveBar,
   confirmAction,
   notify,
   usePlatformLocalization,
@@ -418,7 +419,6 @@ type TenantSettings = {
   loyaltyEarnPer100: string;
   loyaltyPointValueRupees: string;
   minRedeemPoints: string;
-  defaultKhataLimitRupees: string;
   requirePinForVoid: boolean;
   requirePinForDiscount: boolean;
   maxCashierDiscountPercent: string;
@@ -471,7 +471,6 @@ const defaultTenantSettings: TenantSettings = {
   loyaltyEarnPer100: "2",
   loyaltyPointValueRupees: "1",
   minRedeemPoints: "25",
-  defaultKhataLimitRupees: "10000",
   requirePinForVoid: true,
   requirePinForDiscount: false,
   maxCashierDiscountPercent: "15",
@@ -1544,14 +1543,13 @@ export type ConsolePosSettings = {
   holdSales: boolean;
   points: boolean;
   enableDiscount: boolean;
-  enableKhata: boolean;
   allowOversell: boolean;
   showImages: boolean;
   showStock: boolean;
   showSku: boolean;
   showCategories: boolean;
   showBrands: boolean;
-  defaultPayMethod: "cash" | "upi" | "card" | "khata";
+  defaultPayMethod: "cash" | "upi" | "card";
   gridColumns: 3 | 4 | 5;
   pageSize: number;
   keyboardShortcuts: boolean;
@@ -1569,7 +1567,6 @@ export const defaultConsolePosSettings: ConsolePosSettings = {
   holdSales: true,
   points: true,
   enableDiscount: true,
-  enableKhata: true,
   allowOversell: false,
   showImages: true,
   showStock: true,
@@ -1684,9 +1681,9 @@ const SECTION_META: Record<
     subtitle: "Manage shift enforcement, receipt printing, Web POS supervisor lock PIN, weighing scale labels, and popular items channels.",
   },
   receipt: {
-    label: "Invoicing & Khata",
-    title: "Invoicing, Order Prefixes & Khata",
-    subtitle: "Customize sequential invoice numbering prefixes and default customer Khata credit limits.",
+    label: "Invoicing & Prefixes",
+    title: "Invoicing & Order Prefixes",
+    subtitle: "Customize sequential invoice numbering, token formats, and document prefixes across channels.",
   },
   taxes: {
     label: "Taxes & GST",
@@ -1780,10 +1777,16 @@ export function SettingsWorkspace({
   const [storeId, setStoreId] = useState<string | null>(null);
   const [storeSlug, setStoreSlug] = useState<string | null>(null);
   const [storeLocationRole, setStoreLocationRole] = useState<"store" | "warehouse">("store");
-  const [storeDisplayCfg, setStoreDisplayCfg] = useState<{ show_kiosk_pickup: boolean }>({
+  const [storeDisplayCfg, setStoreDisplayCfg] = useState<{
+    show_kiosk_pickup: boolean;
+    show_pos_orders: boolean;
+  }>({
     show_kiosk_pickup: false,
+    show_pos_orders: false,
   });
   const [savingStoreDisplay, setSavingStoreDisplay] = useState(false);
+  const [savingOrg, setSavingOrg] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [isOrganization, setIsOrganization] = useState(false);
   const [orgSlug, setOrgSlug] = useState<string | null>(null);
   const [orgTab, setOrgTab] = useState<"storefront" | "branding" | "billing">("storefront");
@@ -1934,9 +1937,14 @@ export function SettingsWorkspace({
         const storedPos = JSON.parse(localStorage.getItem("selfx-pos-settings-v2") ?? "{}");
         const storedScale = loadWeighingScaleConfig();
         if (storedPos && typeof storedPos === "object") {
+          const safePay =
+            storedPos.defaultPayMethod === "upi" || storedPos.defaultPayMethod === "card"
+              ? storedPos.defaultPayMethod
+              : "cash";
           setPosCfg((prev) => ({
             ...prev,
             ...storedPos,
+            defaultPayMethod: safePay,
             allowOversell: false,
             tapSound: storedPos.tapSound ?? true,
             weighingScale: normalizeWeighingScaleConfig(storedPos.weighingScale ?? storedScale),
@@ -2088,11 +2096,13 @@ export function SettingsWorkspace({
           gateway_configs?: Record<string, Record<string, unknown>>;
           store_display?: {
             show_kiosk_pickup?: boolean;
+            show_pos_orders?: boolean;
           } | null;
         };
       };
       setStoreDisplayCfg({
         show_kiosk_pickup: Boolean(rBody.data.store_display?.show_kiosk_pickup ?? false),
+        show_pos_orders: Boolean(rBody.data.store_display?.show_pos_orders ?? false),
       });
       if (rBody.data.popular_items_settings) {
         setPopularItemsCfg({
@@ -2161,12 +2171,16 @@ export function SettingsWorkspace({
         setGatewayConfigs(rBody.data.gateway_configs);
       }
       if (rBody.data.pos_settings) {
-        const ps = rBody.data.pos_settings as Partial<ConsolePosSettings>;
+        const ps = rBody.data.pos_settings as Partial<ConsolePosSettings> & { defaultPayMethod?: string };
         setPosCfg((prev) => {
           const mergedScale = normalizeWeighingScaleConfig(ps.weighingScale ?? prev.weighingScale);
+          const rawDefaultPay = ps.defaultPayMethod ?? prev.defaultPayMethod;
+          const safeDefaultPay: "cash" | "upi" | "card" =
+            rawDefaultPay === "upi" || rawDefaultPay === "card" ? rawDefaultPay : "cash";
           const merged: ConsolePosSettings = {
             ...prev,
             ...ps,
+            defaultPayMethod: safeDefaultPay,
             allowOversell: false,
             tapSound: ps.tapSound ?? prev.tapSound ?? true,
             weighingScale: mergedScale,
@@ -2274,10 +2288,11 @@ export function SettingsWorkspace({
     return true;
   }
 
-  async function handleToggleStoreDisplayKioskPickup() {
-    const prevVal = storeDisplayCfg.show_kiosk_pickup;
-    const nextVal = !prevVal;
-    setStoreDisplayCfg({ show_kiosk_pickup: nextVal });
+  async function handleToggleStoreDisplayFlag(flag: "show_kiosk_pickup" | "show_pos_orders") {
+    const prevCfg = storeDisplayCfg;
+    const nextVal = !prevCfg[flag];
+    const nextCfg = { ...prevCfg, [flag]: nextVal };
+    setStoreDisplayCfg(nextCfg);
     if (!storeId) return;
 
     setSavingStoreDisplay(true);
@@ -2291,26 +2306,34 @@ export function SettingsWorkspace({
           "X-XSRF-TOKEN": token(),
         },
         body: JSON.stringify({
-          store_display: { show_kiosk_pickup: nextVal },
+          store_display: nextCfg,
         }),
       });
       if (!res.ok) {
-        setStoreDisplayCfg({ show_kiosk_pickup: prevVal });
+        setStoreDisplayCfg(prevCfg);
         const errBody = await res.json().catch(() => null);
         notify.error(
           errBody?.error?.message ??
             errBody?.message ??
-            "Could not update Store Display kiosk pickup setting.",
+            "Could not update Store Display setting.",
         );
         return;
       }
-      notify.ok(
-        nextVal
-          ? "Kiosk pickup orders will now appear on Store Display."
-          : "Kiosk pickup orders hidden from Store Display.",
-      );
+      if (flag === "show_kiosk_pickup") {
+        notify.ok(
+          nextVal
+            ? "Kiosk pickup orders will now appear on Store Display."
+            : "Kiosk pickup orders hidden from Store Display.",
+        );
+      } else {
+        notify.ok(
+          nextVal
+            ? "POS counter orders will now appear on Store Display."
+            : "POS counter orders hidden from Store Display.",
+        );
+      }
     } catch {
-      setStoreDisplayCfg({ show_kiosk_pickup: prevVal });
+      setStoreDisplayCfg(prevCfg);
       notify.error("Network error while updating Store Display setting.");
     } finally {
       setSavingStoreDisplay(false);
@@ -2446,10 +2469,14 @@ export function SettingsWorkspace({
           pos_settings: posPatchRecord,
           online_store_settings: nextOnlineStore,
           popular_items_settings: popularItemsCfg,
-          store_display: { show_kiosk_pickup: storeDisplayCfg.show_kiosk_pickup },
+          store_display: {
+            show_kiosk_pickup: storeDisplayCfg.show_kiosk_pickup,
+            show_pos_orders: storeDisplayCfg.show_pos_orders,
+          },
         }),
       });
       if (res.ok) {
+        setSettingsDirty(false);
         if (settingNewPin) {
           setPosCfg((prev) => {
             const next = { ...prev, has_pos_pin: true } as Record<string, unknown>;
@@ -2509,26 +2536,32 @@ export function SettingsWorkspace({
 
   async function saveOrganizationSettings(e: FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/v1/organization/settings", {
-      method: "PUT",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "X-XSRF-TOKEN": token(),
-      },
-      body: JSON.stringify({
-        name: orgSettings.name,
-        billing_mode: orgSettings.billing_mode,
-        storefront: orgSettings.storefront,
-        branding: orgSettings.branding,
-      }),
-    });
-    setNotice(
-      res.ok
-        ? { text: "Organization storefront, brand identity & billing mode saved.", tone: "ok" }
-        : { text: "Could not save organization settings.", tone: "bad" },
-    );
+    setSavingOrg(true);
+    try {
+      const res = await fetch("/api/v1/organization/settings", {
+        method: "PUT",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": token(),
+        },
+        body: JSON.stringify({
+          name: orgSettings.name,
+          billing_mode: orgSettings.billing_mode,
+          storefront: orgSettings.storefront,
+          branding: orgSettings.branding,
+        }),
+      });
+      if (res.ok) setSettingsDirty(false);
+      setNotice(
+        res.ok
+          ? { text: "Organization storefront, brand identity & billing mode saved.", tone: "ok" }
+          : { text: "Could not save organization settings.", tone: "bad" },
+      );
+    } finally {
+      setSavingOrg(false);
+    }
   }
 
   if (isOrganization && String(activeSection) !== "account" && String(activeSection) !== "security") {
@@ -2669,7 +2702,12 @@ export function SettingsWorkspace({
                 ) : null}
               </div>
 
-              <form onSubmit={(e) => void saveOrganizationSettings(e)} className="space-y-4 bg-bg/40 p-5">
+              <form
+                id="org-settings-inline-form"
+                onSubmit={(e) => void saveOrganizationSettings(e)}
+                onChange={() => setSettingsDirty(true)}
+                className="space-y-4 bg-bg/40 p-5"
+              >
                   {orgTab === "storefront" && (
                     <>
                       <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 sm:grid-cols-3">
@@ -3023,15 +3061,16 @@ export function SettingsWorkspace({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-end gap-3 pt-1">
-                    <button
-                      type="submit"
-                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
-                    >
-                      <Save size={15} />
-                      <span>Save settings</span>
-                    </button>
-                  </div>
+                  <StickySettingsSaveBar
+                    title="Organization Settings"
+                    icon={<Building2 size={16} />}
+                    saving={savingOrg}
+                    isDirty={settingsDirty}
+                    cleanLabel="Organization settings synced"
+                    saveLabel="Save Settings"
+                    formId="org-settings-inline-form"
+                    unsavedGuardLabel="Organization settings"
+                  />
                 </form>
             </div>
           </div>
@@ -3083,7 +3122,12 @@ export function SettingsWorkspace({
   if (activeSection === "loyalty") {
     return (
       <div className="space-y-5 pb-12">
-        <form onSubmit={(e) => void saveTenantSettings(e)} className="space-y-6">
+        <form
+          id="loyalty-settings-form"
+          onSubmit={(e) => void saveTenantSettings(e)}
+          onChange={() => setSettingsDirty(true)}
+          className="space-y-6"
+        >
           {/* Executive Live Program Telemetry Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs transition hover:border-violet-200 dark:border-slate-800 dark:bg-slate-900">
@@ -3209,11 +3253,14 @@ export function SettingsWorkspace({
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setLoyaltyCfg((p) => ({ ...p, enabled: !p.enabled }))}
+                  onClick={() => {
+                    setLoyaltyCfg((p) => ({ ...p, enabled: !p.enabled }));
+                    setSettingsDirty(true);
+                  }}
                   className={`inline-flex h-10 items-center gap-3 rounded-xl border px-4 text-xs font-bold transition cursor-pointer ${
                     loyaltyCfg.enabled
-                      ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50"
-                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                      ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                   }`}
                 >
                   <span>{loyaltyCfg.enabled ? "Program Enabled" : "Enable Loyalty Program"}</span>
@@ -3229,11 +3276,6 @@ export function SettingsWorkspace({
                     />
                   </span>
                 </button>
-
-                <Button type="submit" variant="primary">
-                  <Save size={15} className="mr-1.5" />
-                  Save Loyalty Settings
-                </Button>
               </div>
             </div>
 
@@ -3734,6 +3776,17 @@ export function SettingsWorkspace({
               </div>
             </div>
           </div>
+
+          <StickySettingsSaveBar
+            title="Loyalty & Rewards Program"
+            icon={<Gift size={16} />}
+            saving={savingSettings}
+            isDirty={settingsDirty}
+            cleanLabel="Synced across POS & Online Storefront"
+            saveLabel="Save Loyalty Settings"
+            formId="loyalty-settings-form"
+            unsavedGuardLabel="Loyalty program settings"
+          />
         </form>
       </div>
     );
@@ -3777,7 +3830,7 @@ export function SettingsWorkspace({
     },
     {
       id: "receipt",
-      label: "Invoicing & Khata",
+      label: "Invoicing & Prefixes",
       title: SECTION_META.receipt.title,
       subtitle: SECTION_META.receipt.subtitle,
       icon: FileText,
@@ -3939,7 +3992,12 @@ export function SettingsWorkspace({
         </aside>
 
         {/* Right Workspace Column */}
-        <form onSubmit={(e) => void saveTenantSettings(e)} className="min-w-0 space-y-5">
+        <form
+          id="tenant-settings-form"
+          onSubmit={(e) => void saveTenantSettings(e)}
+          onChange={() => setSettingsDirty(true)}
+          className="min-w-0 space-y-5"
+        >
           {/* Active Section Banner Header */}
           <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface px-6 py-4 shadow-2xs">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent text-accent-ink shadow-2xs">
@@ -4546,7 +4604,7 @@ export function SettingsWorkspace({
                       aria-checked={storeDisplayCfg.show_kiosk_pickup}
                       aria-label="Include Kiosk Pickup Orders on Store Display"
                       disabled={savingStoreDisplay}
-                      onClick={() => void handleToggleStoreDisplayKioskPickup()}
+                      onClick={() => void handleToggleStoreDisplayFlag("show_kiosk_pickup")}
                       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                         storeDisplayCfg.show_kiosk_pickup ? "bg-accent" : "bg-line"
                       }`}
@@ -4554,6 +4612,58 @@ export function SettingsWorkspace({
                       <span
                         className={`inline-block size-4 transform rounded-full bg-surface shadow-xs transition-transform ${
                           storeDisplayCfg.show_kiosk_pickup ? "translate-x-6" : "translate-x-1"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3B: Store Display — Include POS Counter Orders (Retail Stores only) */}
+              <div className="rounded-xl border border-line bg-surface p-4 shadow-2xs">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3.5">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
+                      <ShoppingBag size={18} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[14.5px] font-semibold text-ink">
+                          Include POS Counter Orders on Store Display
+                        </h3>
+                        {storeLocationRole === "warehouse" ? (
+                          <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                            Warehouse Active · Online Only
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-ink-3">
+                        Retail Store locations only. When enabled, billed POS counter orders appear on this store&apos;s Store Display Kanban (/store-display) so packers and counter staff can track preparation and pickup handoff.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2.5 self-end sm:self-center">
+                    <span className="text-[12px] font-medium text-ink-3">
+                      {savingStoreDisplay
+                        ? "Saving..."
+                        : storeDisplayCfg.show_pos_orders
+                          ? "Enabled"
+                          : "Off"}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={storeDisplayCfg.show_pos_orders}
+                      aria-label="Include POS Counter Orders on Store Display"
+                      disabled={savingStoreDisplay}
+                      onClick={() => void handleToggleStoreDisplayFlag("show_pos_orders")}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        storeDisplayCfg.show_pos_orders ? "bg-accent" : "bg-line"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block size-4 transform rounded-full bg-surface shadow-xs transition-transform ${
+                          storeDisplayCfg.show_pos_orders ? "translate-x-6" : "translate-x-1"
                         }`}
                       />
                     </button>
@@ -5290,7 +5400,7 @@ export function SettingsWorkspace({
             </div>
           ) : null}
 
-          {/* SECTION 4: INVOICING & KHATA (receipt) */}
+          {/* SECTION 4: INVOICING & PREFIXES (receipt) */}
           {activeSection === "receipt" ? (
             <div className="space-y-6 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
               <div className="space-y-4 rounded-2xl border border-line bg-bg/60 p-5">
@@ -5379,17 +5489,8 @@ export function SettingsWorkspace({
                 </label>
               </div>
 
-              <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-                <label className="block text-[13.5px] font-semibold text-ink">
-                  Default customer Khata limit (₹)
-                  <input
-                    type="number"
-                    value={tenantCfg.defaultKhataLimitRupees}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, defaultKhataLimitRupees: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <div className="flex items-center justify-between gap-3 self-end rounded-xl border border-line bg-surface-muted/40 px-4 py-2.5">
+              <div className="border-t border-line pt-5">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/40 px-4 py-3">
                   <div className="min-w-0">
                     <p className="text-[12.5px] font-semibold text-ink">Receipt Footer &amp; Header Copy</p>
                     <p className="text-[11.5px] text-ink-3">Edit thank-you note &amp; return policy in Printer Setup.</p>
@@ -5708,29 +5809,16 @@ export function SettingsWorkspace({
             </div>
           ) : null}
 
-          {/* Sticky Bottom Save Action Bar (100% Light & Dark Mode Safe) */}
-          <div className="sticky bottom-4 z-20 mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface/95 px-5 py-3.5 shadow-lg backdrop-blur-md">
-            <div className="flex items-center gap-3">
-              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent">
-                <ActiveSectionIcon size={16} />
-              </span>
-              <div>
-                <div className="text-[13.5px] font-semibold text-ink">{activeNavMeta.title}</div>
-                <div className="flex items-center gap-1.5 text-[12px] text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 size={13} />
-                  <span>{savingSettings ? "Saving settings..." : "Saves changes across your store workspace"}</span>
-                </div>
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-white shadow-xs transition hover:bg-accent-hover disabled:opacity-60"
-            >
-              {savingSettings ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-              <span>{savingSettings ? "Saving..." : "Save Settings"}</span>
-            </button>
-          </div>
+          <StickySettingsSaveBar
+            title={activeNavMeta.title}
+            icon={<ActiveSectionIcon size={16} />}
+            saving={savingSettings}
+            isDirty={settingsDirty}
+            cleanLabel="Saves changes across your store workspace"
+            saveLabel="Save Settings"
+            formId="tenant-settings-form"
+            unsavedGuardLabel="Store settings"
+          />
         </form>
       </div>
     </div>

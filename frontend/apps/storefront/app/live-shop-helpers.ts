@@ -41,6 +41,8 @@ export async function fetchProximityCartQuote(
       note?: string | null;
     }[];
     coupon_code?: string | null;
+    gift_card_code?: string | null;
+    gift_card_pin?: string | null;
     loyalty_points?: number;
     delivery_slot_date?: string | null;
     delivery_slot_label?: string | null;

@@ -1,6 +1,6 @@
 "use client";
 
-import { PageHeader } from "@selfx/ui";
+import { PageHeader, getStatusStyle } from "@selfx/ui";
 import { formatInr } from "@selfx/types";
 import {
   ArrowLeft,
@@ -126,42 +126,12 @@ function getInitials(name?: string): string {
 
 function getStatusBadge(status?: string, deliveryStatus?: string) {
   const s = deliveryStatus || status || "placed";
-  switch (s) {
-    case "out_for_delivery":
-      return {
-        label: "Out for Delivery",
-        badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
-        dotClass: "bg-emerald-500",
-      };
-    case "ready":
-    case "packing":
-    case "accepted":
-      return {
-        label: s.replace(/_/g, " "),
-        badgeClass: "bg-amber-50 text-amber-700 border-amber-200",
-        dotClass: "bg-amber-500",
-      };
-    case "delivered":
-    case "picked_up":
-      return {
-        label: "Delivered",
-        badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
-        dotClass: "bg-blue-500",
-      };
-    case "cancelled":
-    case "rejected":
-      return {
-        label: "Cancelled",
-        badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
-        dotClass: "bg-rose-500",
-      };
-    default:
-      return {
-        label: s.replace(/_/g, " "),
-        badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
-        dotClass: "bg-slate-400",
-      };
-  }
+  const def = getStatusStyle(s);
+  return {
+    label: def.label,
+    badgeClass: def.pill,
+    dotClass: def.dot,
+  };
 }
 
 function DeliveryChatContent() {
@@ -357,13 +327,13 @@ function DeliveryChatContent() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Customer Chat</h1>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+            <h1 className="text-2xl font-bold tracking-tight text-ink">Customer Chat</h1>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
               Live Messenger
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-500 sm:text-sm">
+          <p className="mt-1 text-xs text-muted sm:text-sm">
             Live two-way communication between delivery partners and customers tracking orders on the storefront.
           </p>
         </div>
@@ -371,9 +341,9 @@ function DeliveryChatContent() {
         <div className="flex items-center gap-2">
           <Link
             href="/online-store/delivery-map"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-xs font-semibold text-ink shadow-2xs transition hover:bg-surface-muted"
           >
-            <Truck size={14} className="text-slate-400" />
+            <Truck size={14} className="text-muted" />
             <span>Dispatch Board</span>
           </Link>
         </div>
@@ -383,29 +353,29 @@ function DeliveryChatContent() {
       <DeliveryNav chatBadgeCount={hasMessagesCount} />
 
       {/* Main 2-Pane Messenger Card */}
-      <div className="grid h-[calc(100vh-215px)] min-h-[640px] max-h-[820px] overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs md:grid-cols-[330px_1fr] lg:grid-cols-[380px_1fr]">
+      <div className="grid h-[calc(100vh-215px)] min-h-[640px] max-h-[820px] overflow-hidden rounded-2xl border border-line bg-surface shadow-xs md:grid-cols-[330px_1fr] lg:grid-cols-[380px_1fr]">
         {/* Left Column: Conversations List */}
         <aside
-          className={`flex flex-col border-r border-slate-200/90 bg-slate-50/60 transition-all ${
+          className={`flex flex-col border-r border-line bg-bg/50 transition-all ${
             mobileThreadOpen ? "hidden md:flex" : "flex"
           }`}
         >
           {/* Search Header */}
-          <div className="border-b border-slate-200/80 bg-white p-3.5 space-y-2.5">
+          <div className="border-b border-line bg-surface p-3.5 space-y-2.5">
             <div className="relative">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search customer, order #, or phone..."
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/80 pl-8 pr-7 text-xs text-slate-900 outline-none transition focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+                className="h-9 w-full rounded-xl border border-line bg-bg pl-8 pr-7 text-xs text-ink outline-none transition focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted hover:text-ink"
                 >
                   <X size={13} />
                 </button>
@@ -413,14 +383,14 @@ function DeliveryChatContent() {
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 text-xs">
+            <div className="flex items-center gap-1 rounded-xl bg-surface-muted p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setFilterTab("active")}
                 className={`flex-1 rounded-lg py-1 text-center font-semibold transition cursor-pointer ${
                   filterTab === "active"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-surface text-ink shadow-2xs"
+                    : "text-muted hover:text-ink"
                 }`}
               >
                 Active
@@ -430,13 +400,13 @@ function DeliveryChatContent() {
                 onClick={() => setFilterTab("with_messages")}
                 className={`flex-1 rounded-lg py-1 text-center font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
                   filterTab === "with_messages"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-surface text-ink shadow-2xs"
+                    : "text-muted hover:text-ink"
                 }`}
               >
                 <span>Chats</span>
                 {hasMessagesCount > 0 && (
-                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.2 text-[10px] font-bold text-indigo-700">
+                  <span className="rounded-full bg-accent-soft px-1.5 py-0.2 text-[10px] font-bold text-accent">
                     {hasMessagesCount}
                   </span>
                 )}
@@ -446,8 +416,8 @@ function DeliveryChatContent() {
                 onClick={() => setFilterTab("all")}
                 className={`flex-1 rounded-lg py-1 text-center font-semibold transition cursor-pointer ${
                   filterTab === "all"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-surface text-ink shadow-2xs"
+                    : "text-muted hover:text-ink"
                 }`}
               >
                 All ({threads.length})
@@ -456,17 +426,17 @@ function DeliveryChatContent() {
           </div>
 
           {/* Conversations Scrollable List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100/90">
+          <div className="flex-1 overflow-y-auto divide-y divide-line/70">
             {threadsLoading && threads.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">
-                <RefreshCw size={20} className="mx-auto mb-2 animate-spin text-slate-300" />
+              <div className="p-8 text-center text-xs text-muted">
+                <RefreshCw size={20} className="mx-auto mb-2 animate-spin text-muted" />
                 Loading conversations...
               </div>
             ) : filteredThreads.length === 0 ? (
               <div className="p-8 text-center">
-                <MessageSquare size={32} className="mx-auto mb-2 text-slate-300" />
-                <p className="text-xs font-semibold text-slate-700">No conversations found</p>
-                <p className="mt-1 text-[11px] text-slate-400">
+                <MessageSquare size={32} className="mx-auto mb-2 text-muted/60" />
+                <p className="text-xs font-semibold text-ink">No conversations found</p>
+                <p className="mt-1 text-[11px] text-muted">
                   {searchQuery
                     ? "No orders match your search query."
                     : filterTab === "with_messages"
@@ -477,7 +447,7 @@ function DeliveryChatContent() {
                   <button
                     type="button"
                     onClick={() => setFilterTab("all")}
-                    className="mt-3 text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    className="mt-3 text-xs font-semibold text-accent hover:underline cursor-pointer"
                   >
                     View all orders ({threads.length})
                   </button>
@@ -497,38 +467,38 @@ function DeliveryChatContent() {
                     onClick={() => handleSelectThread(thread)}
                     className={`flex w-full items-start gap-3 p-3.5 text-left transition cursor-pointer relative ${
                       isSelected
-                        ? "bg-indigo-50/70 border-l-4 border-l-indigo-600 shadow-2xs"
-                        : "hover:bg-slate-100/80"
+                        ? "bg-accent-soft/60 border-l-4 border-l-accent shadow-2xs"
+                        : "hover:bg-surface-muted/60"
                     }`}
                   >
                     {/* Customer Initials Avatar */}
                     <div
                       className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-bold shadow-2xs ${
                         isSelected
-                          ? "bg-indigo-600 text-white"
+                          ? "bg-accent text-accent-ink"
                           : thread.has_messages
-                          ? "bg-gradient-to-tr from-indigo-500 to-indigo-600 text-white"
-                          : "bg-slate-200 text-slate-700"
+                          ? "bg-accent/85 text-accent-ink"
+                          : "bg-surface-muted text-ink-2"
                       }`}
                     >
                       {initials}
                       {thread.has_messages && isCustomerLast && (
-                        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white animate-pulse" />
+                        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-surface animate-pulse" />
                       )}
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
-                        <p className={`truncate text-xs font-bold ${isSelected ? "text-indigo-950" : "text-slate-900"}`}>
+                        <p className="truncate text-xs font-bold text-ink">
                           {thread.customer_name || "Customer"}
                         </p>
-                        <span className="shrink-0 text-[10px] font-medium text-slate-400">
+                        <span className="shrink-0 text-[10px] font-medium text-muted">
                           {formatRelativeTime(thread.last_at)}
                         </span>
                       </div>
 
                       <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-[10px] font-semibold text-slate-600">
+                        <span className="font-mono text-[10px] font-semibold text-muted">
                           #{thread.number}
                         </span>
                         <span
@@ -542,19 +512,19 @@ function DeliveryChatContent() {
                       <p
                         className={`mt-1.5 line-clamp-1 text-xs leading-snug ${
                           isCustomerLast
-                            ? "font-semibold text-slate-900"
-                            : "text-slate-500"
+                            ? "font-semibold text-ink"
+                            : "text-muted"
                         }`}
                       >
                         {isCustomerLast ? (
-                          <span className="text-emerald-700 font-bold">Customer: </span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-bold">Customer: </span>
                         ) : thread.last_sender ? (
-                          <span className="text-slate-600 font-medium">You: </span>
+                          <span className="text-ink-2 font-medium">You: </span>
                         ) : null}
                         {thread.last_message ? (
                           thread.last_message
                         ) : (
-                          <span className="italic text-slate-400">No messages yet</span>
+                          <span className="italic text-muted">No messages yet</span>
                         )}
                       </p>
                     </div>
@@ -567,43 +537,43 @@ function DeliveryChatContent() {
 
         {/* Right Column: Active Conversation */}
         <section
-          className={`flex min-h-0 flex-1 flex-col bg-slate-50/40 ${
+          className={`flex min-h-0 flex-1 flex-col bg-bg/40 ${
             !mobileThreadOpen ? "hidden md:flex" : "flex"
           }`}
         >
           {activeThread ? (
             <>
               {/* Header Bar */}
-              <div className="flex items-center justify-between border-b border-slate-200/90 bg-white px-4 py-3 shadow-2xs sm:px-6">
+              <div className="flex items-center justify-between border-b border-line bg-surface px-4 py-3 shadow-2xs sm:px-6">
                 <div className="flex items-center gap-3 min-w-0">
                   {/* Mobile Back Button */}
                   <button
                     type="button"
                     onClick={() => setMobileThreadOpen(false)}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 md:hidden cursor-pointer shrink-0"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-line bg-surface text-ink md:hidden cursor-pointer shrink-0"
                     aria-label="Back to conversations"
                   >
                     <ArrowLeft size={16} />
                   </button>
 
-                  <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-tr from-indigo-600 to-indigo-500 text-sm font-bold text-white shadow-2xs">
+                  <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent text-sm font-bold text-accent-ink shadow-2xs">
                     {getInitials(activeThread.customer_name)}
-                    <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 ring-2 ring-white" />
+                    <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 ring-2 ring-surface" />
                   </div>
 
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h2 className="truncate text-sm font-bold text-slate-900">
+                      <h2 className="truncate text-sm font-bold text-ink">
                         {activeThread.customer_name || "Customer"}
                       </h2>
-                      <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                         Online
                       </span>
                     </div>
 
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono font-semibold text-slate-700">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                      <span className="font-mono font-semibold text-ink-2">
                         #{activeThread.number}
                       </span>
                       <span>·</span>
@@ -616,7 +586,7 @@ function DeliveryChatContent() {
                       {typeof activeThread.total_paise === "number" && (
                         <>
                           <span className="hidden sm:inline">·</span>
-                          <span className="hidden sm:inline font-semibold text-slate-600">
+                          <span className="hidden sm:inline font-semibold text-ink-2">
                             {formatInr(activeThread.total_paise)} (
                             {(activeThread.payment_method || "COD").toUpperCase()})
                           </span>
@@ -631,10 +601,10 @@ function DeliveryChatContent() {
                   {activeThread.customer_phone && (
                     <a
                       href={`tel:${activeThread.customer_phone}`}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 cursor-pointer"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-2xs transition hover:bg-surface-muted cursor-pointer"
                       title={`Call ${activeThread.customer_phone}`}
                     >
-                      <Phone size={13} className="text-indigo-600" />
+                      <Phone size={13} className="text-accent" />
                       <span className="hidden sm:inline">{activeThread.customer_phone}</span>
                       <span className="sm:hidden">Call</span>
                     </a>
@@ -642,7 +612,7 @@ function DeliveryChatContent() {
 
                   <Link
                     href={`/online-store/delivery-map?orderId=${activeThread.order_id}`}
-                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-accent px-3 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
                     title="View order in delivery map"
                   >
                     <span>View Order</span>
@@ -654,19 +624,19 @@ function DeliveryChatContent() {
               {/* Messages History Feed */}
               <div className="flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-6">
                 {messagesLoading && messages.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                    <RefreshCw size={18} className="mr-2 animate-spin text-slate-300" />
+                  <div className="flex h-full items-center justify-center text-xs text-muted">
+                    <RefreshCw size={18} className="mr-2 animate-spin text-muted" />
                     Loading conversation history...
                   </div>
                 ) : messages.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center p-6">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-indigo-50 text-indigo-600 shadow-2xs">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-accent-soft text-accent shadow-2xs">
                       <MessageSquare size={28} />
                     </div>
-                    <p className="mt-3 text-sm font-bold text-slate-900">
+                    <p className="mt-3 text-sm font-bold text-ink">
                       No messages yet with {activeThread.customer_name || "Customer"}
                     </p>
-                    <p className="mt-1 max-w-sm text-xs text-slate-500 leading-relaxed">
+                    <p className="mt-1 max-w-sm text-xs text-muted leading-relaxed">
                       Keep the customer updated about order arrival ETA, gate access, or location details.
                       Choose a quick reply below or type your message.
                     </p>
@@ -676,7 +646,7 @@ function DeliveryChatContent() {
                           key={reply}
                           type="button"
                           onClick={() => void sendMessage(reply)}
-                          className="rounded-full border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 cursor-pointer"
+                          className="rounded-full border border-accent/25 bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent transition hover:opacity-90 cursor-pointer"
                         >
                           {reply}
                         </button>
@@ -686,7 +656,7 @@ function DeliveryChatContent() {
                 ) : (
                   <>
                     <div className="flex items-center justify-center my-1">
-                      <span className="rounded-full bg-slate-200/60 px-3 py-0.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                      <span className="rounded-full bg-surface-muted px-3 py-0.5 text-[10px] font-semibold text-muted uppercase tracking-wider">
                         {formatDateSeparator(messages[0]?.created_at)}
                       </span>
                     </div>
@@ -700,26 +670,26 @@ function DeliveryChatContent() {
                           key={message.id || idx}
                           className={`flex flex-col ${isPartner ? "items-end" : "items-start"}`}
                         >
-                          <span className="mb-1 px-1 text-[10px] font-semibold text-slate-400">
+                          <span className="mb-1 px-1 text-[10px] font-semibold text-muted">
                             {isPartner ? "You (Delivery Partner)" : message.sender_name || "Customer"}
                           </span>
 
                           <div
                             className={`group relative max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 text-xs sm:text-sm leading-relaxed shadow-2xs ${
                               isPartner
-                                ? "bg-indigo-600 text-white rounded-br-xs"
-                                : "border border-slate-200/90 bg-white text-slate-900 rounded-bl-xs"
+                                ? "bg-accent text-accent-ink rounded-br-xs"
+                                : "border border-line bg-surface text-ink rounded-bl-xs"
                             }`}
                           >
                             <p className="whitespace-pre-wrap break-words">{message.body}</p>
 
                             <div
                               className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                                isPartner ? "text-indigo-200" : "text-slate-400"
+                                isPartner ? "text-accent-ink/75" : "text-muted"
                               }`}
                             >
                               <span>{timeStr}</span>
-                              {isPartner && <CheckCheck size={12} className="text-indigo-200" />}
+                              {isPartner && <CheckCheck size={12} className="text-accent-ink/75" />}
                             </div>
                           </div>
                         </div>
@@ -731,9 +701,9 @@ function DeliveryChatContent() {
               </div>
 
               {/* Quick Reply Bar */}
-              <div className="border-t border-slate-200/70 bg-white/90 px-4 py-2 backdrop-blur-xs">
+              <div className="border-t border-line bg-surface/95 px-4 py-2 backdrop-blur-xs">
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-                  <span className="flex items-center gap-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-400 pr-1">
+                  <span className="flex items-center gap-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-muted pr-1">
                     <Zap size={11} className="text-amber-500" />
                     Quick replies:
                   </span>
@@ -742,7 +712,7 @@ function DeliveryChatContent() {
                       key={text}
                       type="button"
                       onClick={() => void sendMessage(text)}
-                      className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer"
+                      className="shrink-0 rounded-full border border-line bg-bg px-3 py-1 text-xs font-medium text-ink-2 transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent cursor-pointer"
                     >
                       {text}
                     </button>
@@ -752,7 +722,7 @@ function DeliveryChatContent() {
 
               {/* Chat Input Bar */}
               <form
-                className="flex items-center gap-2 border-t border-slate-200 bg-white p-3 sm:px-4"
+                className="flex items-center gap-2 border-t border-line bg-surface p-3 sm:px-4"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void sendMessage();
@@ -766,10 +736,10 @@ function DeliveryChatContent() {
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={`Message ${activeThread.customer_name || "customer"}... (Press Enter to send)`}
                     maxLength={1000}
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-4 text-xs sm:text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+                    className="h-11 w-full rounded-xl border border-line bg-bg px-4 text-xs sm:text-sm text-ink outline-none transition placeholder:text-muted focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
                   />
                   {draft.length > 800 && (
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400">
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted">
                       {1000 - draft.length}
                     </span>
                   )}
@@ -778,7 +748,7 @@ function DeliveryChatContent() {
                 <button
                   type="submit"
                   disabled={!draft.trim() || sending}
-                  className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs sm:text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer shrink-0"
+                  className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs sm:text-sm font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <Send size={14} className={sending ? "animate-pulse" : ""} />
                   <span>Send</span>
@@ -788,11 +758,11 @@ function DeliveryChatContent() {
           ) : (
             /* Empty State when no orders exist */
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-              <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-indigo-50 text-indigo-600 shadow-2xs">
+              <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-accent-soft text-accent shadow-2xs">
                 <MessageSquare size={32} />
               </div>
-              <h3 className="mt-4 text-base font-bold text-slate-900">Select a Conversation</h3>
-              <p className="mt-1 max-w-sm text-xs text-slate-500 leading-relaxed">
+              <h3 className="mt-4 text-base font-bold text-ink">Select a Conversation</h3>
+              <p className="mt-1 max-w-sm text-xs text-muted leading-relaxed">
                 Choose an order thread from the left to view customer inquiries, reply in real time, and share delivery updates.
               </p>
             </div>

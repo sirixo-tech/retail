@@ -22,6 +22,7 @@ class FleetTripStop extends Model
         'customer_order',
         'branch_transfer',
         'org_indent',
+        'subscription_drop',
     ];
 
     /** @var list<string> */

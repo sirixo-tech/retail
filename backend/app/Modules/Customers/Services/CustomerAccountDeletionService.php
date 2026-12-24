@@ -16,11 +16,9 @@ final class CustomerAccountDeletionService
      * Evaluate live financial & operational blockers preventing erasure of a customer account.
      *
      * @return array{
-     *     khata_balance_paise: int,
      *     wallet_balance_paise: int,
      *     open_orders_count: int,
      *     open_returns_count: int,
-     *     pending_utrs_count: int,
      *     can_delete: bool
      * }
      */
@@ -28,8 +26,6 @@ final class CustomerAccountDeletionService
     {
         $customerId = (string) $customer->id;
         $phoneVariants = $this->phoneVariants($customer->phone_e164 ?? null);
-
-        $khataBalancePaise = (int) ($customer->khata_balance_paise ?? 0);
 
         $walletBalancePaise = 0;
         if (Schema::hasTable('customer_wallets')) {
@@ -74,27 +70,14 @@ final class CustomerAccountDeletionService
                 ->count();
         }
 
-        $pendingUtrsCount = 0;
-        if (Schema::hasTable('customer_portal_payments')) {
-            $pendingUtrsCount = (int) DB::table('customer_portal_payments')
-                ->where('tenant_id', $tenantId)
-                ->where('customer_id', $customerId)
-                ->whereIn('status', ['pending', 'pending_verification'])
-                ->count();
-        }
-
-        $canDelete = $khataBalancePaise === 0
-            && $walletBalancePaise === 0
+        $canDelete = $walletBalancePaise === 0
             && $openOrdersCount === 0
-            && $openReturnsCount === 0
-            && $pendingUtrsCount === 0;
+            && $openReturnsCount === 0;
 
         return [
-            'khata_balance_paise' => $khataBalancePaise,
             'wallet_balance_paise' => $walletBalancePaise,
             'open_orders_count' => $openOrdersCount,
             'open_returns_count' => $openReturnsCount,
-            'pending_utrs_count' => $pendingUtrsCount,
             'can_delete' => $canDelete,
         ];
     }

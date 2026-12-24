@@ -81,7 +81,6 @@ export default function PaymentReportPage() {
           <option value="card">Card</option>
           <option value="bank_transfer">Bank Transfer</option>
           <option value="cheque">Cheque</option>
-          <option value="khata">Khata / Credit</option>
         </select>
       }
     >
@@ -93,7 +92,7 @@ export default function PaymentReportPage() {
         <KpiTile
           label="Paid by"
           value={String(kpis.top_paid_by ?? "—").replace(/_/g, " ").toUpperCase()}
-          sub={kpis.pending_due_paise > 0 ? `Pending due: ${formatInr(kpis.pending_due_paise)}` : undefined}
+          sub={type === "purchases" && kpis.pending_due_paise > 0 ? `Pending due: ${formatInr(kpis.pending_due_paise)}` : undefined}
           icon={<CreditCard className="h-5 w-5" />}
           tone="amber"
         />

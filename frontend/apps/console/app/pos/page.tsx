@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { promptAction, useBrandConfig } from "@selfx/ui";
+import { confirmAction, promptAction, useBrandConfig } from "@selfx/ui";
 import { PosReportsModal } from "./components/pos-reports-modal";
 import {
   AlertCircle,
@@ -25,6 +25,8 @@ import {
   Gift,
   Globe,
   Home,
+  Layers,
+  Loader2,
   MapPin,
   Maximize2,
   Minus,
@@ -48,6 +50,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Store,
   Sun,
   Tag,
@@ -102,6 +105,8 @@ import {
   clearOutbox,
   loadCachedCatalog,
   loadPosSettings,
+  getEffectiveAvailable,
+  isItemOutOfStock,
   playPosSound,
   printCreditNoteSlipWindow,
   printHeldEstimateWindow,
@@ -129,14 +134,20 @@ import {
 import {
   defaultPosSettings,
   POS_SETTINGS_KEY,
+  type GiftCardLookupCard,
   type GroupedCatalogItem,
   type HeldDraft,
+  type HeldDraftMeta,
   type Item,
+  type ItemBatch,
   type KioskQrReceipt,
   type KioskQrResult,
   type LastCreditNote,
   type LastVoidSlip,
   type ParkedSale,
+  type PosPriceList,
+  type PosPriceListItem,
+  type PosQuoteData,
   type PosSettings,
   type PrinterLifecycleState,
   type PrintStatusBanner,
@@ -185,7 +196,54 @@ function PosScreen() {
   const [query, setQuery] = useState("");
   const [lines, setLines] = useState<Record<string, number>>({});
   const [linePrices, setLinePrices] = useState<Record<string, { paise: number; label: string }>>({});
-  const effectivePricePaise = (item: Item) => linePrices[item.id]?.paise ?? item.paise;
+  const [lineBatches, setLineBatches] = useState<Record<string, string>>({});
+  const [openBatchPickerId, setOpenBatchPickerId] = useState<string | null>(null);
+  // Multi-Tier Channel & B2B/Bulk Price Lists (strictly no VIP/Loyalty tiers)
+  const [priceLists, setPriceLists] = useState<PosPriceList[]>([]);
+  const [activePriceListId, setActivePriceListId] = useState<string>("");
+  const [autoSwitchedPriceList, setAutoSwitchedPriceList] = useState<boolean>(false);
+  const [priceListItems, setPriceListItems] = useState<PosPriceListItem[]>([]);
+  // Live POS Quote (auto-applied BOGO / Slab / Happy-Hour promotions)
+  const [liveQuote, setLiveQuote] = useState<PosQuoteData | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState<boolean>(false);
+
+  const activePriceList = useMemo(
+    () => priceLists.find((pl) => pl.id === activePriceListId) ?? null,
+    [priceLists, activePriceListId],
+  );
+
+  const resolvePriceListTier = (itemId: string, qty: number): PosPriceListItem | null => {
+    if (!activePriceListId || priceListItems.length === 0) return null;
+    const effectiveQty = Math.max(1, qty || 1);
+    let best: PosPriceListItem | null = null;
+    for (const row of priceListItems) {
+      if (row.store_item_id !== itemId) continue;
+      if (Number(row.min_qty) <= effectiveQty) {
+        if (!best || Number(row.min_qty) > Number(best.min_qty)) {
+          best = row;
+        }
+      }
+    }
+    return best;
+  };
+
+  const effectivePricePaise = (item: Item) => {
+    if (linePrices[item.id]) return linePrices[item.id].paise;
+    const tier = resolvePriceListTier(item.id, lines[item.id] ?? 1);
+    if (tier && tier.selling_price_paise > 0) return tier.selling_price_paise;
+    return item.paise;
+  };
+
+  const getSelectedBatch = (item: Item): ItemBatch | null => {
+    const active = (item.batches ?? []).filter((b) => (b.status ?? "active") === "active" && b.qty_remaining > 0);
+    if (active.length === 0) return null;
+    const chosenId = lineBatches[item.id];
+    if (chosenId) {
+      const found = active.find((b) => b.id === chosenId);
+      if (found) return found;
+    }
+    return active[0];
+  };
   const [catalog, setCatalog] = useState<Item[]>([]);
   const [posRecommendationRules, setPosRecommendationRules] = useState<PosRecommendationRule[]>([]);
   const [activeTerminalId, setActiveTerminalId] = useState("");
@@ -297,7 +355,15 @@ function PosScreen() {
     lines: { id: string; name: string; qty: string; unit_price_paise?: number; line_total_paise?: number }[];
   } | null>(null);
   const [exchangeReturnQtys, setExchangeReturnQtys] = useState<Record<string, number>>({});
-  const [customer, setCustomer] = useState<{ id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number } | null>(null);
+  const [customer, setCustomer] = useState<{
+    id: string;
+    name: string;
+    phone_e164?: string | null;
+    email?: string | null;
+    gstin?: string | null;
+    loyalty_points?: number;
+    price_list_id?: string | null;
+  } | null>(null);
   const [quickIds, setQuickIds] = useState<string[]>([]);
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerQuickAddMode, setCustomerQuickAddMode] = useState(false);
@@ -312,7 +378,7 @@ function PosScreen() {
   const [discountMode, setDiscountMode] = useState<"rupees" | "percent">("rupees");
   const [discountReason, setDiscountReason] = useState("");
   const [clientUuid, setClientUuid] = useState(() => crypto.randomUUID());
-  const [holds, setHolds] = useState<{ id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[]>([]);
+  const [holds, setHolds] = useState<HeldDraft[]>([]);
   const [panel, setPanel] = useState<null | "shift" | "customer" | "pay" | "return" | "today" | "holds" | "settings" | "pos-orders">(null);
   const [mobilePane, setMobilePane] = useState<"catalog" | "cart">("catalog");
   const [posOrders, setPosOrders] = useState<any[]>([]);
@@ -321,7 +387,6 @@ function PosScreen() {
   const [cancelTarget, setCancelTarget] = useState<CancelOrderTarget | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [settings, setSettings] = useState<PosSettings>(defaultPosSettings);
-  const khataEnabled = settings.enableKhata !== false;
   const [receiptFooter, setReceiptFooter] = useState("");
   const [category, setCategory] = useState("all");
   const [popularOnly, setPopularOnly] = useState(false);
@@ -329,19 +394,44 @@ function PosScreen() {
   const [brand, setBrand] = useState("all");
   const [categories, setCategories] = useState<string[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
-  const [customers, setCustomers] = useState<{ id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number }[]>([]);
+  const [customers, setCustomers] = useState<{
+    id: string;
+    name: string;
+    phone_e164?: string | null;
+    email?: string | null;
+    gstin?: string | null;
+    loyalty_points?: number;
+    price_list_id?: string | null;
+  }[]>([]);
   const [todayPaise, setTodayPaise] = useState(0);
   const [tenderRupees, setTenderRupees] = useState("");
-  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "wallet" | "other" | "khata" | "upi_qr" | "gift_voucher">("cash");
+  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "wallet" | "other" | "upi_qr" | "gift_voucher">("cash");
   const [giftVoucherEnabled, setGiftVoucherEnabled] = useState(false);
   const [walletTenderEnabled, setWalletTenderEnabled] = useState(false);
+  // Gift Card single-tender lookup state
+  const [giftCardCode, setGiftCardCode] = useState("");
+  const [giftCardPin, setGiftCardPin] = useState("");
+  const [giftCardChecking, setGiftCardChecking] = useState(false);
+  const [giftCardInfo, setGiftCardInfo] = useState<GiftCardLookupCard | null>(null);
+  const [giftCardError, setGiftCardError] = useState<string | null>(null);
+  const [giftCardRequiresPin, setGiftCardRequiresPin] = useState(false);
   const [upiQrModalOpen, setUpiQrModalOpen] = useState(false);
   const [upiQrError, setUpiQrError] = useState<string | null>(null);
   const [posQrProvider, setPosQrProvider] = useState("phonepe");
   const [qrTimerSeconds, setQrTimerSeconds] = useState(300);
   const [activeGateways, setActiveGateways] = useState<string[]>([]);
   const [isSplitTender, setIsSplitTender] = useState(false);
-  const [splitPayments, setSplitPayments] = useState<{ method: "cash" | "upi" | "card" | "wallet" | "other" | "khata"; amountRupees: string }[]>([
+  const [splitPayments, setSplitPayments] = useState<
+    {
+      method: "cash" | "upi" | "card" | "gift_voucher" | "wallet" | "other";
+      amountRupees: string;
+      giftCardCode?: string;
+      giftCardPin?: string;
+      giftCardInfo?: GiftCardLookupCard | null;
+      giftCardError?: string | null;
+      giftCardChecking?: boolean;
+    }[]
+  >([
     { method: "cash", amountRupees: "" },
     { method: "upi", amountRupees: "" },
   ]);
@@ -374,7 +464,7 @@ function PosScreen() {
   useEffect(() => {
     const loaded = loadPosSettings();
     setSettings(loaded);
-    setPayMethod(loaded.enableKhata === false && loaded.defaultPayMethod === "khata" ? "cash" : loaded.defaultPayMethod);
+    setPayMethod(loaded.defaultPayMethod);
     const loadedScale = normalizeWeighingScaleConfig(loaded.weighingScale ?? loadWeighingScaleConfig());
     setScaleConfig(loadedScale);
     setSerialConfig(loadScaleSerialConfig());
@@ -390,19 +480,6 @@ function PosScreen() {
     window.addEventListener("selfx-scale-config-changed", onScaleChanged);
     return () => window.removeEventListener("selfx-scale-config-changed", onScaleChanged);
   }, []);
-
-  useEffect(() => {
-    if (!khataEnabled) {
-      if (payMethod === "khata") {
-        setPayMethod("cash");
-      }
-      setSplitPayments((prev) =>
-        prev.some((row) => row.method === "khata")
-          ? prev.map((row) => (row.method === "khata" ? { ...row, method: "cash" } : row))
-          : prev,
-      );
-    }
-  }, [khataEnabled, payMethod]);
 
   async function switchBranch(newStoreId: string) {
     if (newStoreId === storeId) return;
@@ -701,7 +778,9 @@ function PosScreen() {
             category?: string | null;
             category_id?: string | null;
             brand?: string | null;
-            on_hand?: string;
+            on_hand?: string | number;
+            reserved?: string | number;
+            available?: string | number | null;
             image?: string | null;
             track_stock?: boolean;
             is_available?: boolean;
@@ -710,38 +789,72 @@ function PosScreen() {
             variant_group_id?: string | null;
             variant_label?: string | null;
             variant_parent_name?: string | null;
+            batches?: ItemBatch[] | null;
             details?: { sold_by?: string; plu?: string; predefined_barcode?: string; min_weight_kg?: number; max_weight_kg?: number; is_popular?: boolean; featured?: boolean; wholesale_paise?: number | null; min_price_paise?: number | null } | null;
           }[];
         };
         if (payload.data.length === 0) {
           setCatalog([]);
         } else {
-          const mapped = payload.data.map((item) => ({
-            id: item.id,
-            name: item.name,
-            sku: item.sku,
-            paise: item.selling_price_paise,
-            category: item.category,
-            categoryId: item.category_id,
-            brand: item.brand,
-            image: item.image,
-            onHand: Number(item.on_hand ?? 0),
-            trackStock: item.track_stock ?? true,
-            isAvailable: item.is_available !== false && item.in_stock !== false,
-            isPopular: Boolean(item.is_popular || item.details?.is_popular || item.details?.featured),
-            variant_group_id: item.variant_group_id ?? null,
-            variant_label: item.variant_label ?? null,
-            variant_parent_name: item.variant_parent_name ?? null,
-            soldBy: (item.details?.sold_by === "weight" ? "weight" : "unit") as "unit" | "weight",
-            plu: item.details?.plu || "",
-            barcode: item.details?.predefined_barcode || "",
-            minWeightKg: Number(item.details?.min_weight_kg ?? 0),
-            maxWeightKg: Number(item.details?.max_weight_kg ?? 0),
-            mrpPaise: item.mrp_paise ?? null,
-            costPaise: item.cost_paise ?? null,
-            wholesalePaise: item.details?.wholesale_paise ?? null,
-            minPricePaise: item.details?.min_price_paise ?? null,
-          }));
+          const mapped = payload.data.map((item) => {
+            const onHandNum = Number(item.on_hand ?? 0);
+            const reservedNum = Number(item.reserved ?? 0);
+            const effectiveAvailable =
+              item.available != null
+                ? Number(item.available)
+                : Math.max(0, onHandNum - reservedNum);
+            const trackStock = item.track_stock !== false;
+            const isOos =
+              item.is_available === false ||
+              item.in_stock === false ||
+              (trackStock && effectiveAvailable <= 0.0001);
+            const activeBatches: ItemBatch[] = Array.isArray(item.batches)
+              ? item.batches
+                  .filter((b) => (b.status ?? "active") === "active" && Number(b.qty_remaining ?? 0) > 0)
+                  .map((b) => ({
+                    id: b.id,
+                    batch_number: b.batch_number,
+                    manufacturing_date: b.manufacturing_date ?? null,
+                    expiry_date: b.expiry_date ?? null,
+                    qty_remaining: Number(b.qty_remaining ?? 0),
+                    cost_paise: b.cost_paise,
+                    markdown_price_paise: b.markdown_price_paise ?? null,
+                    markdown_pct: b.markdown_pct ?? null,
+                    status: b.status ?? "active",
+                  }))
+              : [];
+            return {
+              id: item.id,
+              name: item.name,
+              sku: item.sku,
+              paise: item.selling_price_paise,
+              category: item.category,
+              categoryId: item.category_id,
+              brand: item.brand,
+              image: item.image,
+              onHand: onHandNum,
+              reserved: reservedNum,
+              available: effectiveAvailable,
+              trackStock,
+              isAvailable: !isOos,
+              isPopular: Boolean(item.is_popular || item.details?.is_popular || item.details?.featured),
+              batchNumber: activeBatches[0]?.batch_number ?? null,
+              expiresOn: activeBatches[0]?.expiry_date ?? null,
+              batches: activeBatches,
+              variant_group_id: item.variant_group_id ?? null,
+              variant_label: item.variant_label ?? null,
+              variant_parent_name: item.variant_parent_name ?? null,
+              soldBy: (item.details?.sold_by === "weight" ? "weight" : "unit") as "unit" | "weight",
+              plu: item.details?.plu || "",
+              barcode: item.details?.predefined_barcode || "",
+              minWeightKg: Number(item.details?.min_weight_kg ?? 0),
+              maxWeightKg: Number(item.details?.max_weight_kg ?? 0),
+              mrpPaise: item.mrp_paise ?? null,
+              costPaise: item.cost_paise ?? null,
+              wholesalePaise: item.details?.wholesale_paise ?? null,
+              minPricePaise: item.details?.min_price_paise ?? null,
+            };
+          });
           setCatalog(mapped);
           void cacheCatalogLocally(mapped);
           setCategories([...new Set(payload.data.map((item) => item.category).filter((name): name is string => Boolean(name)))]);
@@ -1515,23 +1628,28 @@ function PosScreen() {
   }
 
   function handleItemClick(item: Item & { allVariants?: Item[] }) {
-    if (item.isAvailable === false) {
-      showNotice(`"${item.name}" is marked Out of Stock.`, "error");
-      return;
-    }
     if (item.variant_group_id) {
       const siblingVariants = item.allVariants || catalog.filter((row) => row.variant_group_id === item.variant_group_id);
       if (siblingVariants.length > 1) {
+        if (siblingVariants.every(isItemOutOfStock)) {
+          showNotice(`"${item.name}" is Out of Stock.`, "error");
+          return;
+        }
+        const firstInStock = siblingVariants.find((v) => !isItemOutOfStock(v)) || siblingVariants[0];
         setVariantModalGroup({
           parentName: item.variant_parent_name || item.name,
           image: item.image,
           category: item.category,
           variants: siblingVariants,
         });
-        setSelectedVariantId(siblingVariants[0]?.id || "");
+        setSelectedVariantId(firstInStock?.id || "");
         setVariantQty(1);
         return;
       }
+    }
+    if (isItemOutOfStock(item)) {
+      showNotice(`"${item.name}" is Out of Stock.`, "error");
+      return;
     }
     if (item.soldBy === "weight") {
       setWeightItem(item);
@@ -1558,8 +1676,8 @@ function PosScreen() {
       return;
     }
     if (weightItem.trackStock !== false) {
-      const available = Number(weightItem.onHand ?? 0);
-      if (available <= 0 || kg > available + 0.0001) {
+      const available = getEffectiveAvailable(weightItem);
+      if (available <= 0.0001 || kg > available + 0.0001) {
         showNotice(`Only ${available} kg available for "${weightItem.name}".`, "error");
         return;
       }
@@ -1764,21 +1882,203 @@ function PosScreen() {
     };
   }, [storeId, posPolicy.autoLockMinutes, posLocked]);
 
+  // Load active Channel & B2B/Bulk Price Lists (no VIP/Loyalty tiers)
+  useEffect(() => {
+    if (!storeId) return;
+    let active = true;
+    void fetch("/api/v1/price-lists", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { data?: PosPriceList[] | { data?: PosPriceList[] } } | null) => {
+        if (!active || !body?.data) return;
+        const raw = Array.isArray(body.data)
+          ? body.data
+          : Array.isArray(body.data?.data)
+            ? body.data.data
+            : [];
+        const usable = raw.filter((pl) => pl.is_active !== false);
+        setPriceLists(usable);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [storeId]);
+
+  // Load SKU/bulk qty tiers for selected Price List
+  useEffect(() => {
+    if (!storeId || !activePriceListId) {
+      setPriceListItems([]);
+      return;
+    }
+    let active = true;
+    void fetch(
+      `/api/v1/price-lists/${encodeURIComponent(activePriceListId)}/items?store_id=${encodeURIComponent(storeId)}`,
+      { credentials: "include", headers: { Accept: "application/json" } },
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { data?: { items?: PosPriceListItem[] } | PosPriceListItem[] } | null) => {
+        if (!active) return;
+        const raw = Array.isArray(body?.data)
+          ? body.data
+          : Array.isArray(body?.data?.items)
+            ? body.data.items
+            : [];
+        setPriceListItems(
+          raw.map((row) => ({
+            id: row.id,
+            store_item_id: row.store_item_id,
+            min_qty: Number(row.min_qty ?? 1),
+            mrp_paise: row.mrp_paise ?? null,
+            selling_price_paise: Number(row.selling_price_paise ?? 0),
+          })),
+        );
+      })
+      .catch(() => {
+        if (active) setPriceListItems([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [storeId, activePriceListId]);
+
+  // Auto-switch Price List when an attached customer has a custom rate card (price_list_id)
+  useEffect(() => {
+    const custListId = customer?.price_list_id;
+    if (custListId && priceLists.some((pl) => pl.id === custListId)) {
+      if (activePriceListId !== custListId) {
+        setActivePriceListId(custListId);
+        setAutoSwitchedPriceList(true);
+        const matched = priceLists.find((pl) => pl.id === custListId);
+        if (matched && customer?.name) {
+          showNotice(`Switched rate card to "${matched.name}" for ${customer.name}.`, "ok");
+        }
+      }
+    } else if (!customer && autoSwitchedPriceList) {
+      setActivePriceListId("");
+      setAutoSwitchedPriceList(false);
+    }
+  }, [customer?.id, customer?.price_list_id, priceLists]);
+
+  async function lookupSingleGiftCard() {
+    const cleanCode = giftCardCode.trim().toUpperCase();
+    if (!cleanCode) {
+      setGiftCardError("Enter a gift card code first.");
+      return;
+    }
+    setGiftCardChecking(true);
+    setGiftCardError(null);
+    setGiftCardRequiresPin(false);
+    try {
+      const res = await fetch("/api/v1/gift-cards/lookup", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": csrf(),
+        },
+        body: JSON.stringify({
+          code: cleanCode,
+          ...(giftCardPin.trim() ? { pin: giftCardPin.trim() } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        data?: { valid?: boolean; card?: GiftCardLookupCard; requires_pin?: boolean; error?: string };
+        error?: { message?: string; details?: { requires_pin?: boolean; card?: GiftCardLookupCard } };
+      } | null;
+      if (!res.ok || body?.data?.valid === false) {
+        const reqPin = Boolean(body?.data?.requires_pin || body?.error?.details?.requires_pin);
+        setGiftCardRequiresPin(reqPin);
+        setGiftCardInfo(body?.data?.card ?? body?.error?.details?.card ?? null);
+        setGiftCardError(body?.error?.message || body?.data?.error || "Gift card lookup failed.");
+        return;
+      }
+      if (body?.data?.card) {
+        setGiftCardInfo(body.data.card);
+        setGiftCardCode(body.data.card.code);
+        setGiftCardError(null);
+        showNotice(`Gift Card ${body.data.card.code}: ${formatInr(body.data.card.balance_paise)} available.`, "ok");
+      }
+    } catch {
+      setGiftCardError("Could not verify gift card. Check connection and try again.");
+    } finally {
+      setGiftCardChecking(false);
+    }
+  }
+
+  async function lookupSplitGiftCard(rowIndex: number) {
+    const row = splitPayments[rowIndex];
+    const cleanCode = (row?.giftCardCode ?? "").trim().toUpperCase();
+    if (!cleanCode) {
+      setSplitPayments((prev) =>
+        prev.map((r, i) => (i === rowIndex ? { ...r, giftCardError: "Enter gift card code." } : r)),
+      );
+      return;
+    }
+    setSplitPayments((prev) =>
+      prev.map((r, i) => (i === rowIndex ? { ...r, giftCardChecking: true, giftCardError: null } : r)),
+    );
+    try {
+      const res = await fetch("/api/v1/gift-cards/lookup", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": csrf(),
+        },
+        body: JSON.stringify({
+          code: cleanCode,
+          ...(row?.giftCardPin?.trim() ? { pin: row.giftCardPin.trim() } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        data?: { valid?: boolean; card?: GiftCardLookupCard; error?: string };
+        error?: { message?: string };
+      } | null;
+      if (!res.ok || body?.data?.valid === false || !body?.data?.card) {
+        const msg = body?.error?.message || body?.data?.error || "Gift card lookup failed.";
+        setSplitPayments((prev) =>
+          prev.map((r, i) => (i === rowIndex ? { ...r, giftCardChecking: false, giftCardInfo: null, giftCardError: msg } : r)),
+        );
+        return;
+      }
+      const card = body.data.card;
+      const otherPaise = splitPayments
+        .filter((_, i) => i !== rowIndex)
+        .reduce((sum, p) => sum + Math.round((Number(p.amountRupees) || 0) * 100), 0);
+      const remPaise = Math.max(0, totalDuePaise - otherPaise);
+      const autoApplyPaise = Math.min(card.balance_paise, remPaise > 0 ? remPaise : totalDuePaise);
+      setSplitPayments((prev) =>
+        prev.map((r, i) =>
+          i === rowIndex
+            ? {
+                ...r,
+                giftCardCode: card.code,
+                giftCardInfo: card,
+                giftCardError: null,
+                giftCardChecking: false,
+                amountRupees: r.amountRupees ? r.amountRupees : (autoApplyPaise / 100).toFixed(2),
+              }
+            : r,
+        ),
+      );
+      showNotice(`Gift Card ${card.code}: ${formatInr(card.balance_paise)} available.`, "ok");
+    } catch {
+      setSplitPayments((prev) =>
+        prev.map((r, i) =>
+          i === rowIndex ? { ...r, giftCardChecking: false, giftCardError: "Network error checking gift card." } : r,
+        ),
+      );
+    }
+  }
+
   async function pay(overridePin?: string) {
     if (!storeId || total === 0) return;
     const method = payMethod;
-    const hasSplitKhata =
-      isSplitTender &&
-      splitPayments.some((row) => row.method === "khata" && Math.round((Number(row.amountRupees) || 0) * 100) > 0);
-    const usesKhata = isSplitTender ? hasSplitKhata : method === "khata";
-    if (usesKhata && !khataEnabled) {
-      showNotice("Khata / credit billing is disabled in POS settings.", "error");
-      return;
-    }
-    if (usesKhata && !customer) {
-      showNotice("A khata sale needs a customer.", "error");
-      return;
-    }
     if (!shiftOpen && posPolicy.requireOpenShift) {
       showNotice("An open shift is required before billing on POS. Please open a shift first.", "error");
       return;
@@ -1807,18 +2107,53 @@ function PosScreen() {
     }
     const payable = totalDuePaise;
 
-    let finalPayments: { method: string; amount_paise: number }[] | undefined = undefined;
+    let finalPayments:
+      | {
+          method: string;
+          amount_paise: number;
+          reference?: string;
+          gift_card_code?: string;
+          gift_card_pin?: string;
+        }[]
+      | undefined = undefined;
     let cashTender = 0;
 
     const actualMethod = payMethod === "upi_qr" ? "upi" : payMethod;
 
     if (isSplitTender) {
-      const activeRows = splitPayments
-        .filter((row) => Number(row.amountRupees) > 0)
-        .map((row) => ({
+      const nonZeroRows = splitPayments.filter((row) => Number(row.amountRupees) > 0);
+      for (const row of nonZeroRows) {
+        if (row.method === "gift_voucher") {
+          const code = (row.giftCardCode ?? "").trim().toUpperCase();
+          if (!code) {
+            showNotice("Enter and verify the Gift Card code for the Gift Card split tender row.", "error");
+            return;
+          }
+          const amtPaise = Math.round(Number(row.amountRupees) * 100);
+          if (row.giftCardInfo && amtPaise > row.giftCardInfo.balance_paise) {
+            showNotice(
+              `Gift Card ${code} balance is ${formatInr(row.giftCardInfo.balance_paise)}, which is less than ${formatInr(amtPaise)}.`,
+              "error",
+            );
+            return;
+          }
+        }
+      }
+      const activeRows = nonZeroRows.map((row) => {
+        const cleanCode = (row.giftCardCode ?? "").trim().toUpperCase();
+        const cleanPin = (row.giftCardPin ?? "").trim();
+        return {
           method: (row.method as string) === "upi_qr" ? "upi" : row.method,
           amount_paise: Math.round(Number(row.amountRupees) * 100),
-        }));
+          ...(row.method === "gift_voucher" && cleanCode
+            ? {
+                gift_card_code: cleanCode,
+                reference: cleanCode,
+                ...(cleanPin ? { gift_card_pin: cleanPin } : {}),
+              }
+            : {}),
+        };
+      });
       const enteredTotal = activeRows.reduce((sum, r) => sum + r.amount_paise, 0);
       if (enteredTotal < payable) {
         showNotice(`Payment is short. Total due: ₹${(payable / 100).toFixed(2)}, entered: ₹${(enteredTotal / 100).toFixed(2)}`, "error");
@@ -1830,7 +2165,30 @@ function PosScreen() {
     } else {
       const typed = Math.round(Number(tenderRupees || 0) * 100);
       cashTender = actualMethod === "cash" ? Math.max(typed, payable) : 0;
-      if (actualMethod !== "cash") {
+      if (actualMethod === "gift_voucher") {
+        const cleanCode = giftCardCode.trim().toUpperCase();
+        if (!cleanCode) {
+          showNotice("Enter a Gift Card code and check its balance before completing payment.", "error");
+          return;
+        }
+        if (giftCardInfo && giftCardInfo.balance_paise < payable) {
+          showNotice(
+            `Gift Card balance (${formatInr(giftCardInfo.balance_paise)}) is less than bill due (${formatInr(payable)}). Use "Apply & Split Remaining" to combine with Cash/UPI/Card.`,
+            "error",
+          );
+          return;
+        }
+        const cleanPin = giftCardPin.trim();
+        finalPayments = [
+          {
+            method: "gift_voucher",
+            amount_paise: payable,
+            gift_card_code: cleanCode,
+            reference: cleanCode,
+            ...(cleanPin ? { gift_card_pin: cleanPin } : {}),
+          },
+        ];
+      } else if (actualMethod !== "cash") {
         finalPayments = [{ method: actualMethod, amount_paise: payable }];
       }
     }
@@ -1846,14 +2204,23 @@ function PosScreen() {
       ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
       lines: entries.map((item) => {
         const chosen = linePrices[item.id];
-        const unitPaise = chosen?.paise ?? item.paise;
+        const tier = !chosen ? resolvePriceListTier(item.id, lines[item.id] ?? 1) : null;
+        const unitPaise = effectivePricePaise(item);
+        const explicitBatchId = lineBatches[item.id] || undefined;
+        const activeBatch = getSelectedBatch(item);
         return {
           store_item_id: item.id,
           qty: lines[item.id],
-          batch_number: item.batchNumber ?? null,
-          expires_on: item.expiresOn ?? null,
-          ...(chosen && unitPaise !== item.paise
-            ? { unit_price_paise: unitPaise, price_reason: `${chosen.label} price tier selected at POS` }
+          batch_number: activeBatch?.batch_number ?? item.batchNumber ?? null,
+          expires_on: activeBatch?.expiry_date ?? item.expiresOn ?? null,
+          ...(explicitBatchId ? { batch_id: explicitBatchId } : {}),
+          ...(unitPaise !== item.paise
+            ? {
+                unit_price_paise: unitPaise,
+                price_reason: chosen
+                  ? `${chosen.label} price tier selected at POS`
+                  : `${activePriceList?.name ?? "Price List"} (min qty ${tier?.min_qty ?? 1})`,
+              }
             : {}),
         };
       }),
@@ -1862,10 +2229,6 @@ function PosScreen() {
       oversell: false,
     };
     async function queueOfflineSale() {
-      if (usesKhata) {
-        showNotice("Khata credit sales are blocked while offline.", "error");
-        return;
-      }
       const usesOnlineOnlyMethod = isSplitTender
         ? splitPayments.some(
             (row) =>
@@ -2012,8 +2375,21 @@ function PosScreen() {
       return;
     }
     if (!response.ok) {
-      showNotice(body.error?.message ?? "Sale was not completed.", "error");
-      if (body.error?.message?.includes("shift")) setShiftOpen(false);
+      const errCode = String(body.error?.code ?? "").toLowerCase();
+      const rawMsg = body.error?.message ?? "Sale was not completed.";
+      const isBatchErr =
+        errCode.includes("batch") ||
+        errCode.includes("expir") ||
+        errCode.includes("recall") ||
+        /batch|expir|recalled/i.test(rawMsg);
+      const displayMsg = isBatchErr
+        ? `Batch validation blocked: ${rawMsg} Switch the batch pill on the cart line to an active unexpired batch.`
+        : rawMsg;
+      showNotice(displayMsg, "error");
+      if (isBatchErr) {
+        showToast(displayMsg, "error", 6000);
+      }
+      if (rawMsg.includes("shift")) setShiftOpen(false);
       return;
     }
     if (settings.tapSound) playPosSound("chime", settings.soundVolume);
@@ -2032,8 +2408,15 @@ function PosScreen() {
     setCatalog((prev) =>
       prev.map((item) => {
         const soldQty = lines[item.id] ?? 0;
-        if (soldQty > 0 && item.onHand != null) {
-          return { ...item, onHand: item.onHand - soldQty };
+        if (soldQty > 0 && item.trackStock !== false) {
+          const nextOnHand = Math.max(0, Number(item.onHand ?? 0) - soldQty);
+          const nextAvailable = Math.max(0, getEffectiveAvailable(item) - soldQty);
+          return {
+            ...item,
+            onHand: nextOnHand,
+            available: nextAvailable,
+            isAvailable: nextAvailable > 0.0001,
+          };
         }
         return item;
       }),
@@ -2226,9 +2609,38 @@ function PosScreen() {
     }
   }
 
+  const HOLD_META_STORAGE_KEY = "selfx-pos-hold-meta-v1";
+
+  function readHoldMetaMap(): Record<string, HeldDraftMeta> {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem(HOLD_META_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, HeldDraftMeta>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeHoldMetaMap(map: Record<string, HeldDraftMeta>) {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(HOLD_META_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
   async function park() {
     const bill = catalog.filter((item) => (lines[item.id] ?? 0) > 0);
     if (!storeId || bill.length === 0) return;
+    const holdMeta: HeldDraftMeta = {
+      customer_id: customer?.id ?? null,
+      customer_name: customer?.name ?? null,
+      coupon_code: appliedCoupon?.code || promoCode.trim().toUpperCase() || null,
+      discount: discountRupees || "",
+      discount_mode: discountMode,
+      notes: discountReason || "",
+    };
     try {
       const response = await fetch(`/api/v1/stores/${storeId}/holds`, {
         method: "POST",
@@ -2237,6 +2649,11 @@ function PosScreen() {
         body: JSON.stringify({
           label: customer ? `${customer.name} (${count} items)` : `Counter (${count} items)`,
           lines: bill.map((item) => ({ store_item_id: item.id, qty: lines[item.id] })),
+          customer_id: holdMeta.customer_id,
+          coupon_code: holdMeta.coupon_code,
+          discount: holdMeta.discount,
+          discount_mode: holdMeta.discount_mode,
+          notes: holdMeta.notes,
         }),
       });
       if (!response.ok) {
@@ -2248,28 +2665,139 @@ function PosScreen() {
         showNotice(errMsg || "Could not park/hold bill.", "error");
         return;
       }
-      setLines({});
+      const createdBody = (await response.json().catch(() => null)) as { data?: { id?: string } } | null;
+      const createdHoldId = createdBody?.data?.id;
+      if (createdHoldId) {
+        const metaMap = readHoldMetaMap();
+        metaMap[createdHoldId] = holdMeta;
+        writeHoldMetaMap(metaMap);
+      }
+      resetCartState();
       showNotice("Bill parked in drafts.", "ok");
       const parked = await fetch(`/api/v1/stores/${storeId}/holds`, { credentials: "include", headers: { Accept: "application/json" } });
-      if (parked.ok) setHolds(((await parked.json()) as { data: { id: string; label: string | null; lines: { store_item_id: string; qty: number }[] }[] }).data);
+      if (parked.ok) {
+        const rawHolds = ((await parked.json()) as { data: HeldDraft[] }).data || [];
+        const metaMap = readHoldMetaMap();
+        setHolds(rawHolds.map((h) => ({ ...h, meta: h.meta ?? metaMap[h.id] ?? null })));
+      }
     } catch {
       showNotice("Could not park/hold bill. Check your connection and try again.", "error");
     }
   }
 
-  async function recall(hold: { id: string; lines: { store_item_id: string; qty: number }[] }) {
+  async function recall(hold: HeldDraft) {
     if (!storeId) return;
+    const hasActiveCart = Object.values(lines).some((q) => q > 0);
+    if (hasActiveCart) {
+      const ok = await confirmAction({
+        title: "Replace active cart?",
+        message: "Recalling this held bill will overwrite the items and discounts currently in your register cart.",
+        confirmLabel: "Replace Cart",
+        cancelLabel: "Keep Current Cart",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
+
+    const metaMap = readHoldMetaMap();
+    const meta: HeldDraftMeta | null = hold.meta ?? metaMap[hold.id] ?? null;
+
+    resetCartState();
     const next: Record<string, number> = {};
     hold.lines.forEach((line) => {
       next[line.store_item_id] = line.qty;
     });
     setLines(next);
+
+    if (meta) {
+      if (meta.discount_mode === "percent" || meta.discount_mode === "rupees") {
+        setDiscountMode(meta.discount_mode);
+      }
+      if (meta.discount) {
+        setDiscountRupees(meta.discount);
+      }
+      if (meta.notes) {
+        setDiscountReason(meta.notes);
+      }
+      if (meta.coupon_code) {
+        setPromoCode(meta.coupon_code);
+      }
+      if (meta.customer_id) {
+        const existingCust = customers.find((c) => c.id === meta.customer_id);
+        if (existingCust) {
+          setCustomer(existingCust);
+        } else {
+          try {
+            const custRes = await fetch(`/api/v1/customers?q=${encodeURIComponent(meta.customer_name || "")}`, {
+              credentials: "include",
+              headers: { Accept: "application/json" },
+            });
+            if (custRes.ok) {
+              const list = ((await custRes.json()) as { data?: { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number }[] }).data || [];
+              const found = list.find((c) => c.id === meta.customer_id);
+              if (found) {
+                setCustomer(found);
+              } else if (meta.customer_name) {
+                setCustomer({ id: meta.customer_id, name: meta.customer_name });
+              }
+            }
+          } catch {
+            if (meta.customer_name) {
+              setCustomer({ id: meta.customer_id, name: meta.customer_name });
+            }
+          }
+        }
+      }
+      if (meta.coupon_code) {
+        const recalledSubtotal = catalog.reduce(
+          (sum, item) => sum + effectivePricePaise(item) * (next[item.id] ?? 0),
+          0,
+        );
+        if (recalledSubtotal > 0) {
+          try {
+            const cRes = await fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/pos/coupons/validate`, {
+              method: "POST",
+              credentials: "include",
+              headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
+              body: JSON.stringify({
+                code: meta.coupon_code,
+                subtotal_paise: recalledSubtotal,
+                customer_id: meta.customer_id || undefined,
+              }),
+            });
+            if (cRes.ok) {
+              const cJson = (await cRes.json().catch(() => null)) as {
+                data?: { code?: string; discount_paise?: number; kind?: string; value?: number; description?: string };
+              } | null;
+              if (cJson?.data && (cJson.data.discount_paise ?? 0) > 0) {
+                setAppliedCoupon({
+                  code: cJson.data.code || meta.coupon_code,
+                  discountPaise: Number(cJson.data.discount_paise ?? 0),
+                  kind: cJson.data.kind,
+                  value: cJson.data.value,
+                  description: cJson.data.description,
+                });
+              }
+            }
+          } catch {
+            // Keep promo code populated so cashier can retry if needed
+          }
+        }
+      }
+    }
+
     await fetch(`/api/v1/stores/${storeId}/holds/${hold.id}`, {
       method: "DELETE",
       credentials: "include",
       headers: { Accept: "application/json", "X-XSRF-TOKEN": csrf() },
     });
+    if (metaMap[hold.id]) {
+      delete metaMap[hold.id];
+      writeHoldMetaMap(metaMap);
+    }
     setHolds((current) => current.filter((row) => row.id !== hold.id));
+    setPanel(null);
+    showNotice("Held bill recalled to register.", "ok");
   }
 
   async function voidLast(overridePin?: string, overrideReason?: string) {
@@ -2474,7 +3002,7 @@ function PosScreen() {
         setQuickCustError(json?.error?.message || "Could not create customer.");
         return;
       }
-      const created = json.data as { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number };
+      const created = json.data as { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number };
       setCustomer(created);
       setCustomers((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
       setCustomerQuickAddMode(false);
@@ -2505,10 +3033,20 @@ function PosScreen() {
         seenGroups.add(item.variant_group_id);
         const siblings = catalog.filter((s) => s.variant_group_id === item.variant_group_id);
         const prices = siblings.map((s) => s.paise);
+        const allOutOfStock = siblings.every(isItemOutOfStock);
+        const summedAvailable = siblings.reduce((sum, s) => {
+          if (isItemOutOfStock(s)) return sum;
+          return sum + Math.max(0, getEffectiveAvailable(s));
+        }, 0);
+        const anyTracked = siblings.some((s) => s.trackStock !== false);
         list.push({
           ...item,
           name: item.variant_parent_name || item.name.replace(/\s*\([^)]*\)\s*$/, ""),
           isPopular: siblings.some((s) => s.isPopular),
+          isAvailable: !allOutOfStock,
+          trackStock: anyTracked,
+          onHand: summedAvailable,
+          available: summedAvailable,
           variantCount: siblings.length,
           minPaise: Math.min(...prices),
           maxPaise: Math.max(...prices),
@@ -2592,8 +3130,8 @@ function PosScreen() {
         if (seen.has(key) || inCartIds.has(key)) continue;
         const candidate = itemMap.get(key);
         if (!candidate) continue;
-        if (candidate.isAvailable === false) continue;
-        if (enforceHideOos && candidate.trackStock !== false && Number(candidate.onHand ?? 0) <= 0) {
+        if (isItemOutOfStock(candidate)) continue;
+        if (enforceHideOos && candidate.trackStock !== false && getEffectiveAvailable(candidate) <= 0.0001) {
           continue;
         }
         seen.add(key);
@@ -2614,27 +3152,28 @@ function PosScreen() {
   const posSuggestedAddons = posSuggestedMatch.items;
   const posSuggestedHeadline = posSuggestedMatch.headline;
 
-  function add(id: string, qtyDelta = 1) {
+  function add(id: string, qtyDelta = 1): boolean {
     const item = catalog.find((row) => row.id === id);
-    if (qtyDelta > 0 && item && item.isAvailable === false) {
-      showNotice(`"${item.name}" is marked Out of Stock.`, "error");
-      return;
+    if (qtyDelta > 0 && item && isItemOutOfStock(item)) {
+      showNotice(`"${item.name}" is Out of Stock.`, "error");
+      return false;
     }
     const next = (lines[id] ?? 0) + qtyDelta;
     if (qtyDelta > 0 && item && item.trackStock !== false) {
-      const available = Number(item.onHand ?? 0);
-      if (available <= 0) {
+      const available = getEffectiveAvailable(item);
+      if (available <= 0.0001) {
         showNotice(`"${item.name}" is out of stock (0 available).`, "error");
-        return;
+        return false;
       }
       if (next > available + 0.0001) {
         showNotice(`Only ${available} in stock for "${item.name}".`, "error");
-        return;
+        return false;
       }
     }
     if (settings.tapSound) playPosSound(settings.soundTone, settings.soundVolume);
     if (receipt && receiptTone === "error") setReceipt(null);
     setLines((current) => ({ ...current, [id]: Number(((current[id] ?? 0) + qtyDelta).toFixed(3)) }));
+    return true;
   }
 
   function change(id: string, delta: number) {
@@ -2653,7 +3192,23 @@ function PosScreen() {
   async function openCustomers(searchTerm?: string) {
     const q = searchTerm !== undefined ? searchTerm : customerQuery;
     const response = await fetch(`/api/v1/customers?q=${encodeURIComponent(q)}`, { credentials: "include", headers: { Accept: "application/json" } });
-    if (response.ok) setCustomers(((await response.json()) as { data: { id: string; name: string; phone_e164?: string | null; email?: string | null; gstin?: string | null; loyalty_points?: number; khata_balance_paise?: number }[] }).data);
+    if (response.ok) {
+      setCustomers(
+        (
+          (await response.json()) as {
+            data: {
+              id: string;
+              name: string;
+              phone_e164?: string | null;
+              email?: string | null;
+              gstin?: string | null;
+              loyalty_points?: number;
+              price_list_id?: string | null;
+            }[];
+          }
+        ).data,
+      );
+    }
     if (searchTerm === undefined) {
       setCustomerQuickAddMode(false);
       setQuickCustError(null);
@@ -2682,6 +3237,9 @@ function PosScreen() {
   function resetCartState() {
     setLines({});
     setLinePrices({});
+    setLineBatches({});
+    setOpenBatchPickerId(null);
+    setLiveQuote(null);
     setCustomer(null);
     setDiscountRupees("");
     setDiscountReason("");
@@ -2691,6 +3249,11 @@ function PosScreen() {
     setAppliedCoupon(null);
     setCouponError(null);
     setTenderRupees("");
+    setGiftCardCode("");
+    setGiftCardPin("");
+    setGiftCardInfo(null);
+    setGiftCardError(null);
+    setGiftCardRequiresPin(false);
     setIsSplitTender(false);
     setSplitPayments([
       { method: "cash", amountRupees: "" },
@@ -2733,6 +3296,11 @@ function PosScreen() {
           code: cleanCode,
           subtotal_paise: total,
           customer_id: customer?.id ?? null,
+          lines: entries.map((item) => ({
+            store_item_id: item.id,
+            qty: lines[item.id],
+            unit_price_paise: effectivePricePaise(item),
+          })),
         }),
       });
       type CouponValidationData = {
@@ -2856,15 +3424,89 @@ function PosScreen() {
   }, [customer, loyaltyPoints, manualDiscountPaise, posLoyaltyRules, total]);
 
   const loyaltyDiscountPaise = loyaltyCalculation.discountPaise;
+  const promoDiscountPaise = Math.max(0, liveQuote?.promo_discount_paise ?? 0);
   const couponDiscountPaise = appliedCoupon
-    ? Math.min(appliedCoupon.discountPaise, Math.max(0, total - manualDiscountPaise - loyaltyDiscountPaise))
+    ? Math.min(
+        appliedCoupon.discountPaise,
+        Math.max(0, total - manualDiscountPaise - promoDiscountPaise - loyaltyDiscountPaise),
+      )
     : 0;
   const shippingPaise = Math.max(0, Math.round(Number(shippingRupees || 0) * 100));
   const netPayablePaise = Math.max(
     0,
-    total - manualDiscountPaise - loyaltyDiscountPaise - couponDiscountPaise + shippingPaise,
+    total - manualDiscountPaise - promoDiscountPaise - loyaltyDiscountPaise - couponDiscountPaise + shippingPaise,
   );
   const totalDuePaise = netPayablePaise;
+
+  // Auto-Applied BOGO / Slab / Happy-Hour Promotions Quote (POST /api/v1/stores/{storeId}/pos/quote)
+  const quoteLinesFingerprint = useMemo(
+    () =>
+      entries
+        .map((item) => `${item.id}:${lines[item.id] ?? 0}:${effectivePricePaise(item)}`)
+        .join("|"),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, lines, linePrices, activePriceListId, priceListItems],
+  );
+
+  useEffect(() => {
+    if (!storeId || !isOnline || entries.length === 0) {
+      setLiveQuote(null);
+      setQuoteLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setQuoteLoading(true);
+      try {
+        const res = await fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/pos/quote`, {
+          method: "POST",
+          credentials: "include",
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrf(),
+          },
+          body: JSON.stringify({
+            lines: entries.map((item) => ({
+              store_item_id: item.id,
+              qty: lines[item.id],
+              unit_price_paise: effectivePricePaise(item),
+            })),
+            customer_id: customer?.id ?? null,
+            discount_paise: manualDiscountPaise,
+            coupon_code: appliedCoupon?.code ?? null,
+            loyalty_points: customer && loyaltyCalculation.appliedPoints > 0 ? loyaltyCalculation.appliedPoints : 0,
+            shipping_paise: shippingPaise,
+          }),
+        });
+        if (!res.ok) return;
+        const body = (await res.json().catch(() => null)) as { data?: PosQuoteData } | null;
+        if (body?.data && !controller.signal.aborted) {
+          setLiveQuote(body.data);
+        }
+      } catch {
+        // Ignore aborts / offline transitions
+      } finally {
+        if (!controller.signal.aborted) setQuoteLoading(false);
+      }
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    storeId,
+    isOnline,
+    quoteLinesFingerprint,
+    customer?.id,
+    manualDiscountPaise,
+    appliedCoupon?.code,
+    loyaltyCalculation.appliedPoints,
+    shippingPaise,
+  ]);
 
   const posTempOrderRef = useMemo(() => {
     const d = new Date();
@@ -3065,7 +3707,7 @@ function PosScreen() {
         items: cfdItems,
         subtotalPaise: total,
         taxPaise: 0,
-        discountPaise: manualDiscountPaise + loyaltyDiscountPaise + couponDiscountPaise,
+        discountPaise: manualDiscountPaise + promoDiscountPaise + loyaltyDiscountPaise + couponDiscountPaise,
         totalPaise: totalDuePaise,
         status: panel === "pay" ? "payment" : cfdItems.length > 0 ? "scanning" : "idle",
         invoiceNumber: lastSaleId ? `INV-${lastSaleId.slice(-4).toUpperCase()}` : undefined,
@@ -3563,6 +4205,49 @@ function PosScreen() {
             </div>
           </div>
 
+          {/* Live Multi-Tier Price List Selector (Channel & B2B/Bulk — NO VIP/Loyalty Tiers) */}
+          {priceLists.length > 0 ? (
+            <div className="flex items-center justify-between gap-2 border-b border-[#f1f3f9] bg-[#f8fafc]/80 px-5 py-2 dark:border-slate-800 dark:bg-slate-900/60">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <Tag size={12} className="text-[#6D28D9] dark:text-indigo-400" />
+                <span>Price List</span>
+                {autoSwitchedPriceList && customer ? (
+                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                    Customer Rate Card
+                  </span>
+                ) : null}
+              </div>
+              <select
+                aria-label="Active POS Price List"
+                value={activePriceListId}
+                onChange={(e) => {
+                  setActivePriceListId(e.target.value);
+                  setAutoSwitchedPriceList(false);
+                }}
+                className="h-7 max-w-[230px] cursor-pointer rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-semibold text-slate-800 outline-none focus:border-[#6D28D9] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="">Standard Retail (Base)</option>
+                {priceLists.map((pl) => {
+                  const chLabel =
+                    pl.channel === "wholesale"
+                      ? "Wholesale / Bulk"
+                      : pl.channel === "b2b"
+                        ? "B2B Rate Card"
+                        : pl.channel === "online"
+                          ? "Online Store"
+                          : pl.channel === "pos"
+                            ? "Retail Counter"
+                            : "All Channels";
+                  return (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name} ({chLabel})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          ) : null}
+
           {/* Cart Items Scrollable Area */}
           <div className="min-h-0 flex-1 overflow-y-auto px-5">
             {entries.length === 0 ? (
@@ -3577,8 +4262,16 @@ function PosScreen() {
               <ul className="divide-y divide-[#f1f3f9]">
                 {entries.map((item) => {
                   const imgUrl = resolveProductImage(item);
+                  const qty = lines[item.id] ?? 0;
+                  const activeTier = !linePrices[item.id] ? resolvePriceListTier(item.id, qty) : null;
+                  const activeBatches = (item.batches ?? []).filter(
+                    (b) => (b.status ?? "active") === "active" && b.qty_remaining > 0,
+                  );
+                  const selectedBatch = getSelectedBatch(item);
+                  const isBatchAuto = !lineBatches[item.id];
+                  const matchingFree = (liveQuote?.free_items ?? []).find((fi) => fi.store_item_id === item.id);
                   return (
-                    <li key={item.id} className="flex items-center gap-3 py-3">
+                    <li key={item.id} className="flex items-start gap-3 py-3">
                       {imgUrl ? (
                         <img src={imgUrl} alt="" className="size-12 shrink-0 rounded-[10px] border border-slate-100 object-cover" />
                       ) : (
@@ -3587,52 +4280,129 @@ function PosScreen() {
                         </span>
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13.5px] font-semibold text-slate-800">{item.name}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-[13.5px] font-semibold text-slate-800">{item.name}</p>
+                          {matchingFree ? (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                              <Sparkles size={9} />
+                              FREE &times;{matchingFree.qty}
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="num text-[11px] text-slate-400">SKU &middot; {item.sku}</p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <span className="num text-[12px] font-semibold text-[#6D28D9]">
                             &times; {formatInr(effectivePricePaise(item))}
                           </span>
-                          {(item.mrpPaise || item.wholesalePaise || item.minPricePaise) ? (
+                          {activeTier && activePriceList ? (
+                            <span className="inline-flex items-center rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
+                              {activePriceList.name}
+                              {activeTier.min_qty > 1 ? ` · ${activeTier.min_qty}+` : ""}
+                            </span>
+                          ) : null}
+                          {(item.mrpPaise || item.minPricePaise) && !activePriceList ? (
                             <select
                               aria-label={`Price tier for ${item.name}`}
-                              value={linePrices[item.id]?.label ?? "Retail Price"}
+                              value={linePrices[item.id]?.label ?? "Standard Price"}
                               onChange={(e) => {
                                 const tiers = [
-                                  { label: "Retail Price", paise: item.paise },
+                                  { label: "Standard Price", paise: item.paise },
                                   ...(item.mrpPaise && item.mrpPaise > 0 && item.mrpPaise !== item.paise
                                     ? [{ label: "MRP", paise: item.mrpPaise }]
-                                    : []),
-                                  ...(item.wholesalePaise && item.wholesalePaise > 0
-                                    ? [{ label: "Wholesale Price", paise: item.wholesalePaise }]
                                     : []),
                                   ...(item.minPricePaise && item.minPricePaise > 0
                                     ? [{ label: "Min Price", paise: item.minPricePaise }]
                                     : []),
                                 ];
                                 const picked = tiers.find((t) => t.label === e.target.value) ?? tiers[0];
-                                setLinePrices((prev) => ({
-                                  ...prev,
-                                  [item.id]: { paise: picked.paise, label: picked.label },
-                                }));
+                                if (picked.label === "Standard Price") {
+                                  setLinePrices((prev) => {
+                                    const next = { ...prev };
+                                    delete next[item.id];
+                                    return next;
+                                  });
+                                } else {
+                                  setLinePrices((prev) => ({
+                                    ...prev,
+                                    [item.id]: { paise: picked.paise, label: picked.label },
+                                  }));
+                                }
                               }}
-                              className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-medium text-slate-700 outline-none transition focus:border-[#6D28D9] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                              className="h-6 rounded-md border border-slate-200 bg-white px-1.5 text-[10.5px] font-medium text-slate-700 outline-none transition focus:border-[#6D28D9] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                             >
-                              <option value="Retail Price">Retail Price</option>
+                              <option value="Standard Price">Standard</option>
                               {item.mrpPaise && item.mrpPaise > 0 && item.mrpPaise !== item.paise ? (
                                 <option value="MRP">MRP ({formatInr(item.mrpPaise)})</option>
-                              ) : null}
-                              {item.wholesalePaise && item.wholesalePaise > 0 ? (
-                                <option value="Wholesale Price">Wholesale ({formatInr(item.wholesalePaise)})</option>
                               ) : null}
                               {item.minPricePaise && item.minPricePaise > 0 ? (
                                 <option value="Min Price">Min ({formatInr(item.minPricePaise)})</option>
                               ) : null}
                             </select>
                           ) : null}
+
+                          {/* Cashier Optional Batch Picker (Auto-FEFO default + 1-tap override) */}
+                          {activeBatches.length > 0 && selectedBatch ? (
+                            openBatchPickerId === item.id ? (
+                              <select
+                                aria-label={`Select batch for ${item.name}`}
+                                autoFocus
+                                value={lineBatches[item.id] ?? ""}
+                                onBlur={() => setOpenBatchPickerId(null)}
+                                onChange={(e) => {
+                                  const nextBatchId = e.target.value;
+                                  setLineBatches((prev) => {
+                                    if (!nextBatchId) {
+                                      const copy = { ...prev };
+                                      delete copy[item.id];
+                                      return copy;
+                                    }
+                                    return { ...prev, [item.id]: nextBatchId };
+                                  });
+                                  setOpenBatchPickerId(null);
+                                }}
+                                className="h-6 max-w-[215px] cursor-pointer rounded-md border border-indigo-300 bg-indigo-50/70 px-1.5 text-[10.5px] font-semibold text-indigo-800 outline-none dark:border-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-200"
+                              >
+                                <option value="">
+                                  Auto FEFO ({activeBatches[0].batch_number}
+                                  {activeBatches[0].expiry_date ? ` · Exp ${activeBatches[0].expiry_date.slice(0, 10)}` : ""})
+                                </option>
+                                {activeBatches.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.batch_number}
+                                    {b.expiry_date ? ` · Exp ${b.expiry_date.slice(0, 10)}` : ""}
+                                    {` · ${b.qty_remaining} left`}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setOpenBatchPickerId(item.id)}
+                                title={
+                                  activeBatches.length > 1
+                                    ? "Tap to switch batch (Auto-FEFO selected by default)"
+                                    : "Active FEFO batch"
+                                }
+                                className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                  isBatchAuto
+                                    ? "border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300"
+                                    : "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                }`}
+                              >
+                                <Layers size={10} />
+                                <span>
+                                  {isBatchAuto ? "FEFO: " : "Batch: "}
+                                  {selectedBatch.batch_number}
+                                </span>
+                                {selectedBatch.expiry_date ? (
+                                  <span className="opacity-75">· {selectedBatch.expiry_date.slice(0, 10)}</span>
+                                ) : null}
+                              </button>
+                            )
+                          ) : null}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 pt-1">
                         <button
                           type="button"
                           className="grid size-7 place-items-center rounded-[7px] pos-icon-btn border border-[#e2e8f0] bg-white text-slate-600 hover:bg-slate-50"
@@ -3642,9 +4412,7 @@ function PosScreen() {
                           <Minus size={13} />
                         </button>
                         <span className="num min-w-8 px-1 text-center font-mono text-[12.5px] font-semibold text-slate-800">
-                          {typeof lines[item.id] === "number" && !Number.isInteger(lines[item.id])
-                            ? lines[item.id].toFixed(3)
-                            : lines[item.id]}
+                          {typeof qty === "number" && !Number.isInteger(qty) ? qty.toFixed(3) : qty}
                         </span>
                         <button
                           type="button"
@@ -3655,8 +4423,8 @@ function PosScreen() {
                           <Plus size={13} />
                         </button>
                       </div>
-                      <span className="num w-20 text-right text-[13.5px] font-semibold text-slate-900">
-                        {formatInr(effectivePricePaise(item) * (lines[item.id] ?? 0))}
+                      <span className="num w-20 pt-1.5 text-right text-[13.5px] font-semibold text-slate-900">
+                        {formatInr(effectivePricePaise(item) * qty)}
                       </span>
                     </li>
                   );
@@ -3775,7 +4543,7 @@ function PosScreen() {
               </div>
             </div>
 
-            {/* Available Points & Redeem Row (Fixed: never mutates manual discountRupees or Khata!) */}
+            {/* Available Points & Redeem Row (Fixed: never mutates manual discountRupees) */}
             {settings.points ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#ede9fe] bg-[#f5f3ff]/80 px-3 py-2">
                 <div className="flex flex-col">
@@ -3866,12 +4634,56 @@ function PosScreen() {
               </div>
             ) : null}
 
+            {/* Auto-Applied BOGO / Slab / Happy-Hour Promotions Strip */}
+            {liveQuote &&
+            ((liveQuote.applied_promotions?.length ?? 0) > 0 || (liveQuote.free_items?.length ?? 0) > 0) ? (
+              <div className="rounded-[10px] border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11.5px] dark:border-emerald-900/70 dark:bg-emerald-950/35">
+                <div className="flex items-center justify-between gap-2 font-semibold text-emerald-800 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles size={12} className="shrink-0" />
+                    Auto-Applied Offers
+                  </span>
+                  {promoDiscountPaise > 0 ? (
+                    <span className="num font-bold">-{formatInr(promoDiscountPaise)}</span>
+                  ) : null}
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {(liveQuote.applied_promotions ?? []).map((p) => (
+                    <span
+                      key={p.id}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-300/70 bg-white/90 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+                    >
+                      <span>{p.name}</span>
+                      {p.discount_paise > 0 ? <span className="num">(-{formatInr(p.discount_paise)})</span> : null}
+                    </span>
+                  ))}
+                  {(liveQuote.free_items ?? []).map((fi, idx) => (
+                    <span
+                      key={`${fi.store_item_id}-${idx}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10.5px] font-bold text-white"
+                    >
+                      FREE &times;{fi.qty} {fi.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
             {/* Subtotal, Discounts, Coupon & Shipping Lines (Item prices include GST) */}
             <div className="space-y-1 text-[12.5px]">
               <div className="flex items-center justify-between text-slate-500">
-                <span>Subtotal (incl. GST)</span>
+                <span className="inline-flex items-center gap-1.5">
+                  Subtotal (incl. GST)
+                  {quoteLoading ? <Loader2 size={11} className="animate-spin text-indigo-500" /> : null}
+                </span>
                 <span className="num font-semibold text-slate-800">{formatInr(total)}</span>
               </div>
+              {promoDiscountPaise > 0 ? (
+                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>Auto Promotions (BOGO / Slab)</span>
+                  <span className="num font-semibold">-{formatInr(promoDiscountPaise)}</span>
+                </div>
+              ) : null}
               {manualDiscountPaise > 0 ? (
                 <div className="flex items-center justify-between text-emerald-700">
                   <span>Manual Discount</span>
@@ -5086,11 +5898,6 @@ function PosScreen() {
                                           {row.loyalty_points} pts
                                         </span>
                                       ) : null}
-                                      {row.khata_balance_paise != null && row.khata_balance_paise > 0 ? (
-                                        <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-700">
-                                          Khata ₹{(row.khata_balance_paise / 100).toFixed(0)}
-                                        </span>
-                                      ) : null}
                                     </div>
                                     <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
                                       <Phone className="h-3 w-3 shrink-0 opacity-70" />
@@ -5143,32 +5950,6 @@ function PosScreen() {
                       </p>
                     </div>
 
-                    {/* Pay Later (Open tab / Khata) */}
-                    {khataEnabled ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPayMethod("khata");
-                          if (!customer) {
-                            setPanel("customer");
-                          }
-                        }}
-                        className={`w-full rounded-2xl border-2 border-dashed p-4 flex items-center gap-3.5 transition text-left cursor-pointer ${
-                          payMethod === "khata"
-                            ? "border-amber-500 bg-amber-50/60 ring-2 ring-amber-500/20"
-                            : "border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400"
-                        }`}
-                      >
-                        <div className="h-10 w-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
-                          <Clock className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <div className="text-sm font-bold text-slate-900">Pay later</div>
-                          <div className="text-xs text-slate-500">Open tab — charge when ready</div>
-                        </div>
-                      </button>
-                    ) : null}
-
                     {/* Multi-tender toggle */}
                     <div className="pt-1 flex items-center justify-between text-xs text-slate-500 px-1">
                       <span>Need split billing?</span>
@@ -5215,7 +5996,7 @@ function PosScreen() {
                             </div>
                           </button>
 
-                          {giftVoucherEnabled ? (
+                          {/* Gift Card / Voucher Tender (with live Balance Lookup) */}
                           <button
                             type="button"
                             onClick={() => {
@@ -5228,15 +6009,14 @@ function PosScreen() {
                                 : "border-slate-200 bg-white hover:bg-slate-50"
                             }`}
                           >
-                            <div className="h-8 w-8 rounded-lg bg-indigo-100/60 text-indigo-600 flex items-center justify-center">
-                              <Banknote className="h-5 w-5" />
+                            <div className="h-8 w-8 rounded-lg bg-violet-100/80 text-violet-600 flex items-center justify-center">
+                              <Gift className="h-5 w-5" />
                             </div>
                             <div className="mt-2">
-                              <div className="text-sm font-bold text-slate-900">Gift voucher</div>
-                              <div className="text-[11px] text-slate-500">Tender</div>
+                              <div className="text-sm font-bold text-slate-900">Gift Card</div>
+                              <div className="text-[11px] text-slate-500">Lookup &amp; redeem</div>
                             </div>
                           </button>
-                          ) : null}
 
                           {/* 2. Card */}
                           <button
@@ -5436,6 +6216,118 @@ function PosScreen() {
                             </div>
                           </div>
                         )}
+
+                        {/* Gift Card Balance Lookup Panel */}
+                        {payMethod === "gift_voucher" && (
+                          <div className="mt-5 space-y-2.5 rounded-2xl border border-violet-200 bg-violet-50/50 p-3.5 dark:border-violet-900/70 dark:bg-violet-950/25">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+                                Gift Card Lookup
+                              </span>
+                              {giftCardInfo ? (
+                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700">
+                                  {giftCardInfo.status}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="flex gap-2">
+                              <input
+                                value={giftCardCode}
+                                onChange={(e) => {
+                                  setGiftCardCode(e.target.value.toUpperCase());
+                                  setGiftCardError(null);
+                                  setGiftCardInfo(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void lookupSingleGiftCard();
+                                  }
+                                }}
+                                placeholder="GC-XXXX-XXXX"
+                                className="h-10 flex-1 rounded-xl border border-slate-200 bg-white px-3 font-mono text-xs font-bold uppercase text-slate-900 outline-none focus:border-indigo-600"
+                              />
+                              <input
+                                type="password"
+                                value={giftCardPin}
+                                onChange={(e) => setGiftCardPin(e.target.value.replace(/\s+/g, ""))}
+                                placeholder={giftCardRequiresPin ? "PIN *" : "PIN (opt)"}
+                                className={`h-10 w-24 rounded-xl border bg-white px-2.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-600 ${
+                                  giftCardRequiresPin ? "border-amber-400" : "border-slate-200"
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                disabled={giftCardChecking || !giftCardCode.trim()}
+                                onClick={() => void lookupSingleGiftCard()}
+                                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                              >
+                                {giftCardChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                                Check Balance
+                              </button>
+                            </div>
+
+                            {giftCardError ? (
+                              <p className="text-xs font-semibold text-rose-600">{giftCardError}</p>
+                            ) : null}
+
+                            {giftCardInfo ? (
+                              <div className="rounded-xl border border-emerald-200 bg-white p-3 text-xs space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-slate-500">Available Balance</span>
+                                  <span className="num text-base font-extrabold text-emerald-700">
+                                    {formatInr(giftCardInfo.balance_paise)}
+                                  </span>
+                                </div>
+                                {giftCardInfo.expires_at ? (
+                                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                    <span>Valid Until</span>
+                                    <span className="font-semibold text-slate-700">
+                                      {new Date(giftCardInfo.expires_at).toLocaleDateString("en-IN", { dateStyle: "medium" })}
+                                    </span>
+                                  </div>
+                                ) : null}
+                                {giftCardInfo.balance_paise >= totalDuePaise ? (
+                                  <p className="pt-1 text-[11px] font-semibold text-emerald-700">
+                                    Covers full bill · Balance after redemption:{" "}
+                                    {formatInr(giftCardInfo.balance_paise - totalDuePaise)}
+                                  </p>
+                                ) : (
+                                  <div className="space-y-2 border-t border-slate-100 pt-2">
+                                    <p className="text-[11px] font-semibold text-amber-700">
+                                      Partial balance ({formatInr(giftCardInfo.balance_paise)}) · Remaining due:{" "}
+                                      {formatInr(totalDuePaise - giftCardInfo.balance_paise)}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const remPaise = Math.max(0, totalDuePaise - giftCardInfo.balance_paise);
+                                        setIsSplitTender(true);
+                                        setSplitPayments([
+                                          {
+                                            method: "gift_voucher",
+                                            amountRupees: (giftCardInfo.balance_paise / 100).toFixed(2),
+                                            giftCardCode: giftCardInfo.code,
+                                            giftCardPin: giftCardPin.trim(),
+                                            giftCardInfo,
+                                            giftCardError: null,
+                                          },
+                                          {
+                                            method: "cash",
+                                            amountRupees: (remPaise / 100).toFixed(2),
+                                          },
+                                        ]);
+                                      }}
+                                      className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 text-xs font-bold text-white hover:bg-amber-600 cursor-pointer"
+                                    >
+                                      Apply {formatInr(giftCardInfo.balance_paise)} &amp; Split Remaining
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       /* Multi-Tender Split Billing Rows */
@@ -5453,62 +6345,134 @@ function PosScreen() {
                           </button>
                         </div>
 
-                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                           {splitPayments.map((row, idx) => (
-                            <div key={idx} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
-                              <select
-                                value={row.method}
-                                onChange={(e) => {
-                                  const m = e.target.value as any;
-                                  setSplitPayments((prev) => prev.map((item, i) => (i === idx ? { ...item, method: m } : item)));
-                                }}
-                                className="h-9 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs font-semibold uppercase text-slate-700"
-                              >
-                                <option value="cash">Cash</option>
-                                <option value="upi">UPI</option>
-                                <option value="card">Card</option>
-                                {giftVoucherEnabled ? <option value="gift_voucher">Gift voucher</option> : null}
-                                {walletTenderEnabled ? <option value="wallet">Wallet</option> : null}
-                                <option value="other">Other</option>
-                                {khataEnabled ? <option value="khata">Khata</option> : null}
-                              </select>
-
-                              <div className="relative flex-1">
-                                <span className="absolute left-2.5 top-2 text-xs font-semibold text-slate-400">₹</span>
-                                <input
-                                  value={row.amountRupees}
+                            <div key={idx} className="space-y-2 rounded-lg border border-slate-200 bg-white p-2">
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={row.method}
                                   onChange={(e) => {
-                                    const val = e.target.value;
-                                    setSplitPayments((prev) => prev.map((item, i) => (i === idx ? { ...item, amountRupees: val } : item)));
+                                    const m = e.target.value as
+                                      | "cash"
+                                      | "upi"
+                                      | "card"
+                                      | "gift_voucher"
+                                      | "wallet"
+                                      | "other";
+                                    setSplitPayments((prev) =>
+                                      prev.map((item, i) => (i === idx ? { ...item, method: m } : item)),
+                                    );
                                   }}
-                                  placeholder="0.00"
-                                  className="num h-9 w-full rounded-md border border-slate-200 pl-6 pr-2 text-sm font-semibold text-slate-900 outline-none"
-                                />
-                              </div>
+                                  className="h-9 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs font-semibold uppercase text-slate-700"
+                                >
+                                  <option value="cash">Cash</option>
+                                  <option value="upi">UPI</option>
+                                  <option value="card">Card</option>
+                                  <option value="gift_voucher">Gift Card</option>
+                                  {walletTenderEnabled ? <option value="wallet">Wallet</option> : null}
+                                  <option value="other">Other</option>
+                                </select>
 
-                              <button
-                                type="button"
-                                title="Fill remaining balance into this tender"
-                                onClick={() => {
-                                  const otherTotalPaise = splitPayments
-                                    .filter((_, i) => i !== idx)
-                                    .reduce((sum, p) => sum + Math.round((Number(p.amountRupees) || 0) * 100), 0);
-                                  const remRupees = Math.max(0, (totalDuePaise - otherTotalPaise) / 100);
-                                  setSplitPayments((prev) => prev.map((item, i) => (i === idx ? { ...item, amountRupees: String(remRupees) } : item)));
-                                }}
-                                className="h-9 px-2.5 rounded-md border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                              >
-                                Fill Balance
-                              </button>
+                                <div className="relative flex-1">
+                                  <span className="absolute left-2.5 top-2 text-xs font-semibold text-slate-400">₹</span>
+                                  <input
+                                    value={row.amountRupees}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSplitPayments((prev) =>
+                                        prev.map((item, i) => (i === idx ? { ...item, amountRupees: val } : item)),
+                                      );
+                                    }}
+                                    placeholder="0.00"
+                                    className="num h-9 w-full rounded-md border border-slate-200 pl-6 pr-2 text-sm font-semibold text-slate-900 outline-none"
+                                  />
+                                </div>
 
-                              {splitPayments.length > 1 ? (
                                 <button
                                   type="button"
-                                  onClick={() => setSplitPayments((prev) => prev.filter((_, i) => i !== idx))}
-                                  className="h-9 w-8 grid place-items-center text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Fill remaining balance into this tender"
+                                  onClick={() => {
+                                    const otherTotalPaise = splitPayments
+                                      .filter((_, i) => i !== idx)
+                                      .reduce((sum, p) => sum + Math.round((Number(p.amountRupees) || 0) * 100), 0);
+                                    const rawRem = Math.max(0, totalDuePaise - otherTotalPaise);
+                                    const cappedPaise =
+                                      row.method === "gift_voucher" && row.giftCardInfo
+                                        ? Math.min(rawRem, row.giftCardInfo.balance_paise)
+                                        : rawRem;
+                                    setSplitPayments((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, amountRupees: (cappedPaise / 100).toFixed(2) } : item,
+                                      ),
+                                    );
+                                  }}
+                                  className="h-9 px-2.5 rounded-md border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                                 >
-                                  &times;
+                                  Fill Balance
                                 </button>
+
+                                {splitPayments.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSplitPayments((prev) => prev.filter((_, i) => i !== idx))}
+                                    className="h-9 w-8 grid place-items-center text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  >
+                                    &times;
+                                  </button>
+                                ) : null}
+                              </div>
+
+                              {row.method === "gift_voucher" ? (
+                                <div className="space-y-1.5 border-t border-slate-100 pt-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      value={row.giftCardCode ?? ""}
+                                      onChange={(e) => {
+                                        const v = e.target.value.toUpperCase();
+                                        setSplitPayments((prev) =>
+                                          prev.map((item, i) =>
+                                            i === idx
+                                              ? { ...item, giftCardCode: v, giftCardInfo: null, giftCardError: null }
+                                              : item,
+                                          ),
+                                        );
+                                      }}
+                                      placeholder="Gift Card Code"
+                                      className="h-8 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-bold uppercase text-slate-900 outline-none focus:border-indigo-600"
+                                    />
+                                    <input
+                                      type="password"
+                                      value={row.giftCardPin ?? ""}
+                                      onChange={(e) => {
+                                        const v = e.target.value.replace(/\s+/g, "");
+                                        setSplitPayments((prev) =>
+                                          prev.map((item, i) => (i === idx ? { ...item, giftCardPin: v } : item)),
+                                        );
+                                      }}
+                                      placeholder="PIN"
+                                      className="h-8 w-20 rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-900 outline-none focus:border-indigo-600"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(row.giftCardChecking) || !(row.giftCardCode ?? "").trim()}
+                                      onClick={() => void lookupSplitGiftCard(idx)}
+                                      className="h-8 rounded-md bg-indigo-600 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {row.giftCardChecking ? "..." : "Check"}
+                                    </button>
+                                  </div>
+                                  {row.giftCardError ? (
+                                    <p className="text-[11px] font-semibold text-rose-600">{row.giftCardError}</p>
+                                  ) : null}
+                                  {row.giftCardInfo ? (
+                                    <p className="text-[11px] font-semibold text-emerald-700">
+                                      Verified · Balance: {formatInr(row.giftCardInfo.balance_paise)}
+                                      {row.giftCardInfo.expires_at
+                                        ? ` · Exp ${new Date(row.giftCardInfo.expires_at).toLocaleDateString("en-IN", { dateStyle: "medium" })}`
+                                        : ""}
+                                    </p>
+                                  ) : null}
+                                </div>
                               ) : null}
                             </div>
                           ))}
@@ -5639,8 +6603,11 @@ function PosScreen() {
         isDark={isDark}
         onClose={() => setVariantModalGroup(null)}
         onAdd={(vid, qty, label) => {
-          add(vid, qty);
-          showNotice(`Added ${qty}x ${label} to ticket.`, "ok");
+          const ok = add(vid, qty);
+          if (ok) {
+            showNotice(`Added ${qty}x ${label} to ticket.`, "ok");
+          }
+          return ok;
         }}
       />
 

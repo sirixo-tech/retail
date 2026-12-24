@@ -136,10 +136,9 @@ const PERMISSION_GROUPS: PermissionGroup[] = [
     ],
   },
   {
-    group: "Customers & Credit (Khata)",
+    group: "Customers & CRM",
     items: [
       { key: "customers.view", label: "Manage Customers, Addresses & Segments", desc: "View, add, edit, import/export customers and manage CRM segments" },
-      { key: "customers.khata", label: "Manage Customer Khata (Credit Ledger)", desc: "Post credit sales and record Khata balance repayments" },
     ],
   },
   {
@@ -212,8 +211,8 @@ const GROUP_VISUALS: Record<
     chipClass: "border-pink-200 bg-pink-50 text-pink-600 dark:border-pink-900/60 dark:bg-pink-950/40 dark:text-pink-300",
     Icon: Globe,
   },
-  "Customers & Credit (Khata)": {
-    shortLabel: "Customers & Khata",
+  "Customers & CRM": {
+    shortLabel: "Customers & CRM",
     chipClass: "border-teal-200 bg-teal-50 text-teal-600 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-300",
     Icon: Users,
   },

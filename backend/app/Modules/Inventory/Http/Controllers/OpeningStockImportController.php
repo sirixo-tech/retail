@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -108,10 +109,7 @@ class OpeningStockImportController extends Controller
             ->exists();
 
         $codeCol = $type === 'variant' ? 'variant_code' : 'product_code';
-        $headers = [$codeCol, 'qty', 'unit_cost'];
-        if ($batchEnabled) {
-            $headers = array_merge($headers, ['batch_number', 'expiry_date', 'bin_code']);
-        }
+        $headers = [$codeCol, 'qty', 'unit_cost', 'batch_number', 'manufacturing_date', 'expiry_date', 'bin_code'];
 
         // Pull up to 3 real tenant SKUs as realistic examples
         $assignedStoreIds = $this->permissions->assignedStoreIdsForRequest($request, $tenantId);
@@ -126,28 +124,28 @@ class OpeningStockImportController extends Controller
         $rows = [];
         if ($sampleItems->isNotEmpty()) {
             foreach ($sampleItems as $idx => $it) {
-                $row = [
+                $rows[] = [
                     (string) $it->sku,
                     10 * ($idx + 1),
                     round(((int) ($it->cost_paise ?? 0)) / 100, 2),
+                    'BATCH-'.now()->format('Ymd').'-'.($idx + 1),
+                    now()->toDateString(),
+                    now()->addMonths(6)->toDateString(),
+                    'A-01-R1',
                 ];
-                if ($batchEnabled) {
-                    $row[] = 'BATCH-'.str_pad((string) ($idx + 1), 3, '0', STR_PAD_LEFT);
-                    $row[] = now()->addMonths(6)->toDateString();
-                    $row[] = 'A-01-R1';
-                }
-                $rows[] = $row;
             }
         } else {
             $sampleCodes = $type === 'variant' ? ['SHIRT-RED-M', 'SHIRT-BLU-L'] : ['SKU-1001', 'SKU-1002'];
             foreach ($sampleCodes as $idx => $code) {
-                $row = [$code, 25 * ($idx + 1), 150.00];
-                if ($batchEnabled) {
-                    $row[] = 'BATCH-00'.($idx + 1);
-                    $row[] = now()->addMonths(6)->toDateString();
-                    $row[] = 'A-01-R1';
-                }
-                $rows[] = $row;
+                $rows[] = [
+                    $code,
+                    25 * ($idx + 1),
+                    150.00,
+                    'BATCH-'.now()->format('Ymd').'-'.($idx + 1),
+                    now()->toDateString(),
+                    now()->addMonths(6)->toDateString(),
+                    'A-01-R1',
+                ];
             }
         }
 
@@ -248,10 +246,16 @@ class OpeningStockImportController extends Controller
         $codeColumn = $importType === 'variant' ? 'variant_code' : 'product_code';
 
         // Preload tenant SKUs (prefer items already in targetStore, fallback to any tenant item so we can provision)
+        $itemCols = ['id', 'store_id', 'sku', 'name_override', 'cost_paise', 'details', 'enable_batch_tracking'];
+        if (Schema::hasColumn('store_items', 'shelf_life_value')) {
+            $itemCols[] = 'shelf_life_value';
+            $itemCols[] = 'shelf_life_unit';
+        }
         $allItems = DB::table('store_items')
             ->where('tenant_id', $tenantId)
             ->whereNull('deleted_at')
-            ->get(['id', 'store_id', 'sku', 'name_override', 'cost_paise', 'details']);
+            ->get($itemCols);
+        $hasRowMfgCol = Schema::hasColumn('opening_stock_import_rows', 'manufacturing_date');
 
         $itemsBySku = [];
         foreach ($allItems as $it) {
@@ -303,7 +307,8 @@ class OpeningStockImportController extends Controller
             $qtyRaw = trim((string) ($row['qty'] ?? $row['quantity'] ?? ''));
             $unitCostRaw = trim((string) ($row['unit_cost'] ?? $row['cost'] ?? $row['cost_price'] ?? ''));
             $batchNumber = trim((string) ($row['batch_number'] ?? $row['batch_no'] ?? '')) ?: null;
-            $expiryDate = trim((string) ($row['expiry_date'] ?? '')) ?: null;
+            $mfgDate = trim((string) ($row['manufacturing_date'] ?? $row['mfg_date'] ?? $row['mfg'] ?? '')) ?: null;
+            $expiryDate = trim((string) ($row['expiry_date'] ?? $row['expires_on'] ?? '')) ?: null;
             $binCode = trim((string) ($row['bin_code'] ?? $row['bin'] ?? $row['location'] ?? '')) ?: null;
 
             $errorCode = null;
@@ -333,6 +338,9 @@ class OpeningStockImportController extends Controller
             } elseif ($unitCostRaw !== '' && (! is_numeric($unitCostRaw) || (float) $unitCostRaw < 0)) {
                 $errorCode = 'invalid_unit_cost';
                 $errorMsg = "Unit cost '{$unitCostRaw}' must be a non-negative number.";
+            } elseif ($mfgDate !== null && ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $mfgDate)) {
+                $errorCode = 'invalid_manufacturing_date';
+                $errorMsg = "Manufacturing date '{$mfgDate}' must use YYYY-MM-DD format.";
             } elseif ($expiryDate !== null && ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $expiryDate)) {
                 $errorCode = 'invalid_expiry_date';
                 $errorMsg = "Expiry date '{$expiryDate}' must use YYYY-MM-DD format.";
@@ -343,6 +351,16 @@ class OpeningStockImportController extends Controller
             }
 
             if ($errorCode === null) {
+                if ($expiryDate === null && $mfgDate !== null && $matchedItem) {
+                    $expiryDate = BatchManagementService::computeExpiryDate(
+                        $mfgDate,
+                        $matchedItem->shelf_life_value ?? null,
+                        $matchedItem->shelf_life_unit ?? null,
+                    );
+                }
+                if ($batchNumber === null && ($expiryDate !== null || $mfgDate !== null)) {
+                    $batchNumber = BatchManagementService::generateBatchNumber($mfgDate);
+                }
                 $unitCostPaise = $unitCostRaw !== ''
                     ? (int) round((float) $unitCostRaw * 100)
                     : ((int) ($matchedItem->cost_paise ?? 0) ?: null);
@@ -353,7 +371,7 @@ class OpeningStockImportController extends Controller
                 $failedCount++;
             }
 
-            $rowRecords[] = [
+            $record = [
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $tenantId,
                 'import_id' => $importId,
@@ -372,6 +390,10 @@ class OpeningStockImportController extends Controller
                 'created_at' => now(),
                 'updated_at' => now(),
             ];
+            if ($hasRowMfgCol) {
+                $record['manufacturing_date'] = ($errorCode === 'invalid_manufacturing_date') ? null : $mfgDate;
+            }
+            $rowRecords[] = $record;
         }
 
         DB::transaction(function () use (
@@ -673,13 +695,33 @@ class OpeningStockImportController extends Controller
                             ->value('id');
 
                         $createdBatchId = null;
-                        if (! empty($row->batch_number)) {
-                            $createdBatchId = $this->batches->createBatch($targetItem, [
-                                'batch_number' => (string) $row->batch_number,
-                                'expiry_date' => $row->expiry_date ?: null,
-                                'qty' => $qty,
-                                'cost_paise' => $costPaise ?? 0,
-                            ]);
+                        $rowMfgDate = property_exists($row, 'manufacturing_date') && ! empty($row->manufacturing_date)
+                            ? (string) $row->manufacturing_date
+                            : null;
+                        $rowExpiryDate = ! empty($row->expiry_date) ? (string) $row->expiry_date : null;
+                        if ($rowExpiryDate === null && $rowMfgDate !== null) {
+                            $rowExpiryDate = BatchManagementService::computeExpiryDate(
+                                $rowMfgDate,
+                                $targetItem->shelf_life_value ?? null,
+                                $targetItem->shelf_life_unit ?? null,
+                            );
+                        }
+                        if (
+                            Schema::hasTable('stock_batches')
+                            && (! empty($row->batch_number) || $rowExpiryDate !== null || $rowMfgDate !== null || $targetItem->enable_batch_tracking)
+                        ) {
+                            $resolvedBatchNum = ! empty($row->batch_number)
+                                ? trim((string) $row->batch_number)
+                                : BatchManagementService::generateBatchNumber($rowMfgDate);
+                            $createdBatchId = BatchManagementService::upsertBatch(
+                                tenantId: $tenantId,
+                                storeItemId: (string) $targetItem->id,
+                                batchNumber: $resolvedBatchNum,
+                                qty: $qty,
+                                manufacturingDate: $rowMfgDate,
+                                expiryDate: $rowExpiryDate,
+                                costPaise: $costPaise ?? 0,
+                            );
                         }
 
                         if ($binCode !== null) {

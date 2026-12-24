@@ -130,7 +130,6 @@ type SavedAddress = {
 };
 
 type DeletionBlockers = {
-  khata_balance_paise: number;
   wallet_balance_paise: number;
   open_orders_count: number;
   open_returns_count: number;
@@ -156,21 +155,18 @@ type RefundMethodOption = {
 const ALL_REFUND_METHODS: RefundMethodOption[] = [
   { value: "original_gateway", label: "Original Payment Mode" },
   { value: "store_wallet", label: "Store Wallet" },
-  { value: "store_credit_khata", label: "Store Credit / Khata" },
   { value: "upi", label: "UPI Refund" },
   { value: "bank_transfer", label: "Bank Transfer" },
   { value: "cash", label: "Cash at Store" },
 ];
 
 function normalizeBlockers(raw?: Partial<DeletionBlockers> | null): DeletionBlockers {
-  const khata = Number(raw?.khata_balance_paise ?? 0);
   const wallet = Number(raw?.wallet_balance_paise ?? 0);
   const openOrders = Number(raw?.open_orders_count ?? 0);
   const openReturns = Number(raw?.open_returns_count ?? 0);
   const pendingUtrs = Number(raw?.pending_utrs_count ?? 0);
-  const computed = khata === 0 && wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
+  const computed = wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
   return {
-    khata_balance_paise: khata,
     wallet_balance_paise: wallet,
     open_orders_count: openOrders,
     open_returns_count: openReturns,
@@ -235,7 +231,7 @@ export default function CustomerPortalPage() {
   // Return request modal
   const [returnOrder, setReturnOrder] = useState<any | null>(null);
   const [returnReason, setReturnReason] = useState("damaged_item");
-  const [returnRefundMethod, setReturnRefundMethod] = useState("store_credit_khata");
+  const [returnRefundMethod, setReturnRefundMethod] = useState("store_wallet");
   const [returnNotes, setReturnNotes] = useState("");
   const [returnQtyMap, setReturnQtyMap] = useState<Record<string, number>>({});
   const [returnBusy, setReturnBusy] = useState(false);
@@ -369,11 +365,7 @@ export default function CustomerPortalPage() {
         setEditName(d.customer?.name || "");
         setEditEmail(d.customer?.email || "");
         setEditGstin(d.customer?.gstin || "");
-        if ((d.customer?.khata_balance_paise ?? 0) > 0) {
-          setPayAmountRupees(((d.customer.khata_balance_paise || 0) / 100).toFixed(2));
-        } else {
-          setPayAmountRupees("");
-        }
+        setPayAmountRupees("");
       } catch {
         const errMsg = "Network error while loading Customer Portal. Please check your connection and retry.";
         setDashboardError(errMsg);
@@ -743,7 +735,7 @@ export default function CustomerPortalPage() {
     e.preventDefault();
     const paise = Math.round((Number(payAmountRupees) || 0) * 100);
     if (paise < 100) {
-      notify("Minimum Khata payment is ₹1.00.", "err");
+      notify("Minimum payment amount is ₹1.00.", "err");
       return;
     }
     setPayBusy(true);
@@ -807,7 +799,7 @@ export default function CustomerPortalPage() {
       }
       notify(
         body?.data?.status === "verified"
-          ? "Payment settled! Khata balance updated immediately."
+          ? "Payment settled! Balance updated immediately."
           : "UTR submitted! Store cashier will confirm shortly.",
       );
       setPaySession(null);
@@ -860,10 +852,7 @@ export default function CustomerPortalPage() {
     if (Array.isArray(returnsPolicy.allowedRefundMethods) && returnsPolicy.allowedRefundMethods.length > 0) {
       const allowedSet = new Set(returnsPolicy.allowedRefundMethods);
       const filtered = methods.filter(
-        (m) =>
-          allowedSet.has(m.value) ||
-          (m.value === "store_credit_khata" && allowedSet.has("store_wallet")) ||
-          (m.value === "store_wallet" && allowedSet.has("store_credit_khata")),
+        (m) => allowedSet.has(m.value),
       );
       if (filtered.length > 0) methods = filtered;
     }
@@ -910,7 +899,7 @@ export default function CustomerPortalPage() {
       map[key] = returnable && maxQty > 0 ? maxQty : 0;
     });
     const eligibleMethods = getEligibleRefundMethods(ord);
-    setReturnRefundMethod(eligibleMethods[0]?.value || "store_credit_khata");
+    setReturnRefundMethod(eligibleMethods[0]?.value || "store_wallet");
     setReturnQtyMap(map);
     setReturnNotes("");
     setReturnOrder(ord);
@@ -1243,31 +1232,6 @@ export default function CustomerPortalPage() {
     }
   }
 
-  function exportStatementCsv() {
-    const entries: any[] = data?.khata_entries || [];
-    const header = "Date,Direction,Method,Reference,Note,Amount (INR),Balance After (INR)\n";
-    const rows = entries
-      .map((e) =>
-        [
-          `"${new Date(e.created_at).toLocaleString("en-IN").replace(/"/g, '""')}"`,
-          e.direction,
-          e.payment_method || "",
-          e.reference || e.sale_number || "",
-          `"${String(e.note || "").replace(/"/g, '""')}"`,
-          ((e.amount_paise || 0) / 100).toFixed(2),
-          e.balance_after_paise != null ? ((e.balance_after_paise || 0) / 100).toFixed(2) : "",
-        ].join(","),
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `khata-statement-${data?.customer?.name || "customer"}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   // Global search filtering across ALL tabs
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -1280,32 +1244,6 @@ export default function CustomerPortalPage() {
         String(i.status || "").toLowerCase().includes(normalizedQuery) ||
         (Array.isArray(i.payment_methods) &&
           i.payment_methods.some((m: string) => String(m).toLowerCase().includes(normalizedQuery))),
-    );
-  }, [data, normalizedQuery]);
-
-  const filteredPortalPayments = useMemo(() => {
-    const list: any[] = data?.portal_payments || [];
-    if (!normalizedQuery) return list;
-    return list.filter(
-      (p) =>
-        String(p.payment_method || "").toLowerCase().includes(normalizedQuery) ||
-        String(p.reference || p.utr_reference || "").toLowerCase().includes(normalizedQuery) ||
-        String(p.status || "").toLowerCase().includes(normalizedQuery) ||
-        String(p.note || "").toLowerCase().includes(normalizedQuery),
-    );
-  }, [data, normalizedQuery]);
-
-  const filteredKhataEntries = useMemo(() => {
-    const list: any[] = data?.khata_entries || [];
-    if (!normalizedQuery) return list;
-    return list.filter(
-      (ke) =>
-        String(ke.direction || "").toLowerCase().includes(normalizedQuery) ||
-        String(ke.payment_method || "").toLowerCase().includes(normalizedQuery) ||
-        String(ke.source || "").toLowerCase().includes(normalizedQuery) ||
-        String(ke.sale_number || "").toLowerCase().includes(normalizedQuery) ||
-        String(ke.reference || "").toLowerCase().includes(normalizedQuery) ||
-        String(ke.note || "").toLowerCase().includes(normalizedQuery),
     );
   }, [data, normalizedQuery]);
 
@@ -1383,7 +1321,7 @@ export default function CustomerPortalPage() {
         <div className="rounded-3xl border border-line bg-surface px-8 py-7 text-center shadow-lg space-y-3">
           <RefreshCw className="mx-auto h-6 w-6 animate-spin text-[#ea580c] dark:text-orange-400" />
           <div className="text-[14px] font-semibold text-ink">Loading your Customer Portal...</div>
-          <p className="text-[12px] text-muted">Fetching invoices, Khata ledger, and orders.</p>
+          <p className="text-[12px] text-muted">Fetching invoices, loyalty points, and orders.</p>
         </div>
       </div>
     );
@@ -1444,12 +1382,12 @@ export default function CustomerPortalPage() {
           </div>
 
           <p className="text-[13px] text-muted">
-            Access your POS bills, Khata credit ledger, instant UPI dues settlement, online orders, and return requests.
+            Access your POS bills, loyalty points, online orders, and return requests.
           </p>
 
           {bothDisabled ? (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-[13px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
-              Customer Portal sign-in is currently disabled by the store. Please contact the store team if you need access to your invoices or Khata statement.
+              Customer Portal sign-in is currently disabled by the store. Please contact the store team if you need access to your invoices or order history.
             </div>
           ) : (
             <>
@@ -1657,7 +1595,7 @@ export default function CustomerPortalPage() {
     profile: "Profile",
   };
 
-  const activeBlockers = deletionBlockers ?? normalizeBlockers({ khata_balance_paise: cust?.khata_balance_paise ?? 0 });
+  const activeBlockers = deletionBlockers ?? normalizeBlockers({});
   const eligibleRefundMethods = returnOrder ? getEligibleRefundMethods(returnOrder) : [];
 
   return (
@@ -1730,8 +1668,6 @@ export default function CustomerPortalPage() {
             heading: "BILLING",
             items: [
               { id: "invoices", label: "Invoices", icon: <FileText className="h-4 w-4" />, badge: filteredInvoices.length },
-              { id: "payments", label: "Payments", icon: <CreditCard className="h-4 w-4" /> },
-              { id: "statement", label: "Statement", icon: <Layers className="h-4 w-4" /> },
             ],
           },
           {
@@ -1759,10 +1695,10 @@ export default function CustomerPortalPage() {
             <PortalKpiGrid
               tiles={[
                 {
-                  label: "Amount Due (Khata)",
-                  value: formatPortalInr(kpis.amount_due_paise),
-                  sublabel: (kpis.amount_due_paise || 0) > 0 ? "Payable via UPI / Bank UTR" : "Nothing outstanding",
-                  icon: <IndianRupee className="h-5 w-5" />,
+                  label: "Loyalty Points",
+                  value: `${loyaltyPoints ?? kpis.loyalty_points ?? cust?.loyalty_points ?? 0} pts`,
+                  sublabel: "Redeemable on POS & online",
+                  icon: <Award className="h-5 w-5" />,
                   iconBg: "bg-orange-50 text-[#ea580c] dark:bg-orange-950/40 dark:text-orange-400",
                 },
                 {
@@ -1775,7 +1711,7 @@ export default function CustomerPortalPage() {
                 {
                   label: "Paid this month",
                   value: formatPortalInr(kpis.paid_this_month_paise),
-                  sublabel: kpis.credit_limit_paise ? `Credit limit ${formatPortalInr(kpis.credit_limit_paise)}` : "POS + Khata collections",
+                  sublabel: "POS & online collections",
                   icon: <TrendingUp className="h-5 w-5" />,
                   iconBg: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400",
                 },
@@ -1800,7 +1736,7 @@ export default function CustomerPortalPage() {
                   primaryLabel="Invoiced"
                   secondaryLabel="Paid"
                   points={chartPoints}
-                  footerText={`Total Invoices: ${kpis.total_invoices ?? 0} · Due: ${formatPortalInr(kpis.amount_due_paise)}`}
+                  footerText={`Total Invoices: ${kpis.total_invoices ?? 0}`}
                 />
               </div>
 
@@ -1808,8 +1744,8 @@ export default function CustomerPortalPage() {
                 <PortalRightNowCard
                   items={[
                     {
-                      label: "Khata invoices",
-                      value: data.right_now?.unpaid_invoices ?? 0,
+                      label: "Total invoices",
+                      value: filteredInvoices.length,
                       icon: <FileText className="h-3.5 w-3.5" />,
                       onClick: () => setTab("invoices"),
                     },
@@ -1832,40 +1768,14 @@ export default function CustomerPortalPage() {
                       onClick: () => setTab("help"),
                     },
                   ]}
-                  footerLeftLabel="Khata Credit Limit"
-                  footerLeftValue={
-                    kpis.credit_limit_paise === 0
-                      ? "Blocked (₹0)"
-                      : kpis.credit_limit_paise
-                        ? formatPortalInr(kpis.credit_limit_paise)
-                        : "No cap"
-                  }
+                  footerLeftLabel="Loyalty Points"
+                  footerLeftValue={`${loyaltyPoints ?? cust?.loyalty_points ?? 0} pts`}
                   footerRightLabel="Last payment"
                   footerRightValue={formatPortalInr(kpis.last_payment_paise)}
                   footerRightSub={kpis.last_payment_date ? new Date(kpis.last_payment_date).toLocaleDateString("en-IN") : "No payment yet"}
                 />
               </div>
             </div>
-
-            {(cust?.khata_balance_paise ?? 0) > 0 && (
-              <div className="rounded-2xl border border-orange-200 bg-orange-50/70 p-4 flex flex-wrap items-center justify-between gap-3 dark:border-orange-900/50 dark:bg-orange-950/30">
-                <div>
-                  <div className="text-[13.5px] font-bold text-ink">
-                    Outstanding Khata Balance: {formatPortalInr(cust.khata_balance_paise)}
-                  </div>
-                  <div className="text-[12px] text-muted">
-                    Pay via Store UPI QR or submit your bank/UPI UTR reference to settle dues.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setTab("payments")}
-                  className="rounded-xl bg-[#ea580c] hover:bg-[#c2410c] px-4 py-2 text-[12.5px] font-semibold text-white cursor-pointer"
-                >
-                  Pay Khata Due Now
-                </button>
-              </div>
-            )}
           </div>
         )}
 
@@ -1881,8 +1791,7 @@ export default function CustomerPortalPage() {
                     <th className="px-4 py-3">Bill #</th>
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Total</th>
-                    <th className="px-4 py-3">Paid Now</th>
-                    <th className="px-4 py-3">On Khata</th>
+                    <th className="px-4 py-3">Paid</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Receipt</th>
                   </tr>
@@ -1894,7 +1803,6 @@ export default function CustomerPortalPage() {
                       <td className="px-4 py-3 text-muted">{new Date(inv.created_at).toLocaleString("en-IN")}</td>
                       <td className="px-4 py-3 font-semibold text-ink tabular-nums">{formatPortalInr(inv.total_paise)}</td>
                       <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">{formatPortalInr(inv.paid_paise)}</td>
-                      <td className="px-4 py-3 text-[#ea580c] dark:text-orange-400 font-medium tabular-nums">{formatPortalInr(inv.khata_charged_paise)}</td>
                       <td className="px-4 py-3">
                         <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold capitalize text-ink">{inv.status}</span>
                       </td>
@@ -1911,270 +1819,7 @@ export default function CustomerPortalPage() {
                   ))}
                   {filteredInvoices.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-muted">No invoices found.</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {tab === "payments" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-5 rounded-2xl border border-line bg-surface p-5 space-y-4">
-              <div>
-                <h3 className="text-[15px] font-bold text-ink">Settle Khata Dues</h3>
-                <p className="text-[12px] text-muted mt-0.5">
-                  Current Khata Balance:{" "}
-                  <strong className="text-[#ea580c] dark:text-orange-400">{formatPortalInr(cust?.khata_balance_paise)}</strong>
-                </p>
-              </div>
-
-              {(cust?.khata_balance_paise ?? 0) <= 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-[12.5px] text-emerald-800 flex items-center gap-2 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" /> Zero dues outstanding on your Khata account!
-                </div>
-              ) : !paySession ? (
-                <form onSubmit={handleInitiatePay} className="space-y-3">
-                  <div>
-                    <label className="block text-[12px] font-semibold text-ink mb-1">Amount to Pay (₹)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="1"
-                      max={(cust.khata_balance_paise / 100).toFixed(2)}
-                      value={payAmountRupees}
-                      onChange={(e) => setPayAmountRupees(e.target.value)}
-                      className="h-10 w-full rounded-xl border border-line bg-bg/60 px-3 text-[13.5px] font-semibold text-ink outline-none focus:border-[#ea580c] focus:bg-surface"
-                    />
-                  </div>
-                  {!storeHasDigitalPayConfigured && (
-                    <div className="rounded-xl border border-line bg-surface-muted/50 p-3 text-[12px] text-muted">
-                      Online QR payment is not configured for this store. Start a payment reference below to transfer via bank/UPI and submit your UTR number for verification.
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={payBusy}
-                    className="w-full h-10 rounded-xl bg-[#ea580c] hover:bg-[#c2410c] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
-                  >
-                    {payBusy
-                      ? "Preparing payment..."
-                      : storeHasDigitalPayConfigured
-                        ? "Generate UPI QR / Pay Dues"
-                        : "Start Bank / UTR Payment"}
-                  </button>
-                </form>
-              ) : (
-                <div className="space-y-4">
-                  <div className="rounded-2xl border border-line bg-surface-muted/50 p-4 text-center space-y-2.5">
-                    <div className="text-[12px] font-semibold text-muted">
-                      Paying{" "}
-                      <span className="text-[#ea580c] dark:text-orange-400 font-bold">
-                        {formatPortalInr(paySession.amount_paise)}
-                      </span>{" "}
-                      to <span className="text-ink">{paySession.payee_name}</span>
-                    </div>
-
-                    {qrUrl ? (
-                      <img src={qrUrl} alt="UPI QR" className="mx-auto rounded-xl border border-line bg-white p-2" />
-                    ) : !paySession.gateway_configured && !paySession.vpa ? (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-left text-[12px] text-amber-900 space-y-1 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200">
-                        <div className="font-semibold flex items-center gap-1.5">
-                          <Building2 className="h-3.5 w-3.5 shrink-0" /> Manual Bank / UPI Transfer Instructions
-                        </div>
-                        <p className="text-[11.5px] opacity-90">
-                          This store accepts direct bank transfer or in-store UPI settlement. Complete your transfer of{" "}
-                          <strong>{formatPortalInr(paySession.amount_paise)}</strong> to{" "}
-                          <strong>{paySession.payee_name}</strong>
-                          {data.store?.support_phone ? ` (Contact: ${data.store.support_phone})` : ""} and submit your 12-digit UTR / bank reference below.
-                        </p>
-                      </div>
-                    ) : null}
-
-                    {paySession.vpa && (
-                      <div className="text-[11.5px] font-mono text-ink">UPI ID: {paySession.vpa}</div>
-                    )}
-                    <div className="text-[11px] font-mono text-muted">Ref: {paySession.transaction_id}</div>
-                  </div>
-
-                  {paySession.gateway_configured ? (
-                    <button
-                      type="button"
-                      disabled={payBusy}
-                      onClick={() => void handleVerifyPayment("gateway")}
-                      className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {payBusy ? "Checking..." : "I Have Completed Gateway / QR Payment"}
-                    </button>
-                  ) : null}
-
-                  <div className="border-t border-line pt-3 space-y-2">
-                    <label className="block text-[11.5px] font-semibold text-muted">
-                      {paySession.gateway_configured
-                        ? "Paid via external UPI app? Submit UTR / Bank Ref:"
-                        : "Enter your 12-digit UPI UTR / Bank Transfer Reference:"}
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        value={utrInput}
-                        onChange={(e) => setUtrInput(e.target.value)}
-                        placeholder="12-digit UTR / Ref number"
-                        className="flex-1 h-9 rounded-xl border border-line bg-bg/60 px-3 text-[12.5px] text-ink outline-none focus:border-[#ea580c] focus:bg-surface"
-                      />
-                      <button
-                        type="button"
-                        disabled={payBusy}
-                        onClick={() => void handleVerifyPayment("manual_utr")}
-                        className="h-9 rounded-xl border border-orange-200 bg-orange-50 px-3 text-[12px] font-semibold text-[#ea580c] hover:bg-orange-100 cursor-pointer disabled:opacity-60 dark:border-orange-900/60 dark:bg-orange-950/40 dark:text-orange-300 dark:hover:bg-orange-950/70"
-                      >
-                        Submit UTR
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={payBusy}
-                    onClick={() => {
-                      setPaySession(null);
-                      setQrUrl(null);
-                      setUtrInput("");
-                    }}
-                    className="w-full h-9 rounded-xl border border-line bg-surface text-[12.5px] font-semibold text-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
-                  >
-                    Cancel / Change Amount
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="lg:col-span-7 rounded-2xl border border-line bg-surface overflow-hidden">
-              <div className="px-5 py-4 border-b border-line">
-                <h3 className="text-[15px] font-bold text-ink">
-                  Portal Payment Submissions &amp; Settlements ({filteredPortalPayments.length})
-                </h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-[12.5px]">
-                  <thead className="bg-surface-muted/60 text-muted uppercase text-[10.5px]">
-                    <tr>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">Method</th>
-                      <th className="px-4 py-3">Reference</th>
-                      <th className="px-4 py-3">Amount</th>
-                      <th className="px-4 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {filteredPortalPayments.map((p: any) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 text-muted">{new Date(p.created_at).toLocaleString("en-IN")}</td>
-                        <td className="px-4 py-3 uppercase text-[11px] font-semibold text-ink">{p.payment_method}</td>
-                        <td className="px-4 py-3 font-mono text-[11.5px] text-ink">{p.utr_reference || p.reference || "—"}</td>
-                        <td className="px-4 py-3 font-bold text-ink tabular-nums">{formatPortalInr(p.amount_paise)}</td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                              p.status === "verified"
-                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-                                : p.status === "pending_verification"
-                                  ? "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
-                                  : p.status === "rejected"
-                                    ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
-                                    : "bg-surface-muted text-muted"
-                            }`}
-                          >
-                            {String(p.status || "").replaceAll("_", " ")}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                    {filteredPortalPayments.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="px-4 py-8 text-center text-muted">No portal payments recorded yet.</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === "statement" && (
-          <div className="portal-print-sheet rounded-2xl border border-line bg-surface overflow-hidden">
-            <div className="px-5 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-[15px] font-bold text-ink">
-                  Khata Ledger Statement ({filteredKhataEntries.length})
-                </h3>
-                <p className="text-[12px] text-muted">
-                  {data.tenant?.name || data.store?.name} · {cust?.name} ({cust?.phone_e164}) · Closing balance:{" "}
-                  <strong className="text-ink">{formatPortalInr(cust?.khata_balance_paise)}</strong>
-                </p>
-              </div>
-              <div className="flex items-center gap-2 print:hidden">
-                <button
-                  type="button"
-                  onClick={exportStatementCsv}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-surface-muted cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5 text-muted" /> CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#ea580c] hover:bg-[#c2410c] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" /> Print
-                </button>
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-[12.5px]">
-                <thead className="bg-surface-muted/60 text-muted uppercase text-[10.5px]">
-                  <tr>
-                    <th className="px-4 py-3">Date</th>
-                    <th className="px-4 py-3">Entry</th>
-                    <th className="px-4 py-3">Method / Source</th>
-                    <th className="px-4 py-3">Reference / Bill</th>
-                    <th className="px-4 py-3">Note</th>
-                    <th className="px-4 py-3 text-right">Amount</th>
-                    <th className="px-4 py-3 text-right">Balance After</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {filteredKhataEntries.map((ke: any) => (
-                    <tr key={ke.id}>
-                      <td className="px-4 py-3 text-muted">{new Date(ke.created_at).toLocaleString("en-IN")}</td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            ke.direction === "charge"
-                              ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-                              : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-                          }`}
-                        >
-                          {ke.direction === "charge" ? "Debit (+Due)" : "Payment (-Due)"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-muted">{ke.payment_method || "—"} · {ke.source || "pos"}</td>
-                      <td className="px-4 py-3 font-mono text-[11.5px] text-ink">{ke.sale_number || ke.reference || "—"}</td>
-                      <td className="px-4 py-3 text-muted">{ke.note || "—"}</td>
-                      <td className={`px-4 py-3 text-right font-bold tabular-nums ${ke.direction === "charge" ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}>
-                        {ke.direction === "charge" ? "+" : "-"}
-                        {formatPortalInr(ke.amount_paise)}
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold text-ink tabular-nums">
-                        {ke.balance_after_paise != null ? formatPortalInr(ke.balance_after_paise) : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                  {filteredKhataEntries.length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-muted">No Khata entries found.</td>
+                      <td colSpan={6} className="px-4 py-8 text-center text-muted">No invoices found.</td>
                     </tr>
                   )}
                 </tbody>
@@ -2636,7 +2281,6 @@ export default function CustomerPortalPage() {
                 { label: "EMAIL", value: cust?.email || "Not added" },
                 { label: "STORE", value: data.tenant?.name || data.store?.name || "—" },
                 { label: "GSTIN", value: cust?.gstin || "—" },
-                { label: "KHATA BALANCE", value: formatPortalInr(cust?.khata_balance_paise) },
                 { label: "LOYALTY POINTS", value: String(loyaltyPoints ?? cust?.loyalty_points ?? 0) },
               ]}
               rightSlot={
@@ -2735,17 +2379,6 @@ export default function CustomerPortalPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
-                    activeBlockers.khata_balance_paise === 0
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
-                      : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
-                  }`}
-                >
-                  {activeBlockers.khata_balance_paise === 0
-                    ? "Khata ₹0 ✓"
-                    : `Khata ${formatPortalInr(activeBlockers.khata_balance_paise)} Due ✗`}
-                </span>
-                <span
-                  className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
                     activeBlockers.wallet_balance_paise === 0
                       ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
                       : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
@@ -2824,12 +2457,6 @@ export default function CustomerPortalPage() {
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                     <div className="space-y-1 text-[12.5px] text-ink">
-                      {activeBlockers.khata_balance_paise > 0 ? (
-                        <p>
-                          Please clear your{" "}
-                          <strong>{formatPortalInr(activeBlockers.khata_balance_paise)}</strong> Khata balance before requesting deletion.
-                        </p>
-                      ) : null}
                       {activeBlockers.wallet_balance_paise !== 0 ? (
                         <p>
                           Your store wallet balance ({formatPortalInr(activeBlockers.wallet_balance_paise)}) must be ₹0.00 before requesting deletion.
@@ -2853,15 +2480,6 @@ export default function CustomerPortalPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 pl-6">
-                    {activeBlockers.khata_balance_paise > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setTab("payments")}
-                        className="rounded-lg bg-[#ea580c] hover:bg-[#c2410c] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"
-                      >
-                        Settle Khata Balance
-                      </button>
-                    ) : null}
                     {activeBlockers.open_orders_count > 0 ? (
                       <button
                         type="button"

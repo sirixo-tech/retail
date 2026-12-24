@@ -11,6 +11,8 @@ use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Organizations\Services\OrganizationCentralSupplyService;
+use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
@@ -48,6 +50,8 @@ class StorefrontCartQuoteAction
         bool $isScheduled = false,
         int $tipPaise = 0,
         ?string $fulfillmentType = null,
+        ?string $giftCardCode = null,
+        ?string $giftCardPin = null,
     ): array {
         if (app()->bound('request')) {
             if ($pincode === null) {
@@ -91,6 +95,18 @@ class StorefrontCartQuoteAction
             }
             if ($tipPaise === 0 && is_numeric(request()->input('tip_paise'))) {
                 $tipPaise = (int) request()->input('tip_paise');
+            }
+            if ($giftCardCode === null) {
+                $reqGc = trim((string) (request()->input('gift_card_code') ?? ''));
+                if ($reqGc !== '') {
+                    $giftCardCode = $reqGc;
+                }
+            }
+            if ($giftCardPin === null) {
+                $reqGcPin = trim((string) (request()->input('gift_card_pin') ?? ''));
+                if ($reqGcPin !== '') {
+                    $giftCardPin = $reqGcPin;
+                }
             }
         }
         $resolvedFulfillment = strtolower(trim((string) ($fulfillmentType ?: 'delivery')));
@@ -156,6 +172,13 @@ class StorefrontCartQuoteAction
             static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
             $lines
         ))));
+        $qtyByItemId = [];
+        foreach ($lines as $l) {
+            $iid = (string) ($l['store_item_id'] ?? '');
+            if ($iid !== '') {
+                $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) ($l['qty'] ?? 0));
+            }
+        }
         $itemsById = $requestedItemIds === []
             ? collect()
             : StoreItem::query()
@@ -163,7 +186,12 @@ class StorefrontCartQuoteAction
                 ->whereIn('id', $requestedItemIds)
                 ->get()
                 ->keyBy('id');
-        $activePricesByItem = ActiveItemPrice::forItems($requestedItemIds);
+        $resolvedPriceListId = ActiveItemPrice::resolvePriceListId(
+            (string) $store->tenant_id,
+            $authenticatedCustomer ? (string) $authenticatedCustomer->id : null,
+            'online',
+        );
+        $activePricesByItem = ActiveItemPrice::forItems($requestedItemIds, null, $resolvedPriceListId, $qtyByItemId);
 
         foreach ($lines as $line) {
             $itemId = (string) ($line['store_item_id'] ?? '');
@@ -350,17 +378,43 @@ class StorefrontCartQuoteAction
             ? max(0, (int) round(((float) ($shipping['packagingFee'] ?? 0)) * 100))
             : 0;
 
-        // Coupon validation (coupons.value stays in whole RUPEES per User Q5!)
+        // Auto-apply & code-matched Promotions Engine (BOGO / Buy X Get Y / Slab / Happy Hour / Freebies)
+        $promoInputLines = array_map(static fn (array $al): array => [
+            'store_item_id' => (string) $al['store_item_id'],
+            'qty' => (float) $al['qty'],
+            'unit_price_paise' => (int) $al['unit_price_paise'],
+            'line_total_paise' => (int) $al['line_total_paise'],
+            'category_id' => $al['_item']?->category_id ? (string) $al['_item']->category_id : null,
+            'brand_id' => $al['_item']?->brand_id ? (string) $al['_item']->brand_id : null,
+            'name' => (string) $al['name'],
+        ], $availableLines);
+        $promoEval = app(PromotionEngineService::class)->evaluate(
+            (string) $store->tenant_id,
+            (string) $store->id,
+            'online',
+            $promoInputLines,
+            $couponCode,
+            $authenticatedCustomer ? (string) $authenticatedCustomer->id : null,
+        );
+        $promoDiscountPaise = (int) $promoEval['promo_discount_paise'];
+        $appliedPromotions = $promoEval['applied_promotions'];
+        $freeItems = $promoEval['free_items'];
+        $lineDiscounts = $promoEval['line_discounts'];
+
+        // Coupon validation (coupons.value stays in whole RUPEES per User Q5; also supports line-aware BOGO coupons!)
         $appliedCoupon = null;
         $couponError = null;
         $couponDiscountPaise = 0;
         $cleanCode = strtoupper(trim((string) ($couponCode ?? '')));
         if ($cleanCode !== '' && $subtotalPaise > 0) {
-            $couponResult = $this->evaluateCoupon($store->tenant_id, $cleanCode, $subtotalPaise, $authenticatedCustomer);
+            $matchedPromoByCode = collect($appliedPromotions)->first(
+                static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCode
+            );
+            $couponResult = $this->evaluateCoupon($store->tenant_id, $cleanCode, max(0, $subtotalPaise - $promoDiscountPaise), $authenticatedCustomer, null, $promoInputLines);
             if ($couponResult['ok']) {
                 $appliedCoupon = $couponResult['coupon'];
                 $couponDiscountPaise = $couponResult['discount_paise'];
-            } else {
+            } elseif (! $matchedPromoByCode) {
                 $couponError = $couponResult['error'];
             }
         }
@@ -387,7 +441,7 @@ class StorefrontCartQuoteAction
                 $calc = $loyaltyService->calculateRedemption(
                     $requestedLoyaltyPoints,
                     $loyaltyAvailablePoints,
-                    max(0, $subtotalPaise - $couponDiscountPaise),
+                    max(0, $subtotalPaise - $promoDiscountPaise - $couponDiscountPaise),
                     $resolvedLoyalty,
                 );
                 $loyaltyAppliedPoints = $calc['points'];
@@ -395,7 +449,7 @@ class StorefrontCartQuoteAction
             }
         }
 
-        $totalDiscountPaise = $couponDiscountPaise + $loyaltyDiscountPaise;
+        $totalDiscountPaise = min($subtotalPaise, $promoDiscountPaise + $couponDiscountPaise + $loyaltyDiscountPaise);
 
         // R2-M12 + Batch 3: Unified 6-step FulfillmentRouter single-node full-cart check matching PlaceOrder 1:1
         $canFulfillFromSingleNode = true;
@@ -601,6 +655,28 @@ class StorefrontCartQuoteAction
         $mrpSavingsPaise = max(0, $mrpTotalPaise - $subtotalPaise);
         $totalSavingsPaise = $mrpSavingsPaise + $totalDiscountPaise + ($freeDeliveryAbovePaise > 0 && $subtotalPaise >= $freeDeliveryAbovePaise ? max(0, $standardFeePaise) : 0);
 
+        // Gift Card preview (read-only lookup)
+        $giftCardDiscountPaise = 0;
+        $appliedGiftCard = null;
+        $giftCardError = null;
+        $cleanGc = strtoupper(trim((string) ($giftCardCode ?? '')));
+        if ($cleanGc !== '' && $grandTotalPaise > 0) {
+            $gcLookup = app(GiftCardService::class)->lookup((string) $store->tenant_id, $cleanGc, $giftCardPin);
+            if (! empty($gcLookup['valid']) && isset($gcLookup['card'])) {
+                $gcCard = $gcLookup['card'];
+                $giftCardDiscountPaise = min((int) $gcCard['balance_paise'], $grandTotalPaise);
+                $appliedGiftCard = [
+                    'code' => (string) $gcCard['code'],
+                    'balance_paise' => (int) $gcCard['balance_paise'],
+                    'applied_paise' => $giftCardDiscountPaise,
+                    'remaining_balance_paise' => max(0, (int) $gcCard['balance_paise'] - $giftCardDiscountPaise),
+                ];
+            } else {
+                $giftCardError = (string) ($gcLookup['error'] ?? 'Invalid gift card code.');
+            }
+        }
+        $payableTotalPaise = max(0, $grandTotalPaise - $giftCardDiscountPaise);
+
         $promise = $this->deliveryPromise->computeForOrder($store, $slotDate, $slotLabel);
         $promiseCfg = $this->deliveryPromise->configForStore($store);
 
@@ -632,9 +708,16 @@ class StorefrontCartQuoteAction
             'is_interstate' => $taxCalc['is_interstate'],
             'tax_paise' => $taxPaise,
             'tax_inclusive' => $inclusiveInMrp,
+            'promo_discount_paise' => $promoDiscountPaise,
+            'applied_promotions' => $appliedPromotions,
+            'free_items' => $freeItems,
+            'line_discounts' => $lineDiscounts,
             'coupon_discount_paise' => $couponDiscountPaise,
             'applied_coupon' => $appliedCoupon,
             'coupon_error' => $couponError,
+            'gift_card_discount_paise' => $giftCardDiscountPaise,
+            'applied_gift_card' => $appliedGiftCard,
+            'gift_card_error' => $giftCardError,
             'loyalty_discount_paise' => $loyaltyDiscountPaise,
             'loyalty_applied_points' => $loyaltyAppliedPoints,
             'loyalty_available_points' => $loyaltyAvailablePoints,
@@ -643,6 +726,7 @@ class StorefrontCartQuoteAction
             'discount_paise' => $totalDiscountPaise,
             'total_savings_paise' => $totalSavingsPaise,
             'grand_total_paise' => $grandTotalPaise,
+            'payable_total_paise' => $payableTotalPaise,
             'min_order_paise' => $minOrderPaise,
             'max_order_paise' => $maxOrderPaise,
             'meets_min_order' => $meetsMinOrder,
@@ -655,9 +739,10 @@ class StorefrontCartQuoteAction
     }
 
     /**
+     * @param  list<array<string, mixed>>  $lines
      * @return array{ok: bool, coupon?: array<string, mixed>, discount_paise?: int, error?: string}
      */
-    public function evaluateCoupon(string $tenantId, string $code, int $subtotalPaise, ?object $customer = null, ?string $phone = null): array
+    public function evaluateCoupon(string $tenantId, string $code, int $subtotalPaise, ?object $customer = null, ?string $phone = null, array $lines = []): array
     {
         $coupon = DB::table('coupons')
             ->where('tenant_id', $tenantId)
@@ -710,16 +795,11 @@ class StorefrontCartQuoteAction
             }
         }
 
-        // coupons.value is in whole RUPEES for fixed coupons (User Q5: do NOT convert stored rupees to paise!)
-        $off = $coupon->kind === 'percent'
-            ? intdiv($subtotalPaise * (int) $coupon->value, 100)
-            : ((int) $coupon->value) * 100;
-
-        $maxDiscountPaise = (int) ($coupon->max_discount_paise ?? 0);
-        if ($maxDiscountPaise > 0 && $coupon->kind === 'percent') {
-            $off = min($off, $maxDiscountPaise);
-        }
-        $off = min($off, $subtotalPaise);
+        // coupons.value is in whole RUPEES for fixed coupons (User Q5); supports line-aware BOGO coupons
+        $maxDiscountPaise = isset($coupon->max_discount_paise) && $coupon->max_discount_paise !== null
+            ? (int) $coupon->max_discount_paise
+            : null;
+        $off = app(PromotionEngineService::class)->evaluateLineAwareCouponDiscount($coupon, $subtotalPaise, $lines);
 
         return [
             'ok' => true,

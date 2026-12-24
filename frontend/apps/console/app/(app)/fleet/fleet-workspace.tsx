@@ -8,22 +8,29 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   BarChart3,
+  Battery,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  DoorOpen,
   Download,
   Gauge,
+  History,
   Map as MapIcon,
   MapPin,
   Navigation,
   Package,
   Pencil,
   Plus,
+  Power,
+  Radar,
   RefreshCw,
   Route,
   Search,
+  Snowflake,
   Timer,
   Truck,
   Users,
@@ -33,6 +40,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import type {
+  FleetAlertsPayload,
   FleetDispatchPayload,
   FleetDriverRowDto,
   FleetPerformancePayload,
@@ -46,6 +54,7 @@ import type {
 } from "@/components/fleet/types";
 import { FleetDispatchMap } from "@/components/fleet/fleet-dispatch-map";
 import { FleetRouteSparkmap } from "@/components/fleet/fleet-route-sparkmap";
+import { getTelemetryBadgeInfo, isColdChainBreached } from "@/components/fleet/telemetry-status";
 import { FleetVehicleSvg, VEHICLE_TYPE_META } from "@/components/fleet/vehicle-illustrations";
 import {
   CreateTripModal,
@@ -56,6 +65,11 @@ import {
   VehicleModal,
   type FleetStoreOption,
 } from "./fleet-modals";
+import {
+  FleetAlertsModal,
+  GeofencesModal,
+  TripPlaybackModal,
+} from "./fleet-telematics-modals";
 
 type FleetTab = "dispatch" | "trips" | "drivers" | "performance";
 type DispatchFilter = "all" | "in_transit" | "delayed" | "idle";
@@ -316,6 +330,18 @@ export function FleetWorkspace() {
   const [editingTrip, setEditingTrip] = useState<FleetTripDto | null>(null);
   const [reassignDriver, setReassignDriver] = useState<FleetDriverRowDto | null>(null);
 
+  // Telematics modals & live alert summary state
+  const [geofencesOpen, setGeofencesOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertSummary, setAlertSummary] = useState<{ open: number; critical_open: number }>({
+    open: 0,
+    critical_open: 0,
+  });
+  const [playbackTarget, setPlaybackTarget] = useState<{
+    trip: FleetTripDto | null;
+    vehicle: FleetVehicleDto | null;
+  } | null>(null);
+
   const timezone = dispatchData?.timezone || "Asia/Kolkata";
   const regionLabel = dispatchData?.region_label || "Fleet Operations";
   const liveClock = useLiveClock(timezone);
@@ -366,25 +392,42 @@ export function FleetWorkspace() {
     };
   }, []);
 
-  // Fetch Dispatch Snapshot
-  const fetchDispatch = useCallback(async (signal?: AbortSignal) => {
+  const fetchAlertSummary = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await fleetApiRequest<FleetDispatchPayload>("/api/v1/fleet/dispatch", { signal });
-      setDispatchData(data);
-      setDispatchError(null);
-      setSelectedVehicleId((prev) => {
-        if (prev && data.vehicles.some((v) => v.id === prev)) return prev;
-        return data.vehicles[0]?.id ?? null;
+      const res = await fleetApiRequest<FleetAlertsPayload>("/api/v1/fleet/alerts?status=open&limit=1", {
+        signal,
       });
-      return true;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return true;
-      setDispatchError(err instanceof Error ? err.message : "Failed to load live fleet dispatch.");
-      return false;
-    } finally {
-      setDispatchLoading(false);
+      if (res?.summary) {
+        setAlertSummary(res.summary);
+      }
+    } catch {
+      // non-fatal
     }
   }, []);
+
+  // Fetch Dispatch Snapshot
+  const fetchDispatch = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const data = await fleetApiRequest<FleetDispatchPayload>("/api/v1/fleet/dispatch", { signal });
+        setDispatchData(data);
+        setDispatchError(null);
+        setSelectedVehicleId((prev) => {
+          if (prev && data.vehicles.some((v) => v.id === prev)) return prev;
+          return data.vehicles[0]?.id ?? null;
+        });
+        void fetchAlertSummary(signal);
+        return true;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return true;
+        setDispatchError(err instanceof Error ? err.message : "Failed to load live fleet dispatch.");
+        return false;
+      } finally {
+        setDispatchLoading(false);
+      }
+    },
+    [fetchAlertSummary],
+  );
 
   // Smart 5-second visibility-aware polling on Dispatch tab
   useSmartPoll(
@@ -889,8 +932,8 @@ export function FleetWorkspace() {
           })}
         </nav>
 
-        {/* Right: Live Clock + Actions */}
-        <div className="order-2 flex items-center gap-2 md:order-3">
+        {/* Right: Live Clock + Telematics Modals + Actions */}
+        <div className="order-2 flex flex-wrap items-center gap-2 md:order-3">
           <div
             title={`Live telemetry (${timezone})`}
             className="hidden items-center gap-1.5 rounded-xl border border-line bg-surface-muted/60 px-2.5 py-1.5 text-[11.5px] font-semibold text-ink sm:inline-flex"
@@ -902,6 +945,46 @@ export function FleetWorkspace() {
             <span className="text-emerald-600 dark:text-emerald-400">Live</span>
             <span className="num font-mono text-muted">{liveClock}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setGeofencesOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-surface-muted cursor-pointer"
+          >
+            <Radar className="size-3.5 text-sky-600 dark:text-sky-400" />
+            <span className="hidden sm:inline">Geofences</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAlertsOpen(true)}
+            className={`relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer ${
+              alertSummary.open > 0
+                ? alertSummary.critical_open > 0
+                  ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/45 dark:text-rose-300"
+                  : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/45 dark:text-amber-300"
+                : "border-line bg-surface text-ink hover:bg-surface-muted"
+            }`}
+          >
+            <Bell className="size-3.5" />
+            <span className="hidden sm:inline">Live Alerts</span>
+            {alertSummary.open > 0 ? (
+              <span className="relative flex items-center justify-center">
+                <span
+                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+                    alertSummary.critical_open > 0 ? "bg-rose-500" : "bg-amber-500"
+                  }`}
+                />
+                <span
+                  className={`relative rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none text-white ${
+                    alertSummary.critical_open > 0 ? "bg-rose-600" : "bg-amber-600"
+                  }`}
+                >
+                  {alertSummary.open}
+                </span>
+              </span>
+            ) : null}
+          </button>
 
           <button
             type="button"
@@ -1126,6 +1209,34 @@ export function FleetWorkspace() {
                           </span>
                         </div>
 
+                        {/* Telemetry Source & Freshness + Cold-Chain Micro-Strip */}
+                        {(() => {
+                          const gpsBadge = getTelemetryBadgeInfo(v);
+                          const tempBreached = isColdChainBreached(v);
+                          return (
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${gpsBadge.pillClass}`}
+                              >
+                                <span className={`size-1.5 rounded-full ${gpsBadge.dotClass}`} />
+                                <span>{gpsBadge.label}</span>
+                              </span>
+                              {v.is_cold_chain ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                    tempBreached
+                                      ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+                                      : "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/60 dark:bg-sky-950/45 dark:text-sky-300"
+                                  }`}
+                                >
+                                  <Snowflake className="size-2.5" />
+                                  {typeof v.last_temp_c === "number" ? `${v.last_temp_c.toFixed(1)}°C` : "Reefer"}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
+
                         {/* Animated Route Progress Bar */}
                         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                           <div
@@ -1193,6 +1304,17 @@ export function FleetWorkspace() {
                               {selectedVehicle.code}
                             </h3>
                             <StatusPill status={selectedVehicle.status} />
+                            {(() => {
+                              const gpsBadge = getTelemetryBadgeInfo(selectedVehicle);
+                              return (
+                                <span
+                                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${gpsBadge.pillClass}`}
+                                >
+                                  <span className={`size-1.5 rounded-full ${gpsBadge.dotClass}`} />
+                                  <span>{gpsBadge.label}</span>
+                                </span>
+                              );
+                            })()}
                             {selectedVehicle.active_trip?.trip_number ? (
                               <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[10.5px] font-semibold text-muted">
                                 {selectedVehicle.active_trip.trip_number}
@@ -1210,7 +1332,21 @@ export function FleetWorkspace() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPlaybackTarget({
+                              trip: selectedVehicle.active_trip,
+                              vehicle: selectedVehicle,
+                            })
+                          }
+                          className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:border-accent/45 hover:bg-accent-soft/50 hover:text-accent cursor-pointer"
+                        >
+                          <History className="size-3.5 text-accent" />
+                          <span>Route Playback</span>
+                        </button>
+
                         {selectedVehicle.active_trip ? (
                           <button
                             type="button"
@@ -1260,14 +1396,14 @@ export function FleetWorkspace() {
                     {/* Collapsible Telemetry Metrics + Horizontal Multi-Stop Stepper */}
                     {!telemetryCollapsed ? (
                       <div className="space-y-3.5 border-t border-line px-4 py-3.5">
-                        {/* 3 Inline Telemetry Metrics */}
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                          <div className="flex items-center gap-2.5 rounded-xl border border-line/80 bg-surface-muted/35 px-3 py-2">
+                        {/* Expanded Hardware Telematics Metrics Grid */}
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+                          <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface-muted/35 px-2.5 py-2">
                             <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
                               <Clock className="size-3.5" />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-[10.5px] font-medium text-muted">ETA</p>
+                              <p className="text-[10px] font-medium text-muted">ETA</p>
                               <p className="num truncate text-xs font-bold text-ink">
                                 {selectedVehicle.active_trip?.status === "on_hold"
                                   ? "On hold"
@@ -1278,12 +1414,12 @@ export function FleetWorkspace() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2.5 rounded-xl border border-line/80 bg-surface-muted/35 px-3 py-2">
+                          <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface-muted/35 px-2.5 py-2">
                             <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
                               <Navigation className="size-3.5" />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-[10.5px] font-medium text-muted">Distance left</p>
+                              <p className="text-[10px] font-medium text-muted">Dist. left</p>
                               <p className="num truncate text-xs font-bold text-ink">
                                 {selectedVehicle.active_trip
                                   ? `${Number(selectedVehicle.active_trip.remaining_distance_km || 0).toFixed(1)} km`
@@ -1292,18 +1428,134 @@ export function FleetWorkspace() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2.5 rounded-xl border border-line/80 bg-surface-muted/35 px-3 py-2">
+                          {(() => {
+                            const overspeed = Boolean(
+                              selectedVehicle.speed_limit_kmh &&
+                                selectedVehicle.last_speed_kmh > selectedVehicle.speed_limit_kmh,
+                            );
+                            return (
+                              <div
+                                className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 ${
+                                  overspeed
+                                    ? "border-rose-300 bg-rose-50 dark:border-rose-900/60 dark:bg-rose-950/45"
+                                    : "border-line/80 bg-surface-muted/35"
+                                }`}
+                              >
+                                <div
+                                  className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${
+                                    overspeed
+                                      ? "bg-rose-200/80 text-rose-700 dark:bg-rose-900/60 dark:text-rose-300"
+                                      : "bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                  }`}
+                                >
+                                  <Gauge className="size-3.5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-[10px] font-medium text-muted">Live Speed</p>
+                                  <p
+                                    className={`num truncate text-xs font-bold ${
+                                      overspeed ? "text-rose-700 dark:text-rose-300" : "text-ink"
+                                    }`}
+                                  >
+                                    {Math.round(selectedVehicle.last_speed_kmh || 0)} km/h
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+                          <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface-muted/35 px-2.5 py-2">
+                            <div
+                              className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${
+                                selectedVehicle.last_ignition_on === true
+                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-surface-muted text-muted"
+                              }`}
+                            >
+                              <Power className="size-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-medium text-muted">Ignition</p>
+                              <p
+                                className={`truncate text-xs font-bold ${
+                                  selectedVehicle.last_ignition_on === true
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-ink"
+                                }`}
+                              >
+                                {selectedVehicle.last_ignition_on === true
+                                  ? "ON"
+                                  : selectedVehicle.last_ignition_on === false
+                                    ? "OFF"
+                                    : "—"}
+                              </p>
+                            </div>
+                          </div>
+
+                          {(() => {
+                            const tempBreached = isColdChainBreached(selectedVehicle);
+                            const doorOpen = selectedVehicle.last_door_open === true;
+                            return (
+                              <div
+                                className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 ${
+                                  tempBreached
+                                    ? "border-rose-300 bg-rose-50 dark:border-rose-900/60 dark:bg-rose-950/45"
+                                    : "border-line/80 bg-surface-muted/35"
+                                }`}
+                              >
+                                <div
+                                  className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${
+                                    tempBreached
+                                      ? "bg-rose-200/80 text-rose-700 dark:bg-rose-900/60 dark:text-rose-300"
+                                      : "bg-cyan-100 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300"
+                                  }`}
+                                >
+                                  {doorOpen ? <DoorOpen className="size-3.5" /> : <Snowflake className="size-3.5" />}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-[10px] font-medium text-muted">
+                                    {doorOpen ? "Temp · Door OPEN" : "Cold-Chain"}
+                                  </p>
+                                  <p
+                                    className={`num truncate text-xs font-bold ${
+                                      tempBreached ? "text-rose-700 dark:text-rose-300" : "text-ink"
+                                    }`}
+                                  >
+                                    {typeof selectedVehicle.last_temp_c === "number"
+                                      ? `${selectedVehicle.last_temp_c.toFixed(1)}°C`
+                                      : selectedVehicle.is_cold_chain
+                                        ? "Awaiting"
+                                        : "Ambient"}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+                          <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface-muted/35 px-2.5 py-2">
                             <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
                               <Package className="size-3.5" />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-[10.5px] font-medium text-muted">Load</p>
+                              <p className="text-[10px] font-medium text-muted">Load / Odo</p>
                               <p className="num truncate text-xs font-bold text-ink">
-                                {Math.round(selectedVehicle.current_load_kg || 0).toLocaleString()} kg
-                                <span className="font-normal text-faint">
-                                  {" "}
-                                  / {Math.round(selectedVehicle.max_load_kg || 0).toLocaleString()}
-                                </span>
+                                {typeof selectedVehicle.last_odometer_km === "number"
+                                  ? `${Math.round(selectedVehicle.last_odometer_km).toLocaleString()} km`
+                                  : `${Math.round(selectedVehicle.current_load_kg || 0).toLocaleString()} kg`}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-surface-muted/35 px-2.5 py-2">
+                            <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              <Battery className="size-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-medium text-muted">Battery</p>
+                              <p className="num truncate text-xs font-bold text-ink">
+                                {typeof selectedVehicle.last_battery_v === "number"
+                                  ? `${selectedVehicle.last_battery_v.toFixed(1)}V`
+                                  : "—"}
                               </p>
                             </div>
                           </div>
@@ -1573,7 +1825,9 @@ export function FleetWorkspace() {
                                   ? "Replenish"
                                   : trip.trip_kind === "mixed"
                                     ? "Mixed"
-                                    : "Delivery"}
+                                    : trip.trip_kind === "morning_subscription"
+                                      ? "Morning Run"
+                                      : "Delivery"}
                               </span>
                             </div>
                           </td>
@@ -1621,6 +1875,20 @@ export function FleetWorkspace() {
                                   <MapPin className="size-3.5" />
                                 </button>
                               ) : null}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPlaybackTarget({
+                                    trip,
+                                    vehicle: vehiclesById.get(trip.vehicle_id) ?? null,
+                                  })
+                                }
+                                title="Route Playback"
+                                aria-label={`Route playback for ${trip.trip_number}`}
+                                className="inline-flex size-8 items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:border-accent/40 hover:bg-accent-soft/50 hover:text-accent cursor-pointer"
+                              >
+                                <History className="size-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setEditingTrip(trip)}
@@ -2144,6 +2412,31 @@ export function FleetWorkspace() {
         trips={trips}
         onClose={() => setReassignDriver(null)}
         onReassigned={refreshAllVisible}
+      />
+
+      <GeofencesModal
+        open={geofencesOpen}
+        defaultCenter={dispatchData?.center ?? { lat: 12.9716, lng: 77.5946 }}
+        stores={stores}
+        onClose={() => setGeofencesOpen(false)}
+      />
+
+      <FleetAlertsModal
+        open={alertsOpen}
+        timezone={timezone}
+        onClose={() => setAlertsOpen(false)}
+        onFocusOnMap={(vehicleId) => {
+          jumpToVehicleOnMap(vehicleId);
+        }}
+        onSummaryChange={(nextSum) => setAlertSummary(nextSum)}
+      />
+
+      <TripPlaybackModal
+        open={Boolean(playbackTarget)}
+        trip={playbackTarget?.trip ?? null}
+        vehicle={playbackTarget?.vehicle ?? null}
+        timezone={timezone}
+        onClose={() => setPlaybackTarget(null)}
       />
     </div>
   );

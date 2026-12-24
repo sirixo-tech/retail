@@ -5,7 +5,10 @@ namespace App\Modules\Reporting\Http\Controllers;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Reporting\Support\ReportingContext;
+use App\Services\InventoryReportService;
+use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
+use App\Support\TenantSettings;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -29,6 +32,9 @@ class ReportsV2Controller
 
         $rows = collect();
         $pendingDuePaise = 0;
+        $sqlTotalAmount = null;
+        $sqlCount = null;
+        $sqlByMode = null;
 
         if ($type === 'purchases') {
             $q = DB::table('supplier_payments as sp')
@@ -44,8 +50,28 @@ class ReportsV2Controller
             if ($modeFilter !== '') {
                 $q->whereRaw('LOWER(sp.payment_mode) = ?', [$modeFilter]);
             }
+            if ($search !== '') {
+                $needle = '%'.$search.'%';
+                $q->where(function ($sub) use ($needle): void {
+                    $sub->whereRaw("LOWER(COALESCE(sp.utr_reference, '')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(po.number, 'Direct Settlement')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(s.name, 'Unknown Supplier')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(sp.payment_mode, '')) LIKE ?", [$needle]);
+                });
+            }
 
-            $rows = $q->orderByDesc(DB::raw('COALESCE(sp.paid_at, sp.created_at)'))
+            $agg = (clone $q)->selectRaw('COUNT(*) as cnt, COALESCE(SUM(sp.amount_paise), 0) as total_amount')->first();
+            $sqlCount = (int) ($agg->cnt ?? 0);
+            $sqlTotalAmount = (int) ($agg->total_amount ?? 0);
+            $sqlByMode = (clone $q)
+                ->groupBy(DB::raw("LOWER(COALESCE(sp.payment_mode, 'other'))"))
+                ->selectRaw("LOWER(COALESCE(sp.payment_mode, 'other')) as mode, COUNT(*) as count, COALESCE(SUM(sp.amount_paise), 0) as amount_paise")
+                ->orderByDesc('amount_paise')
+                ->get()
+                ->map(fn ($r) => ['mode' => (string) $r->mode, 'count' => (int) $r->count, 'amount_paise' => (int) $r->amount_paise])
+                ->values();
+
+            $rows = (clone $q)->orderByDesc(DB::raw('COALESCE(sp.paid_at, sp.created_at)'))
                 ->limit(500)
                 ->get([
                     'sp.id',
@@ -81,8 +107,29 @@ class ReportsV2Controller
             if ($modeFilter !== '') {
                 $q->whereRaw('LOWER(sp.method) = ?', [$modeFilter]);
             }
+            if ($search !== '') {
+                $needle = '%'.$search.'%';
+                $q->where(function ($sub) use ($needle): void {
+                    $sub->whereRaw("LOWER(COALESCE(sp.reference, s.number, '')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(s.number, '')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(c.name, 'Walk-in Customer')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(sp.method, '')) LIKE ?", [$needle]);
+                });
+            }
 
-            $rows = $q->orderByDesc('s.created_at')
+            $netExpr = 'CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END';
+            $agg = (clone $q)->selectRaw("COUNT(*) as cnt, COALESCE(SUM({$netExpr}), 0) as total_amount")->first();
+            $sqlCount = (int) ($agg->cnt ?? 0);
+            $sqlTotalAmount = (int) ($agg->total_amount ?? 0);
+            $sqlByMode = (clone $q)
+                ->groupBy(DB::raw("LOWER(COALESCE(sp.method, 'other'))"))
+                ->selectRaw("LOWER(COALESCE(sp.method, 'other')) as mode, COUNT(*) as count, COALESCE(SUM({$netExpr}), 0) as amount_paise")
+                ->orderByDesc('amount_paise')
+                ->get()
+                ->map(fn ($r) => ['mode' => (string) $r->mode, 'count' => (int) $r->count, 'amount_paise' => (int) $r->amount_paise])
+                ->values();
+
+            $rows = (clone $q)->orderByDesc('s.created_at')
                 ->limit(500)
                 ->get([
                     'sp.id',
@@ -93,14 +140,11 @@ class ReportsV2Controller
                     DB::raw("COALESCE(c.name, 'Walk-in Customer') as party_name"),
                     'sp.method as paid_by',
                     DB::raw("'POS / Store' as account"),
-                    DB::raw('CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END as amount_paise'),
+                    DB::raw("{$netExpr} as amount_paise"),
                     DB::raw("COALESCE(u.name, 'Store Staff') as added_by"),
                 ]);
 
-            $pendingDuePaise = (int) DB::table('customers')
-                ->where('tenant_id', $ctx->tenantId)
-                ->where('khata_balance_paise', '>', 0)
-                ->sum('khata_balance_paise');
+            $pendingDuePaise = 0;
         } elseif ($type === 'sales-return') {
             $cnRows = DB::table('sale_credit_notes as cn')
                 ->join('sales as s', 's.id', '=', 'cn.sale_id')
@@ -148,6 +192,14 @@ class ReportsV2Controller
             if ($modeFilter !== '') {
                 $rows = $rows->filter(fn ($r) => strtolower((string) $r->paid_by) === $modeFilter)->values();
             }
+            if ($search !== '') {
+                $rows = $rows->filter(function ($r) use ($search) {
+                    return str_contains(strtolower((string) $r->reference), $search)
+                        || str_contains(strtolower((string) $r->document_number), $search)
+                        || str_contains(strtolower((string) $r->party_name), $search)
+                        || str_contains(strtolower((string) $r->paid_by), $search);
+                })->values();
+            }
         } elseif ($type === 'purchases-return') {
             $q = DB::table('purchase_returns as pr')
                 ->leftJoin('purchase_orders as po', 'po.id', '=', 'pr.purchase_order_id')
@@ -159,8 +211,23 @@ class ReportsV2Controller
             if (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all')) {
                 $q->whereIn('pr.store_id', $ctx->storeIds);
             }
+            if ($search !== '') {
+                $needle = '%'.$search.'%';
+                $q->where(function ($sub) use ($needle): void {
+                    $sub->whereRaw("LOWER(COALESCE(pr.debit_note_number, '')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(po.number, 'Direct Return')) LIKE ?", [$needle])
+                        ->orWhereRaw("LOWER(COALESCE(s.name, 'Unknown Supplier')) LIKE ?", [$needle]);
+                });
+            }
 
-            $rows = $q->orderByDesc('pr.created_at')
+            $agg = (clone $q)->selectRaw('COUNT(*) as cnt, COALESCE(SUM(COALESCE(pr.amount_paise, 0) + COALESCE(pr.tax_paise, 0)), 0) as total_amount')->first();
+            $sqlCount = (int) ($agg->cnt ?? 0);
+            $sqlTotalAmount = (int) ($agg->total_amount ?? 0);
+            $sqlByMode = $sqlCount > 0
+                ? collect([['mode' => 'debit_note', 'count' => $sqlCount, 'amount_paise' => $sqlTotalAmount]])
+                : collect();
+
+            $rows = (clone $q)->orderByDesc('pr.created_at')
                 ->limit(500)
                 ->get([
                     'pr.id',
@@ -178,27 +245,20 @@ class ReportsV2Controller
             return ApiResponse::error('validation.failed', 'Invalid payment report type.', 422);
         }
 
-        if ($search !== '') {
-            $rows = $rows->filter(function ($r) use ($search) {
-                return str_contains(strtolower((string) $r->reference), $search)
-                    || str_contains(strtolower((string) $r->document_number), $search)
-                    || str_contains(strtolower((string) $r->party_name), $search)
-                    || str_contains(strtolower((string) $r->paid_by), $search);
-            })->values();
-        }
-
-        $totalAmount = (int) $rows->sum('amount_paise');
-        $count = $rows->count();
+        $totalAmount = $sqlTotalAmount !== null ? $sqlTotalAmount : (int) $rows->sum('amount_paise');
+        $count = $sqlCount !== null ? $sqlCount : $rows->count();
         $avgPaise = $count > 0 ? (int) round($totalAmount / $count) : 0;
 
-        $byMode = $rows->groupBy(fn ($r) => strtolower((string) ($r->paid_by ?: 'other')))
-            ->map(fn ($g, $mode) => [
-                'mode' => $mode,
-                'count' => $g->count(),
-                'amount_paise' => (int) $g->sum('amount_paise'),
-            ])
-            ->sortByDesc('amount_paise')
-            ->values();
+        $byMode = $sqlByMode !== null
+            ? $sqlByMode
+            : $rows->groupBy(fn ($r) => strtolower((string) ($r->paid_by ?: 'other')))
+                ->map(fn ($g, $mode) => [
+                    'mode' => $mode,
+                    'count' => $g->count(),
+                    'amount_paise' => (int) $g->sum('amount_paise'),
+                ])
+                ->sortByDesc('amount_paise')
+                ->values();
 
         $topMode = $byMode->first()['mode'] ?? '—';
 
@@ -256,19 +316,6 @@ class ReportsV2Controller
 
         $salesInflowPaise = (int) $salePayments->sum('net_paise');
 
-        // DB-32: Khata cash/UPI collections use direction = 'collect' (not 'credit')
-        $khataInflowQuery = DB::table('khata_entries')
-            ->where('tenant_id', $ctx->tenantId)
-            ->where('direction', 'collect')
-            ->whereBetween('created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('store_id', $storeFilter));
-        if (Schema::hasColumn('khata_entries', 'source')) {
-            $khataInflowQuery->where(function ($q): void {
-                $q->whereNull('source')->orWhere('source', '!=', 'return_reversal');
-            });
-        }
-        $khataInflowPaise = (int) $khataInflowQuery->sum('amount_paise');
-
         // Shift cash-in / cash-out
         $shiftInPaise = (int) DB::table('shift_cash_movements as m')
             ->join('shifts as sh', 'sh.id', '=', 'm.shift_id')
@@ -325,7 +372,7 @@ class ReportsV2Controller
             ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->sum('cn.total_paise');
 
-        $totalInflows = $salesInflowPaise + $khataInflowPaise + $shiftInPaise;
+        $totalInflows = $salesInflowPaise + $shiftInPaise;
         $totalOutflows = $supplierOutflowPaise + $expensesOutflowPaise + $payrollOutflowPaise + $refundsOutflowPaise + $shiftOutPaise;
         $netCashFlow = $totalInflows - $totalOutflows;
 
@@ -404,7 +451,6 @@ class ReportsV2Controller
             'categories' => [
                 'inflows' => [
                     ['label' => 'Sales Receipts', 'amount_paise' => $salesInflowPaise],
-                    ['label' => 'Khata / Credit Collections', 'amount_paise' => $khataInflowPaise],
                     ['label' => 'Shift Drawer Cash-In', 'amount_paise' => $shiftInPaise],
                 ],
                 'outflows' => [
@@ -644,10 +690,34 @@ class ReportsV2Controller
         $categoryId = trim((string) $request->query('category_id', ''));
         $brandId = trim((string) $request->query('brand_id', ''));
         $statusFilter = strtolower(trim((string) $request->query('stock_status', 'all')));
+        $classFilter = strtolower(trim((string) $request->query('inventory_classification', '')));
+        $valuationMethod = InventoryReportService::resolveValuationMethod(
+            $ctx->tenantId,
+            $request->query('valuation_method') ? (string) $request->query('valuation_method') : null,
+        );
+        $hasInvClassCol = Schema::hasColumn('store_items', 'inventory_classification');
 
         $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
             ? $ctx->storeIds
             : null;
+
+        $selectCols = [
+            'si.id',
+            'si.sku',
+            DB::raw('COALESCE(si.name_override, si.sku) as name'),
+            'si.cost_paise',
+            'si.reorder_point',
+            'si.store_id',
+            DB::raw("COALESCE(st.name, 'Main Store') as location_name"),
+            DB::raw("COALESCE(st.location_role, 'store') as location_role"),
+            DB::raw("COALESCE(tc.name, 'Uncategorized') as category_name"),
+            DB::raw("COALESCE(tb.name, 'Unbranded') as brand_name"),
+            DB::raw("COALESCE(tu.short_name, 'pc') as unit_short"),
+            DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
+        ];
+        if ($hasInvClassCol) {
+            $selectCols[] = DB::raw("COALESCE(si.inventory_classification, 'company_non_food') as inventory_classification");
+        }
 
         $items = DB::table('store_items as si')
             ->leftJoin('stock_balances as sb', function ($j) {
@@ -663,41 +733,25 @@ class ReportsV2Controller
             ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
             ->when($categoryId !== '', fn ($q) => $q->where('si.category_id', $categoryId))
             ->when($brandId !== '', fn ($q) => $q->where('si.brand_id', $brandId))
-            ->get([
-                'si.id',
-                'si.sku',
-                DB::raw('COALESCE(si.name_override, si.sku) as name'),
-                'si.cost_paise',
-                'si.reorder_point',
-                'si.store_id',
-                DB::raw("COALESCE(st.name, 'Main Store') as location_name"),
-                DB::raw("COALESCE(st.location_role, 'store') as location_role"),
-                DB::raw("COALESCE(tc.name, 'Uncategorized') as category_name"),
-                DB::raw("COALESCE(tb.name, 'Unbranded') as brand_name"),
-                DB::raw("COALESCE(tu.short_name, 'pc') as unit_short"),
-                DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
-            ]);
+            ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
+            ->get($selectCols);
 
-        // Latest selling prices & period movements (chunked by 1,000 to stay well under PG's 65,535 bind limit, DB-36)
+        // Active selling prices via ActiveItemPrice::forItems() (not MAX!) & period movements (chunked by 1,000, DB-36)
         $itemIds = $items->pluck('id')->all();
-        $prices = collect();
+        $activePrices = ActiveItemPrice::forItems($itemIds);
+        $fifoValues = InventoryReportService::computeFifoValues($ctx->tenantId, $items);
+        $hasReasonCode = Schema::hasColumn('stock_ledger_entries', 'reason_code');
+        $adjCondition = $hasReasonCode
+            ? "reason IN ('adjustment','damage','damaged','shrinkage','stock_count','batch_expired','batch_recall','write_off') OR reason_code IN ('damaged','expired','lost','theft','shrinkage','wastage','write_off','adjustment')"
+            : "reason IN ('adjustment','damage','damaged','shrinkage','stock_count','batch_expired','batch_recall','write_off')";
         $movements = collect();
         foreach (array_chunk($itemIds, 1000) as $chunkIds) {
-            $chunkPrices = DB::table('store_item_prices')
-                ->whereIn('store_item_id', $chunkIds)
-                ->groupBy('store_item_id')
-                ->selectRaw('store_item_id, MAX(selling_price_paise) as selling_price_paise')
-                ->pluck('selling_price_paise', 'store_item_id');
-            foreach ($chunkPrices as $iid => $val) {
-                $prices->put($iid, $val);
-            }
-
             $chunkMovements = DB::table('stock_ledger_entries')
                 ->where('tenant_id', $ctx->tenantId)
                 ->whereIn('store_item_id', $chunkIds)
                 ->whereBetween('occurred_at', [$ctx->from, $ctx->to])
                 ->groupBy('store_item_id')
-                ->selectRaw("store_item_id, SUM(CASE WHEN reason IN ('receipt','opening','purchase_receive','grn','opening_stock') AND qty_delta > 0 THEN qty_delta ELSE 0 END) as received_qty, SUM(CASE WHEN reason IN ('sale','pos_sale','order') AND qty_delta < 0 THEN ABS(qty_delta) ELSE 0 END) as sold_qty, SUM(CASE WHEN reason LIKE '%transfer%' THEN qty_delta ELSE 0 END) as transfer_net_qty, SUM(CASE WHEN reason IN ('adjustment','damage','shrinkage','stock_count') THEN qty_delta ELSE 0 END) as adjusted_qty")
+                ->selectRaw("store_item_id, SUM(CASE WHEN reason IN ('receipt','opening','purchase_receive','grn','opening_stock') AND qty_delta > 0 THEN qty_delta ELSE 0 END) as received_qty, SUM(CASE WHEN reason IN ('sale','pos_sale','order') AND qty_delta < 0 THEN ABS(qty_delta) ELSE 0 END) as sold_qty, SUM(CASE WHEN reason LIKE '%transfer%' THEN qty_delta ELSE 0 END) as transfer_net_qty, SUM(CASE WHEN ({$adjCondition}) THEN qty_delta ELSE 0 END) as adjusted_qty")
                 ->get()
                 ->keyBy('store_item_id');
             foreach ($chunkMovements as $iid => $mv) {
@@ -711,6 +765,8 @@ class ReportsV2Controller
         $negative = 0;
         $totalUnits = 0.0;
         $totalCostVal = 0;
+        $totalWeightedAvgVal = 0;
+        $totalFifoVal = 0;
         $totalRetailVal = 0;
         $byCategory = [];
         $watchlist = [];
@@ -720,9 +776,13 @@ class ReportsV2Controller
             $qty = (float) $it->on_hand;
             $reorder = (float) ($it->reorder_point ?? 0);
             $cost = (int) ($it->cost_paise ?? 0);
-            $retail = (int) ($prices[$it->id] ?? $cost);
-            $costVal = (int) round(max(0, $qty) * $cost);
+            $activePriceRow = $activePrices[(string) $it->id] ?? null;
+            $retail = $activePriceRow ? (int) $activePriceRow->selling_price_paise : $cost;
+            $weightedAvgVal = (int) round(max(0, $qty) * $cost);
+            $fifoVal = (int) ($fifoValues[(string) $it->id] ?? $weightedAvgVal);
+            $costVal = $valuationMethod === 'fifo' ? $fifoVal : $weightedAvgVal;
             $retailVal = (int) round(max(0, $qty) * $retail);
+            $invClass = (string) ($it->inventory_classification ?? 'company_non_food');
 
             $flag = 'healthy';
             if ($qty < 0) {
@@ -745,6 +805,7 @@ class ReportsV2Controller
                         'sku' => $it->sku,
                         'name' => $it->name,
                         'location_name' => $it->location_name,
+                        'inventory_classification' => $invClass,
                         'on_hand' => $qty,
                         'reorder_point' => $reorder,
                         'flag' => $flag,
@@ -754,6 +815,8 @@ class ReportsV2Controller
 
             $totalUnits += $qty;
             $totalCostVal += $costVal;
+            $totalWeightedAvgVal += $weightedAvgVal;
+            $totalFifoVal += $fifoVal;
             $totalRetailVal += $retailVal;
 
             $cat = (string) $it->category_name;
@@ -774,6 +837,7 @@ class ReportsV2Controller
                 'id' => $it->id,
                 'sku' => $it->sku,
                 'name' => $it->name,
+                'inventory_classification' => $invClass,
                 'category_name' => $cat,
                 'brand_name' => $it->brand_name,
                 'location_name' => $it->location_name,
@@ -787,6 +851,8 @@ class ReportsV2Controller
                 'on_hand' => round($qty, 2),
                 'reorder_point' => $reorder,
                 'cost_valuation_paise' => $costVal,
+                'weighted_avg_valuation_paise' => $weightedAvgVal,
+                'fifo_valuation_paise' => $fifoVal,
                 'retail_valuation_paise' => $retailVal,
                 'flag' => $flag,
             ];
@@ -795,11 +861,17 @@ class ReportsV2Controller
         arsort($byCategory);
 
         return ApiResponse::ok([
-            'meta' => $ctx->meta(),
+            'meta' => $ctx->meta() + [
+                'valuation_method' => $valuationMethod,
+                'inventory_classification' => $classFilter !== '' ? $classFilter : 'all',
+            ],
             'kpis' => [
                 'total_units' => round($totalUnits, 2),
                 'total_products' => $items->count(),
+                'valuation_method' => $valuationMethod,
                 'cost_valuation_paise' => $totalCostVal,
+                'weighted_avg_valuation_paise' => $totalWeightedAvgVal,
+                'fifo_valuation_paise' => $totalFifoVal,
                 'retail_valuation_paise' => $totalRetailVal,
                 'healthy_count' => $healthy,
                 'low_stock_count' => $low,
@@ -934,37 +1006,65 @@ class ReportsV2Controller
         }
 
         $bucketFilter = strtolower(trim((string) $request->query('bucket', 'all')));
+        $classFilter = strtolower(trim((string) $request->query('inventory_classification', '')));
+        $hasInvClassCol = Schema::hasColumn('store_items', 'inventory_classification');
+        $hasMarkdownCols = Schema::hasColumn('stock_batches', 'markdown_price_paise');
+        $hasRecallCols = Schema::hasColumn('stock_batches', 'recalled_at');
         $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
             ? $ctx->storeIds
             : null;
+
+        $batchSelect = [
+            'b.id',
+            'b.store_item_id',
+            'si.store_id',
+            'b.batch_number',
+            'b.manufacturing_date',
+            'b.expiry_date',
+            'b.qty_remaining',
+            'b.cost_paise',
+            'b.status',
+            'si.sku',
+            DB::raw('COALESCE(si.name_override, si.sku) as product_name'),
+            DB::raw("COALESCE(st.name, 'Main Store') as location_name"),
+            'st.timezone as store_timezone',
+            DB::raw("COALESCE(sup.name, '—') as supplier_name"),
+        ];
+        if ($hasInvClassCol) {
+            $batchSelect[] = DB::raw("COALESCE(si.inventory_classification, 'company_non_food') as inventory_classification");
+        }
+        if ($hasMarkdownCols) {
+            $batchSelect[] = 'b.markdown_price_paise';
+            $batchSelect[] = 'b.markdown_pct';
+            $batchSelect[] = 'b.markdown_applied_at';
+        }
+        if ($hasRecallCols) {
+            $batchSelect[] = 'b.recalled_at';
+            $batchSelect[] = 'b.recall_reason';
+        }
 
         $batches = DB::table('stock_batches as b')
             ->join('store_items as si', 'si.id', '=', 'b.store_item_id')
             ->leftJoin('stores as st', 'st.id', '=', 'si.store_id')
             ->leftJoin('suppliers as sup', 'sup.id', '=', 'b.supplier_id')
             ->where('b.tenant_id', $ctx->tenantId)
-            ->where('b.status', 'active')
-            ->where('b.qty_remaining', '>', 0)
+            ->whereIn('b.status', ['active', 'recalled'])
+            ->where(function ($q): void {
+                $q->where('b.qty_remaining', '>', 0)
+                    ->orWhere('b.status', 'recalled');
+            })
             ->whereNull('si.deleted_at')
-            ->whereNotNull('b.expiry_date')
+            ->where(function ($q): void {
+                $q->whereNotNull('b.expiry_date')
+                    ->orWhere('b.status', 'recalled');
+            })
             ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
-            ->orderBy('b.expiry_date')
-            ->get([
-                'b.id',
-                'b.store_item_id',
-                'si.store_id',
-                'b.batch_number',
-                'b.expiry_date',
-                'b.qty_remaining',
-                'b.cost_paise',
-                'si.sku',
-                DB::raw('COALESCE(si.name_override, si.sku) as product_name'),
-                DB::raw("COALESCE(st.name, 'Main Store') as location_name"),
-                'st.timezone as store_timezone',
-                DB::raw("COALESCE(sup.name, '—') as supplier_name"),
-            ]);
+            ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
+            ->orderByRaw('b.expiry_date ASC NULLS LAST')
+            ->get($batchSelect);
 
         $buckets = [
+            'recalled' => ['label' => 'Recalled', 'count' => 0, 'qty' => 0.0, 'value_paise' => 0],
             'expired' => ['label' => 'Expired', 'count' => 0, 'qty' => 0.0, 'value_paise' => 0],
             '0_7' => ['label' => '0–7 Days', 'count' => 0, 'qty' => 0.0, 'value_paise' => 0],
             '8_30' => ['label' => '8–30 Days', 'count' => 0, 'qty' => 0.0, 'value_paise' => 0],
@@ -974,57 +1074,71 @@ class ReportsV2Controller
         ];
 
         $rows = [];
+        $recalledRows = [];
+        $includeRecalledInRows = $request->boolean('include_recalled') || $bucketFilter === 'recalled';
         $valueAtRiskPaise = 0;
 
         foreach ($batches as $b) {
             $storeTz = OrderNumberGenerator::sanitizeTimezone((string) ($b->store_timezone ?? '')) ?? $ctx->timezone;
             $todayDate = Carbon::now($storeTz)->startOfDay()->toDateString();
-            $expDate = Carbon::parse((string) $b->expiry_date, $storeTz)->startOfDay()->toDateString();
-            $daysLeft = (int) round(
-                Carbon::createFromFormat('!Y-m-d', $todayDate, 'UTC')
-                    ->diffInDays(Carbon::createFromFormat('!Y-m-d', $expDate, 'UTC'), false)
-            );
+            $daysLeft = null;
+            if (! empty($b->expiry_date)) {
+                $expDate = Carbon::parse((string) $b->expiry_date, $storeTz)->startOfDay()->toDateString();
+                $daysLeft = (int) round(
+                    Carbon::createFromFormat('!Y-m-d', $todayDate, 'UTC')
+                        ->diffInDays(Carbon::createFromFormat('!Y-m-d', $expDate, 'UTC'), false)
+                );
+            }
             $qty = (float) $b->qty_remaining;
             $val = (int) round($qty * (int) ($b->cost_paise ?? 0));
+            $isRecalled = (string) ($b->status ?? 'active') === 'recalled';
 
-            $bk = match (true) {
-                $daysLeft < 0 => 'expired',
-                $daysLeft <= 7 => '0_7',
-                $daysLeft <= 30 => '8_30',
-                $daysLeft <= 60 => '31_60',
-                $daysLeft <= 90 => '61_90',
-                default => '90_plus',
-            };
+            $bk = $isRecalled
+                ? 'recalled'
+                : match (true) {
+                    $daysLeft !== null && $daysLeft < 0 => 'expired',
+                    $daysLeft !== null && $daysLeft <= 7 => '0_7',
+                    $daysLeft !== null && $daysLeft <= 30 => '8_30',
+                    $daysLeft !== null && $daysLeft <= 60 => '31_60',
+                    $daysLeft !== null && $daysLeft <= 90 => '61_90',
+                    default => '90_plus',
+                };
 
-            $expiryBucket = match (true) {
-                $daysLeft < 0 => 'expired',
-                $daysLeft <= 7 => 'critical_7d',
-                $daysLeft <= 30 => 'warning_30d',
-                $daysLeft <= 90 => 'upcoming_90d',
-                default => 'healthy',
-            };
+            $expiryBucket = $isRecalled
+                ? 'recalled'
+                : match (true) {
+                    $daysLeft !== null && $daysLeft < 0 => 'expired',
+                    $daysLeft !== null && $daysLeft <= 7 => 'critical_7d',
+                    $daysLeft !== null && $daysLeft <= 30 => 'warning_30d',
+                    $daysLeft !== null && $daysLeft <= 90 => 'upcoming_90d',
+                    default => 'healthy',
+                };
 
             $buckets[$bk]['count']++;
             $buckets[$bk]['qty'] += $qty;
             $buckets[$bk]['value_paise'] += $val;
-            if ($daysLeft <= 30) {
+            if ($isRecalled || ($daysLeft !== null && $daysLeft <= 30)) {
                 $valueAtRiskPaise += $val;
             }
 
-            if ($bucketFilter !== 'all' && $bucketFilter !== $bk && $bucketFilter !== $expiryBucket) {
-                continue;
-            }
-
-            $rows[] = [
+            $entry = [
                 'id' => $b->id,
                 'store_item_id' => $b->store_item_id,
                 'store_id' => $b->store_id,
                 'sku' => $b->sku,
                 'product_name' => $b->product_name,
+                'inventory_classification' => $b->inventory_classification ?? 'company_non_food',
                 'batch_number' => $b->batch_number,
+                'status' => (string) ($b->status ?? 'active'),
                 'location_name' => $b->location_name,
                 'supplier_name' => $b->supplier_name,
+                'manufacturing_date' => $b->manufacturing_date ?? null,
                 'expiry_date' => $b->expiry_date,
+                'recalled_at' => $b->recalled_at ?? null,
+                'recall_reason' => $b->recall_reason ?? null,
+                'markdown_price_paise' => isset($b->markdown_price_paise) ? (int) $b->markdown_price_paise : null,
+                'markdown_pct' => isset($b->markdown_pct) ? (float) $b->markdown_pct : null,
+                'markdown_applied_at' => $b->markdown_applied_at ?? null,
                 'days_left' => $daysLeft,
                 'days_to_expiry' => $daysLeft,
                 'bucket' => $bk,
@@ -1032,18 +1146,33 @@ class ReportsV2Controller
                 'qty_remaining' => round($qty, 2),
                 'value_paise' => $val,
             ];
+
+            if ($isRecalled) {
+                $recalledRows[] = $entry;
+                if (! $includeRecalledInRows) {
+                    continue;
+                }
+            }
+
+            if ($bucketFilter !== 'all' && $bucketFilter !== $bk && $bucketFilter !== $expiryBucket) {
+                continue;
+            }
+
+            $rows[] = $entry;
         }
 
         return ApiResponse::ok([
-            'meta' => $ctx->meta(),
+            'meta' => $ctx->meta() + ['inventory_classification' => $classFilter !== '' ? $classFilter : 'all'],
             'kpis' => [
-                'total_batches' => $batches->count(),
+                'total_batches' => count($rows),
+                'recalled_count' => $buckets['recalled']['count'],
                 'expired_count' => $buckets['expired']['count'],
                 'expiring_30d_count' => $buckets['0_7']['count'] + $buckets['8_30']['count'],
                 'value_at_risk_paise' => $valueAtRiskPaise,
             ],
             'buckets' => $buckets,
             'rows' => $rows,
+            'recalled_batches' => $recalledRows,
         ]);
     }
 
@@ -1472,28 +1601,66 @@ class ReportsV2Controller
         }
         $grossSalesPaise = max(0, $salesTotalPaise - $salesTaxPaise);
 
-        // Sales returns (streamed via cursor)
+        // Sales returns — tax-exclusive credit note lines matching FinancialReportService::profitAndLoss()
         $salesReturnPaise = 0;
         $salesReturnCount = 0;
-        $creditNotesCursor = DB::table('sale_credit_notes as cn')
-            ->join('sales as s', 's.id', '=', 'cn.sale_id')
-            ->where('cn.tenant_id', $tenantId)
-            ->whereBetween('cn.created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
-            ->select(['cn.total_paise', 'cn.created_at'])
-            ->cursor();
+        $returnedCogsAvgPaise = 0;
+        $returnedCogsFifoPaise = 0;
+        if (Schema::hasTable('sale_credit_notes')) {
+            $cnHeaders = DB::table('sale_credit_notes as cn')
+                ->join('sales as s', 's.id', '=', 'cn.sale_id')
+                ->where('cn.tenant_id', $tenantId)
+                ->whereBetween('cn.created_at', [$from, $to])
+                ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                ->select(['cn.id', 'cn.total_paise', 'cn.created_at'])
+                ->get();
 
-        foreach ($creditNotesCursor as $cn) {
-            $salesReturnCount++;
-            $amt = (int) $cn->total_paise;
-            $salesReturnPaise += $amt;
-            $d = Carbon::parse($cn->created_at)->setTimezone($tz)->toDateString();
-            $daily[$d] = $daily[$d] ?? ['date' => $d, 'sales_paise' => 0, 'purchases_paise' => 0, 'returns_paise' => 0, 'expenses_paise' => 0];
-            $daily[$d]['returns_paise'] += $amt;
+            $salesReturnCount = $cnHeaders->count();
+            $cnIds = $cnHeaders->pluck('id')->all();
+
+            if ($cnIds !== [] && Schema::hasTable('sale_credit_note_lines')) {
+                $hasUnitCostCol = Schema::hasColumn('sale_lines', 'unit_cost_paise');
+                $costExpr = $hasUnitCostCol
+                    ? 'COALESCE(sl.unit_cost_paise, si.cost_paise, 0)'
+                    : 'COALESCE(si.cost_paise, 0)';
+
+                $exTaxByCn = [];
+                foreach (array_chunk($cnIds, 1000) as $chunkCnIds) {
+                    $lineAggs = DB::table('sale_credit_note_lines as cnl')
+                        ->join('sale_lines as sl', 'sl.id', '=', 'cnl.sale_line_id')
+                        ->leftJoin('store_items as si', 'si.id', '=', 'sl.store_item_id')
+                        ->whereIn('cnl.credit_note_id', $chunkCnIds)
+                        ->groupBy('cnl.credit_note_id')
+                        ->selectRaw("cnl.credit_note_id, COALESCE(SUM(CASE WHEN sl.qty > 0 THEN ROUND(sl.taxable_paise * cnl.qty / sl.qty) ELSE cnl.total_paise END), 0) as ex_tax_paise, COALESCE(SUM(cnl.qty * {$costExpr}), 0) as ret_cogs_paise")
+                        ->get();
+                    foreach ($lineAggs as $la) {
+                        $exTaxByCn[(string) $la->credit_note_id] = (int) round((float) $la->ex_tax_paise);
+                        $retCogs = (int) round((float) $la->ret_cogs_paise);
+                        $returnedCogsAvgPaise += $retCogs;
+                        $returnedCogsFifoPaise += $retCogs;
+                    }
+                }
+
+                foreach ($cnHeaders as $cn) {
+                    $amt = $exTaxByCn[(string) $cn->id] ?? (int) $cn->total_paise;
+                    $salesReturnPaise += $amt;
+                    $d = Carbon::parse($cn->created_at)->setTimezone($tz)->toDateString();
+                    $daily[$d] = $daily[$d] ?? ['date' => $d, 'sales_paise' => 0, 'purchases_paise' => 0, 'returns_paise' => 0, 'expenses_paise' => 0];
+                    $daily[$d]['returns_paise'] += $amt;
+                }
+            } else {
+                foreach ($cnHeaders as $cn) {
+                    $amt = (int) $cn->total_paise;
+                    $salesReturnPaise += $amt;
+                    $d = Carbon::parse($cn->created_at)->setTimezone($tz)->toDateString();
+                    $daily[$d] = $daily[$d] ?? ['date' => $d, 'sales_paise' => 0, 'purchases_paise' => 0, 'returns_paise' => 0, 'expenses_paise' => 0];
+                    $daily[$d]['returns_paise'] += $amt;
+                }
+            }
         }
-        $netRevenuePaise = $grossSalesPaise - $salesReturnPaise;
+        $netRevenuePaise = max(0, $grossSalesPaise - $salesReturnPaise);
 
-        // COGS (Weighted Avg & FIFO via SQL JOIN + cursor — avoids OOM & >65,535 bind parameter crash on PG, DB-36)
+        // COGS (Weighted Avg & FIFO via SQL JOIN + cursor — net of returned COGS matching FinancialReportService)
         $cogsAvgPaise = 0;
         $cogsFifoPaise = 0;
         if ($salesCount > 0) {
@@ -1527,6 +1694,8 @@ class ReportsV2Controller
                 $cogsFifoPaise += isset($batchCosts[$l->id]) ? (int) round((float) $batchCosts[$l->id]) : $avgLine;
             }
         }
+        $cogsAvgPaise = max(0, $cogsAvgPaise - $returnedCogsAvgPaise);
+        $cogsFifoPaise = max(0, $cogsFifoPaise - $returnedCogsFifoPaise);
 
         // Operating Expenses (streamed via cursor)
         $fromStr = $from->copy()->setTimezone($tz)->toDateString();
@@ -1686,6 +1855,17 @@ class ReportsV2Controller
         $tenantId = $ctx->tenantId;
         $tz = $ctx->timezone;
         $daysInRange = max(1, (int) $ctx->from->diffInDays($ctx->to) + 1);
+        $classFilter = strtolower(trim((string) $request->query('inventory_classification', '')));
+        $valuationMethod = InventoryReportService::resolveValuationMethod(
+            $tenantId,
+            $request->query('valuation_method') ? (string) $request->query('valuation_method') : null,
+        );
+        $reportPrefs = TenantSettings::forTenant($tenantId)['report_preferences'] ?? [];
+        $deadStockDays = max(7, min(730, (int) ($request->query('dead_stock_days') ?: ($reportPrefs['dead_stock_days'] ?? 90))));
+        $hasInvClassCol = Schema::hasColumn('store_items', 'inventory_classification');
+        $hasMaxStockCol = Schema::hasColumn('store_items', 'max_stock');
+        $hasReorderQtyCol = Schema::hasColumn('store_items', 'reorder_qty');
+        $hasShelfLifeCols = Schema::hasColumn('store_items', 'shelf_life_value');
 
         $storesMap = DB::table('stores')
             ->where('tenant_id', $tenantId)
@@ -1701,6 +1881,35 @@ class ReportsV2Controller
         $unitsMap = DB::table('tenant_units')->where('tenant_id', $tenantId)->pluck('short_name', 'id');
         $suppliersMap = DB::table('suppliers')->where('tenant_id', $tenantId)->whereNull('deleted_at')->pluck('name', 'id');
 
+        $itemSelect = [
+            'si.id',
+            'si.store_id',
+            'si.sku',
+            'si.name_override',
+            'si.master_product_id',
+            'si.category_id',
+            'si.unit_id',
+            'si.cost_paise',
+            'si.reorder_point',
+            'si.status',
+            'si.details',
+            DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
+            DB::raw('COALESCE(sb.reserved, 0) as reserved'),
+        ];
+        if ($hasInvClassCol) {
+            $itemSelect[] = DB::raw("COALESCE(si.inventory_classification, 'company_non_food') as inventory_classification");
+        }
+        if ($hasMaxStockCol) {
+            $itemSelect[] = 'si.max_stock';
+        }
+        if ($hasReorderQtyCol) {
+            $itemSelect[] = 'si.reorder_qty';
+        }
+        if ($hasShelfLifeCols) {
+            $itemSelect[] = 'si.shelf_life_value';
+            $itemSelect[] = 'si.shelf_life_unit';
+        }
+
         // 1. Live Stock Items & Balances (Tab 1: Stock Value)
         $items = DB::table('store_items as si')
             ->leftJoin('stock_balances as sb', function ($j): void {
@@ -1709,21 +1918,8 @@ class ReportsV2Controller
             ->where('si.tenant_id', $tenantId)
             ->whereNull('si.deleted_at')
             ->when(! empty($targetStoreIds), fn ($q) => $q->whereIn('si.store_id', $targetStoreIds))
-            ->get([
-                'si.id',
-                'si.store_id',
-                'si.sku',
-                'si.name_override',
-                'si.master_product_id',
-                'si.category_id',
-                'si.unit_id',
-                'si.cost_paise',
-                'si.reorder_point',
-                'si.status',
-                'si.details',
-                DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
-                DB::raw('COALESCE(sb.reserved, 0) as reserved'),
-            ]);
+            ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
+            ->get($itemSelect);
 
         $masterIds = $items->pluck('master_product_id')->filter()->unique()->values()->all();
         $masterNames = collect();
@@ -1734,6 +1930,7 @@ class ReportsV2Controller
         }
 
         $itemIds = $items->pluck('id')->all();
+        $fifoValuesByItem = InventoryReportService::computeFifoValues($tenantId, $items);
         $supplierLinkByItem = collect();
         foreach (array_chunk($itemIds, 1000) as $chunkItemIds) {
             $chunkLinks = DB::table('supplier_products')
@@ -1748,8 +1945,27 @@ class ReportsV2Controller
             }
         }
 
+        // Items with any sale within the configured dead_stock_days threshold
+        $deadStockCutoff = now()->subDays($deadStockDays);
+        $recentlySoldItemIds = [];
+        foreach (array_chunk($itemIds, 1000) as $chunkItemIds) {
+            $soldIds = DB::table('sale_lines as sl')
+                ->join('sales as s', 's.id', '=', 'sl.sale_id')
+                ->where('s.tenant_id', $tenantId)
+                ->whereNotIn('s.status', ['voided', 'cancelled'])
+                ->where('s.created_at', '>=', $deadStockCutoff)
+                ->whereIn('sl.store_item_id', $chunkItemIds)
+                ->distinct()
+                ->pluck('sl.store_item_id');
+            foreach ($soldIds as $sid) {
+                $recentlySoldItemIds[(string) $sid] = true;
+            }
+        }
+
         $itemIndex = [];
         $totalStockValuePaise = 0;
+        $totalWeightedAvgValuePaise = 0;
+        $totalFifoValuePaise = 0;
         $totalUnitsOnHand = 0.0;
         $inStockCount = 0;
         $lowStockCount = 0;
@@ -1759,8 +1975,17 @@ class ReportsV2Controller
         foreach ($items as $it) {
             $onHand = max(0.0, (float) $it->on_hand - (float) $it->reserved);
             $reorder = (float) ($it->reorder_point ?? 0);
+            $maxStock = isset($it->max_stock) && $it->max_stock !== null ? (float) $it->max_stock : null;
+            $reorderQty = isset($it->reorder_qty) && $it->reorder_qty !== null ? (float) $it->reorder_qty : null;
+            $invClass = (string) ($it->inventory_classification ?? 'company_non_food');
+            $shelfLifeDays = InventoryReportService::shelfLifeInDays(
+                isset($it->shelf_life_value) && $it->shelf_life_value !== null ? (int) $it->shelf_life_value : null,
+                $it->shelf_life_unit ?? null,
+            );
             $costPaise = (int) ($it->cost_paise ?? 0);
-            $valuePaise = (int) round($onHand * $costPaise);
+            $weightedAvgVal = (int) round($onHand * $costPaise);
+            $fifoVal = (int) ($fifoValuesByItem[(string) $it->id] ?? $weightedAvgVal);
+            $valuePaise = $valuationMethod === 'fifo' ? $fifoVal : $weightedAvgVal;
             $details = is_string($it->details) ? (json_decode($it->details, true) ?: []) : (is_array($it->details) ? $it->details : []);
             $prefSupId = $details['preferred_supplier_id'] ?? ($supplierLinkByItem[$it->id] ?? null);
             $supName = $prefSupId ? ($suppliersMap[$prefSupId] ?? null) : null;
@@ -1781,6 +2006,8 @@ class ReportsV2Controller
             }
 
             $totalStockValuePaise += $valuePaise;
+            $totalWeightedAvgValuePaise += $weightedAvgVal;
+            $totalFifoValuePaise += $fifoVal;
             $totalUnitsOnHand += $onHand;
 
             $catTotals[$catName] = $catTotals[$catName] ?? ['category' => $catName, 'value_paise' => 0, 'sku_count' => 0, 'units' => 0.0];
@@ -1795,13 +2022,19 @@ class ReportsV2Controller
                 'location_role' => (string) ($loc->location_role ?? 'store'),
                 'name' => $name,
                 'sku' => (string) $it->sku,
+                'inventory_classification' => $invClass,
                 'category' => (string) $catName,
                 'supplier_name' => $supName ? (string) $supName : null,
                 'unit_short' => (string) $unitShort,
                 'on_hand' => round($onHand, 3),
                 'reorder_point' => round($reorder, 3),
+                'max_stock' => $maxStock !== null ? round($maxStock, 3) : null,
+                'reorder_qty' => $reorderQty !== null ? round($reorderQty, 3) : null,
+                'shelf_life_days' => $shelfLifeDays,
                 'cost_paise' => $costPaise,
                 'value_paise' => $valuePaise,
+                'weighted_avg_value_paise' => $weightedAvgVal,
+                'fifo_value_paise' => $fifoVal,
                 'status' => $stockStatus,
             ];
         }
@@ -2000,8 +2233,9 @@ class ReportsV2Controller
             $avgStock = max(0.5, $onHand + ($movedQty / 2.0));
             $turnoverRatio = $movedQty > 0 ? round(($movedQty / $avgStock) * (365.0 / $daysInRange), 2) : 0.0;
             $daysOfCover = $avgDaily > 0.0001 ? round($onHand / $avgDaily, 1) : null;
+            $soldWithinDeadWindow = isset($recentlySoldItemIds[$itemId]) || $movedQty > 0.0001;
 
-            if ($movedQty <= 0.0001 && $onHand > 0) {
+            if (! $soldWithinDeadWindow && $onHand > 0) {
                 $velocity = 'dead';
                 $deadCount++;
                 $deadValuePaise += (int) $meta['value_paise'];
@@ -2024,6 +2258,7 @@ class ReportsV2Controller
                 'store_item_id' => $itemId,
                 'name' => $meta['name'],
                 'sku' => $meta['sku'],
+                'inventory_classification' => $meta['inventory_classification'],
                 'location_name' => $meta['location_name'],
                 'unit_short' => $meta['unit_short'],
                 'on_hand' => $onHand,
@@ -2034,9 +2269,34 @@ class ReportsV2Controller
                 'velocity' => $velocity,
             ];
 
-            // Reorder Forecast: 14-day target cover or 2x reorder point
+            // Reorder Forecast: 14-day target cover or 2x reorder point, respecting max_stock and Class #1 Perishable shelf-life cap (65% x shelf_life x velocity)
+            $maxStock = $meta['max_stock'];
+            $reorderQtyCfg = $meta['reorder_qty'];
+            $shelfLifeDays = $meta['shelf_life_days'];
+            $isPerishable = ($meta['inventory_classification'] ?? 'company_non_food') === 'company_perishable';
+
             $targetStock = max($reorder * 2.0, $avgDaily * 14.0);
+            if ($maxStock !== null && $maxStock > 0) {
+                $targetStock = min($targetStock, $maxStock);
+            }
             $suggestedQty = max(0.0, ceil($targetStock - $onHand));
+            if ($reorderQtyCfg !== null && $reorderQtyCfg > 0 && ($onHand <= $reorder || $onHand <= 0.0001)) {
+                $suggestedQty = max($suggestedQty, ceil($reorderQtyCfg));
+            }
+            if ($maxStock !== null && $maxStock > 0) {
+                $suggestedQty = min($suggestedQty, max(0.0, floor($maxStock - $onHand)));
+            }
+
+            $shelfLifeCapped = false;
+            if ($isPerishable && $shelfLifeDays !== null && $shelfLifeDays > 0 && $avgDaily > 0.0001) {
+                $maxSafeOrder = floor($shelfLifeDays * 0.65 * $avgDaily);
+                $maxSafeAdditional = max(0.0, $maxSafeOrder - $onHand);
+                if ($suggestedQty > $maxSafeAdditional) {
+                    $suggestedQty = $maxSafeAdditional;
+                    $shelfLifeCapped = true;
+                }
+            }
+
             $isCritical = $onHand <= 0.0001 || ($daysOfCover !== null && $daysOfCover <= 3.0);
             $isWarning = ! $isCritical && (($reorder > 0 && $onHand <= $reorder) || ($daysOfCover !== null && $daysOfCover <= 10.0));
             $urgency = $isCritical ? 'critical' : ($isWarning ? 'warning' : 'healthy');
@@ -2046,8 +2306,11 @@ class ReportsV2Controller
                 if ($isCritical) {
                     $criticalCount++;
                 }
-                if ($suggestedQty <= 0 && $reorder > 0) {
+                if ($suggestedQty <= 0 && $reorder > 0 && ! $shelfLifeCapped && ($maxStock === null || $onHand < $maxStock)) {
                     $suggestedQty = max(1.0, ceil($reorder));
+                    if ($maxStock !== null && $maxStock > 0) {
+                        $suggestedQty = min($suggestedQty, max(0.0, floor($maxStock - $onHand)));
+                    }
                 }
                 $estCost = (int) round($suggestedQty * (int) $meta['cost_paise']);
                 $suggestedOrderUnits += $suggestedQty;
@@ -2060,11 +2323,15 @@ class ReportsV2Controller
                 'store_item_id' => $itemId,
                 'name' => $meta['name'],
                 'sku' => $meta['sku'],
+                'inventory_classification' => $meta['inventory_classification'],
                 'location_name' => $meta['location_name'],
                 'supplier_name' => $meta['supplier_name'],
                 'unit_short' => $meta['unit_short'],
                 'on_hand' => $onHand,
                 'reorder_point' => $reorder,
+                'max_stock' => $maxStock,
+                'shelf_life_days' => $shelfLifeDays,
+                'shelf_life_capped' => $shelfLifeCapped,
                 'avg_daily_usage' => round($avgDaily, 2),
                 'days_until_stockout' => $daysOfCover,
                 'suggested_reorder_qty' => $suggestedQty,
@@ -2220,10 +2487,16 @@ class ReportsV2Controller
                 'to' => $ctx->to->toDateString(),
                 'days' => $daysInRange,
                 'store_id' => $ctx->storeId,
+                'valuation_method' => $valuationMethod,
+                'dead_stock_days' => $deadStockDays,
+                'inventory_classification' => $classFilter !== '' ? $classFilter : 'all',
             ],
             'stock_value' => [
                 'kpis' => [
+                    'valuation_method' => $valuationMethod,
                     'total_stock_value_paise' => $totalStockValuePaise,
+                    'weighted_avg_stock_value_paise' => $totalWeightedAvgValuePaise,
+                    'fifo_stock_value_paise' => $totalFifoValuePaise,
                     'total_skus' => count($itemIndex),
                     'in_stock_skus' => $inStockCount,
                     'low_stock_skus' => $lowStockCount,

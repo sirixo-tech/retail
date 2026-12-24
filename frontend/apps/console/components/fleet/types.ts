@@ -11,13 +11,69 @@ export type FleetFuelType = "petrol" | "diesel" | "cng" | "electric";
 
 export type FleetVehicleStatus = "idle" | "in_transit" | "delayed" | "maintenance" | "inactive";
 
-export type FleetTripKind = "customer_delivery" | "branch_replenishment" | "mixed";
+export type FleetTripKind =
+  | "customer_delivery"
+  | "branch_replenishment"
+  | "mixed"
+  | "morning_subscription";
 
 export type FleetTripStatus = "planned" | "in_transit" | "delayed" | "on_hold" | "completed" | "cancelled";
 
-export type FleetStopType = "hub_pickup" | "customer_order" | "branch_transfer" | "org_indent";
+export type FleetStopType =
+  | "hub_pickup"
+  | "customer_order"
+  | "branch_transfer"
+  | "org_indent"
+  | "subscription_drop";
 
 export type FleetStopStatus = "pending" | "en_route" | "arrived" | "completed" | "delayed" | "skipped" | "on_hold";
+
+export type FleetTelemetryPriority = "hardware_primary" | "driver_primary" | "latest_wins";
+
+export type FleetTelemetrySource = "hardware_gps" | "driver_app" | "manual" | "none";
+
+export type FleetGpsProvider =
+  | "traccar"
+  | "osmand"
+  | "teltonika"
+  | "concox_gt06"
+  | "ais140"
+  | "obd2"
+  | "fleetx"
+  | "loconav"
+  | "generic_webhook"
+  | "mqtt";
+
+export type FleetGpsAuthMode = "device_token" | "hmac_sha256" | "tenant_webhook_imei";
+
+export type FleetGpsDeviceStatus = "provisioned" | "online" | "offline" | "tampered" | "disabled";
+
+export type FleetGeofenceZoneType =
+  | "depot"
+  | "warehouse"
+  | "delivery_zone"
+  | "restricted"
+  | "customer_hub";
+
+export type FleetGeofenceShape = "circle" | "polygon";
+
+export type FleetAlertType =
+  | "overspeed"
+  | "geofence_enter"
+  | "geofence_exit"
+  | "temp_breach_high"
+  | "temp_breach_low"
+  | "door_open_breach"
+  | "gps_offline"
+  | "power_cut_tamper"
+  | "sos_panic"
+  | "harsh_braking"
+  | "unauthorized_movement"
+  | "eta_delayed";
+
+export type FleetAlertSeverity = "info" | "warning" | "critical";
+
+export type FleetAlertStatus = "open" | "acknowledged" | "resolved";
 
 export type FleetTripStopDto = {
   id: string;
@@ -91,12 +147,197 @@ export type FleetVehicleDto = {
   last_heading_deg: number | null;
   last_speed_kmh: number;
   last_telemetry_at: string | null;
+  // Live Hardware GPS Telematics & Cold-Chain fields
+  is_cold_chain?: boolean;
+  target_temp_min_c?: number | null;
+  target_temp_max_c?: number | null;
+  speed_limit_kmh?: number | null;
+  telemetry_priority?: FleetTelemetryPriority;
+  last_telemetry_source?: FleetTelemetrySource;
+  last_hardware_gps_at?: string | null;
+  last_driver_gps_at?: string | null;
+  last_ignition_on?: boolean | null;
+  last_temp_c?: number | null;
+  last_door_open?: boolean | null;
+  last_odometer_km?: number | null;
+  last_battery_v?: number | null;
   insurance_expires_on: string | null;
   rc_number: string | null;
   notes: string | null;
   current_load_kg: number;
   free_capacity_kg: number;
   active_trip: FleetTripDto | null;
+};
+
+export type FleetVehicle = FleetVehicleDto;
+
+export type FleetGpsDevice = {
+  id: string;
+  vehicle_id: string | null;
+  vehicle_code?: string | null;
+  vehicle_name?: string | null;
+  imei: string;
+  serial_number: string | null;
+  device_model: string | null;
+  sim_msisdn: string | null;
+  sim_iccid: string | null;
+  provider: FleetGpsProvider;
+  auth_mode: FleetGpsAuthMode;
+  has_ignition_sensor: boolean;
+  has_temp_sensor: boolean;
+  has_fuel_sensor: boolean;
+  has_door_sensor: boolean;
+  has_obd2: boolean;
+  status: FleetGpsDeviceStatus;
+  last_seen_at: string | null;
+  last_ip: string | null;
+  last_battery_v: number | null;
+  last_ext_power_v: number | null;
+  last_gsm_signal_pct: number | null;
+  last_satellites: number | null;
+  firmware_version: string | null;
+  created_at: string | null;
+  ingest_token?: string | null;
+  webhook_secret?: string | null;
+};
+
+export type FleetGpsDevicesIndexPayload = {
+  devices: FleetGpsDevice[];
+  has_tenant_webhook_secret: boolean;
+  ingest_endpoints: {
+    traccar: string;
+    osmand: string;
+    webhook: string;
+  };
+};
+
+export type FleetGpsDevicePingStatus = {
+  id: string;
+  imei: string;
+  status: FleetGpsDeviceStatus;
+  is_live: boolean;
+  seconds_since_last_ping: number | null;
+  last_seen_at: string | null;
+  last_ip: string | null;
+  last_battery_v: number | null;
+  last_ext_power_v: number | null;
+  last_gsm_signal_pct: number | null;
+  last_satellites: number | null;
+  vehicle_id: string | null;
+  vehicle_code: string | null;
+  last_raw_payload?: Record<string, unknown> | null;
+};
+
+export type DetectedTracker = {
+  imei: string;
+  provider: string;
+  lat: number | null;
+  lng: number | null;
+  speed_kmh: number | null;
+  last_ip: string | null;
+  detected_at: string;
+};
+
+export type FleetGeofence = {
+  id: string;
+  store_id: string | null;
+  name: string;
+  zone_type: FleetGeofenceZoneType;
+  shape: FleetGeofenceShape;
+  center_lat: number | null;
+  center_lng: number | null;
+  radius_m: number | null;
+  polygon_coords: Array<{ lat: number; lng: number } | [number, number]> | null;
+  alert_on_enter: boolean;
+  alert_on_exit: boolean;
+  is_active: boolean;
+  applies_to_vehicle_ids: string[] | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type FleetAlert = {
+  id: string;
+  vehicle_id: string;
+  vehicle_code?: string | null;
+  vehicle_name?: string | null;
+  device_id: string | null;
+  trip_id: string | null;
+  driver_id: string | null;
+  alert_type: FleetAlertType;
+  severity: FleetAlertSeverity;
+  title: string;
+  message: string | null;
+  lat: number | null;
+  lng: number | null;
+  metric_value: number | null;
+  threshold_value: number | null;
+  status: FleetAlertStatus;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  metadata?: Record<string, unknown> | null;
+  created_at: string | null;
+};
+
+export type FleetAlertsPayload = {
+  alerts: FleetAlert[];
+  summary: {
+    open: number;
+    critical_open: number;
+  };
+};
+
+export type TripPlaybackPoint = {
+  id: string;
+  lat: number;
+  lng: number;
+  speed_kmh: number;
+  heading_deg: number | null;
+  source: FleetTelemetrySource | string;
+  device_id: string | null;
+  ignition_on: boolean | null;
+  temp_c: number | null;
+  door_open: boolean | null;
+  odometer_km: number | null;
+  battery_v: number | null;
+  satellites: number | null;
+  gsm_signal_pct: number | null;
+  event_code: string | null;
+  recorded_at: string | null;
+};
+
+export type TripPlaybackStats = {
+  point_count: number;
+  distance_km: number;
+  max_speed_kmh: number;
+  avg_speed_kmh: number;
+  min_temp_c: number | null;
+  max_temp_c: number | null;
+};
+
+export type TripPlaybackPayload = {
+  trip: {
+    id: string;
+    trip_number: string;
+    status: FleetTripStatus;
+    vehicle_id: string;
+    vehicle_code?: string | null;
+    started_at: string | null;
+    completed_at: string | null;
+  };
+  stats: TripPlaybackStats;
+  points: TripPlaybackPoint[];
+  alerts: FleetAlert[];
+};
+
+export type VehicleHistoryPayload = {
+  vehicle_id: string;
+  vehicle_code: string;
+  from: string;
+  to: string;
+  stats: TripPlaybackStats;
+  points: TripPlaybackPoint[];
 };
 
 export type FleetDriverRowDto = {

@@ -22,15 +22,45 @@ import {
   type SoundTone,
 } from "./pos-types";
 
+export function getEffectiveAvailable(item: {
+  available?: number | null;
+  onHand?: number | null;
+  reserved?: number | null;
+}): number {
+  if (item.available != null && Number.isFinite(Number(item.available))) {
+    return Number(item.available);
+  }
+  return Math.max(0, Number(item.onHand ?? 0) - Number(item.reserved ?? 0));
+}
+
+export function isItemOutOfStock(item: {
+  isAvailable?: boolean;
+  trackStock?: boolean;
+  available?: number | null;
+  onHand?: number | null;
+  reserved?: number | null;
+}): boolean {
+  return (
+    item.isAvailable === false ||
+    (item.trackStock !== false && getEffectiveAvailable(item) <= 0.0001)
+  );
+}
+
 export function loadPosSettings(): PosSettings {
   if (typeof window === "undefined") return defaultPosSettings;
   try {
     const raw = localStorage.getItem(POS_SETTINGS_KEY);
     if (!raw) return defaultPosSettings;
-    const parsed = JSON.parse(raw) as Partial<PosSettings>;
+    const parsed = JSON.parse(raw) as Partial<PosSettings> & { defaultPayMethod?: string };
+    const rawPayMethod = parsed.defaultPayMethod;
+    const safePayMethod: PosSettings["defaultPayMethod"] =
+      rawPayMethod === "upi" || rawPayMethod === "card" || rawPayMethod === "cash"
+        ? rawPayMethod
+        : "cash";
     return {
       ...defaultPosSettings,
       ...parsed,
+      defaultPayMethod: safePayMethod,
       allowOversell: false,
       tapSound: parsed.tapSound ?? true,
       cartPosition: parsed.cartPosition ?? "right",

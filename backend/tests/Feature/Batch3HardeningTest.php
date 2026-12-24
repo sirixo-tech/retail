@@ -262,12 +262,16 @@ class Batch3HardeningTest extends TestCase
         $owner = User::query()->where('email', 'owner@staging-mart.test')->firstOrFail();
         $tenant = Tenant::query()->where('slug', 'staging-mart')->firstOrFail();
         $store = Store::query()->where('tenant_id', $tenant->id)->firstOrFail();
-        $item = app(TenantContext::class)->withoutTenantScope(
-            fn () => StoreItem::query()->where('tenant_id', $tenant->id)->where('store_id', $store->id)->firstOrFail()
-        );
-
-        // Clear stock_ledger_entries for this item so itemLedger exercises the sale_lines fallback
-        DB::table('stock_ledger_entries')->where('store_item_id', $item->id)->delete();
+        // Use a fresh store item with zero stock_ledger_entries so itemLedger exercises the sale_lines fallback
+        // (avoids DELETE on append-only stock_ledger_entries which is blocked by PostgreSQL immutability trigger).
+        $item = app(TenantContext::class)->actingAsTenant((string) $tenant->id, fn () => StoreItem::query()->create([
+            'tenant_id' => $tenant->id,
+            'store_id' => $store->id,
+            'sku' => 'VOID-FALLBACK-B3',
+            'name_override' => 'Voided Fallback Item',
+            'track_stock' => true,
+            'status' => 'active',
+        ]));
 
         $voidSaleId = (string) Str::uuid7();
         DB::table('sales')->insert([

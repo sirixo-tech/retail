@@ -64,6 +64,12 @@ class StoreItemController
             $query->where('store_items.category_id', $categoryId);
         }
 
+        $invClassFilter = strtolower(trim((string) $request->query('inventory_classification', '')));
+        if (in_array($invClassFilter, ['company_perishable', 'company_non_food'], true)
+            && Schema::hasColumn('store_items', 'inventory_classification')) {
+            $query->where('store_items.inventory_classification', $invClassFilter);
+        }
+
         if (strtolower(trim((string) $request->query('channel', ''))) === 'pos' || $request->boolean('available_only')) {
             $query->where(function ($sub): void {
                 $sub->whereNull('store_items.category_id')
@@ -239,8 +245,26 @@ class StoreItemController
             ->get(['store_item_id', 'on_hand', 'reserved'])
             ->keyBy('store_item_id');
         $pricesByItem = ActiveItemPrice::forItems($itemIds);
+        $todayDate = now()->toDateString();
+        $hasMarkdownCols = Schema::hasTable('stock_batches') && Schema::hasColumn('stock_batches', 'markdown_price_paise');
+        $batchesByItem = (Schema::hasTable('stock_batches') && $itemIds !== [])
+            ? DB::table('stock_batches')
+                ->where('tenant_id', $model->tenant_id)
+                ->whereIn('store_item_id', $itemIds)
+                ->where('status', 'active')
+                ->where('qty_remaining', '>', 0)
+                ->where(function ($q) use ($todayDate): void {
+                    $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $todayDate);
+                })
+                ->orderByRaw('expiry_date ASC NULLS LAST')
+                ->orderBy('created_at')
+                ->get($hasMarkdownCols
+                    ? ['id', 'store_item_id', 'batch_number', 'manufacturing_date', 'expiry_date', 'qty_remaining', 'cost_paise', 'markdown_price_paise', 'markdown_pct', 'status']
+                    : ['id', 'store_item_id', 'batch_number', 'manufacturing_date', 'expiry_date', 'qty_remaining', 'cost_paise', 'status'])
+                ->groupBy('store_item_id')
+            : collect();
 
-        $mapped = $rows->map(function (StoreItem $item) use ($model, $mastersById, $taxClassesById, $taxCalculator, $isCompositionDealer, $categories, $brands, $units, $suppliersById, $mappedSuppliersByItem, $inTransit, $balancesByItem, $pricesByItem) {
+        $mapped = $rows->map(function (StoreItem $item) use ($model, $mastersById, $taxClassesById, $taxCalculator, $isCompositionDealer, $categories, $brands, $units, $suppliersById, $mappedSuppliersByItem, $inTransit, $balancesByItem, $pricesByItem, $batchesByItem) {
             $master = $item->master_product_id ? $mastersById->get((string) $item->master_product_id) : null;
             $taxClass = ($master && $master->tax_class_id) ? $taxClassesById->get((string) $master->tax_class_id) : null;
             $resolvedTax = $taxCalculator->resolveLineRates($model, $item, $taxClass, $isCompositionDealer);
@@ -254,11 +278,24 @@ class StoreItemController
             $stockStatus = $this->computeStockStatus($trackStock, $availableQty, $reorderLevel);
             $details = is_array($item->details) ? $item->details : [];
             $unitRow = $item->unit_id ? ($units[$item->unit_id] ?? null) : null;
-            $prefSupplierId = ! empty($details['preferred_supplier_id'])
-                ? (string) $details['preferred_supplier_id']
-                : ($mappedSuppliersByItem[$item->id] ?? null);
+            $prefSupplierId = ! empty($item->preferred_supplier_id)
+                ? (string) $item->preferred_supplier_id
+                : (! empty($details['preferred_supplier_id'])
+                    ? (string) $details['preferred_supplier_id']
+                    : ($mappedSuppliersByItem[$item->id] ?? null));
             $prefSupplierName = $prefSupplierId ? ($suppliersById[$prefSupplierId] ?? null) : null;
             $costPaise = (int) ($item->cost_paise ?? 0);
+            $activeBatches = ($batchesByItem->get($item->id) ?? collect())->map(static fn ($b): array => [
+                'id' => (string) $b->id,
+                'batch_number' => (string) $b->batch_number,
+                'manufacturing_date' => $b->manufacturing_date ?? null,
+                'expiry_date' => $b->expiry_date ?? null,
+                'qty_remaining' => (float) $b->qty_remaining,
+                'cost_paise' => (int) ($b->cost_paise ?? 0),
+                'markdown_price_paise' => isset($b->markdown_price_paise) && $b->markdown_price_paise !== null ? (int) $b->markdown_price_paise : null,
+                'markdown_pct' => isset($b->markdown_pct) && $b->markdown_pct !== null ? (float) $b->markdown_pct : null,
+                'status' => (string) ($b->status ?? 'active'),
+            ])->values()->all();
 
             return [
                 'id' => $item->id,
@@ -279,6 +316,7 @@ class StoreItemController
                 'effective_gst_bps' => (int) $resolvedTax['gst_bps'],
                 'effective_cess_bps' => (int) $resolvedTax['cess_bps'],
                 'hsn_code' => ($taxClass && ! empty($taxClass->hsn)) ? (string) $taxClass->hsn : ($item->hsn_code ?? null),
+                'plu_code' => $item->plu_code ?? null,
                 'category_id' => $item->category_id,
                 'sub_category_id' => $item->sub_category_id ?? ($details['sub_category_id'] ?? null),
                 'brand_id' => $item->brand_id,
@@ -294,6 +332,23 @@ class StoreItemController
                 'stock_status' => $stockStatus,
                 'in_transit_qty' => (string) ($inTransit[$item->id] ?? 0),
                 'reorder_point' => (string) $item->reorder_point,
+                'reorder_qty' => $item->reorder_qty !== null ? (string) $item->reorder_qty : null,
+                'max_stock' => $item->max_stock !== null ? (string) $item->max_stock : null,
+                'enable_batch_tracking' => (bool) ($item->enable_batch_tracking ?? false),
+                'inventory_classification' => (string) ($item->inventory_classification ?? 'company_non_food'),
+                'inventory_type' => $item->inventory_type ?? ($details['inventory_type'] ?? null),
+                'manufacturer' => $item->manufacturer ?? ($details['manufacturer'] ?? null),
+                'fssai_license_no' => $item->fssai_license_no ?? ($details['fssai_license_no'] ?? null),
+                'pack_size' => $item->pack_size ?? ($details['pack_size'] ?? null),
+                'pack_config_units' => $item->pack_config_units ?? ($details['pack_config_units'] ?? null),
+                'packaging_type' => $item->packaging_type ?? ($details['packaging_type'] ?? null),
+                'product_form' => $item->product_form ?? ($details['product_form'] ?? null),
+                'selling_format' => $item->selling_format ?? ($details['selling_format'] ?? null),
+                'shelf_life_value' => $item->shelf_life_value !== null ? (int) $item->shelf_life_value : null,
+                'shelf_life_unit' => $item->shelf_life_unit ?? ($details['shelf_life_unit'] ?? null),
+                'storage_type' => $item->storage_type ?? ($details['storage_type'] ?? null),
+                'food_meta' => is_array($item->food_meta) ? $item->food_meta : null,
+                'batches' => $activeBatches,
                 'online_visible' => (bool) $item->online_visible,
                 'is_available' => (bool) ($item->is_available ?? true),
                 'is_returnable' => (bool) ($item->is_returnable ?? true),
@@ -1590,17 +1645,20 @@ class StoreItemController
 
             $sourceLabel = (string) ($r->actor_name ?? 'System');
             $sourceHref = null;
+            $purchaseOrderId = null;
             if ($refId && $ordersMap->has($refId)) {
                 $sourceLabel = 'Order #'.$ordersMap->get($refId);
                 $sourceHref = '/orders/'.$refId;
             } elseif ($refId && $salesMap->has($refId)) {
                 $sourceLabel = 'Sale #'.$salesMap->get($refId);
-                $sourceHref = '/orders';
+                $sourceHref = '/orders/'.$refId;
             } elseif ($refId && $grnsMap->has($refId)) {
                 $g = $grnsMap->get($refId);
+                $purchaseOrderId = ! empty($g->purchase_order_id) ? (string) $g->purchase_order_id : null;
                 $sourceLabel = $g->po_number ? ('PO '.$g->po_number) : ('GRN '.($g->grn_number ?: substr($refId, 0, 8)));
-                $sourceHref = ! empty($g->purchase_order_id) ? ('/purchases/'.$g->purchase_order_id) : '/inventory/purchase-orders';
+                $sourceHref = $purchaseOrderId !== null ? ('/purchases/'.$purchaseOrderId) : '/inventory/purchase-orders';
             } elseif ($refId && $posMap->has($refId)) {
+                $purchaseOrderId = $refId;
                 $sourceLabel = 'PO '.($posMap->get($refId) ?: substr($refId, 0, 8));
                 $sourceHref = '/purchases/'.$refId;
             } elseif ($refId && $transfersMap->has($refId)) {
@@ -1629,6 +1687,7 @@ class StoreItemController
                 'note' => trim((string) ($r->notes ?: $reason)),
                 'reference_type' => $r->reference_type,
                 'reference_id' => $refId,
+                'purchase_order_id' => $purchaseOrderId,
                 'source_label' => $sourceLabel,
                 'source_href' => $sourceHref,
                 'actor_name' => (string) ($r->actor_name ?? 'System'),
@@ -1656,6 +1715,765 @@ class StoreItemController
             'last_page' => max(1, (int) ceil($total / $perPage)),
             'counts' => $counts,
             'item_filter' => $itemFilterMeta,
+        ];
+    }
+
+    /**
+     * GET /api/v1/inventory/movements/{movement}
+     * Full Stock Movement Detail: running balance waterfall, valuation, item/location/actor,
+     * polymorphic linked source document (15+ types), sibling movements, prev/next navigation,
+     * condition buckets, and correlated audit logs.
+     */
+    public function showMovement(Request $request, string $movement): JsonResponse
+    {
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant session required.', 401);
+        }
+        if (! Str::isUuid($movement)) {
+            return ApiResponse::error('resource.not_found', 'Stock movement not found.', 404);
+        }
+
+        $entry = DB::table('stock_ledger_entries')
+            ->where('id', $movement)
+            ->where('tenant_id', $tenantId)
+            ->first();
+        if (! $entry) {
+            return ApiResponse::error('resource.not_found', 'Stock movement not found.', 404);
+        }
+
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $entry->store_id, $tenantId)) {
+            return $denied;
+        }
+
+        $delta = (float) $entry->qty_delta;
+        $reason = (string) ($entry->reason ?? '');
+        $reasonCode = (string) ($entry->reason_code ?? '');
+        $refType = strtolower(trim((string) ($entry->reference_type ?? '')));
+        $refId = $entry->reference_id !== null && trim((string) $entry->reference_id) !== ''
+            ? trim((string) $entry->reference_id)
+            : null;
+        $typeKey = $this->classifyMovementType($reason, $refType, $reasonCode);
+        $kind = match ($typeKey) {
+            'opening' => 'Opening stock',
+            'purchase' => 'Purchase receipt',
+            'sale' => $refType === 'order' || str_contains(strtolower($reason), 'order') ? 'Online order' : 'Sale',
+            'transfer' => $delta >= 0 ? 'Transfer in' : 'Transfer out',
+            'waste' => $reasonCode === 'expired' || str_contains(strtolower($reason), 'expir') ? 'Expired write-off' : 'Waste / Damage',
+            'count' => 'Physical count',
+            default => 'Adjustment',
+        };
+
+        $occurredAt = (string) ($entry->occurred_at ?? $entry->created_at);
+        $createdAt = (string) ($entry->created_at ?? $occurredAt);
+
+        // Computed running balance strictly before this entry
+        $balanceBefore = (float) DB::table('stock_ledger_entries')
+            ->where('tenant_id', $tenantId)
+            ->where('store_id', $entry->store_id)
+            ->where('store_item_id', $entry->store_item_id)
+            ->where(function ($q) use ($occurredAt, $createdAt, $entry): void {
+                $q->where('occurred_at', '<', $occurredAt)
+                    ->orWhere(function ($eq1) use ($occurredAt, $createdAt, $entry): void {
+                        $eq1->where('occurred_at', '=', $occurredAt)
+                            ->where(function ($sub) use ($createdAt, $entry): void {
+                                $sub->where('created_at', '<', $createdAt)
+                                    ->orWhere(function ($eq2) use ($createdAt, $entry): void {
+                                        $eq2->where('created_at', '=', $createdAt)
+                                            ->where('id', '<', $entry->id);
+                                    });
+                            });
+                    });
+            })
+            ->sum('qty_delta');
+        $balanceBefore = round($balanceBefore, 3);
+        $balanceAfter = round($balanceBefore + $delta, 3);
+
+        // Prev / Next movement IDs for stepping through this SKU's ledger at this location
+        $prevMovementId = DB::table('stock_ledger_entries')
+            ->where('tenant_id', $tenantId)
+            ->where('store_id', $entry->store_id)
+            ->where('store_item_id', $entry->store_item_id)
+            ->where(function ($q) use ($occurredAt, $createdAt, $entry): void {
+                $q->where('occurred_at', '<', $occurredAt)
+                    ->orWhere(function ($eq1) use ($occurredAt, $createdAt, $entry): void {
+                        $eq1->where('occurred_at', '=', $occurredAt)
+                            ->where(function ($sub) use ($createdAt, $entry): void {
+                                $sub->where('created_at', '<', $createdAt)
+                                    ->orWhere(function ($eq2) use ($createdAt, $entry): void {
+                                        $eq2->where('created_at', '=', $createdAt)
+                                            ->where('id', '<', $entry->id);
+                                    });
+                            });
+                    });
+            })
+            ->orderByDesc('occurred_at')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->value('id');
+
+        $nextMovementId = DB::table('stock_ledger_entries')
+            ->where('tenant_id', $tenantId)
+            ->where('store_id', $entry->store_id)
+            ->where('store_item_id', $entry->store_item_id)
+            ->where(function ($q) use ($occurredAt, $createdAt, $entry): void {
+                $q->where('occurred_at', '>', $occurredAt)
+                    ->orWhere(function ($eq1) use ($occurredAt, $createdAt, $entry): void {
+                        $eq1->where('occurred_at', '=', $occurredAt)
+                            ->where(function ($sub) use ($createdAt, $entry): void {
+                                $sub->where('created_at', '>', $createdAt)
+                                    ->orWhere(function ($eq2) use ($createdAt, $entry): void {
+                                        $eq2->where('created_at', '=', $createdAt)
+                                            ->where('id', '>', $entry->id);
+                                    });
+                            });
+                    });
+            })
+            ->orderBy('occurred_at')
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->value('id');
+
+        // Live stock balance
+        $liveBal = DB::table('stock_balances')
+            ->where('store_id', $entry->store_id)
+            ->where('store_item_id', $entry->store_item_id)
+            ->first(['on_hand', 'reserved']);
+        $liveOnHand = $liveBal ? round((float) $liveBal->on_hand, 3) : 0.0;
+        $liveReserved = $liveBal ? round((float) ($liveBal->reserved ?? 0.0), 3) : 0.0;
+        $liveAvailable = round(max(0.0, $liveOnHand - $liveReserved), 3);
+
+        // Rich item details
+        $itemRow = StoreItem::withTrashed()->where('tenant_id', $tenantId)->find($entry->store_item_id);
+        $masterName = ($itemRow && $itemRow->master_product_id)
+            ? Product::query()->where('id', $itemRow->master_product_id)->value('name')
+            : null;
+        $catName = ($itemRow && $itemRow->category_id)
+            ? DB::table('tenant_categories')->where('id', $itemRow->category_id)->value('name')
+            : null;
+        $brandName = ($itemRow && $itemRow->brand_id)
+            ? DB::table('tenant_brands')->where('id', $itemRow->brand_id)->value('name')
+            : null;
+        $unitRow = ($itemRow && $itemRow->unit_id)
+            ? DB::table('tenant_units')->where('id', $itemRow->unit_id)->first(['name', 'short_name'])
+            : null;
+        $itemDetails = ($itemRow && is_array($itemRow->details)) ? $itemRow->details : [];
+        $activePrice = $itemRow ? ActiveItemPrice::forItem((string) $itemRow->id) : null;
+
+        $currentCostPaise = (int) ($itemRow->cost_paise ?? 0);
+        $postingUnitCostPaise = $entry->unit_cost_paise !== null
+            ? (int) $entry->unit_cost_paise
+            : $currentCostPaise;
+        $totalValuePaise = (int) round($delta * $postingUnitCostPaise);
+        $sellingPricePaise = $activePrice ? (int) $activePrice->selling_price_paise : null;
+        $mrpPaise = $activePrice ? (int) $activePrice->mrp_paise : null;
+
+        // Location & Actor
+        $storeRow = DB::table('stores')
+            ->where('id', $entry->store_id)
+            ->first(['id', 'name', 'code', 'location_role', 'address_line', 'city', 'pincode']);
+        $actorRow = (! empty($entry->actor_id) && Str::isUuid((string) $entry->actor_id))
+            ? DB::table('users')->where('id', $entry->actor_id)->first(['id', 'name', 'email'])
+            : null;
+
+        // Smart polymorphic source document resolution
+        $sourceDocument = $this->resolveMovementSourceDocument($tenantId, $refType, $refId, $entry);
+
+        // Sibling movements sharing (tenant_id, reference_type, reference_id)
+        $nonDocRefTypes = ['', 'opening_stock', 'bulk_import', 'integration_sync', 'manual', 'franchise_adjustment'];
+        $siblings = [];
+        if ($refId !== null && ! in_array($refType, $nonDocRefTypes, true)) {
+            $sibRows = DB::table('stock_ledger_entries as sle')
+                ->join('store_items as si', 'si.id', '=', 'sle.store_item_id')
+                ->leftJoin('stores as st', 'st.id', '=', 'sle.store_id')
+                ->where('sle.tenant_id', $tenantId)
+                ->where('sle.reference_type', $entry->reference_type)
+                ->where('sle.reference_id', $refId)
+                ->where('sle.id', '!=', $entry->id)
+                ->orderBy('sle.occurred_at')
+                ->limit(50)
+                ->get([
+                    'sle.id',
+                    'sle.store_id',
+                    'sle.store_item_id',
+                    'sle.qty_delta',
+                    'sle.unit_cost_paise',
+                    'sle.reason',
+                    'sle.occurred_at',
+                    'si.sku',
+                    DB::raw('COALESCE(si.name_override, si.sku) as item_name'),
+                    DB::raw("COALESCE(st.name, '') as location_name"),
+                ]);
+            $siblings = $sibRows->map(static fn ($s): array => [
+                'id' => (string) $s->id,
+                'store_id' => (string) $s->store_id,
+                'location_name' => (string) $s->location_name,
+                'store_item_id' => (string) $s->store_item_id,
+                'sku' => (string) $s->sku,
+                'item_name' => (string) $s->item_name,
+                'qty_delta' => (float) $s->qty_delta,
+                'unit_cost_paise' => $s->unit_cost_paise !== null ? (int) $s->unit_cost_paise : null,
+                'reason' => (string) ($s->reason ?? ''),
+                'occurred_at' => (string) $s->occurred_at,
+            ])->values()->all();
+        }
+
+        // Correlated condition buckets
+        $conditionBuckets = [];
+        if (Schema::hasTable('stock_condition_buckets')) {
+            $occCarbon = Carbon::parse($occurredAt);
+            $cbQuery = DB::table('stock_condition_buckets')
+                ->where('tenant_id', $tenantId)
+                ->where(function ($q) use ($entry, $refId, $occCarbon): void {
+                    if ($refId !== null && Str::isUuid($refId)) {
+                        $q->where('reference_id', $refId)->orWhere('id', $refId);
+                    } else {
+                        $q->whereRaw('1 = 0');
+                    }
+                    $q->orWhere(function ($sub) use ($entry, $occCarbon): void {
+                        $sub->where('store_id', $entry->store_id)
+                            ->where('store_item_id', $entry->store_item_id)
+                            ->whereBetween('created_at', [
+                                $occCarbon->copy()->subMinutes(5),
+                                $occCarbon->copy()->addMinutes(5),
+                            ]);
+                    });
+                })
+                ->orderByDesc('created_at')
+                ->limit(20)
+                ->get();
+            $conditionBuckets = $cbQuery->values()->all();
+        }
+
+        // Correlated audit logs
+        $auditLogs = [];
+        if (Schema::hasTable('audit_logs')) {
+            $entityCandidates = [(string) $entry->id];
+            if ($refId !== null && Str::isUuid($refId)) {
+                $entityCandidates[] = $refId;
+            }
+            $idCol = Schema::hasColumn('audit_logs', 'subject_id') ? 'subject_id' : (Schema::hasColumn('audit_logs', 'entity_id') ? 'entity_id' : null);
+            $metaCol = Schema::hasColumn('audit_logs', 'metadata') ? 'metadata' : (Schema::hasColumn('audit_logs', 'meta') ? 'meta' : null);
+            if ($idCol !== null) {
+                $selectCols = [
+                    'al.id',
+                    'al.action',
+                    "al.{$idCol} as ref_entity_id",
+                    'al.actor_id',
+                    DB::raw("COALESCE(u.name, 'System') as actor_name"),
+                    'al.created_at',
+                ];
+                if ($metaCol !== null) {
+                    $selectCols[] = "al.{$metaCol} as raw_meta";
+                }
+                $auditLogs = DB::table('audit_logs as al')
+                    ->leftJoin('users as u', 'u.id', '=', 'al.actor_id')
+                    ->where('al.tenant_id', $tenantId)
+                    ->whereIn("al.{$idCol}", array_values(array_unique($entityCandidates)))
+                    ->orderByDesc('al.created_at')
+                    ->limit(20)
+                    ->get($selectCols)
+                    ->map(static function ($al): array {
+                        $rawMeta = $al->raw_meta ?? null;
+                        $meta = is_string($rawMeta) ? (json_decode($rawMeta, true) ?: null) : $rawMeta;
+
+                        return [
+                            'id' => (string) $al->id,
+                            'action' => (string) $al->action,
+                            'entity_id' => $al->ref_entity_id ? (string) $al->ref_entity_id : null,
+                            'actor_id' => $al->actor_id ? (string) $al->actor_id : null,
+                            'actor_name' => (string) $al->actor_name,
+                            'meta' => $meta,
+                            'created_at' => (string) $al->created_at,
+                        ];
+                    })
+                    ->values()
+                    ->all();
+            }
+        }
+
+        return ApiResponse::ok([
+            'id' => (string) $entry->id,
+            'type_key' => $typeKey,
+            'kind' => $kind,
+            'qty_delta' => $delta,
+            'unit_cost_paise' => $entry->unit_cost_paise !== null ? (int) $entry->unit_cost_paise : null,
+            'reason' => $reason,
+            'reason_code' => $reasonCode !== '' ? $reasonCode : null,
+            'note' => trim((string) (($entry->notes ?? '') ?: $reason)),
+            'reference_type' => $entry->reference_type,
+            'reference_id' => $refId,
+            'warehouse_hub_id' => $entry->warehouse_hub_id ?? null,
+            'occurred_at' => $occurredAt,
+            'created_at' => $createdAt,
+            'balance_before' => $balanceBefore,
+            'balance_after' => $balanceAfter,
+            'balance' => [
+                'before' => $balanceBefore,
+                'delta' => $delta,
+                'after' => $balanceAfter,
+                'current_on_hand' => $liveOnHand,
+                'current_reserved' => $liveReserved,
+                'current_available' => $liveAvailable,
+                'reorder_point' => (float) ($itemRow->reorder_point ?? 0),
+            ],
+            'posting_unit_cost_paise' => $postingUnitCostPaise,
+            'total_value_paise' => $totalValuePaise,
+            'current_cost_paise' => $currentCostPaise,
+            'selling_price_paise' => $sellingPricePaise,
+            'mrp_paise' => $mrpPaise,
+            'valuation' => [
+                'posting_unit_cost_paise' => $postingUnitCostPaise,
+                'total_value_paise' => $totalValuePaise,
+                'abs_value_paise' => abs($totalValuePaise),
+                'current_cost_paise' => $currentCostPaise,
+                'selling_price_paise' => $sellingPricePaise,
+                'mrp_paise' => $mrpPaise,
+            ],
+            'item' => [
+                'id' => (string) $entry->store_item_id,
+                'sku' => (string) ($itemRow->sku ?? ''),
+                'name' => (string) ($itemRow?->name_override ?: ($masterName ?: ($itemRow->sku ?? 'Item'))),
+                'hsn_code' => $itemRow->hsn_code ?? null,
+                'image' => $itemRow ? ($itemRow->image ?: ($itemRow->image_url ?: ($itemDetails['image'] ?? null))) : null,
+                'image_url' => $itemRow ? ($itemRow->image_url ?: ($itemRow->image ?: ($itemDetails['image'] ?? null))) : null,
+                'category' => $catName,
+                'brand' => $brandName,
+                'unit' => $unitRow?->name,
+                'unit_short' => $unitRow?->short_name ?: 'pcs',
+                'inventory_classification' => (string) ($itemRow->inventory_classification ?? 'company_non_food'),
+                'enable_batch_tracking' => (bool) ($itemRow->enable_batch_tracking ?? false),
+                'reorder_point' => (float) ($itemRow->reorder_point ?? 0),
+                'max_stock' => isset($itemRow->max_stock) && $itemRow->max_stock !== null ? (float) $itemRow->max_stock : null,
+                'cost_paise' => $currentCostPaise,
+            ],
+            'location' => [
+                'id' => (string) $entry->store_id,
+                'name' => (string) ($storeRow->name ?? 'Store'),
+                'code' => (string) ($storeRow->code ?? ''),
+                'location_role' => (string) ($storeRow->location_role ?? 'store'),
+                'address_line' => $storeRow->address_line ?? null,
+                'city' => $storeRow->city ?? null,
+                'pincode' => $storeRow->pincode ?? null,
+                'warehouse_hub_id' => $entry->warehouse_hub_id ?? null,
+            ],
+            'actor' => [
+                'id' => $actorRow ? (string) $actorRow->id : ($entry->actor_id ? (string) $entry->actor_id : null),
+                'name' => $actorRow ? (string) $actorRow->name : 'System',
+                'email' => $actorRow?->email,
+            ],
+            'source_document' => $sourceDocument,
+            'sibling_movements' => $siblings,
+            'prev_movement_id' => $prevMovementId ? (string) $prevMovementId : null,
+            'next_movement_id' => $nextMovementId ? (string) $nextMovementId : null,
+            'condition_buckets' => $conditionBuckets,
+            'audit_logs' => $auditLogs,
+        ]);
+    }
+
+    /**
+     * Polymorphic source document resolver for stock movements (15+ reference_types, UUID-guarded).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resolveMovementSourceDocument(string $tenantId, string $refType, ?string $refId, object $entry): ?array
+    {
+        if ($refType === '' && $refId === null) {
+            return null;
+        }
+
+        if ($refType === 'opening_stock') {
+            return [
+                'type' => 'opening_stock',
+                'title' => 'Opening Stock Entry',
+                'number' => null,
+                'status' => 'posted',
+                'href' => '/inventory/opening-stock',
+                'note' => trim((string) ($entry->notes ?? '')),
+            ];
+        }
+        if ($refType === 'integration_sync') {
+            return [
+                'type' => 'integration_sync',
+                'title' => 'External Channel Sync',
+                'provider' => $refId ?: 'external',
+                'status' => 'synced',
+                'href' => '/integrations',
+            ];
+        }
+        if ($refType === 'franchise_adjustment') {
+            return [
+                'type' => 'franchise_adjustment',
+                'title' => 'Franchise Stock Adjustment',
+                'reference_id' => $refId,
+                'status' => 'posted',
+                'href' => '/franchises',
+            ];
+        }
+        if ($refType === 'bulk_import') {
+            $job = ($refId !== null && Str::isUuid($refId) && Schema::hasTable('catalog_import_jobs'))
+                ? DB::table('catalog_import_jobs')->where('id', $refId)->where('tenant_id', $tenantId)->first()
+                : null;
+
+            return [
+                'type' => 'bulk_import',
+                'id' => $refId,
+                'title' => 'Bulk Product Import',
+                'status' => (string) ($job->status ?? 'completed'),
+                'filename' => $job->filename ?? null,
+                'total_rows' => isset($job->total_rows) ? (int) $job->total_rows : null,
+                'href' => '/products',
+            ];
+        }
+
+        if ($refId === null || ! Str::isUuid($refId)) {
+            return [
+                'type' => $refType ?: 'reference',
+                'title' => ucwords(str_replace('_', ' ', $refType ?: 'Reference')),
+                'reference_id' => $refId,
+                'href' => null,
+            ];
+        }
+
+        if ($refType === 'goods_receipt' && Schema::hasTable('goods_receipts')) {
+            $grn = DB::table('goods_receipts')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($grn) {
+                $po = ! empty($grn->purchase_order_id)
+                    ? DB::table('purchase_orders')->where('id', $grn->purchase_order_id)->first()
+                    : null;
+                $supplier = ($po && ! empty($po->supplier_id))
+                    ? DB::table('suppliers')->where('id', $po->supplier_id)->first(['id', 'name', 'phone_e164', 'email'])
+                    : null;
+                $lines = DB::table('goods_receipt_lines as grl')
+                    ->leftJoin('store_items as si', 'si.id', '=', 'grl.store_item_id')
+                    ->where('grl.goods_receipt_id', $grn->id)
+                    ->get(['grl.*', 'si.sku', DB::raw('COALESCE(si.name_override, si.sku) as item_name')]);
+
+                return [
+                    'type' => 'goods_receipt',
+                    'id' => (string) $grn->id,
+                    'number' => (string) ($grn->grn_number ?? ('GRN-'.substr((string) $grn->id, 0, 8))),
+                    'status' => (string) ($grn->status ?? 'posted'),
+                    'purchase_order_id' => $po ? (string) $po->id : null,
+                    'purchase_order_number' => $po?->number,
+                    'supplier' => $supplier,
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $grn->created_at,
+                    'href' => $po ? ('/purchases/'.$po->id) : '/inventory/purchase-orders',
+                ];
+            }
+        }
+
+        if ($refType === 'purchase_order' && Schema::hasTable('purchase_orders')) {
+            $po = DB::table('purchase_orders')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($po) {
+                $supplier = ! empty($po->supplier_id)
+                    ? DB::table('suppliers')->where('id', $po->supplier_id)->first(['id', 'name', 'phone_e164', 'email'])
+                    : null;
+                $lines = DB::table('purchase_order_lines as pol')
+                    ->leftJoin('store_items as si', 'si.id', '=', 'pol.store_item_id')
+                    ->where('pol.purchase_order_id', $po->id)
+                    ->get(['pol.*', 'si.sku', DB::raw('COALESCE(si.name_override, si.sku) as item_name')]);
+
+                return [
+                    'type' => 'purchase_order',
+                    'id' => (string) $po->id,
+                    'number' => (string) ($po->number ?? ''),
+                    'status' => (string) ($po->status ?? ''),
+                    'total_paise' => (int) ($po->total_paise ?? 0),
+                    'supplier' => $supplier,
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $po->created_at,
+                    'href' => '/purchases/'.$po->id,
+                ];
+            }
+        }
+
+        if (in_array($refType, ['stock_transfer', 'transfer'], true) && Schema::hasTable('stock_transfers')) {
+            $tr = DB::table('stock_transfers')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($tr) {
+                $fromStore = DB::table('stores')->where('id', $tr->from_store_id)->first(['id', 'name', 'code', 'location_role']);
+                $toStore = DB::table('stores')->where('id', $tr->to_store_id)->first(['id', 'name', 'code', 'location_role']);
+                $lines = DB::table('stock_transfer_lines as stl')
+                    ->leftJoin('store_items as si', 'si.id', '=', 'stl.store_item_id')
+                    ->where('stl.transfer_id', $tr->id)
+                    ->get(['stl.*', 'si.sku', DB::raw('COALESCE(si.name_override, si.sku) as item_name')]);
+
+                return [
+                    'type' => 'stock_transfer',
+                    'id' => (string) $tr->id,
+                    'number' => (string) ($tr->transfer_number ?? ('TRF-'.substr((string) $tr->id, 0, 8))),
+                    'status' => (string) ($tr->status ?? ''),
+                    'from_store' => $fromStore,
+                    'to_store' => $toStore,
+                    'vehicle_number' => $tr->vehicle_number ?? null,
+                    'driver_name' => $tr->driver_name ?? null,
+                    'driver_phone' => $tr->driver_phone ?? null,
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $tr->created_at,
+                    'href' => '/warehouse/transfers/'.$tr->id,
+                ];
+            }
+        }
+
+        if (in_array($refType, ['order', 'online_order'], true) && Schema::hasTable('orders')) {
+            $ord = DB::table('orders')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($ord) {
+                $lines = DB::table('order_lines as ol')
+                    ->leftJoin('store_items as si', 'si.id', '=', 'ol.store_item_id')
+                    ->where('ol.order_id', $ord->id)
+                    ->get(['ol.id', 'ol.store_item_id', 'ol.name_snapshot', 'ol.qty', 'ol.unit_price_paise', 'si.sku']);
+
+                return [
+                    'type' => 'order',
+                    'id' => (string) $ord->id,
+                    'number' => (string) $ord->number,
+                    'status' => (string) $ord->status,
+                    'channel' => (string) ($ord->channel ?: 'online'),
+                    'payment_method' => $ord->payment_method ?? null,
+                    'payment_status' => $ord->payment_status ?? null,
+                    'total_paise' => (int) ($ord->total_paise ?? 0),
+                    'customer' => [
+                        'id' => $ord->customer_id ?? null,
+                        'name' => $ord->customer_name ?? 'Customer',
+                        'phone' => $ord->customer_phone ?? null,
+                    ],
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $ord->created_at,
+                    'href' => '/orders/'.$ord->id,
+                ];
+            }
+        }
+
+        if (in_array($refType, ['sale', 'pos_sale'], true) && Schema::hasTable('sales')) {
+            $sale = DB::table('sales')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($sale) {
+                $customer = ! empty($sale->customer_id)
+                    ? DB::table('customers')->where('id', $sale->customer_id)->first(['id', 'name', 'phone_e164'])
+                    : null;
+                $lines = DB::table('sale_lines as sl')
+                    ->leftJoin('store_items as si', 'si.id', '=', 'sl.store_item_id')
+                    ->where('sl.sale_id', $sale->id)
+                    ->get(['sl.id', 'sl.store_item_id', 'sl.description_snapshot', 'sl.qty', 'sl.unit_price_paise', 'sl.line_total_paise', 'sl.batch_number', 'sl.expires_on', 'si.sku']);
+                $batches = Schema::hasTable('sale_line_batches')
+                    ? DB::table('sale_line_batches as slb')
+                        ->join('sale_lines as sl', 'sl.id', '=', 'slb.sale_line_id')
+                        ->leftJoin('stock_batches as sb', 'sb.id', '=', 'slb.batch_id')
+                        ->where('sl.sale_id', $sale->id)
+                        ->get(['slb.sale_line_id', 'slb.batch_id', 'slb.qty', 'sb.batch_number', 'sb.expiry_date', 'sb.manufacturing_date'])
+                        ->values()
+                        ->all()
+                    : [];
+
+                return [
+                    'type' => 'sale',
+                    'id' => (string) $sale->id,
+                    'number' => (string) $sale->number,
+                    'status' => (string) $sale->status,
+                    'total_paise' => (int) ($sale->total_paise ?? 0),
+                    'customer' => $customer ? [
+                        'id' => (string) $customer->id,
+                        'name' => $customer->name,
+                        'phone' => $customer->phone_e164,
+                    ] : ['id' => null, 'name' => 'Walk-in Customer', 'phone' => null],
+                    'lines' => $lines->values()->all(),
+                    'batches' => $batches,
+                    'created_at' => (string) $sale->created_at,
+                    'href' => '/orders/'.$sale->id,
+                ];
+            }
+        }
+
+        if ($refType === 'sale_credit_note' && Schema::hasTable('sale_credit_notes')) {
+            $cn = DB::table('sale_credit_notes')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($cn) {
+                $origSale = ! empty($cn->sale_id)
+                    ? DB::table('sales')->where('id', $cn->sale_id)->first(['id', 'number'])
+                    : null;
+                $lines = DB::table('sale_credit_note_lines as cnl')
+                    ->leftJoin('sale_lines as sl', 'sl.id', '=', 'cnl.sale_line_id')
+                    ->where('cnl.credit_note_id', $cn->id)
+                    ->get(['cnl.id', 'cnl.qty', 'cnl.total_paise', 'sl.description_snapshot', 'sl.store_item_id']);
+
+                return [
+                    'type' => 'sale_credit_note',
+                    'id' => (string) $cn->id,
+                    'number' => (string) $cn->number,
+                    'status' => (string) ($cn->status ?? 'issued'),
+                    'reason' => $cn->reason ?? null,
+                    'total_paise' => (int) ($cn->total_paise ?? 0),
+                    'sale_id' => $origSale ? (string) $origSale->id : null,
+                    'sale_number' => $origSale?->number,
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $cn->created_at,
+                    'href' => $origSale ? ('/orders/'.$origSale->id) : '/orders',
+                ];
+            }
+        }
+
+        if ($refType === 'order_return' && Schema::hasTable('order_returns')) {
+            $ret = DB::table('order_returns')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($ret) {
+                $lines = DB::table('order_return_lines')->where('order_return_id', $ret->id)->get();
+
+                return [
+                    'type' => 'order_return',
+                    'id' => (string) $ret->id,
+                    'number' => (string) ($ret->rma_number ?? ''),
+                    'status' => (string) ($ret->status ?? ''),
+                    'refund_amount_paise' => (int) ($ret->refund_amount_paise ?? 0),
+                    'order_id' => $ret->order_id ? (string) $ret->order_id : null,
+                    'lines' => $lines->values()->all(),
+                    'created_at' => (string) $ret->created_at,
+                    'href' => '/orders/returns',
+                ];
+            }
+        }
+
+        if ($refType === 'stock_count' && Schema::hasTable('stock_counts')) {
+            $cnt = DB::table('stock_counts')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($cnt) {
+                $lines = Schema::hasTable('stock_count_lines')
+                    ? DB::table('stock_count_lines as scl')
+                        ->leftJoin('store_items as si', 'si.id', '=', 'scl.store_item_id')
+                        ->where('scl.stock_count_id', $cnt->id)
+                        ->get(['scl.*', 'si.sku', DB::raw('COALESCE(si.name_override, si.sku) as item_name')])
+                        ->values()
+                        ->all()
+                    : [];
+
+                return [
+                    'type' => 'stock_count',
+                    'id' => (string) $cnt->id,
+                    'number' => 'CNT-'.strtoupper(substr((string) $cnt->id, 0, 8)),
+                    'status' => (string) ($cnt->status ?? 'posted'),
+                    'lines' => $lines,
+                    'created_at' => (string) $cnt->created_at,
+                    'href' => '/inventory/counts',
+                ];
+            }
+        }
+
+        if (in_array($refType, ['stock_batch', 'batch_write_off'], true) && Schema::hasTable('stock_batches')) {
+            $batch = DB::table('stock_batches')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($batch) {
+                return [
+                    'type' => $refType,
+                    'id' => (string) $batch->id,
+                    'number' => (string) $batch->batch_number,
+                    'status' => (string) ($batch->status ?? ''),
+                    'manufacturing_date' => $batch->manufacturing_date ?? null,
+                    'expiry_date' => $batch->expiry_date ?? null,
+                    'qty_purchased' => (float) ($batch->qty_purchased ?? 0),
+                    'qty_remaining' => (float) ($batch->qty_remaining ?? 0),
+                    'recall_reason' => $batch->recall_reason ?? null,
+                    'created_at' => (string) $batch->created_at,
+                    'href' => '/inventory/expiry',
+                ];
+            }
+        }
+
+        if ($refType === 'purchase_return' && Schema::hasTable('purchase_returns')) {
+            $pr = DB::table('purchase_returns')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($pr) {
+                $supplier = ! empty($pr->supplier_id)
+                    ? DB::table('suppliers')->where('id', $pr->supplier_id)->first(['id', 'name'])
+                    : null;
+
+                return [
+                    'type' => 'purchase_return',
+                    'id' => (string) $pr->id,
+                    'number' => (string) ($pr->debit_note_number ?? ('DN-'.substr((string) $pr->id, 0, 8))),
+                    'status' => (string) ($pr->status ?? 'posted'),
+                    'amount_paise' => (int) ($pr->amount_paise ?? 0),
+                    'supplier' => $supplier,
+                    'created_at' => (string) $pr->created_at,
+                    'href' => '/inventory/purchase-returns',
+                ];
+            }
+        }
+
+        if (in_array($refType, ['return_replacement', 'supplier_return_replacement'], true) && Schema::hasTable('supplier_return_replacements')) {
+            $rr = DB::table('supplier_return_replacements')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($rr) {
+                $supplier = ! empty($rr->supplier_id)
+                    ? DB::table('suppliers')->where('id', $rr->supplier_id)->first(['id', 'name'])
+                    : null;
+
+                return [
+                    'type' => 'supplier_return_replacement',
+                    'id' => (string) $rr->id,
+                    'number' => (string) ($rr->reference_number ?? ('SRR-'.substr((string) $rr->id, 0, 8))),
+                    'status' => (string) ($rr->status ?? ''),
+                    'request_type' => $rr->request_type ?? null,
+                    'supplier' => $supplier,
+                    'created_at' => (string) $rr->created_at,
+                    'href' => '/inventory/damages',
+                ];
+            }
+        }
+
+        if ($refType === 'org_stock_indent' && Schema::hasTable('org_stock_indents')) {
+            $ind = DB::table('org_stock_indents')->where('id', $refId)->first();
+            if ($ind) {
+                $lines = Schema::hasTable('org_stock_indent_lines')
+                    ? DB::table('org_stock_indent_lines')->where('indent_id', $ind->id)->get()->values()->all()
+                    : [];
+
+                return [
+                    'type' => 'org_stock_indent',
+                    'id' => (string) $ind->id,
+                    'number' => (string) ($ind->indent_number ?? ('IND-'.substr((string) $ind->id, 0, 8))),
+                    'status' => (string) ($ind->status ?? ''),
+                    'lines' => $lines,
+                    'created_at' => (string) $ind->created_at,
+                    'href' => '/organization/central-supply',
+                ];
+            }
+        }
+
+        if (in_array($refType, ['opening_stock_import', 'opening_stock_import_reversal'], true) && Schema::hasTable('opening_stock_imports')) {
+            $imp = DB::table('opening_stock_imports')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($imp) {
+                return [
+                    'type' => $refType,
+                    'id' => (string) $imp->id,
+                    'number' => (string) ($imp->filename ?? ('IMP-'.substr((string) $imp->id, 0, 8))),
+                    'status' => (string) ($imp->status ?? ''),
+                    'total_rows' => (int) ($imp->total_rows ?? 0),
+                    'valid_rows' => (int) ($imp->valid_rows ?? 0),
+                    'created_at' => (string) $imp->created_at,
+                    'href' => '/inventory/opening-stock',
+                ];
+            }
+        }
+
+        if ($refType === 'manual_segregation' && Schema::hasTable('stock_condition_buckets')) {
+            $cb = DB::table('stock_condition_buckets')->where('id', $refId)->where('tenant_id', $tenantId)->first();
+            if ($cb) {
+                return [
+                    'type' => 'manual_segregation',
+                    'id' => (string) $cb->id,
+                    'number' => 'SEG-'.strtoupper(substr((string) $cb->id, 0, 8)),
+                    'status' => (string) $cb->condition,
+                    'reason' => $cb->reason ?? null,
+                    'qty' => (float) $cb->qty,
+                    'created_at' => (string) $cb->created_at,
+                    'href' => '/inventory/damages',
+                ];
+            }
+        }
+
+        return [
+            'type' => $refType ?: 'reference',
+            'id' => $refId,
+            'title' => ucwords(str_replace('_', ' ', $refType ?: 'Reference')),
+            'href' => null,
         ];
     }
 

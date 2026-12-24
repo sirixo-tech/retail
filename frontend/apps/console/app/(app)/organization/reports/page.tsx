@@ -513,8 +513,8 @@ export default function OrganizationReportsPage() {
             <h3 className="mb-3 text-sm font-bold text-ink">Revenue & Orders by Area / Complex</h3>
             <Chart option={areasBarOption} height={280} />
           </div>
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
-            <table className="w-full text-left text-xs">
+          <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-2xs">
+            <table className="w-full min-w-[600px] text-left text-xs">
               <thead className="border-b border-line bg-bg text-[11px] uppercase text-muted">
                 <tr>
                   <th className="px-4 py-3">Area / Complex</th>
@@ -571,8 +571,8 @@ export default function OrganizationReportsPage() {
               {(payload.top_products ?? []).length === 0 ? (
                 <p className="py-10 text-center text-xs text-muted">No product sales in this period.</p>
               ) : (
-                <div className="max-h-80 overflow-y-auto">
-                  <table className="w-full text-left text-xs">
+                <div className="max-h-80 overflow-x-auto overflow-y-auto">
+                  <table className="w-full min-w-[460px] text-left text-xs">
                     <thead className="sticky top-0 border-b border-line bg-surface text-[11px] uppercase text-muted">
                       <tr>
                         <th className="py-2">Product</th>

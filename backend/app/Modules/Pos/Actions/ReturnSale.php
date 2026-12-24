@@ -4,7 +4,6 @@ namespace App\Modules\Pos\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
 use App\Modules\Customers\Support\CustomerWalletService;
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
@@ -127,9 +126,6 @@ class ReturnSale
             ]);
 
             $normalizedRefundMethod = $refundMethod !== null ? strtolower(trim($refundMethod)) : null;
-            if ($normalizedRefundMethod !== 'exchange') {
-                KhataLedger::reverseSaleKhata($sale, $total, "Credit note {$noteNumber}: {$reason}");
-            }
 
             // R2-C05: Credit customer wallet cleanly when refund_method is wallet or original sale paid via wallet (skip on exchange).
             $walletCreditedPaise = 0;
@@ -203,7 +199,19 @@ class ReturnSale
                                 actorId: $returnActorId,
                             );
                         } else {
-                            $this->stock->post($item, $qty, 'return', null);
+                            $returnUnitCost = (isset($sold->unit_cost_paise) && (int) $sold->unit_cost_paise > 0)
+                                ? (int) $sold->unit_cost_paise
+                                : ((int) ($item->cost_paise ?? 0) ?: null);
+                            $this->stock->post(
+                                $item,
+                                $qty,
+                                'return',
+                                $returnUnitCost,
+                                false,
+                                'sale_credit_note',
+                                $noteId,
+                                $returnActorId,
+                            );
                             $this->restoreBatchesAndBins($tenantId, (string) $sale->store_id, (string) $sold->id, (string) $item->id, $qty);
                         }
                     } elseif (Schema::hasTable('stock_condition_buckets')) {

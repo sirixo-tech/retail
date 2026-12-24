@@ -2,7 +2,12 @@
 
 import { DatePicker, cn } from "@selfx/ui";
 import { Minus, Plus } from "lucide-react";
-import { getGrnLineBadge, type GrnExceptionType, type GrnLineDraft } from "./grn-helpers";
+import {
+  computeGrnExpiryDate,
+  getGrnLineBadge,
+  type GrnExceptionType,
+  type GrnLineDraft,
+} from "./grn-helpers";
 import { PoStatusPill } from "./po-status-pill";
 
 const inr = (paise: number) =>
@@ -39,8 +44,8 @@ export function GrnLineCard({
         </div>
       </div>
 
-      {/* Primary Fields Row (2 cols on mobile, 3 on sm, 6 on lg) */}
-      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      {/* Primary Fields Row (2 cols on mobile, 4 on sm, 7 on lg) */}
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
         {/* Ordered (read-only) */}
         <div>
           <label
@@ -170,13 +175,46 @@ export function GrnLineCard({
           />
         </div>
 
+        {/* Date of Mfg (auto-computes Expiry if product has Shelf Life) */}
+        <div>
+          <label
+            htmlFor={`${baseId}-mfg`}
+            className="block text-[11px] font-bold uppercase tracking-[0.06em] text-muted"
+          >
+            Date of Mfg
+          </label>
+          <div className="mt-1.5 [&>div>button]:h-11 [&>div>button]:rounded-[12px]">
+            <DatePicker
+              value={line.manufacturing_date || ""}
+              onChange={(v) => {
+                const autoExp = computeGrnExpiryDate(
+                  v,
+                  line.shelf_life_value,
+                  line.shelf_life_unit,
+                );
+                onChange(index, {
+                  manufacturing_date: v,
+                  ...(autoExp ? { expires_on: autoExp } : {}),
+                });
+              }}
+              placeholder="Mfg date"
+            />
+          </div>
+        </div>
+
         {/* Expiry Date (shared DatePicker) */}
         <div>
           <label
             htmlFor={`${baseId}-expiry`}
-            className="block text-[11px] font-bold uppercase tracking-[0.06em] text-muted"
+            className="flex items-center justify-between text-[11px] font-bold uppercase tracking-[0.06em] text-muted"
           >
-            Expiry date
+            <span>Expiry date</span>
+            {line.shelf_life_value ? (
+              <span className="text-[9.5px] font-semibold normal-case text-emerald-600 dark:text-emerald-400">
+                +{line.shelf_life_value}{" "}
+                {(line.shelf_life_unit || "days").slice(0, 1)}
+              </span>
+            ) : null}
           </label>
           <div className="mt-1.5 [&>div>button]:h-11 [&>div>button]:rounded-[12px]">
             <DatePicker

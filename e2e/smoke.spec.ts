@@ -4,10 +4,10 @@ import { test, expect } from "@playwright/test";
  * SelfX Retail E2E Smoke Suite (W6.1)
  * Verifies the 5 mission-critical retail surfaces against a running local/staging stack:
  * 1. Super Admin login & health status
- * 2. Tenant Console login -> Products, Units, & Stocky-style Opening Stock Excel Import
+ * 2. Tenant Console login -> Products, Barcodes & Labels Studio, Opening Stock, Movements, GST Hub, Gift Cards & Profile
  * 3. POS Billing & Weighing Scale resolution
  * 4. Storefront public catalog & delivery slot checkout readiness
- * 5. Digital License Keys vault page availability
+ * 5. Removed legacy routes (Kiosk PWA & Customer Khata) return 404
  *
  * Run against staging or local stack:
  *   E2E_ADMIN_URL=http://127.0.0.1:3001 E2E_CONSOLE_URL=http://127.0.0.1:3002 \
@@ -47,7 +47,7 @@ test.describe("SelfX Retail Production Smoke Journeys", () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test("3. Tenant Console login and authenticated navigation smoke (Products, Opening Stock, License Keys)", async ({ page }) => {
+  test("3. Tenant Console login and authenticated navigation smoke (Products, Labels, Movements, Account, GST, Gift Cards)", async ({ page }) => {
     const email = process.env.E2E_TENANT_EMAIL || "owner@staging-mart.test";
     const password = process.env.E2E_TENANT_PASSWORD || "StagingPass#2026";
 
@@ -64,14 +64,29 @@ test.describe("SelfX Retail Production Smoke Journeys", () => {
       await expect(page.getByText("Single Products")).toBeVisible();
       await expect(page.getByText("Variant Products")).toBeVisible();
 
-      await page.goto(`${CONSOLE_URL}/products/license-keys`, { waitUntil: "networkidle" });
-      await expect(page.getByText(/License Key/i).first()).toBeVisible();
+      await page.goto(`${CONSOLE_URL}/products/labels`, { waitUntil: "networkidle" });
+      await expect(page.getByText(/Barcodes & Labels/i).first()).toBeVisible();
+
+      await page.goto(`${CONSOLE_URL}/inventory/movements`, { waitUntil: "networkidle" });
+      await expect(page.getByText(/Stock Movement/i).first()).toBeVisible();
+
+      await page.goto(`${CONSOLE_URL}/settings/account`, { waitUntil: "networkidle" });
+      await expect(page.getByText(/Profile|Account/i).first()).toBeVisible();
+
+      await page.goto(`${CONSOLE_URL}/reports/gst`, { waitUntil: "networkidle" });
+      await expect(page.getByText(/GST|GSTR/i).first()).toBeVisible();
+
+      await page.goto(`${CONSOLE_URL}/online-store/gift-cards`, { waitUntil: "networkidle" });
+      await expect(page.getByText(/Gift Card/i).first()).toBeVisible();
     }
   });
 
-  test("4. Legacy Kiosk PWA route is removed (Q7)", async ({ request }) => {
+  test("4. Legacy Kiosk PWA and Customer Khata API routes are removed", async ({ request }) => {
     const legacyKioskApi = await request.get(`${API_URL}/api/v1/public/kiosk/demo/bootstrap`);
     expect(legacyKioskApi.status()).toBe(404);
+
+    const legacyKhataApi = await request.get(`${API_URL}/api/v1/customers/00000000-0000-0000-0000-000000000000/khata`);
+    expect(legacyKhataApi.status()).toBe(404);
   });
 
   test("5. Storefront shell loads cleanly", async ({ page }) => {

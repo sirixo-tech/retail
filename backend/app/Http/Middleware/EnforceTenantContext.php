@@ -296,6 +296,12 @@ class EnforceTenantContext
 
     public function terminate(Request $request, Response $response): void
     {
-        $this->tenantContext->reset();
+        try {
+            $this->tenantContext->reset();
+        } catch (\Throwable $e) {
+            if (! str_contains($e->getMessage(), '25P02') && (string) $e->getCode() !== '25P02') {
+                throw $e;
+            }
+        }
     }
 }

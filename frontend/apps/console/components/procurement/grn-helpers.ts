@@ -11,12 +11,39 @@ export type GrnLineDraft = {
   exception: GrnExceptionType;
   exception_qty: number;
   batch_number: string;
+  manufacturing_date?: string;
   expires_on: string;
+  shelf_life_value?: number | null;
+  shelf_life_unit?: string | null;
   notes: string;
 };
 
+export function computeGrnExpiryDate(
+  mfgDate: string | undefined,
+  shelfLifeValue: number | null | undefined,
+  shelfLifeUnit: string | null | undefined,
+): string {
+  const clean = (mfgDate || "").trim();
+  const val = Number(shelfLifeValue);
+  if (!clean || !/^\d{4}-\d{2}-\d{2}/.test(clean) || !Number.isFinite(val) || val <= 0) {
+    return "";
+  }
+  const [y, m, d] = clean.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return "";
+  const unit = (shelfLifeUnit || "days").toLowerCase();
+  const n = Math.round(val);
+  if (unit === "years" || unit === "year") dt.setUTCFullYear(dt.getUTCFullYear() + n);
+  else if (unit === "months" || unit === "month") dt.setUTCMonth(dt.getUTCMonth() + n);
+  else if (unit === "weeks" || unit === "week") dt.setUTCDate(dt.getUTCDate() + n * 7);
+  else dt.setUTCDate(dt.getUTCDate() + n);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
 export type GrnPurchaseMeta = {
   id: string;
+  store_id?: string | null;
   number: string;
   status: string;
   lifecycle_stage?: string | null;
@@ -38,6 +65,7 @@ export type GrnSubmitPayload = {
     exception: GrnExceptionType | undefined;
     exception_qty: number | undefined;
     batch_number: string | undefined;
+    manufacturing_date?: string | undefined;
     expires_on: string | undefined;
     notes: string | undefined;
   }>;
@@ -60,6 +88,7 @@ export function buildGrnSubmitPayload(
       exception: l.exception || undefined,
       exception_qty: l.exception ? l.exception_qty : undefined,
       batch_number: l.batch_number.trim() || undefined,
+      manufacturing_date: l.manufacturing_date?.trim() || undefined,
       expires_on: l.expires_on || undefined,
       notes: (l.notes || challanNote).trim() || undefined,
     })),

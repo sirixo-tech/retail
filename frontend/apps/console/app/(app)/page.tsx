@@ -162,9 +162,9 @@ function getPaymentMeta(method: string) {
       barColor: "#10b981",
     };
   }
-  if (m.includes("khata") || m.includes("due") || m.includes("credit_account")) {
+  if (m.includes("wallet") || m.includes("store_credit") || m.includes("voucher")) {
     return {
-      label: "Khata / Credit",
+      label: "Wallet / Credit",
       icon: Wallet,
       iconBg: "#8b5cf6",
       barColor: "#8b5cf6",
@@ -687,7 +687,7 @@ export default function DashboardPage() {
           </span>
           <div>
             <p className="text-[14px] font-semibold text-ink">Add customer</p>
-            <p className="text-[12px] text-muted">Register customer or Khata</p>
+            <p className="text-[12px] text-muted">Register customer &amp; loyalty profile</p>
           </div>
         </Link>
 
@@ -730,14 +730,6 @@ export default function DashboardPage() {
           action={`${dash?.return_bills ?? 0} bills · Selected period`}
           badgeBg="#ffedd5"
           iconColor="#ea580c"
-        />
-        <KpiCard
-          icon={Wallet}
-          value={formatInr(dash?.sales_due_paise ?? 0)}
-          label="Sales due"
-          action="Live snapshot"
-          badgeBg="#fee2e2"
-          iconColor="#e11d48"
         />
         <KpiCard
           icon={Receipt}

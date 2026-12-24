@@ -6,13 +6,13 @@ namespace App\Modules\Orders\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
 use App\Modules\Customers\Support\CustomerWalletService;
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
@@ -273,6 +273,15 @@ class CancelOrderOrSale
         }
         $this->loyalty->reverseSale($order->id);
 
+        // Pack 3: Atomically restore any Gift Card balance redeemed on this order/sale.
+        app(GiftCardService::class)->restoreForSaleOrOrder(
+            (string) $order->tenant_id,
+            saleId: ! empty($order->sale_id) ? (string) $order->sale_id : null,
+            orderId: (string) $order->id,
+            actorId: $actorId,
+            note: 'Order cancelled gift card restore'.($reason ? ": {$reason}" : ''),
+        );
+
         $isPaid = in_array((string) ($order->payment_status ?? ''), ['paid', 'captured', 'partial'], true);
         $alreadyRefundedPaise = max(0, (int) ($order->refunded_paise ?? 0));
         $refundablePaise = max(0, (int) $order->total_paise - $alreadyRefundedPaise);
@@ -496,14 +505,34 @@ class CancelOrderOrSale
                         actorId: $actorId,
                     );
                 } else {
-                    $this->stock->post($item, (float) $line->qty, 'void', null);
+                    $cancelUnitCost = (isset($line->unit_cost_paise) && (int) $line->unit_cost_paise > 0)
+                        ? (int) $line->unit_cost_paise
+                        : ((int) ($item->cost_paise ?? 0) ?: null);
+                    $this->stock->post(
+                        $item,
+                        (float) $line->qty,
+                        'void',
+                        $cancelUnitCost,
+                        false,
+                        'sale',
+                        (string) $sale->id,
+                        $actorId,
+                    );
                     $this->restoreBatchesAndBins((string) $sale->tenant_id, (string) $sale->store_id, (string) $line->id, (string) $item->id, (float) $line->qty);
                 }
             }
         }
         $this->releaseCouponRedemption((string) $sale->id, null);
         $this->loyalty->reverseSale($sale->id);
-        KhataLedger::reverseSaleKhata($sale, null, 'Cancelled sale'.($reason ? ": {$reason}" : ''));
+
+        // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
+        app(GiftCardService::class)->restoreForSaleOrOrder(
+            (string) $sale->tenant_id,
+            saleId: (string) $sale->id,
+            orderId: null,
+            actorId: $actorId,
+            note: 'Sale cancelled gift card restore'.($reason ? ": {$reason}" : ''),
+        );
 
         $paidPaise = (int) DB::table('sale_payments')
             ->where('sale_id', $sale->id)

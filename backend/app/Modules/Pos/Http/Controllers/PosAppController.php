@@ -1235,22 +1235,6 @@ class PosAppController
             $cashIn = Schema::hasTable('shift_cash_movements')
                 ? (int) DB::table('shift_cash_movements')->where('shift_id', $openShift->id)->where('direction', 'in')->sum('amount_paise')
                 : 0;
-            $khataCashIn = (Schema::hasTable('khata_entries') && Schema::hasColumn('khata_entries', 'payment_method'))
-                ? (int) DB::table('khata_entries')
-                    ->where('tenant_id', $openShift->tenant_id)
-                    ->where('direction', 'collect')
-                    ->where('payment_method', 'cash')
-                    ->where(function ($q) use ($openShift): void {
-                        $q->where('shift_id', $openShift->id)
-                            ->orWhere(function ($sub) use ($openShift): void {
-                                $sub->whereNull('shift_id')
-                                    ->where('store_id', $openShift->store_id)
-                                    ->where('created_at', '>=', $openShift->opened_at);
-                            });
-                    })
-                    ->sum('amount_paise')
-                : 0;
-            $cashIn += $khataCashIn;
             $cashOut = Schema::hasTable('shift_cash_movements')
                 ? (int) DB::table('shift_cash_movements')->where('shift_id', $openShift->id)->where('direction', 'out')->sum('amount_paise')
                 : 0;
@@ -1452,10 +1436,15 @@ class PosAppController
             'subtotal_paise' => ['required', 'integer', 'min:1'],
             'customer_id' => ['nullable', 'uuid'],
             'customer_phone' => ['nullable', 'string', 'max:24'],
+            'lines' => ['nullable', 'array', 'max:200'],
+            'lines.*.store_item_id' => ['required_with:lines', 'uuid'],
+            'lines.*.qty' => ['required_with:lines', 'numeric', 'gt:0'],
+            'lines.*.unit_price_paise' => ['required_with:lines', 'integer', 'min:0'],
         ]);
 
         $cleanCode = strtoupper(trim($data['code']));
         $subtotalPaise = (int) $data['subtotal_paise'];
+        $inputLines = is_array($data['lines'] ?? null) ? $data['lines'] : [];
 
         $coupon = DB::table('coupons')
             ->where('tenant_id', $store->tenant_id)
@@ -1463,6 +1452,34 @@ class PosAppController
             ->first();
 
         if (! $coupon) {
+            // Also check Promotions Engine code-triggered promotions (BOGO / Buy X Get Y / Slab / Happy Hour)
+            if ($inputLines !== []) {
+                $promoEngine = app(\App\Modules\Promotions\Services\PromotionEngineService::class);
+                $promoEval = $promoEngine->evaluate(
+                    (string) $store->tenant_id,
+                    (string) $store->id,
+                    'pos',
+                    $inputLines,
+                    $cleanCode,
+                    $data['customer_id'] ?? null,
+                );
+                $matched = collect($promoEval['applied_promotions'])->first(
+                    static fn (array $p): bool => strtoupper((string) ($p['code'] ?? '')) === $cleanCode
+                );
+                if ($matched) {
+                    return ApiResponse::ok([
+                        'valid' => true,
+                        'promotion_id' => (string) $matched['id'],
+                        'code' => $cleanCode,
+                        'kind' => (string) $matched['promo_type'],
+                        'value' => 0,
+                        'description' => (string) $matched['name'],
+                        'discount_paise' => (int) $matched['discount_paise'],
+                        'free_items' => $promoEval['free_items'],
+                    ]);
+                }
+            }
+
             return ApiResponse::error('coupon.not_found', "Coupon {$cleanCode} does not exist.", 422);
         }
 
@@ -1516,16 +1533,9 @@ class PosAppController
             }
         }
 
-        // coupons.value stays in whole RUPEES for fixed coupons (User Q5)
-        $off = $coupon->kind === 'percent'
-            ? intdiv($subtotalPaise * (int) $coupon->value, 100)
-            : ((int) $coupon->value) * 100;
-
-        $maxDiscPaise = (int) ($coupon->max_discount_paise ?? 0);
-        if ($maxDiscPaise > 0 && $coupon->kind === 'percent') {
-            $off = min($off, $maxDiscPaise);
-        }
-        $off = min($off, $subtotalPaise);
+        // coupons.value stays in whole RUPEES for fixed coupons (User Q5); supports line-aware BOGO coupons
+        $off = app(\App\Modules\Promotions\Services\PromotionEngineService::class)
+            ->evaluateLineAwareCouponDiscount($coupon, $subtotalPaise, $inputLines);
 
         return ApiResponse::ok([
             'valid' => true,

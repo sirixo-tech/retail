@@ -107,37 +107,43 @@ export function ConfirmDialog({
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   tone = "danger",
+  danger,
   onConfirm,
   onCancel,
 }: ConfirmDialogOptions & {
   open: boolean;
+  danger?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const effectiveTone = danger ? "danger" : tone;
+  const modalTone =
+    effectiveTone === "danger" ? "danger" : effectiveTone === "warning" ? "warning" : "brand";
   const confirmClasses =
-    tone === "danger"
+    effectiveTone === "danger"
       ? "bg-rose-600 text-white hover:bg-rose-700"
-      : tone === "warning"
+      : effectiveTone === "warning"
         ? "bg-amber-600 text-white hover:bg-amber-700"
         : "bg-accent text-white hover:opacity-95";
 
   return (
-    <Modal open={open} onClose={onCancel} title={title} size="sm">
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title}
+      tone={modalTone}
+      eyebrow={
+        effectiveTone === "danger"
+          ? "Confirm Action"
+          : effectiveTone === "warning"
+            ? "Attention Required"
+            : "Confirmation"
+      }
+      icon={<AlertTriangle size={18} />}
+      size="sm"
+    >
       <div className="space-y-5">
-        <div className="flex items-start gap-3">
-          <div
-            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-              tone === "danger"
-                ? "border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-900/50 dark:bg-rose-950/50 dark:text-rose-400"
-                : tone === "warning"
-                  ? "border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-400"
-                  : "border-accent/25 bg-accent-soft text-accent"
-            }`}
-          >
-            <AlertTriangle size={18} />
-          </div>
-          <p className="text-[13.5px] leading-relaxed text-ink whitespace-pre-line">{message}</p>
-        </div>
+        <p className="text-[13.5px] leading-relaxed text-ink whitespace-pre-line">{message}</p>
 
         <div className="flex items-center justify-end gap-2.5 pt-1">
           <button
@@ -206,7 +212,15 @@ export function GlobalConfirmHost() {
   if (current.kind === "prompt") {
     const canSubmit = !current.required || promptInput.trim().length > 0;
     return (
-      <Modal open onClose={() => finishPrompt(null)} title={current.title ?? "Enter details"} size="sm">
+      <Modal
+        open
+        onClose={() => finishPrompt(null)}
+        title={current.title ?? "Enter details"}
+        eyebrow="Input Required"
+        icon={<MessageSquare size={18} />}
+        tone="brand"
+        size="sm"
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -215,12 +229,7 @@ export function GlobalConfirmHost() {
           }}
           className="space-y-4"
         >
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent">
-              <MessageSquare size={17} />
-            </div>
-            <p className="text-[13.5px] leading-relaxed text-ink">{current.message}</p>
-          </div>
+          <p className="text-[13.5px] leading-relaxed text-ink">{current.message}</p>
           <input
             type="text"
             value={promptInput}

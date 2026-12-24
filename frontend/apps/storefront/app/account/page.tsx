@@ -28,7 +28,6 @@ import {
   Package,
   Phone,
   Plus,
-  Printer,
   Receipt,
   RefreshCw,
   Repeat,
@@ -49,6 +48,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StorefrontAddressSheet } from "../components/checkout/storefront-address-sheet";
 import { DeliveryLocationModal } from "../components/delivery-location-modal";
+import { MySubscriptionsPanel } from "../components/my-subscriptions-panel";
+import { WalletTopupStrip } from "../components/wallet-topup-strip";
 import {
   resolveStorefrontFaqs,
   StorefrontSupportModal,
@@ -56,8 +57,6 @@ import {
 import {
   buildStorefrontInvoicePdfUrl,
   downloadStorefrontInvoicePdf,
-  printStorefrontOrderReceipt,
-  type PrintableStoreInfo,
 } from "../../lib/invoice-actions";
 import { sendFirebaseOtp, type FirebaseConfirmationResult } from "../lib/firebase-phone";
 import { formatDriverVehicle, getOrderStatusMeta, isOrderFinished } from "../lib/order-status";
@@ -231,11 +230,9 @@ export default function AccountPage() {
     review_notes?: string | null;
   } | null>(null);
   const [deletionBlockers, setDeletionBlockers] = useState<{
-    khata_balance_paise: number;
     wallet_balance_paise: number;
     open_orders_count: number;
     open_returns_count: number;
-    pending_utrs_count: number;
     can_delete: boolean;
   } | null>(null);
   const [loadingDeletion, setLoadingDeletion] = useState<boolean>(false);
@@ -464,33 +461,6 @@ export default function AccountPage() {
     }
   };
 
-  const storeInvoiceInfo = useMemo<PrintableStoreInfo>(
-    () => ({
-      name: storeName,
-      legalName: storeLegalName || null,
-      address: storeAddress || null,
-      city: storeCity || null,
-      pincode: storePincode || null,
-      phone: storeSupportPhone || null,
-      email: storeSupportEmail || null,
-      gstin: storeGstin || null,
-      currencySymbol,
-      primaryColor: palette.primary,
-    }),
-    [
-      storeName,
-      storeLegalName,
-      storeAddress,
-      storeCity,
-      storePincode,
-      storeSupportPhone,
-      storeSupportEmail,
-      storeGstin,
-      currencySymbol,
-      palette.primary,
-    ],
-  );
-
   const handleDownloadInvoicePdf = async (ord: StorefrontOrderRecord) => {
     if (!storeSlug) {
       setStatusNotice("Unable to download tax invoice right now.");
@@ -512,22 +482,6 @@ export default function AccountPage() {
     }
   };
 
-  const handlePrintOrderReceipt = (ord: StorefrontOrderRecord) => {
-    const res = printStorefrontOrderReceipt(
-      {
-        ...ord,
-        customer_name: ord.customer_name || customer?.name || "Customer",
-        customer_phone: ord.customer_phone || customer?.phone || null,
-        customer_email: ord.customer_email || customer?.email || null,
-        customer_gstin: ord.customer_gstin || ord.buyer_gstin || ord.gstin || customer?.gstin || null,
-      },
-      storeInvoiceInfo,
-    );
-    if (!res.ok) {
-      setStatusNotice(res.error || "Could not open printable receipt.");
-    }
-  };
-
   const openReturnModal = (ord: StorefrontOrderRecord) => {
     const { lineStatusByItemId } = getEligibleReturnLinesForOrder(ord, customerReturns, returnPolicy);
     const initial: Record<string, number> = {};
@@ -542,7 +496,7 @@ export default function AccountPage() {
     const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
     setReturnQtys(initial);
     setReturnRequestType(returnPolicy.allowedRequestTypes[0] || "return_refund");
-    setReturnRefundMethod(allowedMethods[0] || "store_credit_khata");
+    setReturnRefundMethod(allowedMethods[0] || "store_wallet");
     setReturnReason(reasonOptions[0]?.code || "damaged_item");
     setReturnNotes("");
     setReturnEvidenceUrls([]);
@@ -1101,7 +1055,7 @@ export default function AccountPage() {
               </div>
 
               {/* Quick Profile Action Tiles */}
-              <div className={`mt-5 grid grid-cols-2 gap-3 ${returnsEnabled ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
+              <div className={`mt-5 grid grid-cols-2 gap-3 ${returnsEnabled ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>
                 <button
                   type="button"
                   onClick={() => setAddressSheetOpen(true)}
@@ -1112,6 +1066,23 @@ export default function AccountPage() {
                   <div className="mt-2 text-xs font-bold">Saved Addresses</div>
                   <div className="text-[11px]" style={{ color: palette.muted }}>
                     {addresses.length} saved
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    document
+                      .getElementById("subscriptions")
+                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                  className="flex flex-col items-start rounded-2xl border p-3.5 text-left transition hover:opacity-90 cursor-pointer"
+                  style={{ backgroundColor: palette.canvas, borderColor: palette.border }}
+                >
+                  <Repeat className="size-5" style={{ color: palette.primary }} />
+                  <div className="mt-2 text-xs font-bold">My Subscriptions</div>
+                  <div className="text-[11px]" style={{ color: palette.muted }}>
+                    Morning drops
                   </div>
                 </button>
 
@@ -1469,6 +1440,24 @@ export default function AccountPage() {
               )
             ) : null}
 
+            {/* My Subscriptions (Daily Essentials / Milk Subscriptions + Auto-Debit Wallet Top-Up) */}
+            <section
+              id="subscriptions"
+              className="rounded-3xl border p-5 sm:p-6 shadow-xs"
+              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            >
+              <MySubscriptionsPanel
+                storeSlug={storeSlug}
+                palette={palette}
+                currency={currencyMeta}
+                walletBalancePaise={walletBalancePaise}
+                onWalletBalanceChange={(newBal) => {
+                  setWalletBalancePaise(newBal);
+                  void loadWallet(storeSlug);
+                }}
+              />
+            </section>
+
             {/* Saved Addresses Preview Strip */}
             <section
               className="rounded-3xl border p-5 shadow-xs space-y-3"
@@ -1781,15 +1770,6 @@ export default function AccountPage() {
                               : "Tax Invoice (PDF)"}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePrintOrderReceipt(ord)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold cursor-pointer transition hover:opacity-90"
-                          style={{ borderColor: palette.border, backgroundColor: palette.surface }}
-                        >
-                          <Printer className="size-3.5" />
-                          <span>Print</span>
-                        </button>
                         {canReturnOrder && (
                           <button
                             type="button"
@@ -1953,11 +1933,6 @@ export default function AccountPage() {
 
               {deletionBlockers && !deletionBlockers.can_delete ? (
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  {deletionBlockers.khata_balance_paise > 0 ? (
-                    <span className="rounded-full border border-rose-300/70 bg-rose-50 px-2.5 py-0.5 font-semibold text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
-                      Settle Khata due ({formatPaise(deletionBlockers.khata_balance_paise, currencyMeta)}) first
-                    </span>
-                  ) : null}
                   {deletionBlockers.wallet_balance_paise > 0 ? (
                     <span className="rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
                       Wallet balance {formatPaise(deletionBlockers.wallet_balance_paise, currencyMeta)} remaining
@@ -2003,7 +1978,7 @@ export default function AccountPage() {
             </p>
             {deletionBlockers && !deletionBlockers.can_delete ? (
               <div className="rounded-xl border border-rose-300/80 bg-rose-50/80 p-3 text-xs text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200">
-                Please clear any pending Khata dues, wallet balance, or active orders/returns before
+                Please clear any remaining wallet balance or active orders/returns before
                 approval can be completed.
               </div>
             ) : null}
@@ -2260,9 +2235,22 @@ export default function AccountPage() {
                   {formatPaise(walletBalancePaise, currencyMeta)}
                 </div>
                 <p className="text-[11px]" style={{ color: palette.muted }}>
-                  Approved return refunds credited to Store Wallet appear here automatically.
+                  Fund your Store Wallet for automatic daily subscription deliveries &amp; instant checkout.
                 </p>
               </div>
+
+              {storeSlug ? (
+                <WalletTopupStrip
+                  storeSlug={storeSlug}
+                  palette={palette}
+                  currency={currencyMeta}
+                  compact={true}
+                  onBalanceUpdated={(newBal) => {
+                    setWalletBalancePaise(newBal);
+                    void loadWallet(storeSlug);
+                  }}
+                />
+              ) : null}
 
               <div className="space-y-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: palette.muted }}>
@@ -2624,7 +2612,7 @@ export default function AccountPage() {
           (m) => !(isCodOrder && m === "original_gateway"),
         );
         const effectiveRefundMethods =
-          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_credit_khata", "upi"];
+          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_wallet", "upi"];
         const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
         const { lineStatusByItemId } = getEligibleReturnLinesForOrder(
           returnOrderModal,

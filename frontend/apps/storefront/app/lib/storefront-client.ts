@@ -92,6 +92,53 @@ export interface CartUnavailableLine {
   available_qty: number;
 }
 
+export interface AppliedPromotionInfo {
+  id: string;
+  name: string;
+  code: string | null;
+  promo_type: string;
+  discount_paise: number;
+  auto_applied: boolean;
+}
+
+export interface PromotionFreeItem {
+  store_item_id: string;
+  name: string;
+  qty: number;
+  promotion_id: string;
+  promotion_name: string;
+}
+
+export interface AppliedGiftCardInfo {
+  code: string;
+  balance_paise: number;
+  applied_paise: number;
+  remaining_balance_paise: number;
+}
+
+export interface StorefrontPublicPromotion {
+  id: string;
+  name: string;
+  code?: string | null;
+  promo_type: string;
+  auto_applied: boolean;
+  buy_scope?: string;
+  buy_target_ids?: string[] | null;
+  buy_qty?: number;
+  get_scope?: string;
+  get_target_ids?: string[] | null;
+  get_qty?: number;
+  get_discount_bps?: number;
+  slab_tiers_json?: Array<Record<string, unknown>> | null;
+  min_cart_paise?: number;
+  max_discount_paise?: number | null;
+  days_of_week?: number[] | null;
+  start_time?: string | null;
+  end_time?: string | null;
+  starts_at?: string | null;
+  ends_at?: string | null;
+}
+
 export interface CartQuote {
   available_lines: CartQuoteLine[];
   unavailable_lines: CartUnavailableLine[];
@@ -110,6 +157,10 @@ export interface CartQuote {
   sgst_paise: number;
   tax_paise: number;
   tax_inclusive: boolean;
+  promo_discount_paise?: number;
+  applied_promotions?: AppliedPromotionInfo[];
+  free_items?: PromotionFreeItem[];
+  line_discounts?: Record<string, number>;
   coupon_discount_paise: number;
   applied_coupon: {
     id: string;
@@ -120,6 +171,9 @@ export interface CartQuote {
     discount_paise: number;
   } | null;
   coupon_error: string | null;
+  gift_card_discount_paise?: number;
+  applied_gift_card?: AppliedGiftCardInfo | null;
+  gift_card_error?: string | null;
   loyalty_discount_paise: number;
   loyalty_applied_points: number;
   loyalty_available_points: number;
@@ -127,6 +181,7 @@ export interface CartQuote {
   discount_paise: number;
   total_savings_paise: number;
   grand_total_paise: number;
+  payable_total_paise?: number;
   min_order_paise: number;
   max_order_paise: number;
   meets_min_order: boolean;
@@ -628,6 +683,18 @@ export function writePendingPayment(rec: PendingPaymentRecord | null): void {
   }
 }
 
+export function readXsrfToken(): string {
+  if (typeof document === "undefined") return "";
+  try {
+    const row = document.cookie
+      .split("; ")
+      .find((entry) => entry.startsWith("XSRF-TOKEN="));
+    return row ? decodeURIComponent(row.slice("XSRF-TOKEN=".length)) : "";
+  } catch {
+    return "";
+  }
+}
+
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -637,6 +704,10 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   if (session?.token) {
     headers["Authorization"] = `Bearer ${session.token}`;
     headers["X-Customer-Session-Token"] = session.token;
+  }
+  const xsrf = readXsrfToken();
+  if (xsrf && !headers["X-XSRF-TOKEN"]) {
+    headers["X-XSRF-TOKEN"] = xsrf;
   }
   return headers;
 }
@@ -694,6 +765,8 @@ export async function fetchCartQuote(
   payload: {
     lines: { store_item_id: string; qty: number; size?: string | null; color?: string | null; note?: string | null }[];
     coupon_code?: string | null;
+    gift_card_code?: string | null;
+    gift_card_pin?: string | null;
     loyalty_points?: number;
     delivery_slot_date?: string | null;
     delivery_slot_label?: string | null;
@@ -936,9 +1009,18 @@ export function normalizeReturnPolicy(raw: any): StorefrontReturnPolicy {
   const rawTypes = Array.isArray(src.allowedRequestTypes ?? src.allowed_request_types)
     ? (src.allowedRequestTypes ?? src.allowed_request_types).map(String).filter(Boolean)
     : ["return_refund", "refund_only", "replacement"];
-  const rawMethods = Array.isArray(src.allowedRefundMethods ?? src.allowed_refund_methods)
-    ? (src.allowedRefundMethods ?? src.allowed_refund_methods).map(String).filter(Boolean)
-    : ["original_gateway", "store_credit_khata", "upi"];
+  const rawMethods: string[] = Array.isArray(src.allowedRefundMethods ?? src.allowed_refund_methods)
+    ? Array.from(
+        new Set<string>(
+          (src.allowedRefundMethods ?? src.allowed_refund_methods)
+            .map((m: unknown) => {
+              const s = String(m || "").trim();
+              return s === "store_credit_khata" ? "store_wallet" : s;
+            })
+            .filter((s: string) => Boolean(s)),
+        ),
+      )
+    : ["original_gateway", "store_wallet", "upi"];
   const rawStatuses = Array.isArray(src.eligibleOrderStatuses ?? src.eligible_order_statuses)
     ? (src.eligibleOrderStatuses ?? src.eligible_order_statuses)
         .map((s: any) => String(s || "").toLowerCase())
@@ -949,7 +1031,7 @@ export function normalizeReturnPolicy(raw: any): StorefrontReturnPolicy {
     enabled,
     returnWindowDays: Math.max(1, Number(src.returnWindowDays ?? src.return_window_days ?? 7)),
     allowedRequestTypes: rawTypes.length > 0 ? rawTypes : ["return_refund"],
-    allowedRefundMethods: rawMethods.length > 0 ? rawMethods : ["store_credit_khata", "upi"],
+    allowedRefundMethods: rawMethods.length > 0 ? rawMethods : ["store_wallet", "upi"],
     eligibleOrderStatuses: rawStatuses.length > 0 ? rawStatuses : ["delivered", "picked_up", "completed"],
     requirePhotoEvidence: Boolean(src.requirePhotoEvidence ?? src.require_photo_evidence ?? false),
     requireCustomerNote: Boolean(src.requireCustomerNote ?? src.require_customer_note ?? false),
@@ -1499,5 +1581,554 @@ export async function submitOrderReturnRequest(
   return {
     return: normalized,
     lines: normalized.lines ?? [],
+  };
+}
+
+
+// ============================================================================
+// Wave 3-B: Product Master Specs, Promotions, Gift Cards, Reviews, Subscriptions & Wallet Top-Up
+// ============================================================================
+
+export interface ProductMasterSpecRow {
+  key: string;
+  label: string;
+  value: string;
+}
+
+function formatMasterSpecText(raw: unknown, humanizeSlug = false): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "number") return Number.isFinite(raw) ? String(raw) : "";
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (!humanizeSlug) return trimmed;
+  if (/^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(trimmed)) {
+    return trimmed
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  return trimmed;
+}
+
+export function extractProductMasterSpecs(
+  product: Record<string, any> | null | undefined,
+  details?: Record<string, any> | null,
+): ProductMasterSpecRow[] {
+  if (!product) return [];
+  const d = details && typeof details === "object" ? details : {};
+  const rows: ProductMasterSpecRow[] = [];
+  const seen = new Set<string>();
+
+  const push = (key: string, label: string, value: string) => {
+    const clean = value.trim();
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    rows.push({ key, label, value: clean });
+  };
+
+  const packSize = formatMasterSpecText(
+    product.pack_size ?? d.pack_size ?? d.net_weight ?? d.weight,
+  );
+  push("pack_size", "Pack Size", packSize);
+
+  const packConfigUnits = formatMasterSpecText(
+    product.pack_config_units ?? d.pack_config_units,
+  );
+  push("pack_config_units", "Pack Configuration", packConfigUnits);
+
+  const packagingType = formatMasterSpecText(
+    product.packaging_type ?? d.packaging_type,
+    true,
+  );
+  push("packaging_type", "Packaging Type", packagingType);
+
+  const productForm = formatMasterSpecText(
+    product.product_form ?? d.product_form,
+    true,
+  );
+  push("product_form", "Product Form", productForm);
+
+  const sellingFormat = formatMasterSpecText(
+    product.selling_format ?? d.selling_format,
+    true,
+  );
+  push("selling_format", "Selling Format", sellingFormat);
+
+  const slVal = product.shelf_life_value ?? d.shelf_life_value;
+  const slUnit = formatMasterSpecText(product.shelf_life_unit ?? d.shelf_life_unit, true);
+  const slNum = typeof slVal === "number" ? slVal : Number(slVal);
+  const shelfLife =
+    formatMasterSpecText(product.shelf_life ?? d.shelf_life) ||
+    (Number.isFinite(slNum) && slNum > 0 && slUnit ? `${slNum} ${slUnit}` : "") ||
+    formatMasterSpecText(d.best_before ?? d.expiry_info);
+  push("shelf_life", "Shelf Life", shelfLife);
+
+  const storageType = formatMasterSpecText(
+    product.storage_type ?? d.storage_type ?? d.storage_instructions ?? d.storage,
+    true,
+  );
+  push("storage_type", "Storage", storageType);
+
+  const fssai = formatMasterSpecText(
+    product.fssai_license_no ?? d.fssai_license_no ?? d.fssai ?? d.fssai_license,
+  );
+  push("fssai_license_no", "FSSAI License", fssai);
+
+  const manufacturer = formatMasterSpecText(
+    product.manufacturer ?? d.manufacturer,
+  );
+  push("manufacturer", "Manufacturer", manufacturer);
+
+  return rows;
+}
+
+export async function fetchPublicPromotions(slug: string): Promise<StorefrontPublicPromotion[]> {
+  if (!slug.trim()) return [];
+  try {
+    const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/promotions`, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const body = await res.json().catch(() => null);
+    return Array.isArray(body?.data?.promotions) ? body.data.promotions : [];
+  } catch {
+    return [];
+  }
+}
+
+export type GiftCardLookupResult =
+  | {
+      valid: true;
+      code: string;
+      status: string;
+      balance_paise: number;
+      expires_at: string | null;
+    }
+  | {
+      valid: false;
+      error: string;
+      requires_pin?: boolean;
+    };
+
+export async function lookupStorefrontGiftCard(
+  slug: string,
+  code: string,
+  pin?: string,
+): Promise<GiftCardLookupResult> {
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode) {
+    return { valid: false, error: "Please enter a gift card code." };
+  }
+  const cleanPin = pin?.trim() || undefined;
+  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/gift-cards/lookup`, {
+    method: "POST",
+    credentials: "include",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ code: cleanCode, ...(cleanPin ? { pin: cleanPin } : {}) }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      valid: false,
+      error: body?.error?.message || body?.message || "Invalid or expired gift card.",
+      requires_pin: Boolean(
+        body?.error?.details?.requires_pin ??
+          body?.details?.requires_pin ??
+          body?.requires_pin,
+      ),
+    };
+  }
+  const d = body?.data ?? {};
+  return {
+    valid: true,
+    code: String(d.code || cleanCode),
+    status: String(d.status || "active"),
+    balance_paise: Math.max(0, Number(d.balance_paise ?? 0)),
+    expires_at: d.expires_at ?? null,
+  };
+}
+
+export interface StorefrontProductReview {
+  id: string;
+  store_item_id: string;
+  reviewer_name: string;
+  is_verified_purchase: boolean;
+  rating: number;
+  title: string | null;
+  body: string | null;
+  photo_urls: string[];
+  merchant_reply: string | null;
+  merchant_replied_at: string | null;
+  helpful_count: number;
+  created_at: string;
+}
+
+export interface StorefrontProductReviewsResponse {
+  avg_rating: number;
+  review_count: number;
+  histogram: Record<string, number>;
+  reviews: StorefrontProductReview[];
+  pagination: {
+    page: number;
+    per_page: number;
+    total: number;
+    last_page: number;
+  };
+}
+
+export async function fetchProductReviews(
+  slug: string,
+  itemId: string,
+  page = 1,
+  perPage = 10,
+): Promise<StorefrontProductReviewsResponse | null> {
+  if (!slug.trim() || !itemId.trim()) return null;
+  try {
+    const res = await fetch(
+      `/api/v1/public/stores/${encodeURIComponent(slug)}/products/${encodeURIComponent(itemId)}/reviews?page=${page}&per_page=${perPage}`,
+      {
+        credentials: "include",
+        headers: authHeaders(),
+        cache: "no-store",
+      },
+    );
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => null);
+    const d = body?.data;
+    if (!d) return null;
+    return {
+      avg_rating: Number(d.avg_rating ?? 0),
+      review_count: Number(d.review_count ?? 0),
+      histogram: (d.histogram && typeof d.histogram === "object" ? d.histogram : {}) as Record<string, number>,
+      reviews: Array.isArray(d.reviews) ? d.reviews : [],
+      pagination: d.pagination ?? { page, per_page: perPage, total: 0, last_page: 1 },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function submitProductReview(
+  slug: string,
+  itemId: string,
+  payload: { rating: number; title?: string; body?: string },
+): Promise<{ ok: true; review: unknown } | { ok: false; status: number; message: string }> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/products/${encodeURIComponent(itemId)}/reviews`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        rating: Math.max(1, Math.min(5, Math.round(payload.rating))),
+        title: payload.title?.trim() || undefined,
+        body: payload.body?.trim() || undefined,
+      }),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      message: body?.error?.message || body?.message || "Could not submit your review.",
+    };
+  }
+  return { ok: true, review: body?.data };
+}
+
+export type SubscriptionFrequency =
+  | "daily"
+  | "alternate_days"
+  | "weekdays"
+  | "weekends"
+  | "custom_days"
+  | "weekly";
+
+export const SUBSCRIPTION_FREQUENCY_LABELS: Record<SubscriptionFrequency, string> = {
+  daily: "Daily",
+  alternate_days: "Alternate Days",
+  weekdays: "Weekdays (Mon–Fri)",
+  weekends: "Weekends (Sat–Sun)",
+  custom_days: "Custom Days",
+  weekly: "Weekly",
+};
+
+export const SUBSCRIPTION_MORNING_SLOTS: string[] = [
+  "05:30-07:00",
+  "06:00-08:00",
+  "07:00-09:00",
+  "08:00-10:00",
+];
+
+export interface StorefrontSubscriptionSkip {
+  subscription_id?: string;
+  skip_date: string;
+  reason?: string | null;
+}
+
+export interface StorefrontSubscription {
+  id: string;
+  store_id: string;
+  store_name?: string | null;
+  store_slug?: string | null;
+  customer_id: string;
+  store_item_id: string;
+  item_sku?: string | null;
+  item_name?: string | null;
+  qty: number;
+  frequency: SubscriptionFrequency | string;
+  custom_days?: number[] | null;
+  delivery_slot: string;
+  no_ring_doorstep_drop: boolean;
+  status: "active" | "paused" | "cancelled" | string;
+  start_date: string;
+  end_date?: string | null;
+  paused_from?: string | null;
+  paused_until?: string | null;
+  next_delivery_date?: string | null;
+  unit_price_snapshot_paise?: number | null;
+  discount_bps: number;
+  upcoming_skips?: StorefrontSubscriptionSkip[];
+  created_at: string;
+}
+
+export async function fetchStoreSubscriptions(slug: string): Promise<{
+  wallet_balance_paise: number;
+  subscriptions: StorefrontSubscription[];
+} | null> {
+  if (!slug.trim()) return null;
+  try {
+    const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions`, {
+      credentials: "include",
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => null);
+    const d = body?.data;
+    if (!d) return null;
+    return {
+      wallet_balance_paise: Math.max(0, Number(d.wallet_balance_paise ?? 0)),
+      subscriptions: Array.isArray(d.subscriptions) ? d.subscriptions : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchGlobalShopperSubscriptions(): Promise<StorefrontSubscription[]> {
+  try {
+    const res = await fetch("/api/v1/public/shopper/subscriptions", {
+      credentials: "include",
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const body = await res.json().catch(() => null);
+    return Array.isArray(body?.data?.subscriptions) ? body.data.subscriptions : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface CreateStoreSubscriptionPayload {
+  store_item_id: string;
+  qty: number;
+  frequency: SubscriptionFrequency;
+  custom_days?: number[];
+  delivery_slot?: string;
+  no_ring_doorstep_drop?: boolean;
+  start_date?: string;
+  end_date?: string | null;
+  address_id?: string | null;
+  address_snapshot?: Record<string, unknown> | null;
+  notes?: string | null;
+}
+
+export async function createStoreSubscription(
+  slug: string,
+  payload: CreateStoreSubscriptionPayload,
+): Promise<StorefrontSubscription> {
+  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions`, {
+    method: "POST",
+    credentials: "include",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not create subscription.");
+  }
+  return body.data as StorefrontSubscription;
+}
+
+export async function updateStoreSubscription(
+  slug: string,
+  subscriptionId: string,
+  payload: Partial<{
+    qty: number;
+    frequency: SubscriptionFrequency;
+    custom_days: number[] | null;
+    delivery_slot: string;
+    no_ring_doorstep_drop: boolean;
+    end_date: string | null;
+    address_id: string | null;
+    notes: string | null;
+  }>,
+): Promise<StorefrontSubscription> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    {
+      method: "PUT",
+      credentials: "include",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not update subscription.");
+  }
+  return body.data as StorefrontSubscription;
+}
+
+export async function cancelStoreSubscription(
+  slug: string,
+  subscriptionId: string,
+): Promise<{ id: string; status: string }> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+      headers: authHeaders(),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not cancel subscription.");
+  }
+  return body.data as { id: string; status: string };
+}
+
+export async function skipStoreSubscriptionDate(
+  slug: string,
+  subscriptionId: string,
+  skipDate: string,
+  reason?: string,
+): Promise<{ subscription_id: string; skip_date: string; skipped: boolean }> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/skip`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ skip_date: skipDate, ...(reason ? { reason } : {}) }),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not skip delivery date.");
+  }
+  return body.data as { subscription_id: string; skip_date: string; skipped: boolean };
+}
+
+export async function pauseStoreSubscription(
+  slug: string,
+  subscriptionId: string,
+  payload: { paused_from?: string; paused_until?: string } = {},
+): Promise<StorefrontSubscription> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/pause`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not pause subscription.");
+  }
+  return body.data as StorefrontSubscription;
+}
+
+export async function resumeStoreSubscription(
+  slug: string,
+  subscriptionId: string,
+  startDate?: string,
+): Promise<StorefrontSubscription> {
+  const res = await fetch(
+    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/resume`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(startDate ? { start_date: startDate } : {}),
+    },
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not resume subscription.");
+  }
+  return body.data as StorefrontSubscription;
+}
+
+export interface WalletTopupIntent {
+  intent_id: string;
+  gateway_order_id: string;
+  provider: string;
+  amount_paise: number;
+  status: string;
+}
+
+export async function initiateWalletTopup(
+  slug: string,
+  amountPaise: number,
+  provider: "razorpay" | "phonepe" | "paytm" | "stripe" | "upi" = "upi",
+): Promise<WalletTopupIntent> {
+  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/wallet/topup/initiate`, {
+    method: "POST",
+    credentials: "include",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ amount_paise: Math.round(amountPaise), provider }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not initiate wallet top-up.");
+  }
+  return body.data as WalletTopupIntent;
+}
+
+export async function verifyWalletTopup(
+  slug: string,
+  payload: { intent_id: string; gateway_payment_id: string; signature?: string },
+): Promise<{
+  ok: boolean;
+  already_verified: boolean;
+  intent_id: string;
+  credited_paise?: number;
+  balance_paise: number;
+}> {
+  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/wallet/topup/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error?.message || body?.message || "Could not verify wallet top-up.");
+  }
+  return body.data as {
+    ok: boolean;
+    already_verified: boolean;
+    intent_id: string;
+    credited_paise?: number;
+    balance_paise: number;
   };
 }

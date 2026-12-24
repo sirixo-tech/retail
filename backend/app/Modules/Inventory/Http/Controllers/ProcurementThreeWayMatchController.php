@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Services\InventoryReportService;
 use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -48,6 +49,28 @@ class ProcurementThreeWayMatchController extends Controller
             }
         }
 
+        $invClassificationFilter = trim((string) $request->query('inventory_classification', ''));
+        $hasClassCols = Schema::hasColumn('store_items', 'inventory_classification');
+
+        $selectCols = [
+            'si.id as store_item_id',
+            'si.store_id',
+            'si.sku',
+            'si.name_override as name',
+            'si.cost_paise',
+            'si.reorder_point',
+            'si.reorder_qty',
+            'si.max_stock',
+            DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
+            DB::raw('COALESCE(sb.reserved, 0) as reserved'),
+        ];
+        if ($hasClassCols) {
+            $selectCols[] = 'si.inventory_classification';
+            $selectCols[] = 'si.shelf_life_value';
+            $selectCols[] = 'si.shelf_life_unit';
+            $selectCols[] = 'si.preferred_supplier_id';
+        }
+
         $rows = DB::table('store_items as si')
             ->leftJoin('stock_balances as sb', function ($join): void {
                 $join->on('sb.store_item_id', '=', 'si.id')->on('sb.store_id', '=', 'si.store_id');
@@ -57,20 +80,10 @@ class ProcurementThreeWayMatchController extends Controller
             ->where('si.track_stock', true)
             ->when($storeId !== '', fn ($q) => $q->where('si.store_id', $storeId))
             ->when($storeId === '' && $assignedStoreIds !== null, fn ($q) => $q->whereIn('si.store_id', $assignedStoreIds))
+            ->when($hasClassCols && in_array($invClassificationFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $invClassificationFilter))
             ->whereNotNull('si.reorder_point')
             ->where('si.reorder_point', '>', 0)
-            ->get([
-                'si.id as store_item_id',
-                'si.store_id',
-                'si.sku',
-                'si.name_override as name',
-                'si.cost_paise',
-                'si.reorder_point',
-                'si.reorder_qty',
-                'si.max_stock',
-                DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
-                DB::raw('COALESCE(sb.reserved, 0) as reserved'),
-            ]);
+            ->get($selectCols);
 
         $lowItems = $rows->filter(function ($r): bool {
             $available = (float) $r->on_hand - (float) $r->reserved;
@@ -78,10 +91,43 @@ class ProcurementThreeWayMatchController extends Controller
             return $available <= (float) $r->reorder_point;
         });
 
-        // Resolve last supplier per item from purchase_order_lines
+        // Resolve 30-day sales velocity + preferred / last supplier per item
         $itemIds = $lowItems->pluck('store_item_id')->all();
+        $velocity30dByItem = [];
+        $preferredSupplierByItem = [];
         $lastSupplierByItem = [];
         if ($itemIds !== []) {
+            $since30d = now()->subDays(30);
+            $salesAgg = DB::table('sale_lines as sl')
+                ->join('sales as s', 's.id', '=', 'sl.sale_id')
+                ->where('s.tenant_id', $tenantId)
+                ->whereIn('sl.store_item_id', $itemIds)
+                ->where('s.created_at', '>=', $since30d)
+                ->whereNotIn('s.status', ['voided', 'cancelled'])
+                ->groupBy('sl.store_item_id')
+                ->selectRaw('sl.store_item_id, COALESCE(SUM(sl.qty), 0) as qty_sold')
+                ->pluck('qty_sold', 'store_item_id');
+            foreach ($salesAgg as $iid => $qSold) {
+                $velocity30dByItem[(string) $iid] = ((float) $qSold) / 30.0;
+            }
+
+            if (Schema::hasTable('supplier_products')) {
+                $prefRows = DB::table('supplier_products as sp')
+                    ->join('suppliers as sup', 'sup.id', '=', 'sp.supplier_id')
+                    ->where('sp.tenant_id', $tenantId)
+                    ->whereIn('sp.store_item_id', $itemIds)
+                    ->where('sp.is_preferred', true)
+                    ->whereNull('sup.deleted_at')
+                    ->get(['sp.store_item_id', 'sp.supplier_id', 'sup.name as supplier_name', 'sp.purchase_price_paise']);
+                foreach ($prefRows as $pr) {
+                    $preferredSupplierByItem[(string) $pr->store_item_id] = [
+                        'supplier_id' => (string) $pr->supplier_id,
+                        'supplier_name' => (string) $pr->supplier_name,
+                        'last_unit_cost_paise' => $pr->purchase_price_paise !== null ? (int) $pr->purchase_price_paise : null,
+                    ];
+                }
+            }
+
             $poSuppliers = DB::table('purchase_order_lines as pol')
                 ->join('purchase_orders as po', 'po.id', '=', 'pol.purchase_order_id')
                 ->leftJoin('suppliers as sup', 'sup.id', '=', 'po.supplier_id')
@@ -101,23 +147,61 @@ class ProcurementThreeWayMatchController extends Controller
             }
         }
 
-        $suggestions = $lowItems->map(function ($r) use ($lastSupplierByItem) {
+        $suggestions = $lowItems->map(function ($r) use ($preferredSupplierByItem, $lastSupplierByItem, $velocity30dByItem) {
+            $itemId = (string) $r->store_item_id;
             $available = max(0.0, (float) $r->on_hand - (float) $r->reserved);
             $reorderPt = (float) $r->reorder_point;
+            $maxStock = $r->max_stock !== null && (float) $r->max_stock > 0 ? (float) $r->max_stock : null;
+
             $suggestedQty = $r->reorder_qty !== null && (float) $r->reorder_qty > 0
                 ? (float) $r->reorder_qty
-                : ($r->max_stock !== null && (float) $r->max_stock > $available
-                    ? max(1.0, (float) $r->max_stock - $available)
+                : ($maxStock !== null && $maxStock > $available
+                    ? max(1.0, $maxStock - $available)
                     : max(1.0, ceil(($reorderPt * 2) - $available)));
 
-            $sup = $lastSupplierByItem[(string) $r->store_item_id] ?? null;
-            $estUnitCost = $sup['last_unit_cost_paise'] ?? (int) ($r->cost_paise ?? 0);
+            // Respect max_stock cap (Class #2 Non-Food & all items with max_stock configured)
+            if ($maxStock !== null) {
+                $maxRoom = max(0.0, $maxStock - $available);
+                if ($suggestedQty > $maxRoom) {
+                    $suggestedQty = $maxRoom > 0 ? round($maxRoom, 3) : 0.0;
+                }
+            }
+
+            // Class #1 Perishable Shelf-Life Safety Cap: shelf_life_days * 0.65 * daily_velocity
+            $classification = property_exists($r, 'inventory_classification') && $r->inventory_classification
+                ? (string) $r->inventory_classification
+                : 'company_non_food';
+            $dailyVelocity = (float) ($velocity30dByItem[$itemId] ?? 0.0);
+            $shelfLifeDays = property_exists($r, 'shelf_life_value')
+                ? InventoryReportService::shelfLifeInDays($r->shelf_life_value, $r->shelf_life_unit ?? null)
+                : null;
+            $shelfLifeCapApplied = false;
+            $shelfLifeCapQty = null;
+
+            if ($classification === 'company_perishable' && $shelfLifeDays !== null && $shelfLifeDays > 0 && $dailyVelocity > 0.0) {
+                $shelfLifeCapQty = max(1.0, floor($shelfLifeDays * 0.65 * $dailyVelocity));
+                if ($suggestedQty > $shelfLifeCapQty) {
+                    $suggestedQty = $shelfLifeCapQty;
+                    $shelfLifeCapApplied = true;
+                }
+            }
+
+            $sup = $preferredSupplierByItem[$itemId] ?? ($lastSupplierByItem[$itemId] ?? null);
+            $estUnitCost = ($sup['last_unit_cost_paise'] ?? null) !== null && $sup['last_unit_cost_paise'] > 0
+                ? (int) $sup['last_unit_cost_paise']
+                : (int) ($r->cost_paise ?? 0);
 
             return [
-                'store_item_id' => (string) $r->store_item_id,
+                'store_item_id' => $itemId,
                 'store_id' => (string) $r->store_id,
                 'sku' => (string) $r->sku,
                 'name' => (string) ($r->name ?: $r->sku),
+                'inventory_classification' => $classification,
+                'shelf_life_days' => $shelfLifeDays,
+                'daily_sales_velocity' => round($dailyVelocity, 3),
+                'shelf_life_cap_applied' => $shelfLifeCapApplied,
+                'shelf_life_cap_qty' => $shelfLifeCapQty,
+                'max_stock' => $maxStock,
                 'on_hand' => (float) $r->on_hand,
                 'reserved' => (float) $r->reserved,
                 'available' => $available,

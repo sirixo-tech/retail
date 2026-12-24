@@ -60,11 +60,9 @@ class PeopleAndReportsTest extends TestCase
             'phone' => '9876543210',
             'email' => 'anita@example.com',
             'gstin' => '29ABCDE1234F1Z5',
-            'opening_khata_paise' => 150000,
         ])->assertCreated();
 
         $customerId = $createRes->json('data.id');
-        $this->assertEquals(150000, $createRes->json('data.khata_balance_paise'));
         $this->assertEquals('anita@example.com', $createRes->json('data.email'));
 
         // Update customer
@@ -80,22 +78,10 @@ class PeopleAndReportsTest extends TestCase
         $first = collect($listRes->json('data'))->firstWhere('id', $customerId);
         $this->assertNotNull($first);
         $this->assertEquals('Anita Desai Updated', $first['name']);
-        $this->assertEquals(150000, $first['khata_balance_paise']);
         $this->assertArrayHasKey('loyalty_points', $first);
         $this->assertArrayHasKey('channels', $first);
 
-        // Deleting a customer with outstanding Khata balance must be blocked with 409 (DB-42)
-        $this->deleteJson("/api/v1/customers/{$customerId}")
-            ->assertStatus(409)
-            ->assertJsonPath('error.code', 'conflict.in_use');
-
-        // Settle outstanding Khata balance, then deletion succeeds
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 150000,
-            'payment_method' => 'cash',
-            'note' => 'Final settlement before account closure',
-        ])->assertOk();
+        // Clean customer deletion succeeds
         $this->deleteJson("/api/v1/customers/{$customerId}")->assertOk();
     }
 

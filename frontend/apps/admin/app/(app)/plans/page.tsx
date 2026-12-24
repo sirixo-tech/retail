@@ -60,7 +60,6 @@ const FEATURE_LABELS: Record<string, { label: string; group: string }> = {
   "module.custom_domain": { label: "Custom storefront domain", group: "Online Commerce" },
   "module.customers": { label: "Customer CRM & segments", group: "CRM & Finance" },
   "module.loyalty": { label: "Loyalty points & tiers", group: "CRM & Finance" },
-  "module.khata": { label: "Customer Khata ledger", group: "CRM & Finance" },
   "module.reports_advanced": { label: "Advanced GST & profit reports", group: "CRM & Finance" },
   "module.accounting_export": { label: "Tally / accounting export", group: "CRM & Finance" },
   "module.whatsapp": { label: "WhatsApp receipts & alerts", group: "Integrations & AI" },

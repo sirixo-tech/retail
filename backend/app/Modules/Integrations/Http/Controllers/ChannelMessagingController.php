@@ -205,11 +205,26 @@ class ChannelMessagingController
      */
     public function whatsappWebhook(Request $request, string $tenant): JsonResponse
     {
+        $cfg = Str::isUuid($tenant) ? TenantIntegrationStore::get($tenant, 'whatsapp') : [];
+        $tenantSecret = '';
+        if (! empty($cfg['fields']['webhook_secret'])) {
+            $tenantSecret = (string) $cfg['fields']['webhook_secret'];
+        } elseif (! empty($cfg['fields']['app_secret'])) {
+            $tenantSecret = (string) $cfg['fields']['app_secret'];
+        } elseif (! empty($cfg['secret']) && is_string($cfg['secret'])) {
+            try {
+                $decrypted = decrypt($cfg['secret']);
+                $decoded = is_string($decrypted) ? json_decode($decrypted, true) : $decrypted;
+                if (is_array($decoded)) {
+                    $tenantSecret = (string) ($decoded['webhook_secret'] ?? $decoded['app_secret'] ?? '');
+                }
+            } catch (\Throwable) {
+                // Ignore non-JSON or undecryptable legacy secret payload
+            }
+        }
+
         $secret = trim((string) (
-            DB::table('tenant_integrations')
-                ->where('tenant_id', $tenant)
-                ->where('provider', 'whatsapp')
-                ->value('webhook_secret')
+            ($tenantSecret !== '' ? $tenantSecret : null)
             ?? PlatformConfig::all()['whatsapp']['app_secret']
             ?? config('services.whatsapp.app_secret', '')
         ));
@@ -291,18 +306,20 @@ class ChannelMessagingController
     private function logDelivery(string $tenantId, string $channel, string $recipient, string $status, ?string $error): void
     {
         try {
-            DB::table('notification_logs')->insert([
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $tenantId,
-                'channel' => $channel,
-                'template' => 'integration.test',
-                'status' => $status,
-                'delivery_status' => $status,
-                'recipient' => $recipient,
-                'error_message' => $error,
-                'detail' => $error ?: "Test {$channel} dispatched to {$recipient}",
-                'created_at' => now(),
-            ]);
+            DB::transaction(function () use ($tenantId, $channel, $recipient, $status, $error): void {
+                DB::table('notification_logs')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'channel' => $channel,
+                    'template' => 'integration.test',
+                    'status' => $status,
+                    'delivery_status' => $status,
+                    'recipient' => $recipient,
+                    'error_message' => $error,
+                    'detail' => $error ?: "Test {$channel} dispatched to {$recipient}",
+                    'created_at' => now(),
+                ]);
+            });
         } catch (\Throwable) {
         }
     }

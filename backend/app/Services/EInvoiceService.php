@@ -25,7 +25,15 @@ class EInvoiceService
 
     public function requiresEInvoice(Sale $sale): bool
     {
-        if ($sale->total_paise < 50000) {
+        $thresholdPaise = 5000000; // ₹50,000 default
+        if (! empty($sale->store_id)) {
+            $storeThreshold = DB::table('stores')->where('id', $sale->store_id)->value('eway_bill_threshold_paise');
+            if ($storeThreshold !== null && (int) $storeThreshold > 0) {
+                $thresholdPaise = (int) $storeThreshold;
+            }
+        }
+
+        if ($sale->total_paise < $thresholdPaise) {
             return false;
         }
 

@@ -4,7 +4,7 @@ import { formatInr } from "@selfx/types";
 import { Button, DEFAULT_BRAND_CONFIG } from "@selfx/ui";
 import { Barcode, Languages, Loader2, Printer, Trash2, Wand2, X } from "lucide-react";
 import Link from "next/link";
-import { renderCode128Svg } from "../barcode-generator/page";
+import { renderCode128Svg } from "../../lib/barcode-utils";
 import { productBarcodeValue, randomCode } from "./products-helpers";
 import {
   TRANSLATION_LANGUAGES,
@@ -309,10 +309,10 @@ export function ProductsPrintLabelModal({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
             <Link
-              href="/barcode-generator"
+              href="/products/labels"
               className="text-xs font-semibold text-accent hover:underline"
             >
-              Open full Barcode Studio &rarr;
+              Open Barcodes &amp; Labels Studio &rarr;
             </Link>
             <div className="flex items-center gap-2">
               <button

@@ -111,7 +111,7 @@ return [
             'key' => 'customers',
             'label' => 'Customers',
             'category' => 'Growth & People',
-            'description' => 'Customer CRM directory, purchase histories, khata credit ledgers, and CSV imports.',
+            'description' => 'Customer CRM directory, purchase histories, loyalty wallets, and CSV imports.',
             'default_enabled' => true,
             'core' => false,
             'requires' => [],

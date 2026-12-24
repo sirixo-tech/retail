@@ -213,8 +213,8 @@ export function ShowcaseFeatureIllustration({
         </svg>
       );
 
-    case "khata":
-      // Khata Credit Ledger Book with Bookmark Ribbon
+    case "crm_loyalty":
+      // Customer CRM & Loyalty Rewards Book with Bookmark Ribbon
       return (
         <svg viewBox="0 0 64 64" className={cls} fill="none" aria-hidden="true">
           <ellipse cx="32" cy="56" rx="17" ry="3" fill="#e2e8f0" />

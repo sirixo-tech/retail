@@ -19,7 +19,6 @@ import {
   MoreVertical,
   Package,
   Phone,
-  Printer,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -37,9 +36,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildStorefrontInvoicePdfUrl,
   downloadStorefrontInvoicePdf,
-  printStorefrontOrderReceipt,
   resolveOrderTaxBreakdown,
-  type PrintableStoreInfo,
 } from "../../lib/invoice-actions";
 import { useSmartPoll } from "../lib/use-smart-poll";
 import { authHeaders } from "../lib/storefront-client";
@@ -689,22 +686,6 @@ export default function TrackPage() {
       .toUpperCase();
   }, [order]);
 
-  const storeInvoiceInfo = useMemo<PrintableStoreInfo>(
-    () => ({
-      name: order?.store?.name || "Retail Store",
-      legalName: order?.store?.legal_name || storeMeta?.legalName || null,
-      address: order?.store?.address || storeMeta?.address || null,
-      city: order?.store?.city || storeMeta?.city || null,
-      pincode: order?.store?.pincode || storeMeta?.pincode || null,
-      phone: order?.store?.phone || storeMeta?.phone || null,
-      email: order?.store?.email || storeMeta?.email || null,
-      gstin: order?.store?.gstin || storeMeta?.gstin || null,
-      currencySymbol: storeMeta?.currencySymbol || "₹",
-      primaryColor: skin.primary,
-    }),
-    [order?.store, storeMeta, skin.primary],
-  );
-
   const handleDownloadInvoicePdf = async () => {
     if (!order) return;
     const targetSlug =
@@ -734,21 +715,6 @@ export default function TrackPage() {
       }
     } finally {
       setDownloadingInvoice(false);
-    }
-  };
-
-  const handlePrintReceipt = () => {
-    if (!order) return;
-    setInvoiceError(null);
-    const res = printStorefrontOrderReceipt(
-      {
-        ...order,
-        tip_paise: selectedTip ? selectedTip * 100 : 0,
-      },
-      storeInvoiceInfo,
-    );
-    if (!res.ok) {
-      setInvoiceError(res.error || "Could not open printable receipt.");
     }
   };
 
@@ -893,31 +859,18 @@ export default function TrackPage() {
             {showMenu && (
               <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-[#151923] p-2 shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
                 {order && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={downloadingInvoice}
-                      onClick={() => {
-                        setShowMenu(false);
-                        void handleDownloadInvoicePdf();
-                      }}
-                      className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-left cursor-pointer disabled:opacity-60"
-                    >
-                      <Download size={15} className="text-slate-500 dark:text-slate-400" />
-                      <span>{downloadingInvoice ? "Downloading Invoice…" : "Download Tax Invoice (PDF)"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowMenu(false);
-                        handlePrintReceipt();
-                      }}
-                      className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-left cursor-pointer"
-                    >
-                      <Printer size={15} className="text-slate-500 dark:text-slate-400" />
-                      <span>Print Receipt</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    disabled={downloadingInvoice}
+                    onClick={() => {
+                      setShowMenu(false);
+                      void handleDownloadInvoicePdf();
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-left cursor-pointer disabled:opacity-60"
+                  >
+                    <Download size={15} className="text-slate-500 dark:text-slate-400" />
+                    <span>{downloadingInvoice ? "Downloading Invoice…" : "Download Tax Invoice (PDF)"}</span>
+                  </button>
                 )}
                 <button
                   type="button"
@@ -1093,7 +1046,7 @@ export default function TrackPage() {
               ) : null}
             </div>
 
-            {/* Invoice PDF Download & Print Receipt Strip */}
+            {/* Invoice PDF Download Strip */}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
@@ -1103,14 +1056,6 @@ export default function TrackPage() {
               >
                 <Download size={14} />
                 <span>{downloadingInvoice ? "Downloading…" : "Download Tax Invoice (PDF)"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handlePrintReceipt}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 px-3.5 text-xs font-bold text-slate-700 dark:text-slate-200 shadow-2xs transition hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] cursor-pointer"
-              >
-                <Printer size={14} />
-                <span>Print Receipt</span>
               </button>
             </div>
 
@@ -1904,7 +1849,7 @@ export default function TrackPage() {
                       className="mt-1 h-9.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900"
                     >
                       <option value="original_gateway">Original Payment Mode</option>
-                      <option value="store_credit_khata">Store Credit / Khata</option>
+                      <option value="store_wallet">Store Wallet Credit</option>
                       <option value="upi">UPI Refund</option>
                       <option value="bank_transfer">Bank Transfer</option>
                       <option value="cash">Cash Refund</option>

@@ -806,19 +806,21 @@ class ProcurementPipelineController
 
         $data = $request->validate([
             'store_id' => ['required', 'uuid'],
-            'supplier_id' => ['required', 'uuid'],
+            'supplier_id' => ['nullable', 'required_unless:request_type,internal_spoilage', 'uuid'],
             'store_item_id' => ['required', 'uuid'],
+            'batch_id' => ['nullable', 'uuid'],
             'purchase_order_id' => ['nullable', 'uuid'],
             'goods_receipt_id' => ['nullable', 'uuid'],
-            'request_type' => ['required', Rule::in(['return', 'replacement'])],
+            'request_type' => ['required', Rule::in(['return', 'replacement', 'internal_spoilage'])],
             'qty' => ['required', 'numeric', 'gt:0'],
             'unit_cost_paise' => ['required', 'integer', 'min:0'],
             'reason' => ['required', 'string', 'max:500'],
             'segregate_from_sellable' => ['nullable', 'boolean'],
         ]);
 
+        $isInternalSpoilage = $data['request_type'] === 'internal_spoilage';
         $qtyRequested = (float) $data['qty'];
-        $segregate = (bool) ($data['segregate_from_sellable'] ?? false);
+        $segregate = $isInternalSpoilage ? (bool) ($data['segregate_from_sellable'] ?? true) : (bool) ($data['segregate_from_sellable'] ?? false);
 
         // Verify damaged bucket has available qty (or atomically segregate from sellable stock if requested)
         $damagedAvailable = (float) DB::table('stock_condition_buckets')
@@ -856,19 +858,24 @@ class ProcurementPipelineController
 
         $id = (string) Str::uuid7();
         $seq = DB::table('supplier_return_replacements')->where('tenant_id', $tenantId)->count() + 1;
-        $prefix = $data['request_type'] === 'replacement' ? 'REP' : 'RET';
+        $prefix = match ($data['request_type']) {
+            'replacement' => 'REP',
+            'internal_spoilage' => 'SPL',
+            default => 'RET',
+        };
         $returnNumber = "{$prefix}-".str_pad((string) $seq, 5, '0', STR_PAD_LEFT);
         $totalPaise = (int) round($qtyRequested * (int) $data['unit_cost_paise']);
+        $initialStatus = $isInternalSpoilage ? 'written_off' : 'requested';
         $timeline = [
             [
-                'status' => 'requested',
+                'status' => $initialStatus,
                 'actor' => 'retailer',
                 'note' => $data['reason'],
                 'at' => now()->toIso8601String(),
             ],
         ];
 
-        DB::transaction(function () use ($id, $tenantId, $data, $qtyRequested, $damagedAvailable, $segregate, $returnNumber, $totalPaise, $timeline, $request): void {
+        DB::transaction(function () use ($id, $tenantId, $data, $qtyRequested, $damagedAvailable, $segregate, $isInternalSpoilage, $returnNumber, $totalPaise, $initialStatus, $timeline, $request): void {
             if ($segregate && $damagedAvailable + 0.0001 < $qtyRequested) {
                 $shortfall = round($qtyRequested - $damagedAvailable, 4);
                 $item = StoreItem::query()
@@ -878,24 +885,41 @@ class ProcurementPipelineController
                 $this->stock->post(
                     item: $item,
                     qtyDelta: -$shortfall,
-                    reason: 'damaged_segregation',
+                    reason: $isInternalSpoilage ? 'spoilage_write_off' : 'damaged_segregation',
                     unitCostPaise: (int) $data['unit_cost_paise'],
                     allowNegative: false,
                     referenceType: 'return_replacement',
                     referenceId: $id,
                     actorId: $request->user()?->id ? (string) $request->user()->id : null,
                     warehouseHubId: null,
-                    reasonCode: 'damaged',
-                    notes: 'Segregated for supplier claim '.$returnNumber.': '.$data['reason'],
+                    reasonCode: $isInternalSpoilage ? 'spoilage' : 'damaged',
+                    notes: ($isInternalSpoilage ? 'Internal spoilage write-off ' : 'Segregated for supplier claim ').$returnNumber.': '.$data['reason'],
                 );
+                if (! empty($data['batch_id']) && Schema::hasTable('stock_batches')) {
+                    $batchRow = DB::table('stock_batches')
+                        ->where('id', $data['batch_id'])
+                        ->where('tenant_id', $tenantId)
+                        ->where('store_item_id', $item->id)
+                        ->lockForUpdate()
+                        ->first();
+                    if ($batchRow) {
+                        $nextRem = max(0.0, (float) $batchRow->qty_remaining - $shortfall);
+                        DB::table('stock_batches')->where('id', $batchRow->id)->update([
+                            'qty_remaining' => $nextRem <= 0.0001 ? 0.0 : $nextRem,
+                            'status' => $nextRem <= 0.0001 ? 'depleted' : $batchRow->status,
+                            'updated_at' => now(),
+                        ]);
+                    }
+                }
                 DB::table('stock_condition_buckets')->insert([
                     'id' => (string) Str::uuid7(),
                     'tenant_id' => $tenantId,
                     'store_id' => $data['store_id'],
                     'store_item_id' => $data['store_item_id'],
+                    'batch_id' => $data['batch_id'] ?? null,
                     'condition' => 'damaged',
                     'qty' => $shortfall,
-                    'reason' => 'Segregated for '.$returnNumber.': '.$data['reason'],
+                    'reason' => ($isInternalSpoilage ? 'Internal spoilage ' : 'Segregated for ').$returnNumber.': '.$data['reason'],
                     'reference_type' => 'return_replacement',
                     'reference_id' => $id,
                     'created_at' => now(),
@@ -907,13 +931,13 @@ class ProcurementPipelineController
                 'id' => $id,
                 'tenant_id' => $tenantId,
                 'store_id' => $data['store_id'],
-                'supplier_id' => $data['supplier_id'],
+                'supplier_id' => $isInternalSpoilage ? ($data['supplier_id'] ?? null) : $data['supplier_id'],
                 'purchase_order_id' => $data['purchase_order_id'] ?? null,
                 'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
                 'store_item_id' => $data['store_item_id'],
                 'return_number' => $returnNumber,
                 'request_type' => $data['request_type'],
-                'status' => 'requested',
+                'status' => $initialStatus,
                 'qty' => $qtyRequested,
                 'unit_cost_paise' => (int) $data['unit_cost_paise'],
                 'total_paise' => $totalPaise,

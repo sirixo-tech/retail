@@ -8,6 +8,7 @@ import {
   Building2,
   Check,
   CreditCard,
+  Gift,
   Lock,
   ShieldCheck,
   Smartphone,
@@ -31,6 +32,8 @@ interface StorefrontPaymentOptionsProps {
   enabledGateways: PaymentMethodKey[];
   walletTenderEnabled?: boolean;
   walletBalancePaise?: number;
+  giftCardCode?: string | null;
+  giftCardDiscountPaise?: number;
   isCustomerAuthenticated?: boolean;
   submitting: boolean;
   errorMessage?: string | null;
@@ -91,6 +94,8 @@ export function StorefrontPaymentOptions({
   enabledGateways,
   walletTenderEnabled = false,
   walletBalancePaise = 0,
+  giftCardCode = null,
+  giftCardDiscountPaise = 0,
   isCustomerAuthenticated = false,
   submitting,
   errorMessage,
@@ -260,6 +265,46 @@ export function StorefrontPaymentOptions({
         {errorMessage ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] font-medium text-rose-700">
             {errorMessage}
+          </div>
+        ) : null}
+
+        {/* Gift Card Applied Banner + Instant Zero-Payable Checkout */}
+        {giftCardDiscountPaise > 0 ? (
+          <div
+            className="rounded-2xl border p-4 space-y-3 shadow-2xs"
+            style={{
+              backgroundColor: palette.successSoft,
+              borderColor: palette.success,
+              color: palette.success,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-[13px] font-bold">
+              <div className="flex items-center gap-2 min-w-0">
+                <Gift className="size-4.5 shrink-0" />
+                <span className="truncate">
+                  Gift Card{giftCardCode ? ` (${giftCardCode})` : ""} applied
+                </span>
+              </div>
+              <span className="shrink-0 tabular-nums font-extrabold">
+                -{formatPaise(giftCardDiscountPaise, currencySymbol)}
+              </span>
+            </div>
+            {totalPaise === 0 ? (
+              <div className="space-y-2.5">
+                <p className="text-[12px] font-medium opacity-90">
+                  Your gift card covers 100% of this order! No additional payment is needed.
+                </p>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => onPay(hasCod ? "cod" : defaultMethod ?? "cod")}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl text-[14px] font-extrabold text-white shadow-xs transition hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                  style={{ backgroundColor: palette.success }}
+                >
+                  {submitting ? "Completing order..." : `Complete Order (${formattedTotal} Payable)`}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

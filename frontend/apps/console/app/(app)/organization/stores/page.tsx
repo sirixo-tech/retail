@@ -719,8 +719,8 @@ function MemberStoresContent() {
                       No catalog items found for this store yet.
                     </p>
                   ) : (
-                    <div className="max-h-96 overflow-y-auto rounded-xl border border-line">
-                      <table className="w-full text-left text-xs">
+                    <div className="max-h-96 overflow-x-auto overflow-y-auto rounded-xl border border-line">
+                      <table className="w-full min-w-[480px] text-left text-xs">
                         <thead className="sticky top-0 bg-bg text-[11px] uppercase text-muted">
                           <tr>
                             <th className="px-4 py-2.5">Lock</th>

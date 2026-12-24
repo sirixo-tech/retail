@@ -54,6 +54,7 @@ class FleetController
         'customer_delivery' => 'Customer Delivery',
         'branch_replenishment' => 'Branch Replenishment',
         'mixed' => 'Mixed Multi-Stop',
+        'morning_subscription' => 'Morning Subscription Run',
     ];
 
     private const DISPATCHABLE_ORDER_STATUSES = [
@@ -244,6 +245,11 @@ class FleetController
             'notes' => ['nullable', 'string', 'max:2000'],
             'last_lat' => ['nullable', 'numeric', 'between:-90,90'],
             'last_lng' => ['nullable', 'numeric', 'between:-180,180'],
+            'is_cold_chain' => ['nullable', 'boolean'],
+            'target_temp_min_c' => ['nullable', 'numeric', 'between:-50,50'],
+            'target_temp_max_c' => ['nullable', 'numeric', 'between:-50,50'],
+            'speed_limit_kmh' => ['nullable', 'integer', 'min:10', 'max:200'],
+            'telemetry_priority' => ['nullable', 'string', Rule::in(FleetVehicle::TELEMETRY_PRIORITIES)],
         ]);
 
         $code = strtoupper(trim($data['code']));
@@ -334,7 +340,13 @@ class FleetController
                 'last_lng' => $lastLng,
                 'last_heading_deg' => null,
                 'last_speed_kmh' => 0.0,
-                'last_telemetry_at' => ($lastLat !== null && $lastLng !== null) ? now() : null,
+                'last_telemetry_at' => null,
+                'last_telemetry_source' => 'none',
+                'is_cold_chain' => (bool) ($data['is_cold_chain'] ?? ($vehicleType === 'reefer_truck')),
+                'target_temp_min_c' => array_key_exists('target_temp_min_c', $data) ? $data['target_temp_min_c'] : null,
+                'target_temp_max_c' => array_key_exists('target_temp_max_c', $data) ? $data['target_temp_max_c'] : null,
+                'speed_limit_kmh' => array_key_exists('speed_limit_kmh', $data) ? $data['speed_limit_kmh'] : null,
+                'telemetry_priority' => (string) ($data['telemetry_priority'] ?? 'hardware_primary'),
                 'insurance_expires_on' => $data['insurance_expires_on'] ?? null,
                 'rc_number' => ! empty($data['rc_number']) ? strtoupper(trim((string) $data['rc_number'])) : null,
                 'notes' => isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null,
@@ -389,6 +401,11 @@ class FleetController
             'notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'last_lat' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'last_lng' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
+            'is_cold_chain' => ['sometimes', 'boolean'],
+            'target_temp_min_c' => ['sometimes', 'nullable', 'numeric', 'between:-50,50'],
+            'target_temp_max_c' => ['sometimes', 'nullable', 'numeric', 'between:-50,50'],
+            'speed_limit_kmh' => ['sometimes', 'nullable', 'integer', 'min:10', 'max:200'],
+            'telemetry_priority' => ['sometimes', 'string', Rule::in(FleetVehicle::TELEMETRY_PRIORITIES)],
         ]);
 
         if (array_key_exists('code', $data)) {
@@ -494,6 +511,21 @@ class FleetController
             }
             if (array_key_exists('last_lng', $data)) {
                 $model->last_lng = $data['last_lng'] !== null ? (float) $data['last_lng'] : null;
+            }
+            if (array_key_exists('is_cold_chain', $data)) {
+                $model->is_cold_chain = (bool) $data['is_cold_chain'];
+            }
+            if (array_key_exists('target_temp_min_c', $data)) {
+                $model->target_temp_min_c = $data['target_temp_min_c'] !== null ? (float) $data['target_temp_min_c'] : null;
+            }
+            if (array_key_exists('target_temp_max_c', $data)) {
+                $model->target_temp_max_c = $data['target_temp_max_c'] !== null ? (float) $data['target_temp_max_c'] : null;
+            }
+            if (array_key_exists('speed_limit_kmh', $data)) {
+                $model->speed_limit_kmh = $data['speed_limit_kmh'] !== null ? (int) $data['speed_limit_kmh'] : null;
+            }
+            if (array_key_exists('telemetry_priority', $data)) {
+                $model->telemetry_priority = (string) $data['telemetry_priority'];
             }
 
             $model->save();
@@ -1850,10 +1882,14 @@ class FleetController
         // Trip kind split
         $tripKindSplit = [];
         foreach (FleetTrip::TRIP_KINDS as $kind) {
+            $kindCount = $nonCancelled->where('trip_kind', $kind)->count();
+            if ($kind === 'morning_subscription' && $kindCount === 0) {
+                continue;
+            }
             $tripKindSplit[] = [
                 'kind' => $kind,
                 'label' => self::TRIP_KIND_LABELS[$kind] ?? ucfirst(str_replace('_', ' ', $kind)),
-                'count' => $nonCancelled->where('trip_kind', $kind)->count(),
+                'count' => $kindCount,
             ];
         }
 
@@ -2165,6 +2201,19 @@ class FleetController
             'last_heading_deg' => $vehicle->last_heading_deg !== null ? (float) $vehicle->last_heading_deg : null,
             'last_speed_kmh' => round((float) $vehicle->last_speed_kmh, 2),
             'last_telemetry_at' => $vehicle->last_telemetry_at?->toIso8601String(),
+            'last_telemetry_source' => (string) ($vehicle->last_telemetry_source ?? 'none'),
+            'telemetry_priority' => (string) ($vehicle->telemetry_priority ?? 'hardware_primary'),
+            'last_hardware_gps_at' => $vehicle->last_hardware_gps_at?->toIso8601String(),
+            'last_driver_gps_at' => $vehicle->last_driver_gps_at?->toIso8601String(),
+            'is_cold_chain' => (bool) ($vehicle->is_cold_chain ?? false),
+            'target_temp_min_c' => $vehicle->target_temp_min_c !== null ? (float) $vehicle->target_temp_min_c : null,
+            'target_temp_max_c' => $vehicle->target_temp_max_c !== null ? (float) $vehicle->target_temp_max_c : null,
+            'speed_limit_kmh' => $vehicle->speed_limit_kmh !== null ? (int) $vehicle->speed_limit_kmh : null,
+            'last_ignition_on' => $vehicle->last_ignition_on,
+            'last_temp_c' => $vehicle->last_temp_c !== null ? (float) $vehicle->last_temp_c : null,
+            'last_door_open' => $vehicle->last_door_open,
+            'last_odometer_km' => $vehicle->last_odometer_km !== null ? (float) $vehicle->last_odometer_km : null,
+            'last_battery_v' => $vehicle->last_battery_v !== null ? (float) $vehicle->last_battery_v : null,
             'insurance_expires_on' => $vehicle->insurance_expires_on?->format('Y-m-d'),
             'rc_number' => $vehicle->rc_number,
             'notes' => $vehicle->notes,

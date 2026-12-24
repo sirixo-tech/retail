@@ -19,7 +19,7 @@ class LicenseIssueCommand extends Command
         {--terminals=25 : Maximum paired POS/Kiosk terminals}
         {--staff=100 : Maximum staff accounts}
         {--products=-1 : Maximum catalog SKUs (-1 = unlimited)}
-        {--modules=pos,inventory,storefront,delivery,customers,loyalty,khata,kiosk,multi_store,ai : Comma-separated enabled modules}
+        {--modules=pos,inventory,storefront,delivery,customers,loyalty,kiosk,multi_store,ai : Comma-separated enabled modules}
         {--days=365 : Validity duration in days}
         {--grace-days=14 : Offline grace days after expiry}
         {--license-id= : Optional custom license ID}

@@ -78,31 +78,15 @@ class OperationsTest extends TestCase
             'city' => 'Hyderabad',
             'pincode' => '500081',
         ])->assertCreated();
+        // Khata routes have been permanently removed (404)
         $this->postJson("/api/v1/customers/{$customerId}/khata", [
             'direction' => 'charge',
             'amount_paise' => 50000,
-            'note' => 'Rice on account',
-        ])->assertOk()->assertJsonPath('data.khata_balance_paise', 50000);
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 20000,
-        ])->assertOk()->assertJsonPath('data.khata_balance_paise', 30000);
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 40000,
-        ])->assertStatus(422);
+        ])->assertNotFound();
         $this->getJson("/api/v1/customers/{$customerId}")
             ->assertOk()
-            ->assertJsonPath('data.addresses.0.pincode', '500081')
-            ->assertJsonPath('data.khata_balance_paise', 30000);
-        $this->getJson('/api/v1/audit')->assertOk()->assertJsonPath('data.0.action', 'khata.collect');
-
-        $this->setLimit('module.khata', 0);
-        $this->postJson("/api/v1/customers/{$customerId}/khata", [
-            'direction' => 'charge',
-            'amount_paise' => 100,
-        ])->assertForbidden();
-        $this->setLimit('module.khata', 1);
+            ->assertJsonPath('data.addresses.0.pincode', '500081');
+        $this->getJson('/api/v1/audit')->assertOk();
 
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 0])->assertCreated();
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
@@ -114,7 +98,7 @@ class OperationsTest extends TestCase
         $dash = $this->getJson('/api/v1/reports/dashboard')->assertOk();
         $this->assertSame(10500, $dash->json('data.sales_paise'));
         $this->assertSame(1, $dash->json('data.bills'));
-        $this->assertSame(30000, $dash->json('data.sales_due_paise'));
+        $this->assertSame(0, $dash->json('data.sales_due_paise'));
         $this->assertSame('Basmati rice 5kg', $dash->json('data.top.0.name'));
 
         $csv = $this->get('/api/v1/reports/sales?format=csv')->assertOk();

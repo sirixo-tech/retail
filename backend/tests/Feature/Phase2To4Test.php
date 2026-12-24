@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\CatalogTable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -30,8 +31,8 @@ class Phase2To4Test extends TestCase
         $created = $this->postJson('/api/v1/platform/catalog/products', [
             'name' => 'Toor dal 1kg',
             'gtin' => '8901001000018',
-            'category_id' => DB::table('catalog_categories')->where('slug', 'staples')->value('id'),
-            'tax_class_id' => DB::table('catalog_tax_classes')->where('hsn', '1006')->value('id'),
+            'category_id' => DB::table(CatalogTable::name('categories'))->where('slug', 'staples')->value('id'),
+            'tax_class_id' => DB::table(CatalogTable::name('tax_classes'))->where('hsn', '1006')->value('id'),
             'reference_mrp_paise' => 10500,
             'description' => 'Split pigeon peas packed for the household kitchen.',
         ])->assertCreated();

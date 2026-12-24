@@ -305,7 +305,7 @@ final class OpenApiGenerator
         if ($openApiPath === '/api/v1/health' || str_starts_with($openApiPath, '/api/v1/health/')) {
             return true;
         }
-        if (str_starts_with($openApiPath, '/api/v1/open/')) {
+        if (str_starts_with($openApiPath, '/api/v1/open/') || str_starts_with($openApiPath, '/api/v1/telematics/ingest/')) {
             return true;
         }
 
@@ -489,7 +489,7 @@ final class OpenApiGenerator
      */
     private function pathParamSchema(string $name): array
     {
-        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'stop', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule'], true)) {
+        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'stop', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule', 'device', 'geofence', 'alert', 'promotion', 'priceList', 'review', 'card', 'subscription', 'transfer'], true)) {
             return ['type' => 'string', 'format' => 'uuid'];
         }
 
@@ -1400,7 +1400,7 @@ final class OpenApiGenerator
                             'type' => 'object',
                             'required' => ['method', 'amount_paise'],
                             'properties' => [
-                                'method' => ['type' => 'string', 'enum' => ['cash', 'upi', 'card', 'wallet', 'khata', 'credit', 'other']],
+                                'method' => ['type' => 'string', 'enum' => ['cash', 'upi', 'card', 'wallet', 'gift_voucher', 'other']],
                                 'amount_paise' => ['type' => 'integer', 'minimum' => 0],
                                 'reference' => ['type' => ['string', 'null']],
                             ],
@@ -2302,7 +2302,7 @@ final class OpenApiGenerator
             $first === 'inventory' || $first === 'transfers' || $first === 'opening-stock' => 'Inventory & Transfers',
             $first === 'warehouses' || $first === 'stores' => 'Stores & Warehouses',
             $first === 'orders' => 'Orders',
-            $first === 'customers' || $first === 'customer-portal' => 'Customers & Khata',
+            $first === 'customers' || $first === 'customer-portal' => 'Customers',
             $first === 'hrm' || $first === 'staff' || $first === 'staff-qr' => 'Staff & HRM',
             $first === 'franchises' || $first === 'franchise-portal' => 'Franchises',
             $first === 'driver-pwa' || $first === 'delivery' => 'Delivery & Drivers',

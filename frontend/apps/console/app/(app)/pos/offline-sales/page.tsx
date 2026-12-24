@@ -486,8 +486,8 @@ export default function OfflineSalesPage() {
               </div>
             ) : null}
 
-            <div className="max-h-60 overflow-y-auto rounded-[12px] border border-line">
-              <table className="w-full text-left text-[13px]">
+            <div className="max-h-60 overflow-x-auto overflow-y-auto rounded-[12px] border border-line">
+              <table className="w-full min-w-[420px] text-left text-[13px]">
                 <thead className="border-b border-line bg-surface-muted/70 text-[11px] font-bold uppercase text-muted">
                   <tr>
                     <th className="px-3.5 py-2">Item</th>

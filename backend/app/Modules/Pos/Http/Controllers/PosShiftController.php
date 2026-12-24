@@ -426,22 +426,6 @@ class PosShiftController
         // Cash drawer movements
         $in = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'in')->sum('amount_paise');
         $out = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'out')->sum('amount_paise');
-        $khataCashIn = (Schema::hasTable('khata_entries') && Schema::hasColumn('khata_entries', 'payment_method'))
-            ? (int) DB::table('khata_entries')
-                ->where('tenant_id', $open->tenant_id)
-                ->where('direction', 'collect')
-                ->where('payment_method', 'cash')
-                ->where(function ($q) use ($open): void {
-                    $q->where('shift_id', $open->id)
-                        ->orWhere(function ($sub) use ($open): void {
-                            $sub->whereNull('shift_id')
-                                ->where('store_id', $open->store_id)
-                                ->where('created_at', '>=', $open->opened_at);
-                        });
-                })
-                ->sum('amount_paise')
-            : 0;
-        $in += $khataCashIn;
 
         // Returns / Refunds scoped strictly to this store & shift window (FLOW-18)
         $refundMetrics = $this->shiftRefundMetrics($open);
@@ -516,22 +500,6 @@ class PosShiftController
         $sales = (int) $payments->sum(fn ($row) => (int) $row->amount_paise - (int) $row->change_paise);
         $in = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'in')->sum('amount_paise');
         $out = (int) DB::table('shift_cash_movements')->where('shift_id', $open->id)->where('direction', 'out')->sum('amount_paise');
-        $khataCashIn = (Schema::hasTable('khata_entries') && Schema::hasColumn('khata_entries', 'payment_method'))
-            ? (int) DB::table('khata_entries')
-                ->where('tenant_id', $open->tenant_id)
-                ->where('direction', 'collect')
-                ->where('payment_method', 'cash')
-                ->where(function ($q) use ($open): void {
-                    $q->where('shift_id', $open->id)
-                        ->orWhere(function ($sub) use ($open): void {
-                            $sub->whereNull('shift_id')
-                                ->where('store_id', $open->store_id)
-                                ->where('created_at', '>=', $open->opened_at);
-                        });
-                })
-                ->sum('amount_paise')
-            : 0;
-        $in += $khataCashIn;
         $cashRefunds = $this->shiftRefundMetrics($open)['cash_refunds_paise'];
 
         return [

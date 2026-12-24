@@ -4,10 +4,10 @@ namespace App\Modules\Pos\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
 use App\Modules\Customers\Support\CustomerWalletService;
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Support\AuditLog;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -77,7 +77,19 @@ class VoidSale
                             actorId: $actorId,
                         );
                     } else {
-                        $this->stock->post($item, $qty, 'void', null);
+                        $voidUnitCost = (isset($line->unit_cost_paise) && (int) $line->unit_cost_paise > 0)
+                            ? (int) $line->unit_cost_paise
+                            : ((int) ($item->cost_paise ?? 0) ?: null);
+                        $this->stock->post(
+                            $item,
+                            $qty,
+                            'void',
+                            $voidUnitCost,
+                            false,
+                            'sale',
+                            (string) $sale->id,
+                            $actorId,
+                        );
                         $this->restoreBatchesAndBins($tenantId, (string) $sale->store_id, (string) $line->id, (string) $item->id, $qty);
                     }
                 }
@@ -102,7 +114,6 @@ class VoidSale
             }
 
             $this->loyalty->reverseSale($sale->id);
-            KhataLedger::reverseSaleKhata($sale, null, 'Voided sale: '.$reason);
 
             // R2-C05: Atomically credit back any wallet tender paid on this sale.
             $walletRefundedPaise = 0;
@@ -128,6 +139,15 @@ class VoidSale
                     $walletRefundedPaise = $walletPaidPaise;
                 }
             }
+
+            // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
+            $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(
+                $tenantId,
+                saleId: (string) $sale->id,
+                orderId: null,
+                actorId: auth()->id() ? (string) auth()->id() : null,
+                note: 'Voided sale gift card restore: '.$reason,
+            );
 
             DB::table('sales')->where('id', $sale->id)->update([
                 'status' => 'voided',

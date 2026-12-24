@@ -15,6 +15,7 @@ use App\Modules\Inventory\Services\OpeningStockService;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
+use App\Services\BatchManagementService;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -598,7 +599,21 @@ class TenantCatalogController
             'opening_qty' => ['nullable', 'numeric', 'min:0'],
             'opening_stock' => ['nullable', 'numeric', 'min:0'],
             'batch_number' => ['nullable', 'string', 'max:100'],
+            'manufacturing_date' => ['nullable', 'date'],
             'expiry_date' => ['nullable', 'date'],
+            'inventory_classification' => ['nullable', 'string', 'in:company_perishable,company_non_food'],
+            'inventory_type' => ['nullable', 'string', 'max:32'],
+            'manufacturer' => ['nullable', 'string', 'max:191'],
+            'fssai_license_no' => ['nullable', 'string', 'max:64'],
+            'pack_size' => ['nullable', 'string', 'max:64'],
+            'pack_config_units' => ['nullable', 'string', 'max:64'],
+            'packaging_type' => ['nullable', 'string', 'max:64'],
+            'product_form' => ['nullable', 'string', 'max:64'],
+            'selling_format' => ['nullable', 'string', 'max:64'],
+            'shelf_life_value' => ['nullable', 'integer', 'min:1', 'max:36500'],
+            'shelf_life_unit' => ['nullable', 'string', 'in:days,weeks,months,years'],
+            'storage_type' => ['nullable', 'string', 'max:64'],
+            'preferred_supplier_id' => ['nullable', 'uuid'],
             'opening_allocations' => ['nullable', 'array', 'max:50'],
             'opening_allocations.*.store_id' => ['required_with:opening_allocations', 'uuid'],
             'opening_allocations.*.qty' => ['required_with:opening_allocations', 'numeric', 'min:0'],
@@ -637,6 +652,9 @@ class TenantCatalogController
             'variants.*.cost_paise' => ['nullable', 'integer', 'min:0'],
             'variants.*.opening_qty' => ['nullable', 'numeric', 'min:0'],
             'variants.*.opening_stock' => ['nullable', 'numeric', 'min:0'],
+            'variants.*.batch_number' => ['nullable', 'string', 'max:100'],
+            'variants.*.manufacturing_date' => ['nullable', 'date'],
+            'variants.*.expiry_date' => ['nullable', 'date'],
             'variants.*.opening_allocations' => ['nullable', 'array', 'max:50'],
             'variants.*.opening_allocations.*.store_id' => ['required_with:variants.*.opening_allocations', 'uuid'],
             'variants.*.opening_allocations.*.qty' => ['required_with:variants.*.opening_allocations', 'numeric', 'min:0'],
@@ -656,16 +674,33 @@ class TenantCatalogController
         if ((! array_key_exists('is_returnable', $data) || $data['is_returnable'] === null) && array_key_exists('returnable', $data) && $data['returnable'] !== null) {
             $data['is_returnable'] = (bool) $data['returnable'];
         }
-        $trackExpiry = (bool) (
+        $invClassification = strtolower(trim((string) ($data['inventory_classification'] ?? ($details['inventory_classification'] ?? 'company_non_food'))));
+        if (! in_array($invClassification, ['company_perishable', 'company_non_food'], true)) {
+            $invClassification = 'company_non_food';
+        }
+        $data['inventory_classification'] = $invClassification;
+        $isPerishable = $invClassification === 'company_perishable';
+
+        $trackExpiry = $isPerishable || (bool) (
             $data['track_expiry']
             ?? ($data['enable_batch_tracking']
             ?? ($details['track_expiry']
             ?? ($details['pharmacy_batch_mode'] ?? false)))
         );
-        if (array_key_exists('track_expiry', $data) || $trackExpiry) {
+        if ($isPerishable || array_key_exists('track_expiry', $data) || $trackExpiry) {
             $details['track_expiry'] = $trackExpiry;
             $data['track_expiry'] = $trackExpiry;
-            $data['enable_batch_tracking'] = $trackExpiry || ! empty($data['enable_batch_tracking']) || ! empty($details['pharmacy_batch_mode']);
+            $data['enable_batch_tracking'] = $isPerishable || $trackExpiry || ! empty($data['enable_batch_tracking']) || ! empty($details['pharmacy_batch_mode']);
+        }
+        if (empty($data['expiry_date']) && ! empty($data['manufacturing_date'])) {
+            $computedExpiry = BatchManagementService::computeExpiryDate(
+                (string) $data['manufacturing_date'],
+                $data['shelf_life_value'] ?? ($details['shelf_life_value'] ?? null),
+                $data['shelf_life_unit'] ?? ($details['shelf_life_unit'] ?? null),
+            );
+            if ($computedExpiry !== null) {
+                $data['expiry_date'] = $computedExpiry;
+            }
         }
         $soldBy = strtolower(trim((string) ($data['sold_by'] ?? ($details['sold_by'] ?? ''))));
         if ($soldBy === '' && in_array(strtolower(trim((string) ($details['product_type'] ?? $details['type'] ?? ''))), ['weighted', 'loose', 'weight'], true)) {
@@ -900,8 +935,27 @@ class TenantCatalogController
                 if (isset($data['gst_bps']) && $data['gst_bps'] !== null && Schema::hasColumn('store_items', 'gst_bps')) {
                     $extraUpdate['gst_bps'] = (int) $data['gst_bps'];
                 }
-                if (Schema::hasColumn('store_items', 'enable_batch_tracking') && (array_key_exists('track_expiry', $data) || array_key_exists('enable_batch_tracking', $data))) {
-                    $extraUpdate['enable_batch_tracking'] = $trackExpiry || ! empty($data['enable_batch_tracking']);
+                if (Schema::hasColumn('store_items', 'enable_batch_tracking') && (array_key_exists('track_expiry', $data) || array_key_exists('enable_batch_tracking', $data) || ($data['inventory_classification'] ?? '') === 'company_perishable')) {
+                    $extraUpdate['enable_batch_tracking'] = $trackExpiry || ! empty($data['enable_batch_tracking']) || ($data['inventory_classification'] ?? '') === 'company_perishable';
+                }
+                foreach ([
+                    'inventory_classification',
+                    'inventory_type',
+                    'manufacturer',
+                    'fssai_license_no',
+                    'pack_size',
+                    'pack_config_units',
+                    'packaging_type',
+                    'product_form',
+                    'selling_format',
+                    'shelf_life_value',
+                    'shelf_life_unit',
+                    'storage_type',
+                    'preferred_supplier_id',
+                ] as $pmCol) {
+                    if (array_key_exists($pmCol, $data) && Schema::hasColumn('store_items', $pmCol)) {
+                        $extraUpdate[$pmCol] = $data[$pmCol];
+                    }
                 }
                 $isReturnableInput = array_key_exists('is_returnable', $data) && $data['is_returnable'] !== null
                     ? (bool) $data['is_returnable']
@@ -922,6 +976,17 @@ class TenantCatalogController
                 }
                 if ($extraUpdate !== []) {
                     DB::table('store_items')->whereIn('id', $createdIds)->update($extraUpdate);
+                }
+
+                if (! empty($data['preferred_supplier_id'])) {
+                    foreach ($createdIds as $cid) {
+                        $this->syncPreferredSupplier(
+                            (string) $store->tenant_id,
+                            (string) $cid,
+                            (string) $data['preferred_supplier_id'],
+                            (int) ($data['cost_paise'] ?? 0) ?: null,
+                        );
+                    }
                 }
 
                 // Persist extra multi-barcodes (pack_qty / symbology) on primary item (or single product)
@@ -965,6 +1030,7 @@ class TenantCatalogController
                     $hasBatchesTable,
                     $trackExpiry,
                     $actorId,
+                    $data,
                 ): void {
                     foreach ($allocations as $alloc) {
                         $allocQty = (float) ($alloc['qty'] ?? 0);
@@ -998,45 +1064,29 @@ class TenantCatalogController
                         );
 
                         $batchNum = trim((string) ($alloc['batch_number'] ?? ''));
-                        $expiryDate = ! empty($alloc['expiry_date']) ? (string) $alloc['expiry_date'] : null;
                         $mfgDate = ! empty($alloc['manufacturing_date']) ? (string) $alloc['manufacturing_date'] : null;
+                        $expiryDate = ! empty($alloc['expiry_date']) ? (string) $alloc['expiry_date'] : null;
+                        if ($expiryDate === null && $mfgDate !== null) {
+                            $expiryDate = BatchManagementService::computeExpiryDate(
+                                $mfgDate,
+                                $primaryItem->shelf_life_value ?? ($data['shelf_life_value'] ?? null),
+                                $primaryItem->shelf_life_unit ?? ($data['shelf_life_unit'] ?? null),
+                            );
+                        }
 
-                        if ($hasBatchesTable && ($trackExpiry || $batchNum !== '' || $expiryDate !== null)) {
+                        if ($hasBatchesTable && ($trackExpiry || $batchNum !== '' || $expiryDate !== null || $mfgDate !== null)) {
                             $resolvedBatch = $batchNum !== ''
                                 ? $batchNum
-                                : ('OPEN-'.strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', (string) $targetItem->sku) ?: 'SKU', 0, 8)).'-'.now()->format('Ymd'));
-                            $existingBatch = DB::table('stock_batches')
-                                ->where('tenant_id', $targetStore->tenant_id)
-                                ->where('store_item_id', $targetItem->id)
-                                ->where('batch_number', $resolvedBatch)
-                                ->lockForUpdate()
-                                ->first();
-
-                            if ($existingBatch) {
-                                DB::table('stock_batches')->where('id', $existingBatch->id)->update([
-                                    'qty_purchased' => (float) $existingBatch->qty_purchased + $allocQty,
-                                    'qty_remaining' => (float) $existingBatch->qty_remaining + $allocQty,
-                                    'expiry_date' => $expiryDate ?: $existingBatch->expiry_date,
-                                    'manufacturing_date' => $mfgDate ?: $existingBatch->manufacturing_date,
-                                    'status' => 'active',
-                                    'updated_at' => now(),
-                                ]);
-                            } else {
-                                DB::table('stock_batches')->insert([
-                                    'id' => (string) Str::uuid7(),
-                                    'tenant_id' => $targetStore->tenant_id,
-                                    'store_item_id' => $targetItem->id,
-                                    'batch_number' => $resolvedBatch,
-                                    'manufacturing_date' => $mfgDate,
-                                    'expiry_date' => $expiryDate,
-                                    'qty_purchased' => $allocQty,
-                                    'qty_remaining' => $allocQty,
-                                    'cost_paise' => (int) ($targetItem->cost_paise ?? 0),
-                                    'status' => 'active',
-                                    'created_at' => now(),
-                                    'updated_at' => now(),
-                                ]);
-                            }
+                                : BatchManagementService::generateBatchNumber($mfgDate);
+                            BatchManagementService::upsertBatch(
+                                tenantId: (string) $targetStore->tenant_id,
+                                storeItemId: (string) $targetItem->id,
+                                batchNumber: $resolvedBatch,
+                                qty: $allocQty,
+                                manufacturingDate: $mfgDate,
+                                expiryDate: $expiryDate,
+                                costPaise: (int) ($targetItem->cost_paise ?? 0),
+                            );
                         }
                     }
                 };
@@ -1060,7 +1110,7 @@ class TenantCatalogController
                 } elseif (
                     $hasBatchesTable
                     && ((float) ($data['opening_qty'] ?? 0) > 0.0001)
-                    && ($trackExpiry || ! empty($data['batch_number']) || ! empty($data['expiry_date']))
+                    && ($trackExpiry || ! empty($data['batch_number']) || ! empty($data['expiry_date']) || ! empty($data['manufacturing_date']))
                 ) {
                     $primaryModel = StoreItem::query()->find((string) $created['id']);
                     if ($primaryModel) {
@@ -1071,22 +1121,27 @@ class TenantCatalogController
                         if (! $alreadyHasBatch) {
                             $scalarQty = (float) ($data['opening_qty'] ?? 0);
                             $batchNum = trim((string) ($data['batch_number'] ?? ''));
+                            $mfgDate = ! empty($data['manufacturing_date']) ? (string) $data['manufacturing_date'] : null;
+                            $expiryDate = ! empty($data['expiry_date']) ? (string) $data['expiry_date'] : null;
+                            if ($expiryDate === null && $mfgDate !== null) {
+                                $expiryDate = BatchManagementService::computeExpiryDate(
+                                    $mfgDate,
+                                    $primaryModel->shelf_life_value ?? ($data['shelf_life_value'] ?? null),
+                                    $primaryModel->shelf_life_unit ?? ($data['shelf_life_unit'] ?? null),
+                                );
+                            }
                             $resolvedBatch = $batchNum !== ''
                                 ? $batchNum
-                                : ('OPEN-'.strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', (string) $primaryModel->sku) ?: 'SKU', 0, 8)).'-'.now()->format('Ymd'));
-                            DB::table('stock_batches')->insert([
-                                'id' => (string) Str::uuid7(),
-                                'tenant_id' => $store->tenant_id,
-                                'store_item_id' => $primaryModel->id,
-                                'batch_number' => $resolvedBatch,
-                                'expiry_date' => ! empty($data['expiry_date']) ? (string) $data['expiry_date'] : null,
-                                'qty_purchased' => $scalarQty,
-                                'qty_remaining' => $scalarQty,
-                                'cost_paise' => (int) ($primaryModel->cost_paise ?? 0),
-                                'status' => 'active',
-                                'created_at' => now(),
-                                'updated_at' => now(),
-                            ]);
+                                : BatchManagementService::generateBatchNumber($mfgDate);
+                            BatchManagementService::upsertBatch(
+                                tenantId: (string) $store->tenant_id,
+                                storeItemId: (string) $primaryModel->id,
+                                batchNumber: $resolvedBatch,
+                                qty: $scalarQty,
+                                manufacturingDate: $mfgDate,
+                                expiryDate: $expiryDate,
+                                costPaise: (int) ($primaryModel->cost_paise ?? 0),
+                            );
                         }
                     }
                 }
@@ -1173,6 +1228,24 @@ class TenantCatalogController
             'max_stock' => ['nullable', 'numeric', 'min:0'],
             'food_meta' => ['nullable', 'array'],
             'enable_batch_tracking' => ['nullable', 'boolean'],
+            'track_expiry' => ['nullable', 'boolean'],
+            'inventory_classification' => ['nullable', 'string', 'in:company_perishable,company_non_food'],
+            'inventory_type' => ['nullable', 'string', 'max:32'],
+            'manufacturer' => ['nullable', 'string', 'max:191'],
+            'fssai_license_no' => ['nullable', 'string', 'max:64'],
+            'pack_size' => ['nullable', 'string', 'max:64'],
+            'pack_config_units' => ['nullable', 'string', 'max:64'],
+            'packaging_type' => ['nullable', 'string', 'max:64'],
+            'product_form' => ['nullable', 'string', 'max:64'],
+            'selling_format' => ['nullable', 'string', 'max:64'],
+            'shelf_life_value' => ['nullable', 'integer', 'min:1', 'max:36500'],
+            'shelf_life_unit' => ['nullable', 'string', 'in:days,weeks,months,years'],
+            'storage_type' => ['nullable', 'string', 'max:64'],
+            'preferred_supplier_id' => ['nullable', 'uuid'],
+            'batch_number' => ['nullable', 'string', 'max:100'],
+            'manufacturing_date' => ['nullable', 'date'],
+            'expiry_date' => ['nullable', 'date'],
+            'batch_qty' => ['nullable', 'numeric', 'min:0'],
             'selling_price_paise' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'mrp_paise' => ['nullable', 'integer', 'min:0'],
             'cost_paise' => ['nullable', 'integer', 'min:0'],
@@ -1199,10 +1272,15 @@ class TenantCatalogController
             'variants' => ['nullable', 'array', 'min:1'],
             'variants.*.name' => ['required_with:variants', 'string', 'max:80'],
             'variants.*.sku' => ['required_with:variants', 'string', 'max:64'],
+            'variants.*.barcode' => ['nullable', 'string', 'max:64'],
             'variants.*.selling_price_paise' => ['required_with:variants', 'integer', 'min:1'],
             'variants.*.mrp_paise' => ['nullable', 'integer', 'min:1'],
             'variants.*.cost_paise' => ['nullable', 'integer', 'min:0'],
             'variants.*.opening_qty' => ['nullable', 'numeric', 'min:0'],
+            'variants.*.opening_stock' => ['nullable', 'numeric', 'min:0'],
+            'variants.*.batch_number' => ['nullable', 'string', 'max:100'],
+            'variants.*.manufacturing_date' => ['nullable', 'date'],
+            'variants.*.expiry_date' => ['nullable', 'date'],
         ]);
 
         // INV-09: Enforce MRP >= selling_price_paise (Legal Metrology Act)
@@ -1330,6 +1408,17 @@ class TenantCatalogController
                 ? ($data['return_window_days'] !== null ? (int) $data['return_window_days'] : null)
                 : $row->return_window_days);
 
+        $nextInvClass = array_key_exists('inventory_classification', $data) && $data['inventory_classification'] !== null
+            ? (string) $data['inventory_classification']
+            : (string) ($row->inventory_classification ?? 'company_non_food');
+        $nextBatchTracking = $nextInvClass === 'company_perishable'
+            ? true
+            : (array_key_exists('enable_batch_tracking', $data) && $data['enable_batch_tracking'] !== null
+                ? (bool) $data['enable_batch_tracking']
+                : (array_key_exists('track_expiry', $data) && $data['track_expiry'] !== null
+                    ? (bool) $data['track_expiry']
+                    : (bool) ($row->enable_batch_tracking ?? false)));
+
         $row->update([
             'name_override' => $data['name'] ?? $row->name_override,
             'sku' => $sku,
@@ -1344,9 +1433,7 @@ class TenantCatalogController
             'is_returnable' => $nextIsReturnable,
             'return_window_days' => $nextReturnWindowDays,
             'track_stock' => isset($data['track_stock']) ? (bool) $data['track_stock'] : $row->track_stock,
-            'enable_batch_tracking' => array_key_exists('enable_batch_tracking', $data) && $data['enable_batch_tracking'] !== null
-                ? (bool) $data['enable_batch_tracking']
-                : (bool) ($row->enable_batch_tracking ?? false),
+            'enable_batch_tracking' => $nextBatchTracking,
             'status' => $data['status'] ?? $row->status,
             'reorder_point' => $data['reorder_point'] ?? $row->reorder_point,
             'image' => array_key_exists('image', $data) ? $data['image'] : $row->image,
@@ -1354,9 +1441,29 @@ class TenantCatalogController
             'translations' => $nextTranslations !== [] ? $nextTranslations : $row->translations,
         ]);
 
-        // INV-09: Persist extended columns when provided
+        // INV-09 & 33-Field Product Master: Persist extended columns when provided
         $extraCols = [];
-        foreach (['plu_code', 'hsn_code', 'cess_bps', 'reorder_qty', 'max_stock', 'food_meta'] as $col) {
+        foreach ([
+            'plu_code',
+            'hsn_code',
+            'cess_bps',
+            'reorder_qty',
+            'max_stock',
+            'food_meta',
+            'inventory_classification',
+            'inventory_type',
+            'manufacturer',
+            'fssai_license_no',
+            'pack_size',
+            'pack_config_units',
+            'packaging_type',
+            'product_form',
+            'selling_format',
+            'shelf_life_value',
+            'shelf_life_unit',
+            'storage_type',
+            'preferred_supplier_id',
+        ] as $col) {
             if (array_key_exists($col, $data) && Schema::hasColumn('store_items', $col)) {
                 $extraCols[$col] = $col === 'food_meta'
                     ? (is_array($data[$col]) ? json_encode($data[$col]) : null)
@@ -1365,6 +1472,15 @@ class TenantCatalogController
         }
         if ($extraCols !== []) {
             DB::table('store_items')->where('id', $row->id)->update($extraCols);
+        }
+
+        if (array_key_exists('preferred_supplier_id', $data)) {
+            $this->syncPreferredSupplier(
+                (string) $store->tenant_id,
+                (string) $row->id,
+                ! empty($data['preferred_supplier_id']) ? (string) $data['preferred_supplier_id'] : null,
+                (int) ($data['cost_paise'] ?? $row->cost_paise ?? 0) ?: null,
+            );
         }
 
         if (Schema::hasColumn('store_items', 'size_guide_id') && ($request->has('size_guide_id') || array_key_exists('size_guide_id', $mergedDetails))) {
@@ -1530,6 +1646,127 @@ class TenantCatalogController
             }
         }
 
+        $row->refresh();
+
+        // Optionally create/update an initial batch on product edit
+        $hasBatchInput = ! empty($data['batch_number']) || ! empty($data['manufacturing_date']) || ! empty($data['expiry_date']);
+        if ($hasBatchInput && Schema::hasTable('stock_batches')) {
+            $batchNum = trim((string) ($data['batch_number'] ?? ''));
+            $mfgDate = ! empty($data['manufacturing_date']) ? (string) $data['manufacturing_date'] : null;
+            $expiryDate = ! empty($data['expiry_date']) ? (string) $data['expiry_date'] : null;
+            if ($expiryDate === null && $mfgDate !== null) {
+                $expiryDate = BatchManagementService::computeExpiryDate(
+                    $mfgDate,
+                    $row->shelf_life_value ?? null,
+                    $row->shelf_life_unit ?? null,
+                );
+            }
+            $resolvedBatch = $batchNum !== '' ? $batchNum : BatchManagementService::generateBatchNumber($mfgDate);
+            $batchQty = array_key_exists('batch_qty', $data) && $data['batch_qty'] !== null
+                ? (float) $data['batch_qty']
+                : (float) (DB::table('stock_balances')->where('store_item_id', $row->id)->value('on_hand') ?? 0);
+            $existingBatch = DB::table('stock_batches')
+                ->where('tenant_id', $store->tenant_id)
+                ->where('store_item_id', $row->id)
+                ->where('batch_number', $resolvedBatch)
+                ->first();
+            if ($existingBatch) {
+                DB::table('stock_batches')->where('id', $existingBatch->id)->update([
+                    'manufacturing_date' => $mfgDate ?: $existingBatch->manufacturing_date,
+                    'expiry_date' => $expiryDate ?: $existingBatch->expiry_date,
+                    'cost_paise' => (int) ($row->cost_paise ?? $existingBatch->cost_paise),
+                    'updated_at' => now(),
+                ]);
+            } else {
+                BatchManagementService::upsertBatch(
+                    tenantId: (string) $store->tenant_id,
+                    storeItemId: (string) $row->id,
+                    batchNumber: $resolvedBatch,
+                    qty: $batchQty,
+                    manufacturingDate: $mfgDate,
+                    expiryDate: $expiryDate,
+                    costPaise: (int) ($row->cost_paise ?? 0),
+                );
+            }
+        }
+
+        // Support adding new variant rows on product edit
+        $addedVariants = [];
+        if (! empty($data['variants']) && is_array($data['variants'])) {
+            $existingDetails = is_array($row->details) ? $row->details : [];
+            $groupId = (string) ($existingDetails['variant_group_id'] ?? '');
+            if ($groupId === '') {
+                $groupId = (string) Str::uuid7();
+                $existingDetails['variant_group_id'] = $groupId;
+                $existingDetails['variant_parent_name'] = $existingDetails['variant_parent_name'] ?? $row->name_override;
+                $row->update(['details' => $existingDetails]);
+            }
+            $parentBaseName = (string) ($existingDetails['variant_parent_name'] ?? $row->name_override ?? $row->sku);
+
+            foreach ($data['variants'] as $vRow) {
+                $vSku = trim((string) ($vRow['sku'] ?? ''));
+                if ($vSku === '' || StoreItem::query()->where('store_id', $store->id)->where('sku', $vSku)->exists()) {
+                    continue;
+                }
+                $vLabel = trim((string) ($vRow['name'] ?? ''));
+                $vName = $vLabel !== '' ? "{$parentBaseName} ({$vLabel})" : $parentBaseName;
+                $vDetails = array_merge($existingDetails, [
+                    'variant_group_id' => $groupId,
+                    'variant_label' => $vLabel,
+                    'variant_parent_name' => $parentBaseName,
+                ]);
+                $vCreated = $this->items->manual($store, [
+                    'name' => $vName,
+                    'sku' => $vSku,
+                    'barcode' => ! empty($vRow['barcode']) ? (string) $vRow['barcode'] : null,
+                    'selling_price_paise' => (int) $vRow['selling_price_paise'],
+                    'mrp_paise' => isset($vRow['mrp_paise']) ? (int) $vRow['mrp_paise'] : (int) $vRow['selling_price_paise'],
+                    'cost_paise' => isset($vRow['cost_paise']) ? (int) $vRow['cost_paise'] : (int) ($row->cost_paise ?? 0),
+                    'opening_qty' => (float) ($vRow['opening_qty'] ?? ($vRow['opening_stock'] ?? 0)),
+                    'gst_bps' => (int) ($row->gst_bps ?? 0),
+                    'category_id' => $row->category_id,
+                    'sub_category_id' => $row->sub_category_id,
+                    'brand_id' => $row->brand_id,
+                    'unit_id' => $row->unit_id,
+                    'online_visible' => (bool) ($row->online_visible ?? true),
+                    'is_available' => (bool) ($row->is_available ?? true),
+                    'is_returnable' => (bool) ($row->is_returnable ?? true),
+                    'return_window_days' => $row->return_window_days,
+                    'track_stock' => (bool) ($row->track_stock ?? true),
+                    'enable_batch_tracking' => (bool) ($row->enable_batch_tracking ?? false),
+                    'inventory_classification' => $row->inventory_classification ?? 'company_non_food',
+                    'inventory_type' => $row->inventory_type,
+                    'manufacturer' => $row->manufacturer,
+                    'fssai_license_no' => $row->fssai_license_no,
+                    'pack_size' => $row->pack_size,
+                    'pack_config_units' => $row->pack_config_units,
+                    'packaging_type' => $row->packaging_type,
+                    'product_form' => $row->product_form,
+                    'selling_format' => $row->selling_format,
+                    'shelf_life_value' => $row->shelf_life_value,
+                    'shelf_life_unit' => $row->shelf_life_unit,
+                    'storage_type' => $row->storage_type,
+                    'preferred_supplier_id' => $row->preferred_supplier_id,
+                    'max_stock' => $row->max_stock,
+                    'reorder_qty' => $row->reorder_qty,
+                    'reorder_point' => $row->reorder_point,
+                    'batch_number' => $vRow['batch_number'] ?? null,
+                    'manufacturing_date' => $vRow['manufacturing_date'] ?? null,
+                    'expiry_date' => $vRow['expiry_date'] ?? null,
+                    'details' => $vDetails,
+                ]);
+                if (! empty($vCreated['id']) && ! empty($row->preferred_supplier_id)) {
+                    $this->syncPreferredSupplier(
+                        (string) $store->tenant_id,
+                        (string) $vCreated['id'],
+                        (string) $row->preferred_supplier_id,
+                        isset($vRow['cost_paise']) ? (int) $vRow['cost_paise'] : ((int) ($row->cost_paise ?? 0) ?: null),
+                    );
+                }
+                $addedVariants[] = $vCreated;
+            }
+        }
+
         try {
             app(TryOnCatalogSync::class)->pushItemIfAuto($store, (string) $row->id);
         } catch (\Throwable) {
@@ -1540,6 +1777,23 @@ class TenantCatalogController
             'sku' => $row->sku,
             'is_returnable' => (bool) ($row->is_returnable ?? true),
             'return_window_days' => $row->return_window_days !== null ? (int) $row->return_window_days : null,
+            'enable_batch_tracking' => (bool) ($row->enable_batch_tracking ?? false),
+            'inventory_classification' => $row->inventory_classification ?? 'company_non_food',
+            'inventory_type' => $row->inventory_type ?? null,
+            'manufacturer' => $row->manufacturer ?? null,
+            'fssai_license_no' => $row->fssai_license_no ?? null,
+            'pack_size' => $row->pack_size ?? null,
+            'pack_config_units' => $row->pack_config_units ?? null,
+            'packaging_type' => $row->packaging_type ?? null,
+            'product_form' => $row->product_form ?? null,
+            'selling_format' => $row->selling_format ?? null,
+            'shelf_life_value' => $row->shelf_life_value !== null ? (int) $row->shelf_life_value : null,
+            'shelf_life_unit' => $row->shelf_life_unit ?? null,
+            'storage_type' => $row->storage_type ?? null,
+            'preferred_supplier_id' => $row->preferred_supplier_id ?? null,
+            'max_stock' => $row->max_stock !== null ? (float) $row->max_stock : null,
+            'reorder_qty' => $row->reorder_qty !== null ? (float) $row->reorder_qty : null,
+            'added_variants' => $addedVariants,
         ]);
     }
 
@@ -1939,9 +2193,32 @@ class TenantCatalogController
                     'brand',
                     'unit',
                     'gst_rate',
+                    'cgst_rate',
+                    'sgst_rate',
                     'hsn',
+                    'discount_pct',
                     'opening_stock',
                     'reorder_level',
+                    'max_stock',
+                    'reorder_qty',
+                    'inventory_classification',
+                    'inventory_type',
+                    'manufacturer',
+                    'fssai_license_no',
+                    'pack_size',
+                    'pack_config_units',
+                    'packaging_type',
+                    'product_form',
+                    'selling_format',
+                    'shelf_life_value',
+                    'shelf_life_unit',
+                    'storage_type',
+                    'batch_number',
+                    'manufacturing_date',
+                    'expiry_date',
+                    'supplier',
+                    'active',
+                    'online_visible',
                     'description',
                 ],
                 'rows' => [
@@ -1957,9 +2234,32 @@ class TenantCatalogController
                         'Amul',
                         'pc',
                         0,
+                        0,
+                        0,
                         '0401',
+                        '',
                         48,
                         12,
+                        120,
+                        48,
+                        'company_perishable',
+                        'finished_good',
+                        'GCMMF Ltd',
+                        '10012021000071',
+                        '1 L',
+                        '12 pcs/case',
+                        'Tetra Pack',
+                        'Liquid',
+                        'Single Unit',
+                        180,
+                        'days',
+                        'Ambient',
+                        'AMUL-2026-01',
+                        '2026-01-10',
+                        '2026-07-09',
+                        'Amul Dairy Distributors',
+                        'true',
+                        'true',
                         'UHT Toned Milk Tetra Pack 1L',
                     ],
                     [
@@ -1974,9 +2274,32 @@ class TenantCatalogController
                         'Amul',
                         'pc',
                         12,
+                        6,
+                        6,
                         '0405',
+                        '',
                         24,
                         6,
+                        60,
+                        24,
+                        'company_perishable',
+                        'finished_good',
+                        'GCMMF Ltd',
+                        '10012021000071',
+                        '500 g',
+                        '20 pcs/case',
+                        'Carton',
+                        'Solid',
+                        'Single Unit',
+                        12,
+                        'months',
+                        'Chilled',
+                        'BTR-2026-02',
+                        '2026-02-01',
+                        '2027-02-01',
+                        'Amul Dairy Distributors',
+                        'true',
+                        'true',
                         'Pasteurised salted table butter',
                     ],
                     [
@@ -1991,9 +2314,32 @@ class TenantCatalogController
                         'Tata',
                         'pc',
                         0,
+                        0,
+                        0,
                         '2501',
+                        '',
                         100,
                         20,
+                        300,
+                        100,
+                        'company_non_food',
+                        'finished_good',
+                        'Tata Consumer Products',
+                        '10014031001025',
+                        '1 kg',
+                        '25 packs/bag',
+                        'Pouch',
+                        'Granular',
+                        'Single Unit',
+                        24,
+                        'months',
+                        'Ambient',
+                        '',
+                        '',
+                        '',
+                        'Tata Wholesale Supply',
+                        'true',
+                        'true',
                         'Iodised vacuum evaporated salt',
                     ],
                     [
@@ -2008,14 +2354,37 @@ class TenantCatalogController
                         'Nestle',
                         'pc',
                         18,
+                        9,
+                        9,
                         '1902',
+                        '',
                         60,
                         15,
+                        180,
+                        60,
+                        'company_perishable',
+                        'finished_good',
+                        'Nestle India Ltd',
+                        '10012011000168',
+                        '280 g',
+                        '24 packs/case',
+                        'Pouch',
+                        'Dry',
+                        'Multipack',
+                        9,
+                        'months',
+                        'Ambient',
+                        'MAG-2026-03',
+                        '2026-03-01',
+                        '2026-12-01',
+                        'Nestle Regional Agency',
+                        'true',
+                        'true',
                         '4-pack masala instant noodles',
                     ],
                 ],
-                // Format sku (1), barcode (2), and hsn (11) as Excel Text (@) to preserve leading zeros and prevent 8.90E+12
-                'text_columns' => [1, 2, 11],
+                // Format sku (1), barcode (2), hsn (13), fssai_license_no (22), batch_number (31) as Excel Text (@)
+                'text_columns' => [1, 2, 13, 22, 31],
                 'column_widths' => [
                     0 => 32,
                     1 => 18,
@@ -2027,11 +2396,34 @@ class TenantCatalogController
                     7 => 20,
                     8 => 16,
                     9 => 10,
-                    10 => 12,
-                    11 => 12,
-                    12 => 15,
-                    13 => 15,
-                    14 => 36,
+                    10 => 10,
+                    11 => 10,
+                    12 => 10,
+                    13 => 12,
+                    14 => 12,
+                    15 => 14,
+                    16 => 14,
+                    17 => 12,
+                    18 => 12,
+                    19 => 22,
+                    20 => 16,
+                    21 => 22,
+                    22 => 18,
+                    23 => 12,
+                    24 => 16,
+                    25 => 14,
+                    26 => 14,
+                    27 => 14,
+                    28 => 14,
+                    29 => 14,
+                    30 => 14,
+                    31 => 16,
+                    32 => 16,
+                    33 => 16,
+                    34 => 22,
+                    35 => 10,
+                    36 => 14,
+                    37 => 36,
                 ],
             ],
             [
@@ -2041,24 +2433,29 @@ class TenantCatalogController
                     ['name', 'Yes', 'Text (max 180 chars)', 'Product display name. Commas inside quotes are supported.'],
                     ['sku', 'Yes', 'Text (max 64 chars)', 'Unique item SKU/code per store. Column is Text-formatted so leading zeros stay intact.'],
                     ['barcode', 'No', 'Text (EAN-13 / UPC / Code128)', 'Keep column formatted as Text in Excel — scientific notation like 8.90E+12 is rejected.'],
-                    ['selling_price', 'Yes', 'Number > 0 (INR)', 'Retail selling price in Rupees (e.g. 72 or 285.50).'],
+                    ['selling_price', 'Yes', 'Number > 0 (INR)', 'Retail selling price in Rupees (or auto-computed from mrp - discount if omitted).'],
                     ['mrp', 'No', 'Number >= selling_price (INR)', 'Maximum Retail Price in Rupees. Defaults to selling_price when blank.'],
                     ['cost', 'No', 'Number >= 0 (INR)', 'Purchase / landing cost per unit in Rupees.'],
                     ['category', 'No', 'Text', 'Primary parent category. Auto-created if it does not exist yet.'],
                     ['sub_category', 'No', 'Text', 'Child subcategory automatically linked under category (parent_id).'],
                     ['brand', 'No', 'Text', 'Brand name. Auto-created if it does not exist yet.'],
                     ['unit', 'No', 'Text (pc, kg, g, ltr, box)', 'Unit of measure short code. Auto-created if missing.'],
-                    ['gst_rate', 'No', 'Number 0 to 28 (%)', 'GST percentage (0, 5, 12, 18, 28). Values outside 0–28% are rejected.'],
+                    ['gst_rate / cgst_rate + sgst_rate', 'No', 'Number 0 to 28 (%)', 'Provide total gst_rate OR separate cgst_rate + sgst_rate (auto-summed into gst_bps).'],
                     ['hsn', 'No', 'Text (4–8 digits)', 'HSN / SAC code for GST invoices.'],
-                    ['opening_stock', 'No', 'Number >= 0', 'Opening qty on create, or target stock adjustment qty in "Update Price & Stock Only" mode.'],
-                    ['reorder_level', 'No', 'Number >= 0', 'Low-stock alert threshold.'],
-                    ['description', 'No', 'Text', 'Optional product description. Spreadsheet formulas (=, +, -, @) are neutralized automatically.'],
+                    ['discount_pct / discount_paise', 'No', 'Number >= 0', 'Optional discount percentage or paise off MRP.'],
+                    ['opening_stock / reorder_level / max_stock / reorder_qty', 'No', 'Number >= 0', 'Stock levels, min/max caps, and preferred reorder quantity.'],
+                    ['inventory_classification', 'No', 'company_perishable | company_non_food', 'Class #1 (company_perishable) auto-enables batch tracking & FEFO. Defaults to company_non_food.'],
+                    ['manufacturer / fssai_license_no / pack_size / pack_config_units / packaging_type / product_form / selling_format / storage_type', 'No', 'Text', 'Standardized 33-field product master specifications exposed on Admin & Storefront.'],
+                    ['shelf_life_value / shelf_life_unit', 'No', 'Integer + days|weeks|months|years', 'Used to auto-calculate expiry_date from manufacturing_date and cap perishable reorders.'],
+                    ['batch_number / manufacturing_date / expiry_date', 'No', 'Text / YYYY-MM-DD', 'Creates/upserts stock batch; auto-generates BATCH-YYYYMMDD if expiry entered without batch number.'],
+                    ['supplier', 'No', 'Text or UUID', 'Preferred supplier name (auto-created if missing) linked to supplier_products.'],
+                    ['active / online_visible', 'No', 'true | false', 'Controls product active status and online storefront visibility.'],
                     ['Large Files (>500 rows)', 'Info', 'Automatic background queue', 'Files with more than 500 rows process asynchronously with live progress tracking.'],
                 ],
                 'column_widths' => [
-                    0 => 22,
+                    0 => 32,
                     1 => 12,
-                    2 => 30,
+                    2 => 34,
                     3 => 64,
                 ],
             ],
@@ -2285,6 +2682,32 @@ class TenantCatalogController
             $unitName = $this->sanitizeImportText(trim((string) ($row['unit'] ?? '')), $formulaNeutralized);
             $hsn = $this->sanitizeImportText(trim((string) ($row['hsn'] ?? '')), $formulaNeutralized);
             $description = $this->sanitizeImportText(trim((string) ($row['description'] ?? '')), $formulaNeutralized);
+            $invClassificationRaw = strtolower($this->sanitizeImportText(trim((string) ($row['inventory_classification'] ?? '')), $formulaNeutralized));
+            $inventoryType = $this->sanitizeImportText(trim((string) ($row['inventory_type'] ?? '')), $formulaNeutralized);
+            $manufacturer = $this->sanitizeImportText(trim((string) ($row['manufacturer'] ?? '')), $formulaNeutralized);
+            $fssaiLicenseNo = $this->sanitizeImportText(trim((string) ($row['fssai_license_no'] ?? '')), $formulaNeutralized);
+            $packSize = $this->sanitizeImportText(trim((string) ($row['pack_size'] ?? '')), $formulaNeutralized);
+            $packConfigUnits = $this->sanitizeImportText(trim((string) ($row['pack_config_units'] ?? '')), $formulaNeutralized);
+            $packagingType = $this->sanitizeImportText(trim((string) ($row['packaging_type'] ?? '')), $formulaNeutralized);
+            $productForm = $this->sanitizeImportText(trim((string) ($row['product_form'] ?? '')), $formulaNeutralized);
+            $sellingFormat = $this->sanitizeImportText(trim((string) ($row['selling_format'] ?? '')), $formulaNeutralized);
+            $shelfLifeUnitRaw = strtolower($this->sanitizeImportText(trim((string) ($row['shelf_life_unit'] ?? '')), $formulaNeutralized));
+            $storageType = $this->sanitizeImportText(trim((string) ($row['storage_type'] ?? '')), $formulaNeutralized);
+            $batchNumber = $this->sanitizeImportText(trim((string) ($row['batch_number'] ?? '')), $formulaNeutralized);
+            $mfgDateRaw = trim((string) ($row['manufacturing_date'] ?? ''));
+            $expiryDateRaw = trim((string) ($row['expiry_date'] ?? ''));
+            $supplierName = $this->sanitizeImportText(trim((string) ($row['supplier'] ?? '')), $formulaNeutralized);
+            $activeRaw = strtolower(trim((string) ($row['active'] ?? '')));
+            $onlineVisibleRaw = strtolower(trim((string) ($row['online_visible'] ?? '')));
+
+            $invClassification = match (true) {
+                in_array($invClassificationRaw, ['company_perishable', 'perishable', 'food', 'class_1', 'class 1', '1'], true) => 'company_perishable',
+                in_array($invClassificationRaw, ['company_non_food', 'non_food', 'non-food', 'class_2', 'class 2', '2'], true) => 'company_non_food',
+                default => null,
+            };
+            $shelfLifeUnit = in_array($shelfLifeUnitRaw, ['days', 'day', 'weeks', 'week', 'months', 'month', 'years', 'year'], true)
+                ? (str_ends_with($shelfLifeUnitRaw, 's') ? $shelfLifeUnitRaw : $shelfLifeUnitRaw.'s')
+                : null;
 
             if ($formulaNeutralized) {
                 $warnings[] = "Row {$rowNum}: Neutralized leading spreadsheet formula character(s) in text field(s).";
@@ -2322,7 +2745,14 @@ class TenantCatalogController
             $costParsed = $this->parseDecimalField((string) ($row['cost'] ?? ''));
             $openingParsed = $this->parseDecimalField((string) ($row['opening_qty'] ?? ''));
             $reorderParsed = $this->parseDecimalField((string) ($row['stock_alert'] ?? ''));
+            $maxStockParsed = $this->parseDecimalField((string) ($row['max_stock'] ?? ''));
+            $reorderQtyParsed = $this->parseDecimalField((string) ($row['reorder_qty'] ?? ''));
+            $shelfLifeValParsed = $this->parseDecimalField((string) ($row['shelf_life_value'] ?? ''));
+            $discountPctParsed = $this->parseDecimalField((string) ($row['discount_pct'] ?? ''));
+            $discountPaiseParsed = $this->parseDecimalField((string) ($row['discount_paise'] ?? ''));
             $gstRateParsed = $this->parseDecimalField((string) ($row['gst_rate'] ?? ''));
+            $cgstRateParsed = $this->parseDecimalField((string) ($row['cgst_rate'] ?? ''));
+            $sgstRateParsed = $this->parseDecimalField((string) ($row['sgst_rate'] ?? ''));
             $gstBpsParsed = $this->parseDecimalField((string) ($row['gst_bps'] ?? ''));
 
             if (! $priceParsed['valid']) {
@@ -2384,8 +2814,9 @@ class TenantCatalogController
                 continue;
             }
 
-            // GST strict validation [0..28]% (0..2800 bps)
-            $hasGst = ! $gstBpsParsed['empty'] || ! $gstRateParsed['empty'];
+            // GST strict validation [0..28]% (0..2800 bps); supports separate cgst_rate + sgst_rate auto-summing into gst_bps
+            $hasCgstSgst = ! $cgstRateParsed['empty'] || ! $sgstRateParsed['empty'];
+            $hasGst = ! $gstBpsParsed['empty'] || ! $gstRateParsed['empty'] || $hasCgstSgst;
             $gstBps = 0;
             if (! $gstBpsParsed['empty']) {
                 if (! $gstBpsParsed['valid'] || $gstBpsParsed['value'] < 0 || $gstBpsParsed['value'] > 2800) {
@@ -2403,11 +2834,71 @@ class TenantCatalogController
                     continue;
                 }
                 $gstBps = (int) round($gstRateParsed['value'] * 100);
+            } elseif ($hasCgstSgst) {
+                if (! $cgstRateParsed['valid'] || ! $sgstRateParsed['valid']) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'CGST/SGST rate must be a valid number.'];
+                    $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
+
+                    continue;
+                }
+                $totalTaxPct = ($cgstRateParsed['empty'] ? 0.0 : $cgstRateParsed['value']) + ($sgstRateParsed['empty'] ? 0.0 : $sgstRateParsed['value']);
+                if ($totalTaxPct < 0 || $totalTaxPct > 28) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Combined CGST + SGST rate must be between 0% and 28%.'];
+                    $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
+
+                    continue;
+                }
+                $gstBps = (int) round($totalTaxPct * 100);
             }
 
             $pricePaise = ! $priceParsed['empty'] ? (int) round($priceParsed['value'] * 100) : 0;
             $mrpPaise = ! $mrpParsed['empty'] ? (int) round($mrpParsed['value'] * 100) : 0;
             $costPaise = ! $costParsed['empty'] ? (int) round($costParsed['value'] * 100) : 0;
+
+            $discountPct = (! $discountPctParsed['empty'] && $discountPctParsed['valid'] && $discountPctParsed['value'] >= 0) ? (float) $discountPctParsed['value'] : null;
+            $discountPaise = (! $discountPaiseParsed['empty'] && $discountPaiseParsed['valid'] && $discountPaiseParsed['value'] >= 0) ? (int) round($discountPaiseParsed['value']) : null;
+            if ($pricePaise <= 0 && $mrpPaise > 0) {
+                if ($discountPaise !== null && $discountPaise > 0) {
+                    $pricePaise = max(1, $mrpPaise - $discountPaise);
+                } elseif ($discountPct !== null && $discountPct > 0 && $discountPct < 100) {
+                    $pricePaise = max(1, (int) round($mrpPaise * (1 - ($discountPct / 100))));
+                }
+            }
+
+            $mfgDate = null;
+            if ($mfgDateRaw !== '') {
+                try {
+                    $mfgDate = Carbon::parse($mfgDateRaw)->toDateString();
+                } catch (\Throwable) {
+                    $mfgDate = null;
+                }
+            }
+            $expiryDate = null;
+            if ($expiryDateRaw !== '') {
+                try {
+                    $expiryDate = Carbon::parse($expiryDateRaw)->toDateString();
+                } catch (\Throwable) {
+                    $expiryDate = null;
+                }
+            }
+            $shelfLifeValue = (! $shelfLifeValParsed['empty'] && $shelfLifeValParsed['valid'] && $shelfLifeValParsed['value'] > 0)
+                ? (int) round($shelfLifeValParsed['value'])
+                : null;
+            if ($expiryDate === null && $mfgDate !== null && $shelfLifeValue !== null) {
+                $expiryDate = BatchManagementService::computeExpiryDate($mfgDate, $shelfLifeValue, $shelfLifeUnit);
+            }
+
+            $hasActive = $activeRaw !== '';
+            $statusVal = 'active';
+            if ($hasActive) {
+                $statusVal = in_array($activeRaw, ['0', 'false', 'no', 'n', 'inactive'], true) ? 'inactive' : 'active';
+            }
+            $hasOnlineVisible = $onlineVisibleRaw !== '';
+            $onlineVisibleVal = $hasOnlineVisible
+                ? ! in_array($onlineVisibleRaw, ['0', 'false', 'no', 'n', 'hidden'], true)
+                : true;
+
+            $preferredSupplierId = $supplierName !== '' ? $this->ensureSupplier((string) $store->tenant_id, $supplierName) : null;
 
             if (! $priceParsed['empty'] && $pricePaise < 1) {
                 $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Selling price must be greater than 0.'];
@@ -2456,7 +2947,7 @@ class TenantCatalogController
                             'unit' => $unitName,
                             'hsn' => $hsn,
                             'description' => $description,
-                            'has_price' => ! $priceParsed['empty'],
+                            'has_price' => ! $priceParsed['empty'] || ($pricePaise > 0 && ($discountPct !== null || $discountPaise !== null)),
                             'price_paise' => $pricePaise,
                             'has_mrp' => ! $mrpParsed['empty'],
                             'mrp_paise' => $mrpPaise,
@@ -2468,6 +2959,32 @@ class TenantCatalogController
                             'opening_qty' => $openingParsed['value'],
                             'has_reorder_level' => ! $reorderParsed['empty'],
                             'reorder_point' => $reorderParsed['value'],
+                            'has_max_stock' => ! $maxStockParsed['empty'] && $maxStockParsed['valid'],
+                            'max_stock' => $maxStockParsed['value'],
+                            'has_reorder_qty' => ! $reorderQtyParsed['empty'] && $reorderQtyParsed['valid'],
+                            'reorder_qty' => $reorderQtyParsed['value'],
+                            'inventory_classification' => $invClassification,
+                            'inventory_type' => $inventoryType,
+                            'manufacturer' => $manufacturer,
+                            'fssai_license_no' => $fssaiLicenseNo,
+                            'pack_size' => $packSize,
+                            'pack_config_units' => $packConfigUnits,
+                            'packaging_type' => $packagingType,
+                            'product_form' => $productForm,
+                            'selling_format' => $sellingFormat,
+                            'shelf_life_value' => $shelfLifeValue,
+                            'shelf_life_unit' => $shelfLifeUnit,
+                            'storage_type' => $storageType,
+                            'preferred_supplier_id' => $preferredSupplierId,
+                            'discount_pct' => $discountPct,
+                            'discount_paise' => $discountPaise,
+                            'has_active' => $hasActive,
+                            'status' => $statusVal,
+                            'has_online_visible' => $hasOnlineVisible,
+                            'online_visible' => $onlineVisibleVal,
+                            'batch_number' => $batchNumber,
+                            'manufacturing_date' => $mfgDate,
+                            'expiry_date' => $expiryDate,
                         ],
                         $postStock,
                         $hasHsnCol,
@@ -2513,6 +3030,8 @@ class TenantCatalogController
                     'hsn' => $hsn !== '' ? $hsn : null,
                     'description' => $description !== '' ? $description : null,
                     'barcode' => $barcode !== '' ? $barcode : null,
+                    'discount_pct' => $discountPct,
+                    'discount_paise' => $discountPaise,
                 ], static fn ($v) => $v !== null);
 
                 $created = $this->items->manual($store, [
@@ -2529,6 +3048,26 @@ class TenantCatalogController
                     'brand_id' => $this->ensureBrand((string) $store->tenant_id, $brandName),
                     'unit_id' => $this->ensureUnit((string) $store->tenant_id, $unitName),
                     'reorder_point' => ! $reorderParsed['empty'] ? $reorderParsed['value'] : 0.0,
+                    'max_stock' => (! $maxStockParsed['empty'] && $maxStockParsed['valid']) ? $maxStockParsed['value'] : null,
+                    'reorder_qty' => (! $reorderQtyParsed['empty'] && $reorderQtyParsed['valid']) ? $reorderQtyParsed['value'] : null,
+                    'inventory_classification' => $invClassification ?? 'company_non_food',
+                    'inventory_type' => $inventoryType !== '' ? $inventoryType : null,
+                    'manufacturer' => $manufacturer !== '' ? $manufacturer : null,
+                    'fssai_license_no' => $fssaiLicenseNo !== '' ? $fssaiLicenseNo : null,
+                    'pack_size' => $packSize !== '' ? $packSize : null,
+                    'pack_config_units' => $packConfigUnits !== '' ? $packConfigUnits : null,
+                    'packaging_type' => $packagingType !== '' ? $packagingType : null,
+                    'product_form' => $productForm !== '' ? $productForm : null,
+                    'selling_format' => $sellingFormat !== '' ? $sellingFormat : null,
+                    'shelf_life_value' => $shelfLifeValue,
+                    'shelf_life_unit' => $shelfLifeUnit,
+                    'storage_type' => $storageType !== '' ? $storageType : null,
+                    'preferred_supplier_id' => $preferredSupplierId,
+                    'batch_number' => $batchNumber !== '' ? $batchNumber : null,
+                    'manufacturing_date' => $mfgDate,
+                    'expiry_date' => $expiryDate,
+                    'status' => $statusVal,
+                    'online_visible' => $onlineVisibleVal,
                     'details' => $details,
                 ]);
 
@@ -2554,6 +3093,14 @@ class TenantCatalogController
 
                     if ($postUpdate !== []) {
                         DB::table('store_items')->where('id', $created['id'])->update($postUpdate);
+                    }
+                    if ($preferredSupplierId !== null) {
+                        $this->syncPreferredSupplier(
+                            (string) $store->tenant_id,
+                            (string) $created['id'],
+                            $preferredSupplierId,
+                            $costPaise > 0 ? $costPaise : null,
+                        );
                     }
                 }
 
@@ -2633,6 +3180,46 @@ class TenantCatalogController
             if ($fields['has_reorder_level']) {
                 $updateCols['reorder_point'] = (float) $fields['reorder_point'];
             }
+            if (! empty($fields['has_max_stock']) && Schema::hasColumn('store_items', 'max_stock')) {
+                $updateCols['max_stock'] = (float) $fields['max_stock'];
+            }
+            if (! empty($fields['has_reorder_qty']) && Schema::hasColumn('store_items', 'reorder_qty')) {
+                $updateCols['reorder_qty'] = (float) $fields['reorder_qty'];
+            }
+            if (! empty($fields['has_active'])) {
+                $updateCols['status'] = (string) $fields['status'];
+            }
+            if (! empty($fields['has_online_visible'])) {
+                $updateCols['online_visible'] = (bool) $fields['online_visible'];
+            }
+            if (! empty($fields['inventory_classification']) && Schema::hasColumn('store_items', 'inventory_classification')) {
+                $updateCols['inventory_classification'] = (string) $fields['inventory_classification'];
+                if ($fields['inventory_classification'] === 'company_perishable') {
+                    $updateCols['enable_batch_tracking'] = true;
+                }
+            }
+            foreach ([
+                'inventory_type',
+                'manufacturer',
+                'fssai_license_no',
+                'pack_size',
+                'pack_config_units',
+                'packaging_type',
+                'product_form',
+                'selling_format',
+                'shelf_life_unit',
+                'storage_type',
+            ] as $strCol) {
+                if (! empty($fields[$strCol]) && Schema::hasColumn('store_items', $strCol)) {
+                    $updateCols[$strCol] = (string) $fields[$strCol];
+                }
+            }
+            if (! empty($fields['shelf_life_value']) && Schema::hasColumn('store_items', 'shelf_life_value')) {
+                $updateCols['shelf_life_value'] = (int) $fields['shelf_life_value'];
+            }
+            if (! empty($fields['preferred_supplier_id']) && Schema::hasColumn('store_items', 'preferred_supplier_id')) {
+                $updateCols['preferred_supplier_id'] = (string) $fields['preferred_supplier_id'];
+            }
 
             $mergedDetails = is_array($existing->details) ? $existing->details : [];
             $detailsChanged = false;
@@ -2648,12 +3235,47 @@ class TenantCatalogController
                 $mergedDetails['barcode'] = $fields['barcode'];
                 $detailsChanged = true;
             }
+            if (($fields['discount_pct'] ?? null) !== null) {
+                $mergedDetails['discount_pct'] = $fields['discount_pct'];
+                $detailsChanged = true;
+            }
+            if (($fields['discount_paise'] ?? null) !== null) {
+                $mergedDetails['discount_paise'] = $fields['discount_paise'];
+                $detailsChanged = true;
+            }
             if ($detailsChanged) {
                 $updateCols['details'] = $mergedDetails;
             }
 
             if ($updateCols !== []) {
                 $existing->update($updateCols);
+            }
+
+            if (! empty($fields['preferred_supplier_id'])) {
+                $this->syncPreferredSupplier(
+                    (string) $store->tenant_id,
+                    (string) $existing->id,
+                    (string) $fields['preferred_supplier_id'],
+                    $fields['has_cost'] ? (int) $fields['cost_paise'] : ((int) ($existing->cost_paise ?? 0) ?: null),
+                );
+            }
+
+            if (
+                Schema::hasTable('stock_batches')
+                && (! empty($fields['batch_number']) || ! empty($fields['manufacturing_date']) || ! empty($fields['expiry_date']))
+            ) {
+                $batchQty = ! empty($fields['has_opening_stock']) ? (float) $fields['opening_qty'] : 0.0;
+                $bNum = trim((string) ($fields['batch_number'] ?? ''));
+                $resolvedBatch = $bNum !== '' ? $bNum : BatchManagementService::generateBatchNumber($fields['manufacturing_date'] ?? null);
+                BatchManagementService::upsertBatch(
+                    tenantId: (string) $store->tenant_id,
+                    storeItemId: (string) $existing->id,
+                    batchNumber: $resolvedBatch,
+                    qty: $batchQty,
+                    manufacturingDate: $fields['manufacturing_date'] ?? null,
+                    expiryDate: $fields['expiry_date'] ?? null,
+                    costPaise: $fields['has_cost'] ? (int) $fields['cost_paise'] : (int) ($existing->cost_paise ?? 0),
+                );
             }
 
             if ($hasHsnCol && $fields['hsn'] !== '') {
@@ -3399,12 +4021,36 @@ class TenantCatalogController
             'sub_category' => $lower['sub_category'] ?? ($lower['subcategory'] ?? ($lower['sub_category_name'] ?? '')),
             'brand' => $lower['brand'] ?? ($lower['brand_name'] ?? ''),
             'unit' => $lower['unit'] ?? ($lower['uom'] ?? ($lower['unit_name'] ?? '')),
-            'stock_alert' => $lower['reorder_level'] ?? ($lower['stock_alert'] ?? ($lower['reorder_point'] ?? '')),
+            'stock_alert' => $lower['reorder_level'] ?? ($lower['stock_alert'] ?? ($lower['reorder_point'] ?? ($lower['min_stock'] ?? ''))),
+            'max_stock' => $lower['max_stock'] ?? ($lower['maximum_stock'] ?? ($lower['max_level'] ?? '')),
+            'reorder_qty' => $lower['reorder_qty'] ?? ($lower['reorder_quantity'] ?? ''),
             'opening_qty' => $lower['opening_stock'] ?? ($lower['opening_qty'] ?? ($lower['qty'] ?? ($lower['stock'] ?? ''))),
             'qty' => $lower['qty'] ?? ($lower['opening_stock'] ?? ($lower['opening_qty'] ?? ($lower['stock'] ?? ''))),
             'gst_rate' => $lower['gst_rate'] ?? ($lower['gst'] ?? ($lower['tax_rate'] ?? '')),
+            'cgst_rate' => $lower['cgst_rate'] ?? ($lower['cgst'] ?? ''),
+            'sgst_rate' => $lower['sgst_rate'] ?? ($lower['sgst'] ?? ''),
             'gst_bps' => $lower['gst_bps'] ?? '',
             'hsn' => $lower['hsn'] ?? ($lower['hsn_code'] ?? ''),
+            'discount_pct' => $lower['discount_pct'] ?? ($lower['discount_percent'] ?? ($lower['discount'] ?? '')),
+            'discount_paise' => $lower['discount_paise'] ?? '',
+            'inventory_classification' => $lower['inventory_classification'] ?? ($lower['classification'] ?? ($lower['stock_class'] ?? '')),
+            'inventory_type' => $lower['inventory_type'] ?? '',
+            'manufacturer' => $lower['manufacturer'] ?? ($lower['manufacturer_name'] ?? ''),
+            'fssai_license_no' => $lower['fssai_license_no'] ?? ($lower['fssai'] ?? ($lower['fssai_no'] ?? '')),
+            'pack_size' => $lower['pack_size'] ?? ($lower['net_weight'] ?? ''),
+            'pack_config_units' => $lower['pack_config_units'] ?? ($lower['pack_config'] ?? ''),
+            'packaging_type' => $lower['packaging_type'] ?? '',
+            'product_form' => $lower['product_form'] ?? '',
+            'selling_format' => $lower['selling_format'] ?? '',
+            'shelf_life_value' => $lower['shelf_life_value'] ?? ($lower['shelf_life'] ?? ''),
+            'shelf_life_unit' => $lower['shelf_life_unit'] ?? '',
+            'storage_type' => $lower['storage_type'] ?? ($lower['storage_condition'] ?? ''),
+            'batch_number' => $lower['batch_number'] ?? ($lower['batch_no'] ?? ($lower['lot_number'] ?? '')),
+            'manufacturing_date' => $lower['manufacturing_date'] ?? ($lower['mfg_date'] ?? ($lower['mfg'] ?? '')),
+            'expiry_date' => $lower['expiry_date'] ?? ($lower['expires_on'] ?? ($lower['exp_date'] ?? '')),
+            'supplier' => $lower['supplier'] ?? ($lower['preferred_supplier'] ?? ($lower['supplier_name'] ?? '')),
+            'active' => $lower['active'] ?? ($lower['is_active'] ?? ($lower['status'] ?? '')),
+            'online_visible' => $lower['online_visible'] ?? ($lower['show_online'] ?? ''),
             'description' => $lower['description'] ?? '',
             'effective_from' => $lower['effective_from'] ?? ($lower['starts_at'] ?? null),
             'starts_at' => $lower['starts_at'] ?? ($lower['effective_from'] ?? null),
@@ -3932,13 +4578,24 @@ class TenantCatalogController
                 'sle.created_at',
             ]);
 
+        $batchCols = ['id', 'batch_number', 'expiry_date', 'qty_purchased', 'qty_remaining', 'cost_paise', 'status'];
+        if (Schema::hasTable('stock_batches')) {
+            if (Schema::hasColumn('stock_batches', 'manufacturing_date')) {
+                $batchCols[] = 'manufacturing_date';
+            }
+            if (Schema::hasColumn('stock_batches', 'markdown_price_paise')) {
+                $batchCols[] = 'markdown_price_paise';
+                $batchCols[] = 'markdown_pct';
+                $batchCols[] = 'markdown_applied_at';
+            }
+        }
         $batches = Schema::hasTable('stock_batches')
             ? DB::table('stock_batches')
                 ->whereIn('store_item_id', $mirrorItemIds)
                 ->where('qty_remaining', '>', 0)
                 ->orderBy('expiry_date')
                 ->limit(20)
-                ->get(['id', 'batch_number', 'expiry_date', 'qty_purchased', 'qty_remaining', 'cost_paise', 'status'])
+                ->get($batchCols)
             : collect();
 
         $sellingPaise = (int) ($latestPrice->selling_price_paise ?? 0);
@@ -3957,18 +4614,42 @@ class TenantCatalogController
                 'image' => $row->image ?: ($master?->image_url ?? null),
                 'type' => $details['product_type'] ?? 'Single',
                 'brand' => ($row->brand_name ?? null) ?: null,
+                'brand_id' => $row->brand_id ?? null,
                 'category' => ($row->category_name ?? null) ?: null,
+                'category_id' => $row->category_id ?? null,
                 'sub_category' => ($row->sub_category_name ?? null) ?: null,
+                'sub_category_id' => $row->sub_category_id ?? null,
                 'unit' => ($row->unit_short_name ?? null) ?: (($row->unit_name ?? null) ?: 'pc'),
+                'unit_id' => $row->unit_id ?? null,
                 'cost_paise' => $costPaise,
                 'selling_price_paise' => $sellingPaise,
                 'mrp_paise' => $mrpPaise,
                 'wholesale_price_paise' => (int) ($details['wholesale_price_paise'] ?? 0),
                 'min_selling_price_paise' => (int) ($details['min_selling_price_paise'] ?? 0),
                 'gst_bps' => (int) ($row->gst_bps ?? 0),
-                'hsn_code' => $details['hsn_code'] ?? ($details['hsn'] ?? null),
+                'cess_bps' => property_exists($row, 'cess_bps') ? (int) ($row->cess_bps ?? 0) : 0,
+                'hsn_code' => (property_exists($row, 'hsn_code') && $row->hsn_code) ? $row->hsn_code : ($details['hsn_code'] ?? ($details['hsn'] ?? null)),
+                'plu_code' => property_exists($row, 'plu_code') ? ($row->plu_code ?: null) : ($details['plu'] ?? null),
                 'tax_mode' => $details['tax_mode'] ?? 'Inclusive',
                 'reorder_point' => (float) ($row->reorder_point ?? 0),
+                'reorder_qty' => (property_exists($row, 'reorder_qty') && $row->reorder_qty !== null) ? (float) $row->reorder_qty : null,
+                'max_stock' => (property_exists($row, 'max_stock') && $row->max_stock !== null) ? (float) $row->max_stock : null,
+                'inventory_classification' => property_exists($row, 'inventory_classification') && $row->inventory_classification ? (string) $row->inventory_classification : 'company_non_food',
+                'inventory_type' => property_exists($row, 'inventory_type') ? ($row->inventory_type ?: null) : null,
+                'manufacturer' => property_exists($row, 'manufacturer') ? ($row->manufacturer ?: null) : null,
+                'fssai_license_no' => property_exists($row, 'fssai_license_no') ? ($row->fssai_license_no ?: null) : null,
+                'pack_size' => property_exists($row, 'pack_size') ? ($row->pack_size ?: null) : null,
+                'pack_config_units' => property_exists($row, 'pack_config_units') ? ($row->pack_config_units ?: null) : null,
+                'packaging_type' => property_exists($row, 'packaging_type') ? ($row->packaging_type ?: null) : null,
+                'product_form' => property_exists($row, 'product_form') ? ($row->product_form ?: null) : null,
+                'selling_format' => property_exists($row, 'selling_format') ? ($row->selling_format ?: null) : null,
+                'shelf_life_value' => (property_exists($row, 'shelf_life_value') && $row->shelf_life_value !== null) ? (int) $row->shelf_life_value : null,
+                'shelf_life_unit' => property_exists($row, 'shelf_life_unit') ? ($row->shelf_life_unit ?: null) : null,
+                'storage_type' => property_exists($row, 'storage_type') ? ($row->storage_type ?: null) : null,
+                'preferred_supplier_id' => property_exists($row, 'preferred_supplier_id') ? ($row->preferred_supplier_id ?: null) : null,
+                'food_meta' => property_exists($row, 'food_meta') && $row->food_meta !== null
+                    ? (is_string($row->food_meta) ? (json_decode($row->food_meta, true) ?: null) : $row->food_meta)
+                    : null,
                 'track_stock' => (bool) ($row->track_stock ?? true),
                 'enable_batch_tracking' => (bool) ($row->enable_batch_tracking ?? false),
                 'online_visible' => (bool) ($row->online_visible ?? true),
@@ -3987,6 +4668,85 @@ class TenantCatalogController
             'batches' => $batches,
             'history' => $history,
         ]);
+    }
+
+    private function syncPreferredSupplier(string $tenantId, string $storeItemId, ?string $supplierId, ?int $costPaise = null): void
+    {
+        if (! Schema::hasTable('supplier_products')) {
+            return;
+        }
+        DB::table('supplier_products')
+            ->where('tenant_id', $tenantId)
+            ->where('store_item_id', $storeItemId)
+            ->update(['is_preferred' => false, 'updated_at' => now()]);
+
+        if ($supplierId === null || trim($supplierId) === '' || ! Str::isUuid($supplierId)) {
+            return;
+        }
+        if (! DB::table('suppliers')->where('tenant_id', $tenantId)->where('id', $supplierId)->exists()) {
+            return;
+        }
+
+        $existing = DB::table('supplier_products')
+            ->where('tenant_id', $tenantId)
+            ->where('supplier_id', $supplierId)
+            ->where('store_item_id', $storeItemId)
+            ->first();
+
+        if ($existing) {
+            $upd = ['is_preferred' => true, 'updated_at' => now()];
+            if ($costPaise !== null && $costPaise > 0) {
+                $upd['purchase_price_paise'] = $costPaise;
+            }
+            DB::table('supplier_products')->where('id', $existing->id)->update($upd);
+        } else {
+            DB::table('supplier_products')->insert([
+                'id' => (string) Str::uuid7(),
+                'tenant_id' => $tenantId,
+                'supplier_id' => $supplierId,
+                'store_item_id' => $storeItemId,
+                'purchase_price_paise' => $costPaise,
+                'is_preferred' => true,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+    }
+
+    private function ensureSupplier(string $tenantId, string $nameOrId): ?string
+    {
+        $clean = trim($nameOrId);
+        if ($clean === '' || ! Schema::hasTable('suppliers')) {
+            return null;
+        }
+        if (Str::isUuid($clean)) {
+            $byId = DB::table('suppliers')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $clean)
+                ->whereNull('deleted_at')
+                ->value('id');
+            if ($byId) {
+                return (string) $byId;
+            }
+        }
+        $existing = DB::table('suppliers')
+            ->where('tenant_id', $tenantId)
+            ->whereNull('deleted_at')
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($clean)])
+            ->value('id');
+        if ($existing) {
+            return (string) $existing;
+        }
+        $id = (string) Str::uuid7();
+        DB::table('suppliers')->insert([
+            'id' => $id,
+            'tenant_id' => $tenantId,
+            'name' => mb_substr($clean, 0, 160),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return $id;
     }
 
     private function isPriceLockedByOrganization(Request $request, Store $store, string $itemId, ?string $categoryId): bool

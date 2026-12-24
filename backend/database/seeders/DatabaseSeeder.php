@@ -35,7 +35,6 @@ class DatabaseSeeder extends Seeder
             ['module.delivery', 'Delivery', 'boolean', true],
             ['module.customers', 'Customers', 'boolean', false],
             ['module.loyalty', 'Loyalty', 'boolean', true],
-            ['module.khata', 'Customer credit', 'boolean', true],
             ['module.reports_advanced', 'Advanced reports', 'boolean', true],
             ['module.price_lists', 'Extra price lists', 'boolean', true],
             ['module.ai_reports', 'AI reports', 'boolean', true],
@@ -96,7 +95,7 @@ class DatabaseSeeder extends Seeder
                 'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
-                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.reports_advanced' => 1,
                     'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.kiosk' => 1,
                     'limit.stores' => 1, 'limit.staff' => 10, 'limit.products' => 5000, 'limit.orders_per_month' => -1,
                     'limit.storage_mb' => 5000, 'limit.sms_per_month' => 1000, 'limit.ai_credits_per_month' => 0, 'limit.counters' => 3,
@@ -112,7 +111,7 @@ class DatabaseSeeder extends Seeder
                 'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
-                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.reports_advanced' => 1,
                     'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.kiosk' => 1,
                     'module.whatsapp' => 1, 'module.custom_domain' => 1, 'module.api_keys' => 1, 'module.webhooks' => 1,
                     'module.accounting_export' => 1, 'module.ai_reports' => 1, 'module.ai_product_create' => 1, 'module.ai_assistant' => 1,
@@ -131,7 +130,7 @@ class DatabaseSeeder extends Seeder
                 'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
-                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.reports_advanced' => 1,
                     'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.multi_store' => 1,
                     'module.kiosk' => 1, 'module.whatsapp' => 1,
                     'apps.android' => 1, 'apps.ios' => 1, 'apps.desktop' => 1,
@@ -149,7 +148,7 @@ class DatabaseSeeder extends Seeder
                 'trial' => 14,
                 'values' => [
                     'module.pos' => 1, 'module.inventory' => 1, 'module.storefront' => 1, 'module.customers' => 1,
-                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.khata' => 1, 'module.reports_advanced' => 1,
+                    'module.delivery' => 1, 'module.loyalty' => 1, 'module.reports_advanced' => 1,
                     'module.price_lists' => 1, 'module.offline_pos' => 1, 'module.multi_store' => 1,
                     'module.kiosk' => 1, 'module.whatsapp' => 1, 'module.custom_domain' => 1,
                     'module.api_keys' => 1, 'module.webhooks' => 1, 'module.accounting_export' => 1,

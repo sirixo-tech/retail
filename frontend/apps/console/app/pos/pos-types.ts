@@ -15,14 +15,13 @@ export type PosSettings = {
   holdSales: boolean;
   points: boolean;
   enableDiscount: boolean;
-  enableKhata: boolean;
   allowOversell: boolean;
   showImages: boolean;
   showStock: boolean;
   showSku: boolean;
   showCategories: boolean;
   showBrands: boolean;
-  defaultPayMethod: "cash" | "upi" | "card" | "khata";
+  defaultPayMethod: "cash" | "upi" | "card";
   gridColumns: 3 | 4 | 5;
   pageSize: number;
   keyboardShortcuts: boolean;
@@ -40,7 +39,6 @@ export const defaultPosSettings: PosSettings = {
   holdSales: true,
   points: true,
   enableDiscount: true,
-  enableKhata: true,
   allowOversell: false,
   showImages: true,
   showStock: true,
@@ -87,6 +85,81 @@ export type ShiftSummary = {
   };
 };
 
+export type ItemBatch = {
+  id: string;
+  batch_number: string;
+  manufacturing_date?: string | null;
+  expiry_date?: string | null;
+  qty_remaining: number;
+  cost_paise?: number;
+  markdown_price_paise?: number | null;
+  markdown_pct?: number | null;
+  status?: string;
+};
+
+export type PosPriceList = {
+  id: string;
+  name: string;
+  channel: string;
+  priority?: number;
+  is_default?: boolean;
+  is_active?: boolean;
+};
+
+export type PosPriceListItem = {
+  id?: string;
+  store_item_id: string;
+  min_qty: number;
+  mrp_paise?: number | null;
+  selling_price_paise: number;
+};
+
+export type PosQuoteAppliedPromo = {
+  id: string;
+  name: string;
+  code?: string | null;
+  promo_type: string;
+  discount_paise: number;
+  auto_applied?: boolean;
+};
+
+export type PosQuoteFreeItem = {
+  store_item_id: string;
+  name: string;
+  qty: number;
+  promotion_id: string;
+  promotion_name: string;
+};
+
+export type PosQuoteData = {
+  subtotal_paise: number;
+  manual_discount_paise: number;
+  promo_discount_paise: number;
+  coupon_discount_paise: number;
+  loyalty_discount_paise: number;
+  total_discount_paise: number;
+  shipping_paise: number;
+  taxable_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  igst_paise: number;
+  cess_paise: number;
+  round_off_paise: number;
+  total_paise: number;
+  applied_promotions: PosQuoteAppliedPromo[];
+  free_items: PosQuoteFreeItem[];
+};
+
+export type GiftCardLookupCard = {
+  id: string;
+  code: string;
+  status: string;
+  balance_paise: number;
+  initial_amount_paise?: number;
+  expires_at?: string | null;
+  recipient_name?: string | null;
+};
+
 export type Item = {
   id: string;
   name: string;
@@ -97,11 +170,14 @@ export type Item = {
   categoryId?: string | null;
   brand?: string | null;
   onHand?: number;
+  reserved?: number;
+  available?: number;
   trackStock?: boolean;
   isAvailable?: boolean;
   isPopular?: boolean;
   batchNumber?: string | null;
   expiresOn?: string | null;
+  batches?: ItemBatch[];
   variant_group_id?: string | null;
   variant_label?: string | null;
   variant_parent_name?: string | null;
@@ -204,10 +280,20 @@ export type ReturnSale = {
   }[];
 };
 
+export type HeldDraftMeta = {
+  customer_id?: string | null;
+  customer_name?: string | null;
+  coupon_code?: string | null;
+  discount?: string;
+  discount_mode?: "rupees" | "percent";
+  notes?: string;
+};
+
 export type HeldDraft = {
   id: string;
   label: string | null;
   lines: { store_item_id: string; qty: number }[];
+  meta?: HeldDraftMeta | null;
 };
 
 export type PrintStatusBanner = {

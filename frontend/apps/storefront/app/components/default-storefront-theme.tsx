@@ -68,6 +68,7 @@ import { CategorySplitView } from "./category-split-view";
 import { InstamartProductPeekModal, isMobileViewport } from "./instamart-product-peek-modal";
 import { filterActiveBanners, StorefrontBanners } from "./storefront-banners";
 import { StorefrontProductDetailView } from "./storefront-product-detail-view";
+import type { StorefrontAddress } from "../lib/storefront-client";
 import { getTazaCategoryTileStyle, ZeptoCategoryIcon } from "./zepto-category-icons";
 
 const BRAND_ORANGE = "#f26b21";
@@ -115,6 +116,23 @@ export interface DefaultThemeProduct {
   translations?: Record<string, { name?: string; description?: string }> | null;
   is_returnable?: boolean;
   return_window_days?: number | null;
+  pack_size?: string | null;
+  pack_config_units?: string | null;
+  packaging_type?: string | null;
+  product_form?: string | null;
+  selling_format?: string | null;
+  shelf_life?: string | null;
+  shelf_life_value?: number | null;
+  shelf_life_unit?: string | null;
+  storage_type?: string | null;
+  fssai_license_no?: string | null;
+  manufacturer?: string | null;
+  inventory_classification?: string | null;
+  avg_rating?: number | null;
+  review_count?: number | null;
+  is_subscribable?: boolean;
+  subscription_discount_bps?: number | null;
+  subscription_frequencies?: string[] | null;
 }
 
 export interface DefaultThemeCategory {
@@ -186,6 +204,7 @@ export type DefaultSubView =
 
 export interface DefaultStorefrontThemeProps {
   storeName: string;
+  storeSlug?: string;
   logoUrl?: string | null;
   primaryColor: string;
   darkMode: boolean;
@@ -243,6 +262,8 @@ export interface DefaultStorefrontThemeProps {
   showFooter?: boolean;
   isSignedIn: boolean;
   customerName?: string;
+  customerAddresses?: StorefrontAddress[];
+  onRatingUpdated?: (productId: string, avgRating: number, reviewCount: number) => void;
   products: DefaultThemeProduct[];
   categories: DefaultThemeCategory[];
   subcategories: DefaultThemeSubcategory[];
@@ -947,6 +968,9 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
     maintenanceMessage = "Our online store is currently undergoing scheduled maintenance. Please check back shortly.",
     isSignedIn,
     customerName,
+    customerAddresses,
+    onRatingUpdated,
+    storeSlug,
     products,
     categories,
     subcategories,
@@ -1025,65 +1049,6 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
   const flySeqRef = useRef(0);
   const catRailRef = useRef<HTMLDivElement | null>(null);
   const cartPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Customer product ratings persisted locally per store
-  type ProductRatingEntry = { sum: number; count: number; userRating?: number };
-  const ratingsStorageKey = useMemo(
-    () => `selfx_product_ratings_${(storeName || "store").toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
-    [storeName],
-  );
-  const [productRatings, setProductRatings] = useState<Record<string, ProductRatingEntry>>({});
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = window.localStorage.getItem(ratingsStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, ProductRatingEntry>;
-        if (parsed && typeof parsed === "object") setProductRatings(parsed);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [ratingsStorageKey]);
-
-  const handleRateProduct = (productId: string, stars: number) => {
-    const clamped = Math.max(1, Math.min(5, Math.round(stars)));
-    setProductRatings((prev) => {
-      const cur = prev[productId] ?? { sum: 0, count: 0 };
-      const nextEntry: ProductRatingEntry =
-        typeof cur.userRating === "number"
-          ? { sum: cur.sum - cur.userRating + clamped, count: Math.max(1, cur.count), userRating: clamped }
-          : { sum: cur.sum + clamped, count: cur.count + 1, userRating: clamped };
-      const next = { ...prev, [productId]: nextEntry };
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(ratingsStorageKey, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-      }
-      return next;
-    });
-  };
-
-  const getProductRating = (item: DefaultThemeProduct) => {
-    const entry = productRatings[item.id];
-    const details = parseDetails(item.details);
-    const baseRating = typeof details.rating === "number" && Number.isFinite(details.rating) ? details.rating : 0;
-    const baseCount =
-      typeof details.rating_count === "number" && Number.isFinite(details.rating_count)
-        ? details.rating_count
-        : baseRating > 0
-          ? 1
-          : 0;
-    const entrySum = typeof entry?.sum === "number" && Number.isFinite(entry.sum) ? entry.sum : 0;
-    const entryCount = typeof entry?.count === "number" && Number.isFinite(entry.count) ? entry.count : 0;
-    const totalSum = baseRating * baseCount + entrySum;
-    const totalCount = baseCount + entryCount;
-    const avg = totalCount > 0 ? totalSum / totalCount : 0;
-    return { avg, count: totalCount, userRating: entry?.userRating ?? 0 };
-  };
 
   const activeBanners = useMemo(
     () => filterActiveBanners(banners),
@@ -1762,6 +1727,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
         product={item}
         allProducts={safeProducts}
         storeName={storeName}
+        storeSlug={storeSlug}
         brandPrimaryColor={effectivePrimary}
         darkMode={darkMode}
         hasCustomPageBackground={hasCustomBg}
@@ -1808,8 +1774,10 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
             ? (target) => onSelectFashionSize(target as DefaultThemeProduct)
             : undefined
         }
-        ratingInfo={getProductRating(item)}
-        onRateProduct={handleRateProduct}
+        isSignedIn={isSignedIn}
+        customerAddresses={customerAddresses}
+        onRequestSignIn={onOpenAuthModal}
+        onRatingUpdated={onRatingUpdated}
       />
     );
   }
@@ -3055,6 +3023,7 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
           siblingProducts={peekState.siblings}
           allProducts={products}
           storeName={storeName}
+          storeSlug={storeSlug}
           brandPrimaryColor={effectivePrimary}
           ctaColor={effectiveCtaColor}
           darkMode={darkMode}
@@ -3110,8 +3079,10 @@ export function DefaultStorefrontTheme(props: DefaultStorefrontThemeProps) {
               ? (target) => onSelectFashionSize(target as DefaultThemeProduct)
               : undefined
           }
-          getRatingInfo={(target) => getProductRating(target as DefaultThemeProduct)}
-          onRateProduct={handleRateProduct}
+          isSignedIn={isSignedIn}
+          customerAddresses={customerAddresses}
+          onRequestSignIn={onOpenAuthModal}
+          onRatingUpdated={onRatingUpdated}
         />
       ) : null}
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, PageHeader, StatusBadge, notify } from "@selfx/ui";
+import { Button, PageHeader, StatusBadge, StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   Building2,
   CreditCard,
@@ -9,7 +9,6 @@ import {
   MapPin,
   Palette,
   RefreshCw,
-  Save,
   Settings,
   Shield,
   Store,
@@ -131,6 +130,7 @@ export function OrganizationSettingsWorkspace() {
   const coverRef = useRef<HTMLInputElement | null>(null);
 
   const [payload, setPayload] = useState<OrgSettingsApi | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState<string>("");
 
   // Form states cleanly hydrated from nested API contract
   const [name, setName] = useState("");
@@ -213,6 +213,44 @@ export function OrganizationSettingsWorkspace() {
     setAllowVendorSwitch(Boolean(d.billing.allow_vendor_plan_switch));
     setCoveredTenantIds(d.billing.covered_tenant_ids ?? []);
     setCoveredFeatures(d.billing.covered_features ?? []);
+
+    setSavedSnapshot(
+      JSON.stringify({
+        name: d.organization.name || "",
+        legalName: d.organization.legal_name || "",
+        orgType: d.organization.org_type || "Retail Hub",
+        email: d.organization.email || "",
+        phone: d.organization.phone || "",
+        gstin: d.organization.gstin || "",
+        sfEnabled: d.storefront.enabled !== false,
+        tagline: d.storefront.tagline || "",
+        description: d.storefront.description || "",
+        bannerTitle: d.storefront.banner_title || "",
+        bannerSubtitle: d.storefront.banner_subtitle || "",
+        announcement: d.storefront.announcement_text || "",
+        address: d.storefront.address || "",
+        city: d.storefront.city || "",
+        lat: d.storefront.lat != null ? String(d.storefront.lat) : "",
+        lng: d.storefront.lng != null ? String(d.storefront.lng) : "",
+        directionsUrl: d.storefront.directions_url || "",
+        instagram: d.storefront.social_links?.instagram || "",
+        facebook: d.storefront.social_links?.facebook || "",
+        whatsapp: d.storefront.social_links?.whatsapp || "",
+        website: d.storefront.social_links?.website || "",
+        seoTitle: d.storefront.seo_title || "",
+        seoDesc: d.storefront.seo_description || "",
+        storeVisibility: vis,
+        logoUrl: d.branding.organization_logo_url || d.branding.storefront_logo_url || d.storefront.logo_url || "",
+        coverUrl: d.branding.cover_image_url || d.storefront.banner_url || "",
+        primaryColor: d.branding.primary_color || "#F26B21",
+        accentColor: d.branding.accent_color || "#16A34A",
+        themeMode: d.branding.theme_mode || "light",
+        billingMode: d.billing.mode || d.organization.billing_mode || "organization_pays",
+        allowVendorSwitch: Boolean(d.billing.allow_vendor_plan_switch),
+        coveredTenantIds: d.billing.covered_tenant_ids ?? [],
+        coveredFeatures: d.billing.covered_features ?? [],
+      }),
+    );
   }, []);
 
   const load = useCallback(async () => {
@@ -325,9 +363,45 @@ export function OrganizationSettingsWorkspace() {
 
   const orgSlug = payload?.organization.slug || "";
   const directoryHref = orgSlug ? `/org/${encodeURIComponent(orgSlug)}` : "/store";
+  const currentSnapshot = JSON.stringify({
+    name,
+    legalName,
+    orgType,
+    email,
+    phone,
+    gstin,
+    sfEnabled,
+    tagline,
+    description,
+    bannerTitle,
+    bannerSubtitle,
+    announcement,
+    address,
+    city,
+    lat,
+    lng,
+    directionsUrl,
+    instagram,
+    facebook,
+    whatsapp,
+    website,
+    seoTitle,
+    seoDesc,
+    storeVisibility,
+    logoUrl,
+    coverUrl,
+    primaryColor,
+    accentColor,
+    themeMode,
+    billingMode,
+    allowVendorSwitch,
+    coveredTenantIds,
+    coveredFeatures,
+  });
+  const isDirty = savedSnapshot !== "" && currentSnapshot !== savedSnapshot;
 
   return (
-    <div className="space-y-6 pb-14">
+    <div className="space-y-6 pb-8">
       <PageHeader
         icon={<Settings className="h-5 w-5" />}
         title="Organization settings"
@@ -359,12 +433,6 @@ export function OrganizationSettingsWorkspace() {
               <ExternalLink className="h-3.5 w-3.5 text-muted" />
               Open directory
             </a>
-            {tab !== "domains" ? (
-              <Button variant="primary" onClick={() => void handleSave()} disabled={saving || loading} className="cursor-pointer">
-                <Save className="h-4 w-4" />
-                {saving ? "Saving..." : "Save settings"}
-              </Button>
-            ) : null}
           </div>
         }
       />
@@ -888,6 +956,19 @@ export function OrganizationSettingsWorkspace() {
             </div>
           ) : null}
         </section>
+      ) : null}
+
+      {!loading && tab !== "domains" ? (
+        <StickySettingsSaveBar
+          saving={saving}
+          isDirty={isDirty}
+          dirtyLabel="You have unsaved organization settings"
+          cleanLabel="Organization directory, branding & billing synced"
+          saveLabel="Save Organization Settings"
+          onSave={() => void handleSave()}
+          onDiscard={isDirty && payload ? () => hydrate(payload) : undefined}
+          unsavedGuardLabel="Organization Settings"
+        />
       ) : null}
     </div>
   );

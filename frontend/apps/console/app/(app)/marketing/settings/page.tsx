@@ -5,6 +5,7 @@ import {
   ErrorStateBanner,
   InfoTooltip,
   StatusBadge,
+  StickySettingsSaveBar,
   TimePicker,
   notify,
 } from "@selfx/ui";
@@ -429,7 +430,7 @@ export default function MarketingSettingsPage() {
           </div>
         </div>
 
-        <form onSubmit={handleSaveGuardrails} className="mt-6 space-y-6">
+        <form id="marketing-guardrails-form" onSubmit={handleSaveGuardrails} className="mt-6 space-y-6">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Quiet Hours Card */}
             <div className="space-y-4 rounded-2xl border border-line bg-bg p-5">
@@ -588,17 +589,6 @@ export default function MarketingSettingsPage() {
                 </label>
               </div>
             </div>
-          </div>
-
-          <div className="flex justify-end border-t border-line pt-4">
-            <Button type="submit" variant="primary" size="md" disabled={savingGuardrails}>
-              {savingGuardrails ? (
-                <RefreshCw className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4" />
-              )}
-              <span>Save Guardrails</span>
-            </Button>
           </div>
         </form>
       </section>
@@ -864,6 +854,15 @@ export default function MarketingSettingsPage() {
           </div>
         )}
       </section>
+
+      <StickySettingsSaveBar
+        title="Marketing Guardrails & Attribution"
+        icon={<ShieldCheck className="h-4 w-4" />}
+        saving={savingGuardrails}
+        cleanLabel="Quiet hours, daily caps, opt-out & attribution"
+        saveLabel="Save Guardrails"
+        formId="marketing-guardrails-form"
+      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { StatusBadge, StatusStrip } from "@selfx/ui";
 import {
   ArrowLeft,
   Building2,
@@ -208,36 +209,36 @@ export default function DetailQuotationPage() {
       </div>
 
       {/* Main Card (Reference Image 2) */}
-      <div className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-[20px] font-bold text-accent-ink shadow-sm">
-              {tenantName.slice(0, 1).toUpperCase()}
-            </span>
-            <div>
-              <p className="text-[15px] font-bold text-ink">{tenantName}</p>
-              <p className="text-[12px] text-muted">Destination: {quote.store_name || "Default Warehouse"}</p>
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+        <StatusStrip status={quote.status} />
+        <div className="p-6 space-y-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-[20px] font-bold text-accent-ink shadow-sm">
+                {tenantName.slice(0, 1).toUpperCase()}
+              </span>
+              <div>
+                <p className="text-[15px] font-bold text-ink">{tenantName}</p>
+                <p className="text-[12px] text-muted">Destination: {quote.store_name || "Default Warehouse"}</p>
+              </div>
             </div>
-          </div>
 
-          <div className="space-y-2 text-right">
-            <span className="inline-flex rounded-lg bg-accent px-3.5 py-1 text-[13px] font-bold text-accent-ink">
-              {quote.quote_number}
-            </span>
-            <div className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1.5 text-[12.5px] justify-end items-center">
-              <span className="text-muted text-left">Date</span>
-              <span className="font-medium text-ink">
-                {new Date(quote.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+            <div className="space-y-2 text-right">
+              <span className="inline-flex rounded-lg bg-accent px-3.5 py-1 text-[13px] font-bold text-accent-ink">
+                {quote.quote_number}
               </span>
-              <span className="text-muted text-left">Status</span>
-              <span>
-                <span className="inline-flex rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-sky-700">
-                  {quote.status}
+              <div className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1.5 text-[12.5px] justify-end items-center">
+                <span className="text-muted text-left">Date</span>
+                <span className="font-medium text-ink">
+                  {new Date(quote.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
                 </span>
-              </span>
+                <span className="text-muted text-left">Status</span>
+                <span>
+                  <StatusBadge status={quote.status} />
+                </span>
+              </div>
             </div>
           </div>
-        </div>
 
         <div className="grid gap-4 md:grid-cols-2">
           <div className="rounded-xl border border-line p-4 space-y-1.5">
@@ -320,6 +321,7 @@ export default function DetailQuotationPage() {
               <span>{inr(quote.total_paise)}</span>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

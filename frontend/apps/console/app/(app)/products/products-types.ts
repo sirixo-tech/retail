@@ -1,3 +1,27 @@
+export type InventoryClassification = "company_perishable" | "company_non_food";
+
+export type InventoryTypeOption =
+  | "finished_goods"
+  | "raw_material"
+  | "consumable"
+  | "packaging"
+  | "trading_goods"
+  | "service";
+
+export type ShelfLifeUnit = "days" | "months" | "years";
+
+export type ItemBatchSummary = {
+  id: string;
+  batch_number: string;
+  manufacturing_date?: string | null;
+  expiry_date?: string | null;
+  qty_remaining: number;
+  cost_paise?: number;
+  markdown_price_paise?: number | null;
+  markdown_pct?: number | null;
+  status?: string;
+};
+
 export type Item = {
   id: string;
   name: string;
@@ -12,6 +36,8 @@ export type Item = {
   barcode?: string | null;
   on_hand: string;
   reorder_point?: string;
+  reorder_qty?: string | null;
+  max_stock?: string | null;
   category_id?: string | null;
   sub_category_id?: string | null;
   brand_id?: string | null;
@@ -30,6 +56,24 @@ export type Item = {
   fashion_enabled?: boolean;
   track_stock?: boolean;
   enable_batch_tracking?: boolean;
+  inventory_classification?: InventoryClassification | string | null;
+  inventory_type?: InventoryTypeOption | string | null;
+  manufacturer?: string | null;
+  fssai_license_no?: string | null;
+  pack_size?: string | null;
+  pack_config_units?: string | null;
+  packaging_type?: string | null;
+  product_form?: string | null;
+  selling_format?: string | null;
+  shelf_life_value?: number | null;
+  shelf_life_unit?: ShelfLifeUnit | string | null;
+  storage_type?: string | null;
+  preferred_supplier_id?: string | null;
+  preferred_supplier_name?: string | null;
+  is_subscribable?: boolean;
+  subscription_discount_bps?: number | null;
+  subscription_frequencies?: string[] | null;
+  batches?: ItemBatchSummary[];
   plu_code?: string | null;
   status?: string;
   image?: string | null;
@@ -40,12 +84,20 @@ export type Item = {
   details?: Record<string, unknown> | null;
 };
 
+export type SupplierOption = {
+  id: string;
+  name: string;
+  phone?: string | null;
+  gstin?: string | null;
+};
+
 export type RetailProductType = "Single" | "Variable" | "Weighted" | "Combo" | "Service";
 
 export type OpeningAllocationInput = {
   store_id: string;
   qty: number;
   batch_number?: string;
+  manufacturing_date?: string;
   expiry_date?: string;
 };
 
@@ -60,6 +112,7 @@ export type VariantDraft = {
   attributes?: Record<string, string>;
   qty_by_loc: Record<string, string>;
   batch_number: string;
+  manufacturing_date: string;
   expiry_date: string;
 };
 
@@ -265,9 +318,72 @@ export const viewMeta: Record<View, { title: string; description: string }> = {
   },
 };
 
+export const INVENTORY_TYPE_OPTIONS: Array<{ value: InventoryTypeOption; label: string }> = [
+  { value: "finished_goods", label: "Finished Goods" },
+  { value: "trading_goods", label: "Trading / Resale Goods" },
+  { value: "raw_material", label: "Raw Material" },
+  { value: "consumable", label: "Consumable" },
+  { value: "packaging", label: "Packaging Material" },
+  { value: "service", label: "Service" },
+];
+
+export const PACKAGING_TYPE_OPTIONS = [
+  "Pouch",
+  "Bottle",
+  "Box",
+  "Can",
+  "Jar",
+  "Tetra Pack",
+  "Sachet",
+  "Tray",
+  "Blister",
+  "Loose",
+  "Other",
+] as const;
+
+export const PRODUCT_FORM_OPTIONS = [
+  "Solid",
+  "Liquid",
+  "Powder",
+  "Gel",
+  "Paste",
+  "Granules",
+  "Whole",
+  "Cut/Fresh",
+  "Frozen",
+  "Tablets/Capsules",
+  "Other",
+] as const;
+
+export const SELLING_FORMAT_OPTIONS = [
+  "Pre-packed Unit",
+  "Loose / Counter-Weighed",
+  "Multi-Pack / Bundle",
+  "Case / Carton",
+  "Combo",
+] as const;
+
+export const STORAGE_TYPE_OPTIONS = [
+  "Ambient / Dry",
+  "Chilled (2-8°C)",
+  "Frozen (-18°C)",
+  "Cool & Dry",
+  "Controlled / Pharma",
+] as const;
+
+export const GST_STANDARD_SLABS = ["0", "0.25", "3", "5", "12", "18", "28"] as const;
+
+export const SUBSCRIPTION_FREQUENCY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "daily", label: "Daily" },
+  { value: "alternate_days", label: "Alternate Days" },
+  { value: "weekdays", label: "Weekdays (Mon–Fri)" },
+  { value: "weekends", label: "Weekends (Sat–Sun)" },
+  { value: "weekly", label: "Weekly" },
+];
+
 export const SAMPLE_PRODUCTS_CSV = [
-  "name,sku,barcode,selling_price,mrp,cost,category,sub_category,brand,unit,gst_rate,hsn,opening_stock,reorder_level,description",
-  'Amul Taaza Toned Milk 1L,AMUL-MLK-1L,8901262010016,72,74,64,Dairy,Milk,Amul,pc,0,0401,48,12,"UHT Toned Milk Tetra Pack 1L"',
-  '"Amul Butter, Salted 500g",AMUL-BTR-500,8901262010023,285,295,252,Dairy,Butter & Cheese,Amul,pc,12,0405,24,6,"Pasteurised salted table butter"',
-  'Tata Salt Vacuum Evaporated 1kg,TATA-SLT-1KG,8904043901015,28,28,22.5,Grocery,Salt & Sugar,Tata,pc,0,2501,100,20,"Iodised vacuum evaporated salt"',
+  "name,sku,barcode,inventory_classification,inventory_type,category,sub_category,brand,manufacturer,fssai_license_no,unit,pack_size,pack_config_units,packaging_type,product_form,selling_format,storage_type,shelf_life_value,shelf_life_unit,selling_price,mrp,cost,gst_rate,cgst_rate,sgst_rate,hsn,opening_stock,reorder_level,max_stock,reorder_qty,batch_number,manufacturing_date,expiry_date,supplier,description",
+  'Amul Taaza Toned Milk 1L,AMUL-MLK-1L,8901262010016,company_perishable,finished_goods,Dairy,Milk,Amul,GCMMF Ltd,10012021000071,pc,1L,12 per case,Tetra Pack,Liquid,Pre-packed Unit,Chilled (2-8°C),180,days,72,74,64,0,0,0,0401,48,12,120,36,BT-2026-01,2026-12-01,2027-05-30,Amul Dairy Distributors,"UHT Toned Milk Tetra Pack 1L"',
+  '"Amul Butter, Salted 500g",AMUL-BTR-500,8901262010023,company_perishable,finished_goods,Dairy,Butter & Cheese,Amul,GCMMF Ltd,10012021000071,pc,500g,20 per carton,Box,Solid,Pre-packed Unit,Chilled (2-8°C),9,months,285,295,252,12,6,6,0405,24,6,60,20,BT-2026-02,2026-12-05,2027-09-05,Amul Dairy Distributors,"Pasteurised salted table butter"',
+  'Tata Salt Vacuum Evaporated 1kg,TATA-SLT-1KG,8904043901015,company_non_food,trading_goods,Grocery,Salt & Sugar,Tata,Tata Consumer Products,10014031001025,pc,1kg,25 per bag,Pouch,Granules,Pre-packed Unit,Ambient / Dry,24,months,28,28,22.5,0,0,0,2501,100,20,250,50,,,,Metro Wholesale Foods,"Iodised vacuum evaporated salt"',
 ].join("\n");

@@ -1302,7 +1302,7 @@ export function AppShell({
               </div>
             </div>
           </header>
-          <main className="flex-1 min-w-0 overflow-x-hidden px-3.5 pt-4 pb-10 sm:px-5 sm:pt-5 lg:px-6">{children}</main>
+          <main className="flex-1 min-w-0 overflow-x-clip px-3.5 pt-4 pb-10 sm:px-5 sm:pt-5 lg:px-6">{children}</main>
         </div>
       </div>
 

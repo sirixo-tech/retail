@@ -246,7 +246,7 @@ function HowItWorksSection() {
   const faqs = [
     {
       q: "How does multi-store store isolation work on our platform?",
-      a: "Every merchant organization is provisioned as an isolated Store with one or more Stores. All inventory items, stock batches, POS sales, customers, Khata ledgers, and staff roles are scoped strictly to that tenant and store.",
+      a: "Every merchant organization is provisioned as an isolated Store with one or more Stores. All inventory items, stock batches, POS sales, customers, loyalty wallets, and staff roles are scoped strictly to that tenant and store.",
     },
     {
       q: "How do Counter POS sales and Online Storefront orders share inventory?",
@@ -254,7 +254,7 @@ function HowItWorksSection() {
     },
     {
       q: "What happens when a Super Admin edits a Plan's limits or features?",
-      a: "Plan changes in the Super Admin Plans page apply immediately across the platform. Any feature flag toggled on or off (such as Online Storefront, Customer Khata, or WhatsApp Alerts) is reflected on the store's next API request without redeployment.",
+      a: "Plan changes in the Super Admin Plans page apply immediately across the platform. Any feature flag toggled on or off (such as Online Storefront, Loyalty Rewards, or WhatsApp Alerts) is reflected on the store's next API request without redeployment.",
     },
     {
       q: "How does Store Impersonation work for technical support?",
@@ -295,7 +295,7 @@ function HowItWorksSection() {
             </span>
           </div>
           <p className="mt-2.5 text-xs leading-relaxed text-slate-500">
-            High-speed barcode scanning, quick keys, hold bills, split tender payments (Cash, UPI, Card, Khata), cashier shift X/Z readings, and 80mm/58mm thermal receipt printing.
+            High-speed barcode scanning, quick keys, hold bills, split tender payments (Cash, UPI, Card, Wallet), cashier shift X/Z readings, and 80mm/58mm thermal receipt printing.
           </p>
           <ul className="mt-3 space-y-1.5 text-xs text-slate-600">
             <li className="flex items-center gap-2">
@@ -451,7 +451,7 @@ function HowItWorksSection() {
               {
                 step: "3",
                 title: "Collect Tender & Print Thermal Receipt",
-                desc: "Cashier collects Cash, UPI, Card, or records to Customer Khata. Stock is deducted via FIFO and a thermal receipt is generated.",
+                desc: "Cashier collects Cash, UPI, Card, or Store Wallet tender. Stock is deducted via FIFO and a thermal receipt is generated.",
               },
               {
                 step: "4",
@@ -533,8 +533,8 @@ function HowItWorksSection() {
             },
             {
               icon: CreditCard,
-              title: "Customer CRM, Khata & Loyalty",
-              desc: "Track customer purchase history, manage credit (Khata) balances and repayments, and segment high-value buyers.",
+              title: "Customer CRM, Wallet & Loyalty",
+              desc: "Track customer purchase history, manage loyalty rewards and store wallet balances, and segment high-value buyers.",
             },
             {
               icon: Activity,

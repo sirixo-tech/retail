@@ -1,7 +1,7 @@
 "use client";
 
-import { ErrorStateBanner, notify } from "@selfx/ui";
-import { useEffect, useRef, useState } from "react";
+import { ErrorStateBanner, StickySettingsSaveBar, notify } from "@selfx/ui";
+import { useEffect, useState } from "react";
 import { api, extractApiError } from "../../lib/api";
 import {
   AlertCircle,
@@ -17,7 +17,6 @@ import {
   Image as ImageIcon,
   KeyRound,
   RefreshCw,
-  Save,
   ScanText,
   Sliders,
   Zap,
@@ -88,6 +87,30 @@ export default function AiSettingsPage() {
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [activeNav, setActiveNav] = useState("ai-enable");
+  const [savedSnapshot, setSavedSnapshot] = useState<string>("");
+
+  function serializeFormState(state: {
+    aiEnabled: boolean;
+    guestChatEnabled: boolean;
+    storefrontAiEnabled: boolean;
+    voiceAgentEnabled: boolean;
+    supportAiEnabled: boolean;
+    adminAiEnabled: boolean;
+    activeProvider: string;
+    geminiKey: string;
+    openaiKey: string;
+    anthropicKey: string;
+    groqKey: string;
+    geminiModel: string;
+    openaiModel: string;
+    anthropicModel: string;
+    groqModel: string;
+    visionModel: string;
+    imageModel: string;
+    creditsPerStore: number;
+  }) {
+    return JSON.stringify(state);
+  }
 
   async function loadSettings() {
     setLoading(true);
@@ -95,25 +118,46 @@ export default function AiSettingsPage() {
     try {
       const res = await api<{ data: AiSettingsResponse }>("/api/v1/platform/ai/settings");
       const d = res.data;
-      setAiEnabled(d.ai_enabled ?? true);
-      setGuestChatEnabled(d.guest_chat_enabled ?? true);
-      setStorefrontAiEnabled(d.storefront_ai_enabled ?? true);
-      setVoiceAgentEnabled(d.voice_agent_enabled ?? true);
-      setSupportAiEnabled(d.support_ai_enabled ?? true);
-      setAdminAiEnabled(d.admin_ai_enabled ?? true);
-      setActiveProvider(d.active_provider || "gemini");
-      setGeminiKey(d.gemini_api_key || "");
-      setOpenaiKey(d.openai_api_key || "");
-      setAnthropicKey(d.anthropic_api_key || "");
-      setGroqKey(d.groq_api_key || "");
-      setGeminiModel(d.gemini_model || "gemini-1.5-flash");
-      setOpenaiModel(d.openai_model || "gpt-4o-mini");
-      setAnthropicModel(d.anthropic_model || "claude-3-5-sonnet-20241022");
-      setGroqModel(d.groq_model || "llama-3.3-70b-versatile");
-      setVisionModel(d.vision_model || "gemini-1.5-flash");
-      setImageModel(d.image_model || "imagen-3.0-generate-002");
-      setCreditsPerStore(d.credits_per_store ?? 200);
+      const next = {
+        aiEnabled: d.ai_enabled ?? true,
+        guestChatEnabled: d.guest_chat_enabled ?? true,
+        storefrontAiEnabled: d.storefront_ai_enabled ?? true,
+        voiceAgentEnabled: d.voice_agent_enabled ?? true,
+        supportAiEnabled: d.support_ai_enabled ?? true,
+        adminAiEnabled: d.admin_ai_enabled ?? true,
+        activeProvider: d.active_provider || "gemini",
+        geminiKey: d.gemini_api_key || "",
+        openaiKey: d.openai_api_key || "",
+        anthropicKey: d.anthropic_api_key || "",
+        groqKey: d.groq_api_key || "",
+        geminiModel: d.gemini_model || "gemini-1.5-flash",
+        openaiModel: d.openai_model || "gpt-4o-mini",
+        anthropicModel: d.anthropic_model || "claude-3-5-sonnet-20241022",
+        groqModel: d.groq_model || "llama-3.3-70b-versatile",
+        visionModel: d.vision_model || "gemini-1.5-flash",
+        imageModel: d.image_model || "imagen-3.0-generate-002",
+        creditsPerStore: d.credits_per_store ?? 200,
+      };
+      setAiEnabled(next.aiEnabled);
+      setGuestChatEnabled(next.guestChatEnabled);
+      setStorefrontAiEnabled(next.storefrontAiEnabled);
+      setVoiceAgentEnabled(next.voiceAgentEnabled);
+      setSupportAiEnabled(next.supportAiEnabled);
+      setAdminAiEnabled(next.adminAiEnabled);
+      setActiveProvider(next.activeProvider);
+      setGeminiKey(next.geminiKey);
+      setOpenaiKey(next.openaiKey);
+      setAnthropicKey(next.anthropicKey);
+      setGroqKey(next.groqKey);
+      setGeminiModel(next.geminiModel);
+      setOpenaiModel(next.openaiModel);
+      setAnthropicModel(next.anthropicModel);
+      setGroqModel(next.groqModel);
+      setVisionModel(next.visionModel);
+      setImageModel(next.imageModel);
+      setCreditsPerStore(next.creditsPerStore);
       setIsReady(Boolean(d.is_ready));
+      setSavedSnapshot(serializeFormState(next));
     } catch (err: unknown) {
       setLoadError(extractApiError(err, "Failed to load AI platform settings."));
     } finally {
@@ -124,6 +168,28 @@ export default function AiSettingsPage() {
   useEffect(() => {
     void loadSettings();
   }, []);
+
+  const currentSnapshot = serializeFormState({
+    aiEnabled,
+    guestChatEnabled,
+    storefrontAiEnabled,
+    voiceAgentEnabled,
+    supportAiEnabled,
+    adminAiEnabled,
+    activeProvider,
+    geminiKey,
+    openaiKey,
+    anthropicKey,
+    groqKey,
+    geminiModel,
+    openaiModel,
+    anthropicModel,
+    groqModel,
+    visionModel,
+    imageModel,
+    creditsPerStore,
+  });
+  const isDirty = Boolean(savedSnapshot && currentSnapshot !== savedSnapshot);
 
   async function handleSave() {
     setSaving(true);
@@ -159,20 +225,6 @@ export default function AiSettingsPage() {
       setSaving(false);
     }
   }
-
-  const handleSaveRef = useRef<() => Promise<void> | void>(() => {});
-  handleSaveRef.current = handleSave;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void handleSaveRef.current();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   async function testConnection(providerId: string, model: string, keyVal: string) {
     setTestingProvider(providerId);
@@ -911,32 +963,21 @@ export default function AiSettingsPage() {
         </aside>
       </div>
 
-      {/* Floating Bottom Save Bar (Image 13) */}
-      <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 px-5 py-3 shadow-lg backdrop-blur-sm">
-        <div className="flex items-center gap-3">
-          <div className="grid size-9 place-items-center rounded-xl bg-[#6c47ff] text-white">
-            <Bot size={16} />
-          </div>
-          <div>
-            <p className="text-[13.5px] font-semibold text-ink">AI setup</p>
-            <p className="text-[12px] text-emerald-700 font-medium">
-              {saving ? "Saving changes..." : "Ready · Edit keys or models and save"}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden text-[12px] text-muted sm:inline">⌘S to save</span>
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving}
-            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50"
-          >
-            <Save size={15} />
-            <span>{saving ? "Saving..." : "Save changes"}</span>
-          </button>
-        </div>
-      </div>
+      {/* Sticky Bottom Save Bar */}
+      <StickySettingsSaveBar
+        title="AI setup"
+        icon={<Bot size={16} />}
+        saving={saving}
+        isDirty={isDirty}
+        dirtyLabel="You have unsaved AI configuration changes"
+        cleanLabel="Ready · Edit keys or models and save"
+        savingLabel="Saving AI settings..."
+        saveLabel="Save changes"
+        onSave={() => void handleSave()}
+        onDiscard={() => void loadSettings()}
+        enableShortcut
+        unsavedGuardLabel="AI setup"
+      />
     </div>
   );
 }

@@ -4,14 +4,20 @@ import {
   AlertTriangle,
   Building2,
   Check,
+  Hash,
   KeyRound,
+  Laptop,
+  Loader2,
   Lock,
+  LogOut,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
+  Trash2,
   Upload,
   UserRound,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
 type Profile = {
   name?: string;
@@ -21,6 +27,24 @@ type Profile = {
   must_enable_two_factor?: boolean;
   logo_url?: string | null;
   created_at?: string | null;
+};
+
+type AuthTokenItem = {
+  id: string | number;
+  name?: string | null;
+  abilities?: string[] | null;
+  last_used_at?: string | null;
+  expires_at?: string | null;
+  created_at?: string | null;
+};
+
+export type AccountSettingsProps = {
+  title?: string;
+  subtitle?: string;
+  roleLabel?: string;
+  accountKind?: "platform" | "staff";
+  canUploadLogo?: boolean;
+  showPosPin?: boolean;
 };
 
 async function csrf(): Promise<string> {
@@ -38,29 +62,41 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, { ...init, credentials: "include", headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(body?.error?.message || "That request could not be completed.");
+    throw new Error(body?.error?.message || body?.message || "That request could not be completed.");
   }
   return body as T;
 }
 
-const SECTIONS = [
-  { id: "acc-overview", label: "Overview" },
-  { id: "acc-profile", label: "Profile" },
-  { id: "acc-mobile", label: "Mobile" },
-  { id: "acc-password", label: "Password" },
-  { id: "acc-twofactor", label: "Two-factor" },
-  { id: "acc-access", label: "Workplaces" },
-] as const;
+function formatSessionDate(value?: string | null): string {
+  if (!value) return "Never";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function resolveLoginRedirect(): string {
+  if (typeof window !== "undefined" && window.location.pathname.startsWith("/superadmin")) {
+    return "/superadmin/login";
+  }
+  return "/login";
+}
 
 export function AccountSettings({
   title = "Account Settings",
   subtitle = "Manage your sign-in details, security, and workplace access.",
   roleLabel = "Account member",
-}: {
-  title?: string;
-  subtitle?: string;
-  roleLabel?: string;
-}) {
+  accountKind = "platform",
+  canUploadLogo,
+  showPosPin = false,
+}: AccountSettingsProps) {
+  const allowLogoUpload = canUploadLogo ?? accountKind === "platform";
+
   const [profile, setProfile] = useState<Profile | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -74,15 +110,60 @@ export function AccountSettings({
   const [nextPassword, setNextPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
+  // Personal 4-Digit POS PIN (Tenant Staff)
+  const [posPin, setPosPin] = useState("");
+  const [posPinConfirm, setPosPinConfirm] = useState("");
+  const [posPinCurrentPassword, setPosPinCurrentPassword] = useState("");
+  const [savingPin, setSavingPin] = useState(false);
+
   const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null);
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [disablePassword, setDisablePassword] = useState("");
   const [disableCode, setDisableCode] = useState("");
 
+  // Active Sessions & API/App Tokens
+  const [tokens, setTokens] = useState<AuthTokenItem[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(false);
+  const [tokensError, setTokensError] = useState<string | null>(null);
+  const [revokingTokenId, setRevokingTokenId] = useState<string | number | null>(null);
+  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+
   const [deletePassword, setDeletePassword] = useState("");
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
   const [activeNav, setActiveNav] = useState<string>("acc-overview");
+
+  const sections = useMemo(() => {
+    const list: Array<{ id: string; label: string }> = [
+      { id: "acc-overview", label: "Overview" },
+      { id: "acc-profile", label: "Profile" },
+      { id: "acc-mobile", label: "Mobile" },
+      { id: "acc-password", label: "Password" },
+    ];
+    if (showPosPin) {
+      list.push({ id: "acc-pos-pin", label: "POS PIN" });
+    }
+    list.push(
+      { id: "acc-twofactor", label: "Two-factor" },
+      { id: "acc-sessions", label: "Sessions" },
+      { id: "acc-access", label: "Workplaces" },
+    );
+    return list;
+  }, [showPosPin]);
+
+  const loadTokens = useCallback(async () => {
+    setTokensLoading(true);
+    setTokensError(null);
+    try {
+      const body = await call<{ data: AuthTokenItem[] }>("/api/v1/auth/tokens");
+      setTokens(Array.isArray(body.data) ? body.data : []);
+    } catch (err) {
+      setTokensError(err instanceof Error ? err.message : "Could not load active device sessions.");
+    } finally {
+      setTokensLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void call<{ data: Profile }>("/api/v1/auth/me")
@@ -93,7 +174,9 @@ export function AccountSettings({
         setPhone(body.data.phone ?? "");
       })
       .catch((err: Error) => setError(err.message));
-  }, []);
+
+    void loadTokens();
+  }, [loadTokens]);
 
   function flash(text: string) {
     setNotice(text);
@@ -158,6 +241,38 @@ export function AccountSettings({
     }
   }
 
+  async function savePosPin(event: FormEvent) {
+    event.preventDefault();
+    if (!/^[0-9]{4}$/.test(posPin)) {
+      setError("POS PIN must be exactly 4 digits.");
+      return;
+    }
+    if (posPin !== posPinConfirm) {
+      setError("POS PIN and confirmation PIN do not match.");
+      return;
+    }
+    setSavingPin(true);
+    setError(null);
+    try {
+      const payload: Record<string, string> = { pin: posPin };
+      if (posPinCurrentPassword.trim()) {
+        payload.current_password = posPinCurrentPassword;
+      }
+      await call("/api/v1/staff/pin", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setPosPin("");
+      setPosPinConfirm("");
+      setPosPinCurrentPassword("");
+      flash("Personal 4-digit POS PIN updated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update POS PIN.");
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
   async function startTwoFactor() {
     setBusy(true);
     setRecovery(null);
@@ -217,6 +332,37 @@ export function AccountSettings({
     }
   }
 
+  async function revokeToken(tokenId: string | number) {
+    setRevokingTokenId(tokenId);
+    setError(null);
+    try {
+      await call(`/api/v1/auth/tokens/${encodeURIComponent(String(tokenId))}`, {
+        method: "DELETE",
+      });
+      setTokens((prev) => prev.filter((item) => String(item.id) !== String(tokenId)));
+      flash("Device token revoked.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revoke device token.");
+    } finally {
+      setRevokingTokenId(null);
+    }
+  }
+
+  async function logoutEverywhere() {
+    setLoggingOutAll(true);
+    setError(null);
+    try {
+      await call("/api/v1/auth/logout-everywhere", {
+        method: "POST",
+        body: "{}",
+      });
+      window.location.href = resolveLoginRedirect();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign out of all devices.");
+      setLoggingOutAll(false);
+    }
+  }
+
   async function uploadLogo(file: File) {
     setBusy(true);
     try {
@@ -250,7 +396,7 @@ export function AccountSettings({
         method: "POST",
         body: JSON.stringify({ current_password: deletePassword }),
       });
-      window.location.href = "/login";
+      window.location.href = resolveLoginRedirect();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not disable the account.");
       setBusy(false);
@@ -275,7 +421,7 @@ export function AccountSettings({
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-12">
-      {/* Header (Image 10) */}
+      {/* Header */}
       <div className="flex items-start gap-4">
         <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-accent text-accent-ink shadow-xs">
           <UserRound size={22} />
@@ -330,7 +476,7 @@ export function AccountSettings({
         </div>
       ) : null}
 
-      {/* Security Checklist Banner (Image 10) */}
+      {/* Security Checklist Banner */}
       <div className="rounded-2xl border border-amber-200/80 bg-amber-50/40 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <p className="text-[13.5px] font-semibold text-ink">Security checklist</p>
@@ -369,7 +515,7 @@ export function AccountSettings({
             On this page
           </p>
           <nav className="mt-1 space-y-0.5">
-            {SECTIONS.map((s) => {
+            {sections.map((s) => {
               const active = activeNav === s.id;
               return (
                 <button
@@ -425,19 +571,21 @@ export function AccountSettings({
                 </div>
               </div>
 
-              <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink hover:bg-bg">
-                <Upload size={14} className="text-muted" />
-                <span>Upload logo</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                  className="hidden"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) void uploadLogo(file);
-                  }}
-                />
-              </label>
+              {allowLogoUpload ? (
+                <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink hover:bg-bg">
+                  <Upload size={14} className="text-muted" />
+                  <span>Upload logo</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void uploadLogo(file);
+                    }}
+                  />
+                </label>
+              ) : null}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -637,6 +785,80 @@ export function AccountSettings({
             </div>
           </form>
 
+          {/* Optional Card 4B: Personal 4-Digit POS PIN (Tenant Staff) */}
+          {showPosPin ? (
+            <form
+              id="acc-pos-pin"
+              onSubmit={savePosPin}
+              className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-bg border border-line text-muted">
+                  <Hash size={17} />
+                </div>
+                <div>
+                  <h2 className="text-[16px] font-semibold text-ink">Personal 4-Digit POS PIN</h2>
+                  <p className="mt-0.5 text-[13px] text-muted">
+                    Use a quick 4-digit PIN to switch cashiers, approve overrides, or unlock POS counters.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2 pt-1">
+                <label className="block space-y-1.5">
+                  <span className="text-[13.5px] font-semibold text-ink">New 4-digit PIN</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    autoComplete="off"
+                    value={posPin}
+                    onChange={(event) => setPosPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
+                    placeholder="••••"
+                    className="h-11 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[15px] tracking-[0.35em] text-ink outline-none focus:border-accent"
+                  />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-[13.5px] font-semibold text-ink">Confirm 4-digit PIN</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    autoComplete="off"
+                    value={posPinConfirm}
+                    onChange={(event) => setPosPinConfirm(event.target.value.replace(/\D/g, "").slice(0, 4))}
+                    placeholder="••••"
+                    className="h-11 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[15px] tracking-[0.35em] text-ink outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1.5">
+                <span className="text-[13.5px] font-semibold text-ink">
+                  Current password <span className="font-normal text-muted">(optional)</span>
+                </span>
+                <input
+                  type="password"
+                  value={posPinCurrentPassword}
+                  onChange={(event) => setPosPinCurrentPassword(event.target.value)}
+                  placeholder="Optional password confirmation"
+                  className="h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
+                />
+              </label>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingPin || posPin.length !== 4 || posPinConfirm.length !== 4}
+                  className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50"
+                >
+                  {savingPin ? <Loader2 size={14} className="animate-spin" /> : <Hash size={14} />}
+                  <span>{savingPin ? "Saving PIN..." : "Save POS PIN"}</span>
+                </button>
+              </div>
+            </form>
+          ) : null}
+
           {/* Card 5: Two-factor authentication */}
           <section id="acc-twofactor" className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-4">
             <div className="flex items-start justify-between gap-3">
@@ -690,6 +912,7 @@ export function AccountSettings({
               <form onSubmit={confirmTwoFactor} className="space-y-4 pt-1">
                 <div className="flex flex-col gap-5 sm:flex-row">
                   <div className="flex h-44 w-44 shrink-0 items-center justify-center rounded-2xl border border-line bg-white p-2.5">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qr_svg)}`}
                       alt="2FA QR code"
@@ -760,7 +983,146 @@ export function AccountSettings({
             ) : null}
           </section>
 
-          {/* Card 6: Workplaces / Account access */}
+          {/* Card 6: Active Sessions & Devices */}
+          <section id="acc-sessions" className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-bg border border-line text-muted">
+                  <Laptop size={17} />
+                </div>
+                <div>
+                  <h2 className="text-[16px] font-semibold text-ink">Active Sessions &amp; Devices</h2>
+                  <p className="mt-0.5 text-[13px] text-muted">
+                    Review connected POS, mobile, and API device tokens or sign out everywhere at once.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadTokens()}
+                disabled={tokensLoading}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink transition hover:bg-bg disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={tokensLoading ? "animate-spin" : ""} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {tokensError ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700">
+                {tokensError}
+              </div>
+            ) : null}
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-4 py-3">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-emerald-600/15 text-emerald-700">
+                    <Laptop size={15} />
+                  </span>
+                  <div>
+                    <p className="text-[13.5px] font-semibold text-ink">Current browser session</p>
+                    <p className="text-[12px] text-muted">Active right now on this device</p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11.5px] font-semibold text-emerald-700">
+                  <span className="size-1.5 rounded-full bg-emerald-500" />
+                  Current
+                </span>
+              </div>
+
+              {tokensLoading && tokens.length === 0 ? (
+                <div className="flex items-center gap-2 rounded-xl border border-line bg-bg/50 px-4 py-4 text-[13px] text-muted">
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Loading connected device tokens...</span>
+                </div>
+              ) : tokens.length === 0 ? (
+                <div className="rounded-xl border border-line bg-bg/40 px-4 py-3.5 text-[13px] text-muted">
+                  No additional API or app device tokens are active for this account.
+                </div>
+              ) : (
+                <div className="divide-y divide-line rounded-xl border border-line bg-bg/30">
+                  {tokens.map((token) => {
+                    const isRevoking = String(revokingTokenId) === String(token.id);
+                    return (
+                      <div
+                        key={String(token.id)}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="truncate text-[13.5px] font-semibold text-ink">
+                            {token.name?.trim() || `Device token #${token.id}`}
+                          </p>
+                          <p className="text-[12px] text-muted">
+                            Last used: {formatSessionDate(token.last_used_at)}
+                            {token.created_at ? ` · Created ${formatSessionDate(token.created_at)}` : ""}
+                            {token.expires_at ? ` · Expires ${formatSessionDate(token.expires_at)}` : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void revokeToken(token.id)}
+                          disabled={isRevoking}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-surface px-3 text-[12px] font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"
+                        >
+                          {isRevoking ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                          <span>Revoke</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-4">
+              {!confirmLogoutAll ? (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[13.5px] font-semibold text-ink">Sign out of all devices</p>
+                    <p className="text-[12.5px] text-muted">
+                      Immediately revokes all browser sessions, mobile app tokens, and POS tokens on every device.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLogoutAll(true)}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300 bg-surface px-4 text-[13px] font-semibold text-amber-800 transition hover:bg-amber-50"
+                  >
+                    <LogOut size={14} />
+                    <span>Sign out of all devices</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-[13px] font-semibold text-amber-900">
+                    This will sign you out on this browser and all connected devices. Continue?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLogoutAll(false)}
+                      disabled={loggingOutAll}
+                      className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-3.5 text-[12.5px] font-semibold text-ink hover:bg-bg"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void logoutEverywhere()}
+                      disabled={loggingOutAll}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-[12.5px] font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      {loggingOutAll ? <Loader2 size={13} className="animate-spin" /> : <LogOut size={13} />}
+                      <span>{loggingOutAll ? "Signing out..." : "Confirm sign out all"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Card 7: Workplaces / Account access */}
           <section id="acc-access" className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-4">
             <div className="flex items-start gap-3">
               <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-bg border border-line text-muted">
@@ -779,7 +1141,9 @@ export function AccountSettings({
                 <div>
                   <p className="text-[13.5px] font-semibold text-rose-800">Disable this login</p>
                   <p className="text-[12.5px] text-rose-700/85">
-                    The last platform administrator cannot be disabled.
+                    {accountKind === "staff"
+                      ? "Store owners or the last active tenant admin cannot disable their own login."
+                      : "The last platform administrator cannot be disabled."}
                   </p>
                 </div>
                 <button

@@ -14,6 +14,7 @@ import {
   Minus,
   Package,
   Plus,
+  Repeat,
   RotateCcw,
   Ruler,
   Share2,
@@ -37,8 +38,15 @@ import {
 } from "react";
 
 const WHEEL_SLOT_PX = 74;
+import {
+  extractProductMasterSpecs,
+  readActiveStoreSlug,
+  type StorefrontAddress,
+} from "../lib/storefront-client";
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
+import { ProductReviewsSection } from "./product-reviews-section";
 import type { ProductDetailItem } from "./storefront-product-detail-view";
+import { SubscriptionDrawerModal } from "./subscription-drawer-modal";
 
 export function isMobileViewport(): boolean {
   if (typeof window === "undefined") return false;
@@ -50,6 +58,7 @@ export interface InstamartProductPeekModalProps {
   siblingProducts: ProductDetailItem[];
   allProducts: ProductDetailItem[];
   storeName: string;
+  storeSlug?: string;
   brandPrimaryColor: string;
   ctaColor?: string;
   darkMode?: boolean;
@@ -80,8 +89,10 @@ export interface InstamartProductPeekModalProps {
   onSelectBrand?: (brand: string) => void;
   onOpenTryOn?: (item: ProductDetailItem) => void;
   onSelectFashionSize?: (item: ProductDetailItem) => void;
-  getRatingInfo?: (item: ProductDetailItem) => { avg: number; count: number; userRating: number } | null;
-  onRateProduct?: (productId: string, stars: number) => void;
+  isSignedIn?: boolean;
+  customerAddresses?: StorefrontAddress[];
+  onRequestSignIn?: () => void;
+  onRatingUpdated?: (productId: string, avgRating: number, reviewCount: number) => void;
 }
 
 function parseDetailsSafe(raw: unknown): Record<string, any> {
@@ -162,6 +173,7 @@ export function InstamartProductPeekModal({
   siblingProducts,
   allProducts,
   storeName,
+  storeSlug,
   brandPrimaryColor,
   ctaColor,
   darkMode = false,
@@ -186,8 +198,10 @@ export function InstamartProductPeekModal({
   onSelectBrand,
   onOpenTryOn,
   onSelectFashionSize,
-  getRatingInfo,
-  onRateProduct,
+  isSignedIn = false,
+  customerAddresses = [],
+  onRequestSignIn,
+  onRatingUpdated,
 }: InstamartProductPeekModalProps) {
   const [activeProduct, setActiveProduct] = useState<ProductDetailItem>(product);
   const [expanded, setExpanded] = useState(false);
@@ -203,6 +217,14 @@ export function InstamartProductPeekModal({
   const [stageDragX, setStageDragX] = useState(0);
   const [cartPulseSeq, setCartPulseSeq] = useState(0);
   const [maxStockToast, setMaxStockToast] = useState(false);
+  const [subscribeDrawerOpen, setSubscribeDrawerOpen] = useState(false);
+  const [liveRatingByItemId, setLiveRatingByItemId] = useState<
+    Record<string, { avg: number; count: number }>
+  >({});
+  const resolvedSlug = useMemo(
+    () => storeSlug?.trim() || readActiveStoreSlug("").trim(),
+    [storeSlug],
+  );
 
   // Fullscreen image lightbox state (pinch-to-zoom + double-tap + pan + swipe)
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -883,12 +905,16 @@ export function InstamartProductPeekModal({
       rows.push({ label, value: val });
     };
 
-    const packVal =
-      unitLabel ||
-      (typeof details.net_weight === "string" ? details.net_weight.trim() : "") ||
-      (typeof details.weight === "string" ? details.weight.trim() : "") ||
-      (typeof details.pack_size === "string" ? details.pack_size.trim() : "");
-    add("Pack Size", packVal);
+    // Real Product Master Specifications (pack_size, pack_config_units, packaging_type,
+    // product_form, selling_format, shelf_life, storage_type, fssai_license_no, manufacturer)
+    for (const masterSpec of extractProductMasterSpecs(activeProduct, details)) {
+      add(masterSpec.label, masterSpec.value);
+    }
+
+    // Fallback pack size from unitLabel when pack_size was not explicitly set
+    if (!seen.has("pack size") && unitLabel) {
+      add("Pack Size", unitLabel);
+    }
     add("Brand", brandName);
 
     if (categoryName) {
@@ -931,10 +957,7 @@ export function InstamartProductPeekModal({
     else if (typeof details.nutrition_info === "string") add("Nutrition", details.nutrition_info);
     else if (typeof details.nutrition === "string") add("Nutrition", details.nutrition);
 
-    add("Shelf Life", details.shelf_life ?? details.best_before ?? details.expiry_info);
-    add("Storage", details.storage_instructions ?? details.storage);
     add("Origin", details.country_of_origin ?? details.origin ?? details.made_in);
-    add("FSSAI", details.fssai ?? details.fssai_license);
 
     if (returnsEnabled) {
       add("Return Policy", itemReturnable ? `${itemReturnWindowDays}-day easy returns` : "Non-Returnable");
@@ -946,12 +969,10 @@ export function InstamartProductPeekModal({
 
     return rows;
   }, [
+    activeProduct,
     unitLabel,
     brandName,
     categoryName,
-    activeProduct.sub_category,
-    activeProduct.is_returnable,
-    activeProduct.sku,
     details,
     returnsEnabled,
     itemReturnable,
@@ -961,7 +982,35 @@ export function InstamartProductPeekModal({
   const ingredientsText =
     typeof details.ingredients === "string" ? details.ingredients.trim() : "";
 
-  const ratingInfo = getRatingInfo ? getRatingInfo(activeProduct) : null;
+  const liveRatingOverride = liveRatingByItemId[activeProduct.id];
+  const ratingInfo = {
+    avg:
+      liveRatingOverride?.avg ??
+      (typeof activeProduct.avg_rating === "number" && Number.isFinite(activeProduct.avg_rating)
+        ? activeProduct.avg_rating
+        : 0),
+    count:
+      liveRatingOverride?.count ??
+      (typeof activeProduct.review_count === "number" && Number.isFinite(activeProduct.review_count)
+        ? activeProduct.review_count
+        : 0),
+  };
+  const isSubscribable = activeProduct.is_subscribable === true;
+  const subDiscountBps = Math.max(0, Number(activeProduct.subscription_discount_bps ?? 0));
+  const subDiscountPct =
+    subDiscountBps > 0
+      ? +(subDiscountBps / 100).toFixed(subDiscountBps % 100 === 0 ? 0 : 1)
+      : 0;
+  const handlePeekReviewsUpdated = useCallback(
+    (summary: { avg_rating: number; review_count: number }) => {
+      setLiveRatingByItemId((prev) => ({
+        ...prev,
+        [activeProduct.id]: { avg: summary.avg_rating, count: summary.review_count },
+      }));
+      onRatingUpdated?.(activeProduct.id, summary.avg_rating, summary.review_count);
+    },
+    [activeProduct.id, onRatingUpdated],
+  );
   const isFav = wishlistIds.includes(activeProduct.id);
   const canWishlist = showWishlist && Boolean(onToggleWishlist);
   const cleanedEta = (deliveryEtaLabel || "").trim();
@@ -2257,48 +2306,47 @@ export function InstamartProductPeekModal({
                 </div>
               ) : null}
 
-              {/* Interactive Rating Strip (only when store supports ratings) */}
-              {ratingInfo && onRateProduct ? (
-                <div
-                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+              {/* Subscribe & Save CTA (shown whenever activeProduct.is_subscribable === true) */}
+              {!outOfStock && isSubscribable ? (
+                <button
+                  type="button"
+                  onClick={() => setSubscribeDrawerOpen(true)}
+                  className={`flex h-10.5 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-[1.5px] text-[12.5px] font-extrabold transition active:scale-[0.98] ${
                     darkMode
-                      ? "border-[#2A303C] bg-[#1A1F2C]"
-                      : "border-slate-200/75 bg-[#FAF9F7]"
+                      ? "border-emerald-500/60 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/60"
+                      : "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/75"
                   }`}
                 >
-                  <span
-                    className={`text-[11.5px] font-semibold ${
-                      darkMode ? "text-slate-300" : "text-slate-600"
-                    }`}
-                  >
-                    {ratingInfo.userRating ? "Your rating" : "Rate this product"}
-                  </span>
-                  <div className="flex items-center gap-0.5" role="group" aria-label="Rate this product">
-                    {[1, 2, 3, 4, 5].map((starVal) => {
-                      const filled = starVal <= (ratingInfo.userRating || Math.round(ratingInfo.avg));
-                      return (
-                        <button
-                          key={starVal}
-                          type="button"
-                          onClick={() => onRateProduct(activeProduct.id, starVal)}
-                          aria-label={`Rate ${starVal} star${starVal > 1 ? "s" : ""}`}
-                          className="p-0.5 transition active:scale-90 cursor-pointer"
-                        >
-                          <Star
-                            size={15}
-                            className={
-                              filled
-                                ? "fill-amber-400 text-amber-400"
-                                : darkMode
-                                  ? "text-slate-600"
-                                  : "text-slate-300"
-                            }
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                  <Repeat size={14.5} strokeWidth={2.3} />
+                  <span>Subscribe &amp; Save</span>
+                  {subDiscountPct > 0 ? (
+                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                      Save {subDiscountPct}%
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+
+              {/* Persistent Verified Product Reviews Section */}
+              {resolvedSlug ? (
+                <ProductReviewsSection
+                  storeSlug={resolvedSlug}
+                  productId={activeProduct.id}
+                  productName={displayName}
+                  initialAvgRating={activeProduct.avg_rating}
+                  initialReviewCount={activeProduct.review_count}
+                  brandPrimaryColor={primary}
+                  darkMode={darkMode}
+                  isSignedIn={isSignedIn}
+                  compact={true}
+                  onRequestSignIn={() => {
+                    if (onRequestSignIn) {
+                      onClose();
+                      onRequestSignIn();
+                    }
+                  }}
+                  onSummaryUpdated={handlePeekReviewsUpdated}
+                />
               ) : null}
 
               {/* Subtle Full-Screen Expand Action (peek mode only — no "Back to product switcher" button in full view) */}
@@ -2678,6 +2726,25 @@ export function InstamartProductPeekModal({
           </div>
         </div>
       ) : null}
+      {/* Daily Essentials / Milk Subscription Drawer */}
+      <SubscriptionDrawerModal
+        open={subscribeDrawerOpen}
+        storeSlug={resolvedSlug}
+        product={activeProduct}
+        brandPrimaryColor={primary}
+        darkMode={darkMode}
+        isSignedIn={isSignedIn}
+        addresses={customerAddresses}
+        formatPrice={formatPrice}
+        onRequestSignIn={() => {
+          setSubscribeDrawerOpen(false);
+          if (onRequestSignIn) {
+            onClose();
+            onRequestSignIn();
+          }
+        }}
+        onClose={() => setSubscribeDrawerOpen(false)}
+      />
     </div>
   );
 }

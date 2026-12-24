@@ -3,14 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import QRCode from "qrcode";
-import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Download, Home, Lock, MapPin, Plus, Printer, ShoppingBag, Truck, X } from "lucide-react";
-import {
-  buildStorefrontInvoicePdfUrl,
-  downloadStorefrontInvoicePdf,
-  printStorefrontOrderReceipt,
-  type PrintableStorefrontOrderLine,
-  type PrintableStoreInfo,
-} from "../../lib/invoice-actions";
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Home, Lock, MapPin, Plus, ShoppingBag, Truck, X } from "lucide-react";
+import type { PrintableStorefrontOrderLine } from "../../lib/invoice-actions";
+import { computeVerificationCode } from "../live-shop-helpers";
 import { StorefrontCartView, type LiveDeliverySlotOption } from "../components/checkout/storefront-cart-view";
 import { StorefrontAddressSheet } from "../components/checkout/storefront-address-sheet";
 import { StorefrontAuthGateModal } from "../components/checkout/storefront-auth-gate-modal";
@@ -26,6 +21,7 @@ import {
   fetchCustomerMe,
   fetchCustomerWallet,
   fetchPublicCoupons,
+  fetchPublicPromotions,
   formatPaise,
   getThemePalette,
   makeIdempotencyKey,
@@ -44,6 +40,7 @@ import {
   type StorefrontAddress,
   type StorefrontCoupon,
   type StorefrontCustomer,
+  type StorefrontPublicPromotion,
   type StorefrontThemeVariant,
 } from "../lib/storefront-client";
 import {
@@ -151,7 +148,10 @@ export default function UnifiedStorefrontCartPage() {
   const [guestDetails, setGuestDetails] = useState<GuestDeliveryDetails | null>(null);
 
   const [coupons, setCoupons] = useState<StorefrontCoupon[]>([]);
+  const [promotions, setPromotions] = useState<StorefrontPublicPromotion[]>([]);
   const [appliedCouponCode, setAppliedCouponCode] = useState<string>("");
+  const [appliedGiftCardCode, setAppliedGiftCardCode] = useState<string>("");
+  const [appliedGiftCardPin, setAppliedGiftCardPin] = useState<string>("");
   const [quote, setQuote] = useState<CartQuote | null>(null);
   const [quoteSig, setQuoteSig] = useState<string>("");
   const [quoteLoading, setQuoteLoading] = useState<boolean>(false);
@@ -205,13 +205,12 @@ export default function UnifiedStorefrontCartPage() {
     reason: string;
     orderNumber?: string | null;
   } | null>(null);
-  const [downloadingInvoice, setDownloadingInvoice] = useState<boolean>(false);
-  const [invoiceError, setInvoiceError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<{
     id: string;
     number: string;
     invoiceNumber?: string | null;
     tokenNumber?: number | string | null;
+    deliveryOtp?: string | null;
     totalPaise: number;
     subtotalPaise?: number | null;
     deliveryFeePaise?: number | null;
@@ -383,12 +382,14 @@ export default function UnifiedStorefrontCartPage() {
         );
       }
 
-      const [meData, couponList, walletData] = await Promise.all([
+      const [meData, couponList, promoList, walletData] = await Promise.all([
         fetchCustomerMe(targetSlug),
         fetchPublicCoupons(targetSlug),
+        fetchPublicPromotions(targetSlug),
         fetchCustomerWallet(targetSlug).catch(() => null),
       ]);
       setCoupons(couponList);
+      setPromotions(promoList);
       if (walletData && typeof walletData.wallet_balance_paise === "number") {
         setWalletBalancePaise(walletData.wallet_balance_paise);
       }
@@ -455,8 +456,8 @@ export default function UnifiedStorefrontCartPage() {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([id, c]) => `${id}:${c}`)
       .join("|");
-    return `${slug}::${ls}::${appliedCouponCode}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}`;
-  }, [slug, cart, appliedCouponCode, useLoyaltyPoints, selectedSlotId, slotDate]);
+    return `${slug}::${ls}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}`;
+  }, [slug, cart, appliedCouponCode, appliedGiftCardCode, appliedGiftCardPin, useLoyaltyPoints, selectedSlotId, slotDate]);
 
   // Live server /cart/quote
   useEffect(() => {
@@ -476,6 +477,8 @@ export default function UnifiedStorefrontCartPage() {
       void fetchCartQuote(slug, {
         lines: entries.map(([id, qty]) => ({ store_item_id: id, qty })),
         coupon_code: appliedCouponCode || null,
+        gift_card_code: appliedGiftCardCode || null,
+        gift_card_pin: appliedGiftCardPin || null,
         loyalty_points: useLoyaltyPoints && customer ? customer.loyalty_points : 0,
         delivery_slot_date: selectedSlotId ? slotDate : null,
         delivery_slot_label: selectedSlotId ? selectedSlotLabel : null,
@@ -510,7 +513,7 @@ export default function UnifiedStorefrontCartPage() {
       active = false;
       window.clearTimeout(t);
     };
-  }, [slug, cart, cartSig, quoteRetryTick, appliedCouponCode, useLoyaltyPoints, customer, selectedSlotId, slotDate, selectedSlotLabel]);
+  }, [slug, cart, cartSig, quoteRetryTick, appliedCouponCode, appliedGiftCardCode, appliedGiftCardPin, useLoyaltyPoints, customer, selectedSlotId, slotDate, selectedSlotLabel]);
 
   const effectiveQuote = useMemo<CartQuote | null>(() => {
     if (quote && quoteSig === cartSig) return quote;
@@ -638,6 +641,10 @@ export default function UnifiedStorefrontCartPage() {
             number: body?.data?.number || pending?.orderNumber || "",
             invoiceNumber: body?.data?.invoice_number ?? null,
             tokenNumber: body?.data?.token_number ?? null,
+            deliveryOtp:
+              body?.data?.delivery_otp_hint ||
+              body?.data?.delivery_otp ||
+              computeVerificationCode(body?.data?.number || pending?.orderNumber || "", orderId),
             totalPaise: body?.data?.total_paise ?? pending?.totalPaise ?? 0,
             subtotalPaise: body?.data?.subtotal_paise ?? null,
             deliveryFeePaise: body?.data?.delivery_fee_paise ?? null,
@@ -900,6 +907,8 @@ export default function UnifiedStorefrontCartPage() {
           delivery_slot_date: selectedSlotId ? slotDate : undefined,
           special_instructions: specialInstructions.trim() || undefined,
           coupon_code: appliedCouponCode || undefined,
+          gift_card_code: appliedGiftCardCode || undefined,
+          gift_card_pin: appliedGiftCardPin || undefined,
           loyalty_points:
             isSignedIn && useLoyaltyPoints && quote?.loyalty_applied_points ? quote.loyalty_applied_points : undefined,
           return_url: returnUrl,
@@ -927,8 +936,10 @@ export default function UnifiedStorefrontCartPage() {
       const canRedirect = typeof paymentUrl === "string" && /^https?:\/\//i.test(paymentUrl);
       const rawQr = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
       const isTrueUpiQr = rawQr.startsWith("upi://") || rawQr.startsWith("phonepe://");
+      const alreadyCapturedByGiftCard =
+        String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment;
 
-      if (isExternalGateway) {
+      if (isExternalGateway && !alreadyCapturedByGiftCard) {
         writePendingPayment({
           orderId: orderData.id,
           orderNumber: orderData.number,
@@ -998,6 +1009,8 @@ export default function UnifiedStorefrontCartPage() {
       }
       writeStoreCart(slug, {});
       setCart({});
+      setAppliedGiftCardCode("");
+      setAppliedGiftCardPin("");
       setProcessingState(null);
       setPaymentScreenOpen(false);
       const quoteSnapshot = effectiveQuote;
@@ -1006,6 +1019,10 @@ export default function UnifiedStorefrontCartPage() {
         number: orderData.number,
         invoiceNumber: orderData.invoice_number ?? null,
         tokenNumber: orderData.token_number ?? null,
+        deliveryOtp:
+          orderData.delivery_otp_hint ||
+          orderData.delivery_otp ||
+          computeVerificationCode(orderData.number, orderData.id),
         totalPaise: orderData.total_paise ?? quoteSnapshot?.grand_total_paise ?? 0,
         subtotalPaise: orderData.subtotal_paise ?? quoteSnapshot?.subtotal_paise ?? null,
         deliveryFeePaise: orderData.delivery_fee_paise ?? quoteSnapshot?.delivery_fee_paise ?? 0,
@@ -1048,99 +1065,6 @@ export default function UnifiedStorefrontCartPage() {
       });
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const storeInvoiceInfo = useMemo<PrintableStoreInfo>(
-    () => ({
-      name: storeName,
-      legalName: storeLegalName || null,
-      address: storeAddress || null,
-      city: storeCity || null,
-      pincode: storePincode || null,
-      phone: storePhone || null,
-      email: storeEmail || null,
-      gstin: storeGstin || null,
-      currencySymbol,
-      primaryColor: palette.primary,
-    }),
-    [
-      storeName,
-      storeLegalName,
-      storeAddress,
-      storeCity,
-      storePincode,
-      storePhone,
-      storeEmail,
-      storeGstin,
-      currencySymbol,
-      palette.primary,
-    ],
-  );
-
-  const handleDownloadConfirmedInvoicePdf = async () => {
-    if (!confirmedOrder || !slug) {
-      setInvoiceError("Missing order or store information for invoice download.");
-      return;
-    }
-    setDownloadingInvoice(true);
-    setInvoiceError(null);
-    try {
-      const url = buildStorefrontInvoicePdfUrl(slug, confirmedOrder.id || confirmedOrder.number, {
-        token: confirmedOrder.trackingToken || undefined,
-        phone: confirmedOrder.customerPhone || customer?.phone || guestDetails?.phone || undefined,
-      });
-      const res = await downloadStorefrontInvoicePdf(
-        url,
-        `Tax-Invoice-${confirmedOrder.invoiceNumber || confirmedOrder.number}.pdf`,
-      );
-      if (!res.ok) {
-        setInvoiceError(res.error || "Could not download tax invoice PDF.");
-      }
-    } finally {
-      setDownloadingInvoice(false);
-    }
-  };
-
-  const handlePrintConfirmedReceipt = () => {
-    if (!confirmedOrder) return;
-    setInvoiceError(null);
-    const res = printStorefrontOrderReceipt(
-      {
-        id: confirmedOrder.id,
-        number: confirmedOrder.number,
-        invoice_number: confirmedOrder.invoiceNumber,
-        token_number: confirmedOrder.tokenNumber,
-        created_at: confirmedOrder.createdAt,
-        status: "placed",
-        fulfillment: "delivery",
-        payment_method: confirmedOrder.payment,
-        payment_status: confirmedOrder.paymentStatus,
-        customer_name: confirmedOrder.customerName || customer?.name || guestDetails?.name || "Customer",
-        customer_phone: confirmedOrder.customerPhone || customer?.phone || guestDetails?.phone || null,
-        customer_email: confirmedOrder.customerEmail || customer?.email || guestDetails?.email || null,
-        customer_gstin: confirmedOrder.customerGstin || gstin.trim() || customer?.gstin || null,
-        address: confirmedOrder.address,
-        delivery_slot: confirmedOrder.deliverySlot,
-        subtotal_paise: confirmedOrder.subtotalPaise,
-        delivery_fee_paise: confirmedOrder.deliveryFeePaise,
-        packaging_fee_paise: confirmedOrder.packagingFeePaise,
-        discount_paise: confirmedOrder.discountPaise,
-        tax_paise: confirmedOrder.taxPaise,
-        cgst_paise: confirmedOrder.cgstPaise,
-        sgst_paise: confirmedOrder.sgstPaise,
-        igst_paise: confirmedOrder.igstPaise,
-        cgst_pct: confirmedOrder.cgstPct,
-        sgst_pct: confirmedOrder.sgstPct,
-        tax_inclusive: confirmedOrder.taxInclusive,
-        coupon_code: confirmedOrder.couponCode,
-        total_paise: confirmedOrder.totalPaise,
-        lines: confirmedOrder.lines,
-      },
-      storeInvoiceInfo,
-    );
-    if (!res.ok) {
-      setInvoiceError(res.error || "Could not open printable receipt.");
     }
   };
 
@@ -1220,52 +1144,15 @@ export default function UnifiedStorefrontCartPage() {
             storeName={storeName}
             storeAddress={storeAddress}
             orderNumber={confirmedOrder.number}
-            tokenNumber={confirmedOrder.tokenNumber}
+            deliveryOtp={
+              confirmedOrder.deliveryOtp ||
+              computeVerificationCode(confirmedOrder.number, confirmedOrder.id)
+            }
             estimatedDeliveryLabel={confirmedOrder.estimatedDeliveryLabel}
             trackHref={trackHref}
             onContinueShopping={navigateToStore}
             onBackToStore={navigateToStore}
           />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={downloadingInvoice}
-              onClick={() => void handleDownloadConfirmedInvoicePdf()}
-              className="flex h-11 items-center justify-center gap-2 rounded-2xl border text-xs sm:text-sm font-bold cursor-pointer transition hover:opacity-90 disabled:opacity-60"
-              style={{
-                borderColor: palette.primary,
-                backgroundColor: palette.primarySoft,
-                color: palette.primary,
-              }}
-            >
-              <Download className="size-4 shrink-0" />
-              <span>{downloadingInvoice ? "Downloading…" : "Tax Invoice (PDF)"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handlePrintConfirmedReceipt}
-              className="flex h-11 items-center justify-center gap-2 rounded-2xl border text-xs sm:text-sm font-semibold cursor-pointer transition hover:opacity-90"
-              style={{ borderColor: palette.border, backgroundColor: palette.surface, color: palette.text }}
-            >
-              <Printer className="size-4 shrink-0" />
-              <span>Print Receipt</span>
-            </button>
-          </div>
-
-          {invoiceError && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-              <span>{invoiceError}</span>
-              <button
-                type="button"
-                onClick={() => setInvoiceError(null)}
-                aria-label="Dismiss invoice error"
-                className="shrink-0 cursor-pointer text-rose-500 hover:text-rose-700"
-              >
-                <X className="size-3.5" />
-              </button>
-            </div>
-          )}
 
           <div
             className="rounded-3xl border p-5 space-y-3 text-sm shadow-2xs"
@@ -1311,7 +1198,17 @@ export default function UnifiedStorefrontCartPage() {
           palette={palette}
           storeName={storeName}
           itemCount={effectiveQuote?.item_count ?? Object.values(cart).reduce((a, b) => a + b, 0)}
-          totalPaise={effectiveQuote?.grand_total_paise ?? 0}
+          totalPaise={
+            typeof effectiveQuote?.payable_total_paise === "number"
+              ? effectiveQuote.payable_total_paise
+              : Math.max(
+                  0,
+                  (effectiveQuote?.grand_total_paise ?? 0) -
+                    (effectiveQuote?.gift_card_discount_paise ?? 0),
+                )
+          }
+          giftCardCode={effectiveQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null)}
+          giftCardDiscountPaise={effectiveQuote?.gift_card_discount_paise ?? 0}
           currencySymbol={currencySymbol}
           deliveryEtaLabel={
             deliveryPromise?.estimated_delivery_label ||
@@ -1363,9 +1260,20 @@ export default function UnifiedStorefrontCartPage() {
           onRetryQuote={() => setQuoteRetryTick((n) => n + 1)}
           deliveryPromise={deliveryPromise}
           coupons={coupons}
+          promotions={promotions}
           appliedCouponCode={appliedCouponCode}
           onApplyCoupon={(code) => setAppliedCouponCode(code.trim().toUpperCase())}
           onRemoveCoupon={() => setAppliedCouponCode("")}
+          appliedGiftCardCode={appliedGiftCardCode}
+          appliedGiftCardPin={appliedGiftCardPin}
+          onApplyGiftCard={(code, pin) => {
+            setAppliedGiftCardCode(code.trim().toUpperCase());
+            setAppliedGiftCardPin((pin || "").trim());
+          }}
+          onRemoveGiftCard={() => {
+            setAppliedGiftCardCode("");
+            setAppliedGiftCardPin("");
+          }}
           recommendations={recommendations}
           recommendationHeadline={recommendationHeadline}
           showRuleRecommendations={hasMatchedRecommendationRule}

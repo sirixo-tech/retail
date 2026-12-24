@@ -19,8 +19,11 @@ use App\Modules\Catalog\Http\Controllers\SizeGuideController;
 use App\Modules\Customers\Http\Controllers\CustomerController;
 use App\Modules\Customers\Http\Controllers\CustomerDeletionRequestController;
 use App\Modules\Customers\Http\Controllers\CustomerPortalController;
+use App\Modules\Customers\Http\Controllers\ProductReviewController;
 use App\Modules\Customers\Http\Controllers\StorefrontCustomerController;
 use App\Modules\Fleet\Http\Controllers\FleetController;
+use App\Modules\Fleet\Http\Controllers\FleetTelematicsAdminController;
+use App\Modules\Fleet\Http\Controllers\FleetTelematicsIngestController;
 use App\Modules\Hardware\Http\Controllers\HardwareMarketplaceController;
 use App\Modules\Hardware\Http\Controllers\PlatformHardwareController;
 use App\Modules\Hrm\Http\Controllers\HrmController;
@@ -40,6 +43,7 @@ use App\Modules\Inventory\Http\Controllers\BarcodeAndScaleController;
 use App\Modules\Inventory\Http\Controllers\BatchController;
 use App\Modules\Inventory\Http\Controllers\OpeningStockController;
 use App\Modules\Inventory\Http\Controllers\OpeningStockImportController;
+use App\Modules\Inventory\Http\Controllers\PriceListController;
 use App\Modules\Inventory\Http\Controllers\ProcurementPipelineController;
 use App\Modules\Inventory\Http\Controllers\ProcurementThreeWayMatchController;
 use App\Modules\Inventory\Http\Controllers\PurchaseController;
@@ -56,6 +60,7 @@ use App\Modules\Orders\Http\Controllers\DeliveryTimeSlotController;
 use App\Modules\Orders\Http\Controllers\OrderReturnController;
 use App\Modules\Orders\Http\Controllers\ProjectFlowController;
 use App\Modules\Orders\Http\Controllers\ProjectOpsController;
+use App\Modules\Orders\Http\Controllers\SubscriptionController;
 use App\Modules\Organizations\Http\Controllers\OrganizationCentralSupplyController;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Payments\Http\Controllers\WebhookController;
@@ -75,6 +80,7 @@ use App\Modules\Platform\Http\Controllers\PlatformRoleController;
 use App\Modules\Platform\Http\Controllers\WebhookEndpointController;
 use App\Modules\Pos\Http\Controllers\DeliveryDeskController;
 use App\Modules\Pos\Http\Controllers\EInvoiceController;
+use App\Modules\Pos\Http\Controllers\EWayBillController;
 use App\Modules\Pos\Http\Controllers\KioskAppController;
 use App\Modules\Pos\Http\Controllers\KioskPublicController;
 use App\Modules\Pos\Http\Controllers\OfflineSalesController;
@@ -93,6 +99,8 @@ use App\Modules\Printing\Http\Controllers\PrintJobController;
 use App\Modules\Printing\Http\Controllers\PrintProfileController;
 use App\Modules\Printing\Http\Controllers\TemplateController;
 use App\Modules\Promotions\Http\Controllers\CouponController;
+use App\Modules\Promotions\Http\Controllers\GiftCardController;
+use App\Modules\Promotions\Http\Controllers\PromotionController;
 use App\Modules\Reporting\Http\Controllers\ActivityController;
 use App\Modules\Reporting\Http\Controllers\ExpenseController;
 use App\Modules\Reporting\Http\Controllers\PosReportController;
@@ -146,6 +154,14 @@ Route::prefix('public/shopper')->group(function (): void {
     Route::get('deletion-request', [GlobalShopperController::class, 'getDeletionRequest'])->middleware('throttle:60,1');
     Route::post('deletion-request', [GlobalShopperController::class, 'submitDeletionRequest'])->middleware('throttle:20,1');
     Route::delete('deletion-request', [GlobalShopperController::class, 'cancelDeletionRequest'])->middleware('throttle:20,1');
+    Route::get('subscriptions', [SubscriptionController::class, 'globalShopperIndex'])->middleware('throttle:60,1');
+});
+
+// Hardware Vehicle GPS Telematics Ingestion (HMAC-SHA256 ±5m replay guard OR per-device Bearer token)
+Route::prefix('telematics/ingest')->middleware('throttle:300,1')->group(function (): void {
+    Route::post('traccar', [FleetTelematicsIngestController::class, 'ingestTraccar']);
+    Route::match(['get', 'post'], 'osmand', [FleetTelematicsIngestController::class, 'ingestOsmand']);
+    Route::post('webhook/{provider}', [FleetTelematicsIngestController::class, 'ingestWebhook']);
 });
 
 Route::get('public/stores/{slug}/items', [StorefrontPublicCatalogController::class, 'publicItems']);
@@ -186,6 +202,19 @@ Route::post('public/stores/{slug}/returns/evidence', [OrderReturnController::cla
 Route::get('public/stores/{slug}/returns', [OrderReturnController::class, 'publicListReturns'])->middleware('throttle:30,1');
 Route::get('public/stores/{slug}', [StorefrontPublicCatalogController::class, 'publicStore']);
 Route::get('public/stores/{slug}/coupons', [StorefrontCustomerController::class, 'publicCoupons'])->middleware('throttle:60,1');
+Route::get('public/stores/{slug}/promotions', [PromotionController::class, 'publicIndex'])->middleware('throttle:60,1');
+Route::post('public/stores/{slug}/gift-cards/lookup', [GiftCardController::class, 'publicLookup'])->middleware('throttle:30,1');
+Route::get('public/stores/{slug}/products/{item}/reviews', [ProductReviewController::class, 'publicIndex'])->middleware('throttle:60,1');
+Route::post('public/stores/{slug}/products/{item}/reviews', [ProductReviewController::class, 'publicStore'])->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/wallet/topup/initiate', [SubscriptionController::class, 'initiateWalletTopup'])->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/wallet/topup/verify', [SubscriptionController::class, 'verifyWalletTopup'])->middleware('throttle:20,1');
+Route::get('public/stores/{slug}/subscriptions', [SubscriptionController::class, 'publicIndex'])->middleware('throttle:60,1');
+Route::post('public/stores/{slug}/subscriptions', [SubscriptionController::class, 'publicStore'])->middleware('throttle:20,1');
+Route::put('public/stores/{slug}/subscriptions/{subscription}', [SubscriptionController::class, 'publicUpdate'])->whereUuid('subscription')->middleware('throttle:20,1');
+Route::delete('public/stores/{slug}/subscriptions/{subscription}', [SubscriptionController::class, 'publicDestroy'])->whereUuid('subscription')->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/subscriptions/{subscription}/skip', [SubscriptionController::class, 'publicSkip'])->whereUuid('subscription')->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/subscriptions/{subscription}/pause', [SubscriptionController::class, 'publicPause'])->whereUuid('subscription')->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/subscriptions/{subscription}/resume', [SubscriptionController::class, 'publicResume'])->whereUuid('subscription')->middleware('throttle:20,1');
 Route::get('public/stores/{slug}/serviceability', [PublicShopController::class, 'serviceability'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/cart/quote', [StorefrontCustomerController::class, 'quoteCart'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/recommendations', [RecommendationRuleController::class, 'publicResolve'])->middleware('throttle:60,1');
@@ -276,8 +305,6 @@ Route::post('customer-portal/logout', [CustomerPortalController::class, 'logout'
 Route::post('customer-portal/switch-account', [CustomerPortalController::class, 'switchTenant']);
 Route::get('customer-portal/dashboard', [CustomerPortalController::class, 'dashboard']);
 Route::get('customer-portal/invoices/{sale}/receipt', [CustomerPortalController::class, 'invoiceReceipt']);
-Route::post('customer-portal/payments/initiate', [CustomerPortalController::class, 'initiatePayment']);
-Route::post('customer-portal/payments/{payment}/verify', [CustomerPortalController::class, 'verifyPayment']);
 Route::post('customer-portal/orders/{order}/return', [CustomerPortalController::class, 'requestOrderReturn'])->middleware('idempotent:order.return');
 Route::post('customer-portal/support/tickets', [CustomerPortalController::class, 'createSupportTicket']);
 Route::post('customer-portal/support/tickets/{ticket}/reply', [CustomerPortalController::class, 'replySupportTicket']);
@@ -724,6 +751,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('inventory/opening-stock', [OpeningStockController::class, 'store'])->middleware(['perm:inventory.opening_stock,opening_stock.import,inventory.adjust,catalog.manage', 'idempotent:inventory.opening_stock']);
         // Tenant-wide immutable Stock Movements ledger
         Route::get('inventory/movements', [StoreItemController::class, 'allMovements'])->middleware('perm:inventory.view,inventory.adjust,warehouse.manage,reports.view');
+        Route::get('inventory/movements/{movement}', [StoreItemController::class, 'showMovement'])->middleware('perm:inventory.view,inventory.adjust,warehouse.manage,reports.view');
         // W4.1 (D3): Stocky-style Opening Stock Excel Import (dry-run preview, commit, error report, compensating reversal)
         Route::get('opening-stock/imports', [OpeningStockImportController::class, 'index'])->middleware('perm:opening_stock.import,inventory.opening_stock,inventory.view');
         Route::get('opening-stock/imports/example', [OpeningStockImportController::class, 'example'])->middleware('perm:opening_stock.import,inventory.opening_stock');
@@ -976,10 +1004,6 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('customers/{customer}/sales', [CustomerController::class, 'sales'])->middleware('perm:customers.view,pos.sell');
         Route::get('customers/{customer}', [CustomerController::class, 'show'])->middleware('perm:customers.view,pos.sell');
         Route::post('customers/{customer}/addresses', [CustomerController::class, 'address'])->middleware('perm:customers.view,pos.sell');
-        Route::post('customers/{customer}/khata', [CustomerController::class, 'khata'])->middleware('perm:customers.khata');
-        Route::get('customers/{customer}/khata/ledger', [CustomerController::class, 'khataLedger'])->middleware('perm:customers.view,customers.khata,pos.sell');
-        Route::post('customers/{customer}/portal-payments/{payment}/approve', [CustomerController::class, 'approvePortalPayment'])->middleware('perm:customers.khata');
-        Route::post('customers/{customer}/portal-payments/{payment}/reject', [CustomerController::class, 'rejectPortalPayment'])->middleware('perm:customers.khata');
         Route::post('customers/{customer}/feedback', [CustomerController::class, 'feedback'])->middleware('perm:customers.view,pos.sell');
     });
     Route::middleware('module:customers,marketing')->group(function () {
@@ -1122,6 +1146,24 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('fleet/drivers', [FleetController::class, 'drivers'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
         Route::post('fleet/drivers/{driver}/reassign', [FleetController::class, 'reassignDriver'])->whereUuid('driver')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
         Route::get('fleet/performance', [FleetController::class, 'performance'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+
+        // Fleet Hardware GPS Telematics, Playback, Geofences & Alerts (Wave 2-A Batch B5)
+        Route::get('fleet/devices', [FleetTelematicsAdminController::class, 'indexDevices'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::post('fleet/devices', [FleetTelematicsAdminController::class, 'storeDevice'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/devices/detected', [FleetTelematicsAdminController::class, 'detectedDevices'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::put('fleet/devices/{device}', [FleetTelematicsAdminController::class, 'updateDevice'])->whereUuid('device')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::delete('fleet/devices/{device}', [FleetTelematicsAdminController::class, 'destroyDevice'])->whereUuid('device')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::post('fleet/devices/{device}/rotate-token', [FleetTelematicsAdminController::class, 'rotateDeviceToken'])->whereUuid('device')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/devices/{device}/ping-status', [FleetTelematicsAdminController::class, 'pingStatus'])->whereUuid('device')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/trips/{trip}/playback', [FleetTelematicsAdminController::class, 'tripPlayback'])->whereUuid('trip')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/vehicles/{vehicle}/history', [FleetTelematicsAdminController::class, 'vehicleHistory'])->whereUuid('vehicle')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/geofences', [FleetTelematicsAdminController::class, 'indexGeofences'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::post('fleet/geofences', [FleetTelematicsAdminController::class, 'storeGeofence'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::put('fleet/geofences/{geofence}', [FleetTelematicsAdminController::class, 'updateGeofence'])->whereUuid('geofence')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::delete('fleet/geofences/{geofence}', [FleetTelematicsAdminController::class, 'destroyGeofence'])->whereUuid('geofence')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::get('fleet/alerts', [FleetTelematicsAdminController::class, 'indexAlerts'])->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::post('fleet/alerts/{alert}/acknowledge', [FleetTelematicsAdminController::class, 'acknowledgeAlert'])->whereUuid('alert')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
+        Route::post('fleet/alerts/{alert}/resolve', [FleetTelematicsAdminController::class, 'resolveAlert'])->whereUuid('alert')->middleware('perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage');
     });
     // Shared Fleet Vehicle lookup accessible to Delivery, Inventory Transfers & Warehouse roles even if module:delivery is off
     Route::get('fleet/vehicles', [FleetController::class, 'vehicles'])->middleware(['perm:delivery.dashboard,delivery.dispatch,orders.delivery,orders.manage,inventory.transfer,inventory.adjust,warehouse.manage', 'module:delivery,inventory,warehouse']);
@@ -1222,6 +1264,8 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('transfers', [ProjectOpsController::class, 'listAllTransfers'])->middleware('perm:inventory.view,inventory.adjust,inventory.transfer,warehouse.manage');
         Route::get('transfers/{transfer}/document', [ProjectOpsController::class, 'transferDocument'])->middleware('perm:inventory.view,inventory.adjust,inventory.transfer,warehouse.manage');
         Route::get('transfers/{transfer}/challan.pdf', [ProjectOpsController::class, 'transferChallanPdf'])->middleware('perm:inventory.view,inventory.adjust,inventory.transfer,warehouse.manage');
+        Route::get('transfers/{transfer}/eway-bill.json', [EWayBillController::class, 'transferJson'])->whereUuid('transfer')->middleware('perm:inventory.view,inventory.adjust,inventory.transfer,warehouse.manage,reports.export');
+        Route::patch('transfers/{transfer}/eway-bill', [EWayBillController::class, 'updateTransfer'])->whereUuid('transfer')->middleware('perm:inventory.adjust,inventory.transfer,warehouse.manage');
         Route::post('stores/{store}/transfers/{transfer}/stage', [ProjectOpsController::class, 'advanceTransferStage'])->middleware('perm:inventory.adjust,inventory.transfer,warehouse.manage,approvals.manage');
         Route::post('stores/{store}/transfers/{transfer}/resolve-discrepancy', [ProjectOpsController::class, 'resolveTransferDiscrepancy'])->middleware('perm:inventory.adjust,inventory.transfer,warehouse.manage,approvals.manage');
         Route::get('stores/{store}/counts', [ProjectOpsController::class, 'stockCounts'])->middleware('perm:inventory.view,inventory.adjust,warehouse.manage');
@@ -1263,6 +1307,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('inventory/batches/expiring', [BatchController::class, 'expiring'])->middleware('perm:inventory.view,inventory.adjust,purchases.view');
         Route::post('inventory/batches/{batch}/mark-expired', [BatchController::class, 'markExpired'])->middleware('perm:inventory.adjust');
         Route::post('inventory/batches/{batch}/recall', [BatchController::class, 'recall'])->middleware('perm:inventory.adjust');
+        Route::post('inventory/batches/{batch}/markdown', [BatchController::class, 'applyMarkdown'])->middleware('perm:inventory.adjust');
     });
     // W5.1 (D1/D2/D5 + Q0b): Server-side internal barcode 25-29 generator, legacy 890 audit, scale resolve, POS settings, price check
     Route::middleware('module:products')->group(function () {
@@ -1275,6 +1320,9 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::put('stores/{store}/pos-settings', [BarcodeAndScaleController::class, 'updatePosSettings'])->middleware('perm:settings.manage,pos.sell');
         Route::post('stores/{store}/pos/scale-resolve', [BarcodeAndScaleController::class, 'resolveScaleBarcode'])->middleware('perm:pos.sell,catalog.view');
     });
+    Route::get('stores/{store}/scale/plu-export', [BarcodeAndScaleController::class, 'exportScalePlu'])->middleware(['perm:pos.sell,catalog.view,catalog.manage', 'module:pos,products']);
+    Route::get('sales/{sale}/eway-bill.json', [EWayBillController::class, 'saleJson'])->whereUuid('sale')->middleware(['perm:pos.sell,orders.view,reports.export', 'module:pos,orders']);
+    Route::patch('sales/{sale}/eway-bill', [EWayBillController::class, 'updateSale'])->whereUuid('sale')->middleware(['perm:pos.sell,orders.manage,settings.manage', 'module:pos,orders']);
     Route::get('stores/{store}/price-check', [BarcodeAndScaleController::class, 'priceCheck'])->middleware(['perm:pos.sell,catalog.view,inventory.view', 'module:pos,products,inventory']);
     // W5.2 (D10): Cancel in-transit stock transfer with compensating ledger return
     Route::post('stores/{store}/transfers/{transfer}/cancel', [PurchaseController::class, 'cancelTransfer'])->middleware(['perm:inventory.adjust,warehouse.manage', 'module:inventory']);
@@ -1308,6 +1356,8 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('reports/gst-audit-pack', [SalesReportController::class, 'gstAuditPack'])->middleware('perm:reports.export');
     Route::get('reports/gstr1/{month}', [GSTRReportController::class, 'download'])->middleware('perm:reports.export');
     Route::get('reports/gstr1/{month}/preview', [GSTRReportController::class, 'preview'])->middleware('perm:reports.export,reports.view');
+    Route::get('reports/gstr3b/{month}', [GSTRReportController::class, 'gstr3b'])->middleware('perm:reports.export,reports.view');
+    Route::get('reports/tally-xml', [GSTRReportController::class, 'tallyXml'])->middleware('perm:reports.export');
     Route::get('reports/profit-loss', [FinancialReportController::class, 'profitAndLoss'])->middleware('perm:reports.view');
     Route::get('reports/cash-flow', [FinancialReportController::class, 'cashFlow'])->middleware('perm:reports.view');
     Route::get('reports/balance-sheet', [FinancialReportController::class, 'balanceSheet'])->middleware('perm:reports.view');
@@ -1445,6 +1495,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     });
     Route::get('billing/features', [BillingController::class, 'features']);
     Route::middleware('deployment.saas')->group(function () {
+        Route::get('billing', [BillingController::class, 'summary']);
         Route::get('billing/subscription', [BillingController::class, 'subscription']);
         Route::post('billing/change-plan', [BillingController::class, 'changePlan'])->middleware(['perm:settings.billing', 'idempotent:billing.change_plan']);
         Route::post('billing/initiate-checkout', [BillingController::class, 'initiateCheckout'])->middleware(['perm:settings.billing', 'idempotent:billing.checkout']);
@@ -1461,6 +1512,45 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::match(['put', 'patch'], 'coupons/{id}', [CouponController::class, 'update'])->middleware('perm:coupons.manage');
         Route::post('coupons/{id}/toggle', [CouponController::class, 'toggle'])->middleware('perm:coupons.manage');
         Route::delete('coupons/{id}', [CouponController::class, 'destroy'])->middleware('perm:coupons.manage');
+
+        // Pack 2: Promotions Engine (BOGO / Buy X Get Y / Slab / Bundle / Happy Hour / Freebies)
+        Route::get('promotions', [PromotionController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
+        Route::post('promotions', [PromotionController::class, 'store'])->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+        Route::match(['put', 'patch'], 'promotions/{promotion}', [PromotionController::class, 'update'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+        Route::post('promotions/{promotion}/toggle', [PromotionController::class, 'toggle'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+        Route::delete('promotions/{promotion}', [PromotionController::class, 'destroy'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+
+        // Pack 3: Multi-Branch Gift Cards / Store Credit Vouchers
+        Route::get('gift-cards', [GiftCardController::class, 'index'])->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
+        Route::post('gift-cards', [GiftCardController::class, 'store'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+        Route::post('gift-cards/lookup', [GiftCardController::class, 'lookup'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+        Route::post('gift-cards/{card}/topup', [GiftCardController::class, 'topup'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+        Route::post('gift-cards/{card}/cancel', [GiftCardController::class, 'cancel'])->whereUuid('card')->middleware('perm:storefront.manage,coupons.manage');
+        Route::get('gift-cards/{card}/ledger', [GiftCardController::class, 'ledger'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
+    });
+
+    // Pack 2: Multi-Tier Price Lists & Bulk Quantity Pricing (Channel & B2B/Bulk only)
+    Route::middleware('module:products,pos,online_store')->group(function () {
+        Route::get('price-lists', [PriceListController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
+        Route::post('price-lists', [PriceListController::class, 'store'])->middleware('perm:catalog.manage');
+        Route::match(['put', 'patch'], 'price-lists/{priceList}', [PriceListController::class, 'update'])->whereUuid('priceList')->middleware('perm:catalog.manage');
+        Route::delete('price-lists/{priceList}', [PriceListController::class, 'destroy'])->whereUuid('priceList')->middleware('perm:catalog.manage');
+        Route::get('price-lists/{priceList}/items', [PriceListController::class, 'items'])->whereUuid('priceList')->middleware('perm:catalog.view,catalog.manage,pos.sell');
+        Route::post('price-lists/{priceList}/items', [PriceListController::class, 'upsertItems'])->whereUuid('priceList')->middleware('perm:catalog.manage');
+    });
+
+    // Pack 2: Verified Product Reviews Moderation
+    Route::middleware('module:online_store,products')->group(function () {
+        Route::get('reviews', [ProductReviewController::class, 'index'])->middleware('perm:storefront.manage,catalog.manage,orders.view,customers.view');
+        Route::patch('reviews/{review}', [ProductReviewController::class, 'update'])->whereUuid('review')->middleware('perm:storefront.manage,catalog.manage');
+        Route::delete('reviews/{review}', [ProductReviewController::class, 'destroy'])->whereUuid('review')->middleware('perm:storefront.manage,catalog.manage');
+    });
+
+    // Pack 3: Daily Essentials / Milk Subscriptions Console & Morning Run Dispatch
+    Route::middleware('module:online_store,orders,delivery')->group(function () {
+        Route::get('subscriptions', [SubscriptionController::class, 'index'])->middleware('perm:orders.view,orders.manage,storefront.manage,delivery.dispatch');
+        Route::get('subscriptions/morning-forecast', [SubscriptionController::class, 'morningForecast'])->middleware('perm:orders.view,orders.manage,storefront.manage,delivery.dispatch');
+        Route::post('subscriptions/dispatch-morning-run', [SubscriptionController::class, 'dispatchMorningRun'])->middleware('perm:orders.manage,delivery.dispatch,delivery.dashboard');
     });
     Route::get('gateways', [GatewayController::class, 'index'])->middleware('perm:settings.gateways,pos.sell,storefront.manage');
     Route::match(['patch', 'put'], 'gateways/{provider}', [GatewayController::class, 'update'])->middleware('perm:settings.gateways');

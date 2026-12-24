@@ -86,7 +86,6 @@ class CustomerDeletionRequestController
                 'c.name as customer_name',
                 'c.phone_e164 as customer_phone',
                 'c.email as customer_email',
-                'c.khata_balance_paise as customer_khata_balance_paise',
                 'c.deleted_at as customer_deleted_at',
                 'u.name as reviewed_by_name',
             ]);
@@ -101,7 +100,6 @@ class CustomerDeletionRequestController
                 $liveBlockers = $this->deletionService->evaluateBlockers($tenantId, (object) [
                     'id' => $row->customer_id,
                     'phone_e164' => $row->customer_phone,
-                    'khata_balance_paise' => $row->customer_khata_balance_paise ?? 0,
                 ]);
             }
 
@@ -203,7 +201,7 @@ class CustomerDeletionRequestController
         if (! empty($erasure['blocked'])) {
             return ApiResponse::error(
                 'conflict.deletion_blocked',
-                'Cannot erase customer account while unpaid Khata, wallet balance, open orders, open returns, or pending UTR payments exist.',
+                'Cannot erase customer account while wallet balance, open orders, or open returns exist.',
                 409,
                 ['blockers' => $erasure['blockers']],
             );

@@ -8,11 +8,14 @@ import {
   MapPin,
   Receipt,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Tag,
   Wallet,
   X,
 } from "lucide-react";
+import { MySubscriptionsPanel } from "./components/my-subscriptions-panel";
+import { WalletTopupStrip } from "./components/wallet-topup-strip";
 import type { StorefrontCurrencyMeta } from "./lib/storefront-i18n";
 import {
   formatPaise,
@@ -948,6 +951,7 @@ export function LiveShopReturnsModal({
 
 export type LiveShopWalletModalProps = {
   open: boolean;
+  storeSlug?: string;
   unifiedPalette: UnifiedPalette;
   displayStoreName: string;
   loadingWallet: boolean;
@@ -955,11 +959,13 @@ export type LiveShopWalletModalProps = {
   walletTransactions: StorefrontWalletTransaction[];
   resolvedCurrency: StorefrontCurrencyMeta;
   onRefresh: () => void;
+  onBalanceUpdated?: (newBalancePaise: number) => void;
   onClose: () => void;
 };
 
 export function LiveShopWalletModal({
   open,
+  storeSlug = "",
   unifiedPalette,
   displayStoreName,
   loadingWallet,
@@ -967,6 +973,7 @@ export function LiveShopWalletModal({
   walletTransactions,
   resolvedCurrency,
   onRefresh,
+  onBalanceUpdated,
   onClose,
 }: LiveShopWalletModalProps) {
   if (!open) return null;
@@ -1038,9 +1045,22 @@ export function LiveShopWalletModal({
               {formatPaise(walletBalancePaise, resolvedCurrency)}
             </div>
             <p className="text-[11px]" style={{ color: unifiedPalette.muted }}>
-              Approved return refunds credited to Store Wallet appear here instantly.
+              Use your Store Wallet for instant checkout &amp; automatic daily subscription deliveries.
             </p>
           </div>
+
+          {storeSlug ? (
+            <WalletTopupStrip
+              storeSlug={storeSlug}
+              palette={unifiedPalette}
+              currency={resolvedCurrency}
+              compact={true}
+              onBalanceUpdated={(newBal) => {
+                onBalanceUpdated?.(newBal);
+                onRefresh();
+              }}
+            />
+          ) : null}
 
           <div className="space-y-2">
             <div
@@ -1146,6 +1166,97 @@ export function LiveShopWalletModal({
               </div>
             )}
           </div>
+        </div>
+
+        <div
+          className="flex justify-end px-5 py-3 border-t shrink-0"
+          style={{ borderColor: unifiedPalette.border }}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 rounded-xl px-4 text-xs font-bold cursor-pointer hover:opacity-95"
+            style={{
+              backgroundColor: unifiedPalette.primary,
+              color: unifiedPalette.primaryInk,
+            }}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export type LiveShopSubscriptionsModalProps = {
+  open: boolean;
+  storeSlug: string;
+  unifiedPalette: UnifiedPalette;
+  displayStoreName: string;
+  walletBalancePaise: number;
+  resolvedCurrency: StorefrontCurrencyMeta;
+  onWalletBalanceChange: (newBalancePaise: number) => void;
+  onClose: () => void;
+};
+
+export function LiveShopSubscriptionsModal({
+  open,
+  storeSlug,
+  unifiedPalette,
+  displayStoreName,
+  walletBalancePaise,
+  resolvedCurrency,
+  onWalletBalanceChange,
+  onClose,
+}: LiveShopSubscriptionsModalProps) {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div
+        className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
+        style={{
+          backgroundColor: unifiedPalette.surface,
+          borderColor: unifiedPalette.border,
+          color: unifiedPalette.text,
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-5 py-4 shrink-0"
+          style={{ borderColor: unifiedPalette.border }}
+        >
+          <div className="flex items-center gap-2">
+            <Repeat size={18} style={{ color: unifiedPalette.primary }} />
+            <div>
+              <h3 className="text-sm font-bold" style={{ color: unifiedPalette.text }}>
+                My Subscriptions
+              </h3>
+              <p className="text-[11px]" style={{ color: unifiedPalette.muted }}>
+                Daily essentials &amp; morning deliveries at {displayStoreName}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
+            style={{ color: unifiedPalette.muted }}
+            aria-label="Close subscriptions"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5">
+          <MySubscriptionsPanel
+            storeSlug={storeSlug}
+            palette={unifiedPalette}
+            currency={resolvedCurrency}
+            walletBalancePaise={walletBalancePaise}
+            onWalletBalanceChange={onWalletBalanceChange}
+            compact={true}
+          />
         </div>
 
         <div

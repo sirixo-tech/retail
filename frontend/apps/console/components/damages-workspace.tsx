@@ -18,6 +18,13 @@ import { IconActionButton } from "./procurement/icon-action-button";
 
 type StoreOption = { id: string; name: string; type?: string };
 type SupplierOption = { id: string; name: string };
+type BatchOpt = {
+  id: string;
+  batch_number: string;
+  expiry_date?: string | null;
+  qty_remaining: number;
+};
+
 type ProductOption = {
   id: string;
   name?: string;
@@ -26,6 +33,7 @@ type ProductOption = {
   on_hand?: number;
   stock?: number;
   cost_paise?: number;
+  batches?: BatchOpt[];
 };
 
 type DamageRow = {
@@ -56,7 +64,11 @@ type DamageDraftLine = {
   stock: number;
   qty: number;
   unit_cost_paise: number;
+  batch_id?: string;
+  batches?: BatchOpt[];
 };
+
+type DamageResolutionKind = "return" | "replacement" | "internal_spoilage";
 
 type RetailerReturnStatus =
   | "dispatched_back"
@@ -67,6 +79,7 @@ type RetailerReturnStatus =
 
 const STATUS_LABELS: Record<string, string> = {
   requested: "Requested",
+  written_off: "Written Off (Internal Spoilage)",
   supplier_acknowledged: "Supplier Acknowledged",
   pickup_scheduled: "Pickup Scheduled",
   dispatched_back: "Dispatched Back",
@@ -90,8 +103,9 @@ function getCsrf(): string {
   );
 }
 
-function normalizeRequestType(d: Pick<DamageRow, "request_type" | "resolution_type">): "return" | "replacement" {
+function normalizeRequestType(d: Pick<DamageRow, "request_type" | "resolution_type">): DamageResolutionKind {
   const raw = String(d.request_type || d.resolution_type || "return").toLowerCase();
+  if (raw === "internal_spoilage") return "internal_spoilage";
   return raw === "replacement" ? "replacement" : "return";
 }
 
@@ -102,6 +116,7 @@ function statusPillClasses(status: string): string {
     case "debit_note_issued":
       return "bg-ok-soft text-ok";
     case "rejected":
+    case "written_off":
       return "bg-danger-soft text-danger";
     case "dispatched_back":
     case "replacement_dispatched":
@@ -132,7 +147,7 @@ export function DamagesWorkspace({
   const [supplierId, setSupplierId] = useState("");
   const [supplierError, setSupplierError] = useState<string | null>(null);
   const [linkedPoId, setLinkedPoId] = useState<string | null>(null);
-  const [resolutionType, setResolutionType] = useState<"return" | "replacement">("return");
+  const [resolutionType, setResolutionType] = useState<DamageResolutionKind>("return");
   const [segregateFromSellable, setSegregateFromSellable] = useState(true);
   const [note, setNote] = useState("");
   const [productQuery, setProductQuery] = useState("");
@@ -148,18 +163,21 @@ export function DamagesWorkspace({
   const [filterTo, setFilterTo] = useState("");
   const [filterStore, setFilterStore] = useState("");
   const [filterSupplier, setFilterSupplier] = useState("");
-  const [filterResolution, setFilterResolution] = useState<"" | "return" | "replacement">("");
+  const [filterResolution, setFilterResolution] = useState<"" | DamageResolutionKind>("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterSearch, setFilterSearch] = useState("");
 
   const resolutionCounts = useMemo(() => {
     let returns = 0;
     let replacements = 0;
+    let spoilage = 0;
     for (const d of damages) {
-      if (normalizeRequestType(d) === "replacement") replacements++;
+      const k = normalizeRequestType(d);
+      if (k === "replacement") replacements++;
+      else if (k === "internal_spoilage") spoilage++;
       else returns++;
     }
-    return { all: damages.length, returns, replacements };
+    return { all: damages.length, returns, replacements, spoilage };
   }, [damages]);
 
   const filteredDamages = useMemo(() => {
@@ -307,6 +325,7 @@ export function DamagesWorkspace({
     if (lines.some((l) => l.store_item_id === p.id)) {
       setLines((prev) => prev.map((l) => (l.store_item_id === p.id ? { ...l, qty: l.qty + 1 } : l)));
     } else {
+      const initialBatches = Array.isArray(p.batches) ? p.batches : [];
       setLines((prev) => [
         ...prev,
         {
@@ -316,8 +335,40 @@ export function DamagesWorkspace({
           stock: Number(p.on_hand ?? p.stock ?? 0),
           qty: 1,
           unit_cost_paise: Number(p.cost_paise ?? 0),
+          batch_id: "",
+          batches: initialBatches,
         },
       ]);
+      if (initialBatches.length === 0) {
+        fetch(`/api/v1/inventory/items/${encodeURIComponent(p.id)}/batches`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((body) => {
+            const rows = Array.isArray(body?.data) ? body.data : [];
+            const active: BatchOpt[] = rows
+              .filter(
+                (b: any) =>
+                  String(b.status ?? "active").toLowerCase() === "active" &&
+                  Number(b.qty_remaining ?? 0) > 0,
+              )
+              .map((b: any) => ({
+                id: String(b.id),
+                batch_number: String(b.batch_number || "BATCH"),
+                expiry_date: b.expiry_date ?? null,
+                qty_remaining: Number(b.qty_remaining ?? 0),
+              }));
+            if (active.length > 0) {
+              setLines((prev) =>
+                prev.map((l) =>
+                  l.store_item_id === p.id ? { ...l, batches: active } : l,
+                ),
+              );
+            }
+          })
+          .catch(() => {});
+      }
     }
     setProductQuery("");
     setProductResults([]);
@@ -328,14 +379,16 @@ export function DamagesWorkspace({
     setError(null);
     setSuccess(null);
 
+    const isInternalSpoilage = resolutionType === "internal_spoilage";
+
     if (!storeId) {
       const msg = "Select a warehouse or store location.";
       setError(msg);
       notify.error(msg);
       return;
     }
-    if (!supplierId) {
-      const msg = "Select a supplier — supplier return/replacement claims require a valid supplier.";
+    if (!isInternalSpoilage && !supplierId) {
+      const msg = "Select a supplier — supplier return/replacement claims require a valid supplier (or choose Internal Store Spoilage).";
       setSupplierError(msg);
       setError(msg);
       notify.error(msg);
@@ -365,13 +418,14 @@ export function DamagesWorkspace({
           },
           body: JSON.stringify({
             store_id: storeId,
-            supplier_id: supplierId,
-            purchase_order_id: linkedPoId || null,
+            supplier_id: isInternalSpoilage ? null : supplierId,
+            purchase_order_id: isInternalSpoilage ? null : linkedPoId || null,
             store_item_id: line.store_item_id,
-            request_type: resolutionType === "replacement" ? "replacement" : "return",
+            batch_id: line.batch_id || null,
+            request_type: resolutionType,
             qty: line.qty,
             unit_cost_paise: line.unit_cost_paise,
-            reason: note.trim() || `Damaged stock reported on ${date}`,
+            reason: note.trim() || `${isInternalSpoilage ? "Internal store spoilage" : "Damaged stock"} reported on ${date}`,
             segregate_from_sellable: segregateFromSellable,
           }),
         });
@@ -550,20 +604,31 @@ export function DamagesWorkspace({
               </select>
             </label>
             <label className="block text-[12px] font-semibold text-ink">
-              <span className="text-danger">*</span> Supplier
+              {resolutionType === "internal_spoilage" ? (
+                <span className="text-ink-2">Supplier (Not Required)</span>
+              ) : (
+                <>
+                  <span className="text-danger">*</span> Supplier
+                </>
+              )}
               <select
-                required
+                required={resolutionType !== "internal_spoilage"}
+                disabled={resolutionType === "internal_spoilage"}
                 aria-invalid={Boolean(supplierError)}
-                value={supplierId}
+                value={resolutionType === "internal_spoilage" ? "" : supplierId}
                 onChange={(e) => {
                   setSupplierId(e.target.value);
                   if (e.target.value) setSupplierError(null);
                 }}
-                className={`mt-1 h-10 w-full rounded-xl border bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent ${
+                className={`mt-1 h-10 w-full rounded-xl border bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-55 ${
                   supplierError ? "border-danger" : "border-line"
                 }`}
               >
-                <option value="">Choose Supplier</option>
+                <option value="">
+                  {resolutionType === "internal_spoilage"
+                    ? "Internal Write-Off (No Supplier)"
+                    : "Choose Supplier"}
+                </option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -578,11 +643,16 @@ export function DamagesWorkspace({
               Resolution
               <select
                 value={resolutionType}
-                onChange={(e) => setResolutionType(e.target.value as "return" | "replacement")}
+                onChange={(e) => {
+                  const next = e.target.value as DamageResolutionKind;
+                  setResolutionType(next);
+                  if (next === "internal_spoilage") setSupplierError(null);
+                }}
                 className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
               >
                 <option value="return">Return to Supplier (Debit Note)</option>
                 <option value="replacement">Request Replacement</option>
+                <option value="internal_spoilage">Internal Store Spoilage / Damage (No Supplier)</option>
               </select>
             </label>
           </div>
@@ -638,6 +708,7 @@ export function DamagesWorkspace({
                 <thead>
                   <tr className="border-b border-line bg-surface-muted/60 text-[12px] font-semibold text-ink">
                     <th className="px-3 py-2.5">Product Name</th>
+                    <th className="w-48 px-3 py-2.5">Batch # (Optional)</th>
                     <th className="w-28 px-3 py-2.5">Stock</th>
                     <th className="w-32 px-3 py-2.5">Quantity</th>
                     <th className="w-20 px-3 py-2.5 text-center">Action</th>
@@ -646,7 +717,7 @@ export function DamagesWorkspace({
                 <tbody className="divide-y divide-line">
                   {!lines.length ? (
                     <tr>
-                      <td colSpan={4} className="py-12 text-center text-ink-2">
+                      <td colSpan={5} className="py-12 text-center text-ink-2">
                         <Package className="mx-auto mb-2 h-8 w-8 text-ink-3" />
                         No data Available
                       </td>
@@ -657,6 +728,33 @@ export function DamagesWorkspace({
                         <td className="px-3 py-2.5 font-medium text-ink">
                           {l.name}
                           {l.sku ? <div className="text-[11px] text-ink-2">{l.sku}</div> : null}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {l.batches && l.batches.length > 0 ? (
+                            <select
+                              value={l.batch_id || ""}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((x) =>
+                                    x.store_item_id === l.store_item_id
+                                      ? { ...x, batch_id: e.target.value }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="h-9 w-full rounded-lg border border-line bg-bg px-2 text-xs text-ink outline-none focus:border-accent"
+                            >
+                              <option value="">Auto / None</option>
+                              {l.batches.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.batch_number} ({b.qty_remaining}
+                                  {b.expiry_date ? ` · ${b.expiry_date.slice(0, 10)}` : ""})
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-xs text-ink-3">—</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-ink-2">{l.stock}</td>
                         <td className="px-3 py-2.5">
@@ -735,6 +833,7 @@ export function DamagesWorkspace({
                 { id: "", label: "All Claims", count: resolutionCounts.all },
                 { id: "return", label: "Return (Debit Note)", count: resolutionCounts.returns },
                 { id: "replacement", label: "Replacement", count: resolutionCounts.replacements },
+                { id: "internal_spoilage", label: "Internal Spoilage", count: resolutionCounts.spoilage },
               ] as const
             ).map((chip) => {
               const active = filterResolution === chip.id;
@@ -811,12 +910,13 @@ export function DamagesWorkspace({
               Resolution
               <select
                 value={filterResolution}
-                onChange={(e) => setFilterResolution(e.target.value as "" | "return" | "replacement")}
+                onChange={(e) => setFilterResolution(e.target.value as "" | DamageResolutionKind)}
                 className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 text-[12.5px] text-ink outline-none focus:border-accent"
               >
                 <option value="">All Resolutions</option>
                 <option value="return">Return (Debit Note)</option>
                 <option value="replacement">Replacement</option>
+                <option value="internal_spoilage">Internal Store Spoilage</option>
               </select>
             </label>
             <label className="block text-[11.5px] font-medium text-ink-2">
@@ -828,6 +928,7 @@ export function DamagesWorkspace({
               >
                 <option value="">All Statuses</option>
                 <option value="requested">Requested</option>
+                <option value="written_off">Written Off (Internal Spoilage)</option>
                 <option value="supplier_acknowledged">Supplier Acknowledged</option>
                 <option value="pickup_scheduled">Pickup Scheduled</option>
                 <option value="dispatched_back">Dispatched Back</option>
@@ -926,10 +1027,20 @@ export function DamagesWorkspace({
                               <div className="max-w-[200px] truncate text-[11px] text-ink-2">{d.reason}</div>
                             ) : null}
                           </td>
-                          <td className="px-4 py-3 text-ink">{d.supplier_name || "—"}</td>
+                          <td className="px-4 py-3 text-ink">
+                            {reqType === "internal_spoilage" ? (
+                              <span className="text-xs italic text-ink-2">Internal Store Write-Off</span>
+                            ) : (
+                              d.supplier_name || "—"
+                            )}
+                          </td>
                           <td className="px-4 py-3 font-semibold text-ink tabular-nums">{d.qty}</td>
                           <td className="px-4 py-3 text-ink-2 whitespace-nowrap">
-                            {reqType === "replacement" ? "Replacement" : "Return (Debit Note)"}
+                            {reqType === "replacement"
+                              ? "Replacement"
+                              : reqType === "internal_spoilage"
+                                ? "Internal Spoilage"
+                                : "Return (Debit Note)"}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span
@@ -991,6 +1102,8 @@ export function DamagesWorkspace({
                                 />
                               ) : status === "resolved" ? (
                                 <span className="text-[11.5px] font-semibold text-ok">Resolved</span>
+                              ) : status === "written_off" ? (
+                                <span className="text-[11.5px] font-semibold text-danger">Written Off</span>
                               ) : status === "rejected" ? (
                                 <span className="text-[11.5px] font-semibold text-danger">Rejected</span>
                               ) : null}

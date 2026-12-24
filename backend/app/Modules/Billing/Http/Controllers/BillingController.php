@@ -42,7 +42,7 @@ class BillingController
         $tenantId = (string) $request->session()->get('tenant_id');
         // Canonical seeded feature keys (FLOW-10 / ARCH-004)
         $keys = [
-            'module.customers', 'module.khata', 'module.loyalty', 'module.delivery',
+            'module.customers', 'module.loyalty', 'module.delivery',
             'module.offline_pos', 'module.ai_reports', 'module.ai_assistant',
             'module.ai_product_create', 'module.reports_advanced', 'module.accounting_export',
             'module.storefront', 'module.pos', 'module.inventory', 'module.price_lists',
@@ -64,6 +64,33 @@ class BillingController
         $flags['shared_catalog_enabled'] = SharedCatalogStatus::isEnabled();
 
         return ApiResponse::ok($flags);
+    }
+
+    public function summary(Request $request): JsonResponse
+    {
+        $tenantId = (string) ($request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: (app(TenantContext::class)->id() ?? ''));
+        $row = $tenantId !== '' ? $this->subscriptionRow($tenantId) : null;
+        if (! $row) {
+            return ApiResponse::ok([
+                'subscription' => null,
+                'status' => 'none',
+                'is_trial' => false,
+                'is_trial_expired' => false,
+                'trial_days_remaining' => 0,
+                'trial_ends_at' => null,
+                'plan' => null,
+                'plan_code' => null,
+                'billing_context' => $tenantId !== '' ? $this->entitlements->billingContext($tenantId) : null,
+            ]);
+        }
+
+        $presented = $this->present($row, $tenantId);
+
+        return ApiResponse::ok(array_merge($presented, [
+            'subscription' => $presented,
+        ]));
     }
 
     public function subscription(Request $request): JsonResponse
@@ -2616,13 +2643,6 @@ class BillingController
                     'name' => 'POS Digital Receipt Link',
                     'dlt_template_id' => '1207168900055667788',
                     'content' => 'Thank you for shopping at {{#var#}}! Your bill {{#var#}} for Rs. {{#var#}} is ready: {{#var#}} - SELFXR',
-                    'active' => true,
-                ],
-                [
-                    'key' => 'khata_reminder',
-                    'name' => 'Customer Khata Due Reminder',
-                    'dlt_template_id' => '1207168900099001122',
-                    'content' => 'Dear {{#var#}}, your credit balance of Rs. {{#var#}} at {{#var#}} is due. Kindly settle at the store or via UPI. - SELFXR',
                     'active' => true,
                 ],
             ],

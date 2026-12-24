@@ -245,7 +245,6 @@ class InvoiceOrder
                         'name' => $lockedOrder->customer_name ?: 'Online Customer',
                         'phone_e164' => $phoneKey,
                         'email' => $snapshot['email'] ?? null,
-                        'khata_balance_paise' => 0,
                         'loyalty_points' => 0,
                         'created_at' => now(),
                         'updated_at' => now(),

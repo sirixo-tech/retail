@@ -1697,8 +1697,10 @@ class PublicShopController
             if ($storeFilter !== '') {
                 $query->where(function ($q) use ($storeFilter) {
                     $q->where('stores.public_slug', $storeFilter)
-                        ->orWhere('tenants.slug', $storeFilter)
-                        ->orWhere('stores.id', $storeFilter);
+                        ->orWhere('tenants.slug', $storeFilter);
+                    if (Str::isUuid($storeFilter)) {
+                        $q->orWhere('stores.id', $storeFilter);
+                    }
                 });
             }
 

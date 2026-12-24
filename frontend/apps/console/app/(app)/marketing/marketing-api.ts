@@ -96,7 +96,6 @@ export type SegmentCriteriaKey =
   | "frequent"
   | "inactive"
   | "new_customers"
-  | "khata"
   | "loyalty_tier";
 
 export interface SegmentRules {

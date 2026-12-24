@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   ClipboardCheck,
   Download,
+  Eye,
   History,
   PackagePlus,
   RefreshCw,
@@ -440,18 +441,19 @@ function StockMovementsInner() {
                 <th className="px-4 py-3 text-right">Qty</th>
                 <th className="px-4 py-3">Source</th>
                 <th className="px-4 py-3">Note</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-muted">
+                  <td colSpan={8} className="px-4 py-12 text-center text-muted">
                     Loading stock movements...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-14 text-center">
+                  <td colSpan={8} className="px-4 py-14 text-center">
                     <div className="mx-auto flex max-w-sm flex-col items-center gap-2">
                       <History className="h-8 w-8 text-muted/60" />
                       <p className="text-sm font-semibold text-ink">No stock movements found</p>
@@ -538,6 +540,16 @@ function StockMovementsInner() {
                       </td>
                       <td className="max-w-xs truncate px-4 py-3 text-muted" title={r.note}>
                         {r.note || "—"}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <Link
+                          href={`/inventory/movements/${encodeURIComponent(r.id)}`}
+                          title="View movement details"
+                          aria-label={`View movement details for ${r.item_name}`}
+                          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-600 transition hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400 dark:hover:bg-amber-500/20"
+                        >
+                          <Eye className="size-4" />
+                        </Link>
                       </td>
                     </tr>
                   );

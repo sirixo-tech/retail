@@ -1,6 +1,6 @@
 "use client";
 
-import { cn } from "@selfx/ui";
+import { cn, getStatusStyle, type StatusColorKey } from "@selfx/ui";
 import {
   Check,
   CheckCircle2,
@@ -12,6 +12,142 @@ import {
   Truck,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+
+const STAGE_THEME: Record<
+  StatusColorKey,
+  {
+    strip: string;
+    iconBox: string;
+    ping: string;
+    livePill: string;
+    liveDot: string;
+    rail: string;
+    completedCircle: string;
+    currentCircle: string;
+    currentText: string;
+    timelineDot: string;
+  }
+> = {
+  amber: {
+    strip: "bg-gradient-to-r from-amber-500 to-orange-500",
+    iconBox: "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300",
+    ping: "bg-amber-500/25",
+    livePill: "bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200",
+    liveDot: "bg-amber-500",
+    rail: "bg-gradient-to-r from-amber-500 to-orange-500",
+    completedCircle: "border-amber-600 bg-amber-600 text-white shadow-sm",
+    currentCircle: "border-amber-500 bg-amber-50 text-amber-700 ring-4 ring-amber-500/15 dark:bg-amber-950 dark:text-amber-300",
+    currentText: "text-amber-700 dark:text-amber-400",
+    timelineDot: "border-amber-500 bg-amber-500 ring-4 ring-amber-500/15",
+  },
+  blue: {
+    strip: "bg-gradient-to-r from-blue-600 to-sky-500",
+    iconBox: "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
+    ping: "bg-blue-500/25",
+    livePill: "bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200",
+    liveDot: "bg-blue-600",
+    rail: "bg-gradient-to-r from-blue-600 to-sky-500",
+    completedCircle: "border-blue-600 bg-blue-600 text-white shadow-sm",
+    currentCircle: "border-blue-600 bg-blue-50 text-blue-700 ring-4 ring-blue-500/15 dark:bg-blue-950 dark:text-blue-300",
+    currentText: "text-blue-700 dark:text-blue-400",
+    timelineDot: "border-blue-600 bg-blue-600 ring-4 ring-blue-500/15",
+  },
+  indigo: {
+    strip: "bg-gradient-to-r from-indigo-600 to-blue-500",
+    iconBox: "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
+    ping: "bg-indigo-500/25",
+    livePill: "bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200",
+    liveDot: "bg-indigo-600",
+    rail: "bg-gradient-to-r from-indigo-600 to-blue-500",
+    completedCircle: "border-indigo-600 bg-indigo-600 text-white shadow-sm",
+    currentCircle: "border-indigo-600 bg-indigo-50 text-indigo-700 ring-4 ring-indigo-500/15 dark:bg-indigo-950 dark:text-indigo-300",
+    currentText: "text-indigo-700 dark:text-indigo-400",
+    timelineDot: "border-indigo-600 bg-indigo-600 ring-4 ring-indigo-500/15",
+  },
+  violet: {
+    strip: "bg-gradient-to-r from-violet-600 to-indigo-500",
+    iconBox: "bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300",
+    ping: "bg-violet-500/25",
+    livePill: "bg-violet-50 text-violet-800 dark:bg-violet-950/60 dark:text-violet-200",
+    liveDot: "bg-violet-600",
+    rail: "bg-gradient-to-r from-violet-600 to-indigo-500",
+    completedCircle: "border-violet-600 bg-violet-600 text-white shadow-sm",
+    currentCircle: "border-violet-600 bg-violet-50 text-violet-700 ring-4 ring-violet-500/15 dark:bg-violet-950 dark:text-violet-300",
+    currentText: "text-violet-700 dark:text-violet-400",
+    timelineDot: "border-violet-600 bg-violet-600 ring-4 ring-violet-500/15",
+  },
+  sky: {
+    strip: "bg-gradient-to-r from-sky-500 to-cyan-500",
+    iconBox: "bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300",
+    ping: "bg-sky-500/25",
+    livePill: "bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200",
+    liveDot: "bg-sky-500",
+    rail: "bg-gradient-to-r from-sky-500 to-cyan-500",
+    completedCircle: "border-sky-600 bg-sky-600 text-white shadow-sm",
+    currentCircle: "border-sky-500 bg-sky-50 text-sky-700 ring-4 ring-sky-500/15 dark:bg-sky-950 dark:text-sky-300",
+    currentText: "text-sky-700 dark:text-sky-400",
+    timelineDot: "border-sky-500 bg-sky-500 ring-4 ring-sky-500/15",
+  },
+  teal: {
+    strip: "bg-gradient-to-r from-teal-600 to-emerald-500",
+    iconBox: "bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
+    ping: "bg-teal-500/25",
+    livePill: "bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200",
+    liveDot: "bg-teal-600",
+    rail: "bg-gradient-to-r from-teal-600 to-emerald-500",
+    completedCircle: "border-teal-600 bg-teal-600 text-white shadow-sm",
+    currentCircle: "border-teal-600 bg-teal-50 text-teal-700 ring-4 ring-teal-500/15 dark:bg-teal-950 dark:text-teal-300",
+    currentText: "text-teal-700 dark:text-teal-400",
+    timelineDot: "border-teal-600 bg-teal-600 ring-4 ring-teal-500/15",
+  },
+  emerald: {
+    strip: "bg-gradient-to-r from-emerald-600 to-teal-500",
+    iconBox: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+    ping: "bg-emerald-500/25",
+    livePill: "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200",
+    liveDot: "bg-emerald-600",
+    rail: "bg-gradient-to-r from-emerald-600 to-teal-500",
+    completedCircle: "border-emerald-600 bg-emerald-600 text-white shadow-sm",
+    currentCircle: "border-emerald-600 bg-emerald-50 text-emerald-700 ring-4 ring-emerald-500/15 dark:bg-emerald-950 dark:text-emerald-300",
+    currentText: "text-emerald-700 dark:text-emerald-400",
+    timelineDot: "border-emerald-600 bg-emerald-600 ring-4 ring-emerald-500/15",
+  },
+  rose: {
+    strip: "bg-rose-600",
+    iconBox: "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300",
+    ping: "bg-rose-500/25",
+    livePill: "bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200",
+    liveDot: "bg-rose-600",
+    rail: "bg-rose-600",
+    completedCircle: "border-rose-600 bg-rose-600 text-white shadow-sm",
+    currentCircle: "border-rose-600 bg-rose-50 text-rose-700 ring-4 ring-rose-500/15 dark:bg-rose-950 dark:text-rose-300",
+    currentText: "text-rose-700 dark:text-rose-400",
+    timelineDot: "border-rose-600 bg-rose-600 ring-4 ring-rose-500/15",
+  },
+  slate: {
+    strip: "bg-slate-500",
+    iconBox: "bg-slate-100 text-slate-700 dark:bg-zinc-900 dark:text-zinc-300",
+    ping: "bg-slate-500/25",
+    livePill: "bg-slate-100 text-slate-700 dark:bg-zinc-900 dark:text-zinc-300",
+    liveDot: "bg-slate-500",
+    rail: "bg-slate-500",
+    completedCircle: "border-slate-600 bg-slate-600 text-white shadow-sm",
+    currentCircle: "border-slate-500 bg-slate-100 text-slate-700 ring-4 ring-slate-500/15 dark:bg-zinc-800 dark:text-zinc-200",
+    currentText: "text-slate-700 dark:text-zinc-300",
+    timelineDot: "border-slate-500 bg-slate-500 ring-4 ring-slate-500/15",
+  },
+};
+
+function resolveStepColor(keyOrIcon: string): StatusColorKey {
+  const k = keyOrIcon.toLowerCase();
+  if (k.includes("cancel") || k.includes("reject")) return "rose";
+  if (k.includes("receive") || k.includes("clear") || k.includes("paid")) return "emerald";
+  if (k.includes("deliver") || k.includes("dispatch") || k.includes("transit")) return "teal";
+  if (k.includes("confirm") || k.includes("order")) return "blue";
+  if (k.includes("quote")) return "violet";
+  if (k.includes("request") || k.includes("new") || k.includes("pending")) return "amber";
+  return getStatusStyle(k).color;
+}
 
 export interface TrackingStep {
   key: string;
@@ -75,35 +211,24 @@ export function PoTrackingStepper({
         ? 100
         : (clampedIndex / (steps.length - 1)) * 100;
 
+  const activeStageKey = cancelled
+    ? "cancelled"
+    : currentStepIndex >= steps.length
+      ? "received"
+      : steps[clampedIndex]?.key || steps[clampedIndex]?.icon || "requested";
+  const theme = STAGE_THEME[resolveStepColor(activeStageKey)];
+
   return (
     <div className="relative overflow-hidden rounded-[20px] border border-line bg-surface p-6 shadow-[0_2px_10px_rgba(20,18,43,0.04)]">
       {/* Subtle animated gradient accent top strip */}
-      <div
-        className={cn(
-          "absolute inset-x-0 top-0 h-1 transition-all duration-700",
-          cancelled
-            ? "bg-rose-500"
-            : currentStepIndex >= steps.length
-              ? "bg-gradient-to-r from-[#6D28D9] via-violet-500 to-emerald-500"
-              : "bg-gradient-to-r from-[#6D28D9] via-violet-500 to-indigo-400",
-        )}
-      />
+      <div className={cn("absolute inset-x-0 top-0 h-1 transition-all duration-700", theme.strip)} />
 
       {/* Live Status Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div
-            className={cn(
-              "relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]",
-              cancelled
-                ? "bg-[#FFE4E6] text-[#9F1239] dark:bg-rose-950/60 dark:text-rose-300"
-                : currentStepIndex >= steps.length
-                  ? "bg-[#D1FAE5] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : "bg-[#F1EAFE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300",
-            )}
-          >
+          <div className={cn("relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]", theme.iconBox)}>
             {!cancelled && currentStepIndex < steps.length ? (
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-[12px] bg-[#6D28D9]/20 opacity-60 [animation-duration:2.6s]" />
+              <span className={cn("absolute inline-flex h-full w-full animate-ping rounded-[12px] opacity-60 [animation-duration:2.6s]", theme.ping)} />
             ) : null}
             {currentStepIndex >= steps.length ? (
               <CheckCircle2 className="relative h-5 w-5" />
@@ -115,8 +240,8 @@ export function PoTrackingStepper({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-[16px] font-bold tracking-tight text-ink">{headline}</h2>
               {!cancelled && currentStepIndex < steps.length ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1EAFE] px-2.5 py-0.5 text-[11px] font-semibold text-[#5B21B6] dark:bg-violet-950/60 dark:text-violet-200">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#6D28D9] animate-pulse" />
+                <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold", theme.livePill)}>
+                  <span className={cn("h-1.5 w-1.5 rounded-full animate-pulse", theme.liveDot)} />
                   Live Tracking
                 </span>
               ) : null}
@@ -130,7 +255,7 @@ export function PoTrackingStepper({
           <div className="flex flex-wrap items-center gap-2">
             {etaLabel ? (
               <span className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-surface-muted/70 px-3 py-1.5 text-[12px] font-semibold text-ink">
-                <Clock className="h-3.5 w-3.5 text-[#6D28D9] dark:text-violet-400" />
+                <Clock className={cn("h-3.5 w-3.5", theme.currentText)} />
                 ETA: {etaLabel}
               </span>
             ) : null}
@@ -153,10 +278,10 @@ export function PoTrackingStepper({
       <div className="mt-7 px-1 sm:px-3">
         <div className="relative">
           {/* Background Rail */}
-          <div className="absolute left-5 right-5 top-5 hidden h-[3px] rounded-full bg-[#E8E6F3] dark:bg-slate-800 sm:block" />
+          <div className="absolute left-5 right-5 top-5 hidden h-[3px] rounded-full bg-line sm:block" />
           {/* Animated Fill Rail */}
           <div
-            className="absolute left-5 top-5 hidden h-[3px] rounded-full bg-gradient-to-r from-[#6D28D9] to-violet-500 transition-all duration-700 ease-out sm:block"
+            className={cn("absolute left-5 top-5 hidden h-[3px] rounded-full transition-all duration-700 ease-out sm:block", theme.rail)}
             style={{ width: mounted ? `calc((100% - 40px) * ${fillPct / 100})` : "0%" }}
           />
 
@@ -165,6 +290,7 @@ export function PoTrackingStepper({
               const isCompleted = !cancelled && idx < currentStepIndex;
               const isCurrent = !cancelled && idx === currentStepIndex;
               const isFuture = cancelled || idx > currentStepIndex;
+              const stepTheme = STAGE_THEME[resolveStepColor(step.key || step.icon)];
 
               return (
                 <li
@@ -177,16 +303,16 @@ export function PoTrackingStepper({
                 >
                   <div className="relative flex items-center justify-center">
                     {isCurrent ? (
-                      <span className="absolute inline-flex h-12 w-12 animate-ping rounded-full bg-[#6D28D9]/25 [animation-duration:2.2s]" />
+                      <span className={cn("absolute inline-flex h-12 w-12 animate-ping rounded-full [animation-duration:2.2s]", stepTheme.ping)} />
                     ) : null}
                     <span
                       className={cn(
                         "relative z-10 flex h-10 w-10 items-center justify-center rounded-full border-2 transition-all duration-500",
                         isCompleted
-                          ? "border-[#6D28D9] bg-[#6D28D9] text-white shadow-[0_4px_12px_rgba(109,40,217,0.3)]"
+                          ? theme.completedCircle
                           : isCurrent
-                            ? "border-[#6D28D9] bg-[#F1EAFE] text-[#6D28D9] ring-4 ring-[#6D28D9]/15 dark:bg-violet-950 dark:text-violet-300"
-                            : "border-line bg-surface text-muted dark:bg-slate-900",
+                            ? stepTheme.currentCircle
+                            : "border-line bg-surface text-muted",
                       )}
                     >
                       {isCompleted ? <Check className="h-4 w-4 stroke-[2.75]" /> : STEP_ICONS[step.icon]}
@@ -205,7 +331,7 @@ export function PoTrackingStepper({
                     {step.sublabel ? (
                       <p className="mt-0.5 text-[11.5px] text-muted">{step.sublabel}</p>
                     ) : isCurrent ? (
-                      <p className="mt-0.5 text-[11px] font-semibold text-[#6D28D9] dark:text-violet-400">
+                      <p className={cn("mt-0.5 text-[11px] font-semibold", stepTheme.currentText)}>
                         In progress
                       </p>
                     ) : isCompleted ? (
@@ -263,17 +389,18 @@ export function PoActivityTimeline({ logs }: { logs: StatusLogEntry[] }) {
         </span>
       </div>
 
-      <ol className="relative space-y-4 border-l-2 border-[#E8E6F3] pl-5 dark:border-slate-800">
+      <ol className="relative space-y-4 border-l-2 border-line pl-5">
         {ordered.map((log, idx) => {
           const isLatest = idx === 0;
+          const logTheme = STAGE_THEME[resolveStepColor(log.to_stage)];
           return (
             <li key={log.id} className="relative">
               <span
                 className={cn(
                   "absolute -left-[27px] top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border-2",
                   isLatest
-                    ? "border-[#6D28D9] bg-[#6D28D9] ring-4 ring-[#6D28D9]/15"
-                    : "border-[#6D28D9]/50 bg-surface dark:bg-slate-900",
+                    ? logTheme.timelineDot
+                    : "border-line bg-surface",
                 )}
               />
               <div className="flex flex-wrap items-baseline justify-between gap-2">

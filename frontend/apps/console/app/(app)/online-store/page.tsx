@@ -68,7 +68,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { notify } from "@selfx/ui";
+import { StickySettingsSaveBar, notify } from "@selfx/ui";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import {
   BannerStudio,
@@ -948,7 +948,6 @@ interface CustomerRow {
   email?: string | null;
   gstin?: string | null;
   loyalty_points?: number;
-  khata_balance_paise?: number;
   orders_count?: number;
   total_spend_paise?: number;
   total_spent_paise?: number;
@@ -1652,21 +1651,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
     setCopiedPublicLink(id);
     window.setTimeout(() => setCopiedPublicLink((cur) => (cur === id ? null : cur)), 2000);
   }
-
-  const saveAllSettingsRef = useRef<() => Promise<void> | void>(() => {});
-  saveAllSettingsRef.current = saveAllSettings;
-
-  useEffect(() => {
-    if (activeSection !== "settings" || settingsTab === "delivery") return;
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void saveAllSettingsRef.current();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSection, settingsTab]);
 
   async function persistConfigImmediately(nextConfig: OnlineStoreConfig, customToast?: string) {
     editedDuringLoad.current = true;
@@ -4626,7 +4610,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                               {
                                 id: "store_wallet",
                                 title: "Store Credit / Wallet",
-                                desc: "Instant credit to the customer's store wallet / khata ledger for future purchases.",
+                                desc: "Instant credit to the customer's store wallet balance for future purchases.",
                                 icon: Wallet,
                               },
                               {
@@ -4885,41 +4869,16 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
             })() : null}
             </div>
 
-            {/* Unified Sticky Bottom Save Bar (Images 1–6) */}
+            {/* Unified Sticky Bottom Save Bar */}
             {settingsTab !== "delivery" ? (
-              <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 px-5 py-3 shadow-lg backdrop-blur-md">
-                <div className="flex items-center gap-3">
-                  <div className="grid size-9 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent-soft text-accent">
-                    <ActiveSettingsTabIcon className="size-4" />
-                  </div>
-                  <div>
-                    <div className="text-[13.5px] font-semibold text-ink">
-                      {activeSettingsTabMeta.label}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[12px] text-ok">
-                      <CheckCircle2 className="size-3.5" />
-                      <span>{saving ? "Saving changes..." : "Ready — click Save Settings to sync live storefront"}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="hidden items-center gap-1.5 text-[12px] text-muted sm:inline-flex">
-                    <kbd className="rounded-md border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink">
-                      ⌘S
-                    </kbd>
-                    <span>to save</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void saveAllSettings()}
-                    disabled={saving}
-                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-accent px-5 text-[13.5px] font-semibold text-accent-ink shadow-sm transition hover:bg-accent-hover disabled:opacity-60 cursor-pointer"
-                  >
-                    <Save className="size-4" />
-                    <span>{saving ? "Saving..." : "Save Settings"}</span>
-                  </button>
-                </div>
-              </div>
+              <StickySettingsSaveBar
+                title={activeSettingsTabMeta.label}
+                icon={<ActiveSettingsTabIcon className="size-4" />}
+                saving={saving}
+                cleanLabel="Ready — click Save Settings to sync live storefront"
+                saveLabel="Save Settings"
+                onSave={() => void saveAllSettings()}
+              />
             ) : null}
           </div>
         </div>
@@ -6541,15 +6500,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void saveAllSettings()}
-                disabled={saving}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Save className="size-3.5" />
-                {saving ? "Saving..." : "Save Delivery Settings"}
-              </button>
             </div>
 
             {/* Storewide Delivery Fee Settings */}
@@ -6676,6 +6626,15 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               </div>
             </div>
           </div>
+
+          <StickySettingsSaveBar
+            title="Delivery & Shipping Rules"
+            icon={<Truck className="size-4" />}
+            saving={saving}
+            cleanLabel="Synced to live storefront checkout"
+            saveLabel="Save Delivery Settings"
+            onSave={() => void saveAllSettings()}
+          />
         </div>
       ) : null}
 
@@ -6703,15 +6662,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void saveAllSettings()}
-                disabled={saving}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Save className="size-3.5" />
-                {saving ? "Saving..." : "Save GST Settings"}
-              </button>
             </div>
 
             {/* Default GST Calculation Card */}
@@ -7013,6 +6963,15 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               </div>
             </div>
           </div>
+
+          <StickySettingsSaveBar
+            title="Storefront GST & Tax Rates"
+            icon={<Percent className="size-4" />}
+            saving={saving}
+            cleanLabel="Applied to online storefront orders"
+            saveLabel="Save GST Settings"
+            onSave={() => void saveAllSettings()}
+          />
         </div>
       ) : null}
     </div>

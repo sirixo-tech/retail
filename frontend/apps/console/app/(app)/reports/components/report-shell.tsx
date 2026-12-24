@@ -12,8 +12,10 @@ import {
   Printer,
   RefreshCw,
   Search,
+  ShieldCheck,
   Store,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_REPORT_PREFERENCES,
@@ -200,6 +202,15 @@ export function ReportShell({
 
         <div className="flex flex-wrap items-center gap-2">
           {extraActions}
+          {slug !== "gst-compliance" ? (
+            <Link
+              href="/reports/gst"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent-soft px-3 text-xs font-semibold text-accent transition hover:bg-accent/15"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              GST &amp; Tally Hub
+            </Link>
+          ) : null}
           <button
             type="button"
             onClick={() => exportReportToExcel(buildPayload())}
@@ -207,14 +218,6 @@ export function ReportShell({
           >
             <FileSpreadsheet className="h-3.5 w-3.5" />
             Export Excel
-          </button>
-          <button
-            type="button"
-            onClick={() => printFormattedReport(buildPayload())}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 text-xs font-semibold text-rose-600 transition hover:bg-rose-100/80 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Export PDF
           </button>
           <button
             type="button"
@@ -227,10 +230,10 @@ export function ReportShell({
           <button
             type="button"
             onClick={() => printFormattedReport(buildPayload())}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-bg cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 text-xs font-semibold text-rose-600 transition hover:bg-rose-100/80 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
           >
-            <Printer className="h-3.5 w-3.5 text-muted" />
-            Print
+            <Printer className="h-3.5 w-3.5" />
+            Print / Save PDF
           </button>
           {onRefresh ? (
             <button

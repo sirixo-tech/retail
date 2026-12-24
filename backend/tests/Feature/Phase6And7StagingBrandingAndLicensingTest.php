@@ -247,13 +247,27 @@ class Phase6And7StagingBrandingAndLicensingTest extends TestCase
 
             // 2. Simulate fresh Licensed target DB by wiping tenant's records
             app(TenantContext::class)->withoutTenantScope(function () use ($tenantId): void {
-                DB::statement('PRAGMA foreign_keys = OFF');
+                $driver = DB::getDriverName();
+                $storeIds = DB::table('stores')->where('tenant_id', $tenantId)->pluck('id')->all();
+                $itemIds = DB::table('store_items')->where('tenant_id', $tenantId)->pluck('id')->all();
+
+                if ($driver === 'sqlite') {
+                    DB::statement('PRAGMA foreign_keys = OFF');
+                } elseif ($driver === 'pgsql') {
+                    DB::statement('ALTER TABLE stock_ledger_entries DISABLE TRIGGER trg_stock_ledger_immutable');
+                }
                 try {
+                    if ($storeIds !== [] && \Illuminate\Support\Facades\Schema::hasTable('stock_balances')) {
+                        DB::table('stock_balances')->whereIn('store_id', $storeIds)->delete();
+                    }
+                    if ($itemIds !== [] && \Illuminate\Support\Facades\Schema::hasTable('store_item_prices')) {
+                        DB::table('store_item_prices')->whereIn('store_item_id', $itemIds)->delete();
+                    }
                     foreach ([
                         'product_license_keys',
                         'stock_ledger_entries',
-                        'stock_balances',
-                        'store_item_prices',
+                        'stock_batches',
+                        'store_item_barcodes',
                         'store_items',
                         'delivery_time_slots',
                         'warehouse_locations',
@@ -262,11 +276,22 @@ class Phase6And7StagingBrandingAndLicensingTest extends TestCase
                         'roles',
                         'stores',
                     ] as $table) {
-                        DB::table($table)->where('tenant_id', $tenantId)->delete();
+                        if (\Illuminate\Support\Facades\Schema::hasTable($table)
+                            && \Illuminate\Support\Facades\Schema::hasColumn($table, 'tenant_id')) {
+                            DB::table($table)->where('tenant_id', $tenantId)->delete();
+                        }
                     }
                     DB::table('tenants')->where('id', $tenantId)->delete();
                 } finally {
-                    DB::statement('PRAGMA foreign_keys = ON');
+                    try {
+                        if ($driver === 'sqlite') {
+                            DB::statement('PRAGMA foreign_keys = ON');
+                        } elseif ($driver === 'pgsql') {
+                            DB::statement('ALTER TABLE stock_ledger_entries ENABLE TRIGGER trg_stock_ledger_immutable');
+                        }
+                    } catch (\Throwable) {
+                        // Do not mask an earlier exception if transaction is aborted
+                    }
                 }
             });
 

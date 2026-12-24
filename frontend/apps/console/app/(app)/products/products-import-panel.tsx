@@ -566,22 +566,54 @@ export function BulkProductImportPanel({
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-          <p className="text-[11.5px] text-muted">
-            Columns:{" "}
-            <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-ink">
-              name, sku, barcode, selling_price, mrp, cost, category, sub_category, brand, unit,
-              gst_rate, hsn, opening_stock, reorder_level, description
-            </code>
-          </p>
-          <button
-            type="submit"
-            disabled={submitting || Boolean(activeJob)}
-            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {submitting ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
-            {submitting ? "Uploading & Importing..." : "Start Bulk Import"}
-          </button>
+        <div className="mt-4 space-y-3 border-t border-line pt-4">
+          <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold uppercase tracking-wider text-ink">
+                Supported 33-Field Product Master Columns
+              </span>
+              <span className="text-[11px] text-muted">
+                All optional columns degrade gracefully; CGST + SGST auto-sum to GST %
+              </span>
+            </div>
+            <div className="grid gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-line/70 bg-surface p-2">
+                <p className="font-semibold text-ink">Identity &amp; Classification</p>
+                <p className="mt-1 font-mono leading-relaxed text-muted">
+                  name, sku, barcode, inventory_classification, inventory_type, category, sub_category, brand, manufacturer, fssai_license_no, description
+                </p>
+              </div>
+              <div className="rounded-lg border border-line/70 bg-surface p-2">
+                <p className="font-semibold text-ink">Packaging &amp; Shelf Life</p>
+                <p className="mt-1 font-mono leading-relaxed text-muted">
+                  unit, pack_size, pack_config_units, packaging_type, product_form, selling_format, storage_type, shelf_life_value, shelf_life_unit
+                </p>
+              </div>
+              <div className="rounded-lg border border-line/70 bg-surface p-2">
+                <p className="font-semibold text-ink">Pricing &amp; GST</p>
+                <p className="mt-1 font-mono leading-relaxed text-muted">
+                  selling_price, mrp, cost, gst_rate, cgst_rate, sgst_rate, hsn
+                </p>
+              </div>
+              <div className="rounded-lg border border-line/70 bg-surface p-2">
+                <p className="font-semibold text-ink">Stock, Batch &amp; Vendor</p>
+                <p className="mt-1 font-mono leading-relaxed text-muted">
+                  opening_stock, reorder_level, max_stock, reorder_qty, batch_number, manufacturing_date, expiry_date, supplier
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="submit"
+              disabled={submitting || Boolean(activeJob)}
+              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {submitting ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
+              {submitting ? "Uploading & Importing..." : "Start Bulk Import"}
+            </button>
+          </div>
         </div>
       </form>
 

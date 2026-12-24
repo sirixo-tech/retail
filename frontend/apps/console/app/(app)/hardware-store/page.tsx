@@ -80,6 +80,16 @@ interface MyDeviceOrder {
   created_at: string;
 }
 
+function getCsrfToken(): string {
+  if (typeof document === "undefined") return "";
+  return decodeURIComponent(
+    document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("XSRF-TOKEN="))
+      ?.slice("XSRF-TOKEN=".length) ?? "",
+  );
+}
+
 export default function HardwareMarketplacePage() {
   const [activeTab, setActiveTab] = useState<"catalog" | "my_devices">("catalog");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -181,7 +191,11 @@ export default function HardwareMarketplacePage() {
       // 1. Checkout session creation
       const res = await fetch("/api/v1/tenant/hardware/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
         credentials: "include",
         body: JSON.stringify({
           hardware_product_id: product.id,
@@ -196,9 +210,13 @@ export default function HardwareMarketplacePage() {
       const session = json.data;
 
       // 2. Confirm order with payment reference
-      const confirmRes = await fetch("/api/v1/tenant/hardware/confirm-checkout", {
+      const confirmRes = await fetch("/api/v1/tenant/hardware/confirm", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
         credentials: "include",
         body: JSON.stringify({
           order_id: session.order_id,
@@ -207,7 +225,7 @@ export default function HardwareMarketplacePage() {
         }),
       });
       const confirmJson = await confirmRes.json();
-      if (confirmJson.data) {
+      if (confirmRes.ok && confirmJson.data) {
         notify.success(
           `Order #${confirmJson.data.order_number} confirmed! Your ${type === "rent" ? "monthly rental lease" : "purchase"} of ${product.name} is booked.`,
         );
@@ -232,9 +250,13 @@ export default function HardwareMarketplacePage() {
     }
     setSubmittingDemo(true);
     try {
-      const res = await fetch("/api/v1/tenant/hardware/book-demo", {
+      const res = await fetch("/api/v1/tenant/hardware/demo", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
         credentials: "include",
         body: JSON.stringify({
           hardware_product_id: demoModal.id,
@@ -267,7 +289,11 @@ export default function HardwareMarketplacePage() {
     try {
       const res = await fetch("/api/v1/tenant/hardware/rma", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
         credentials: "include",
         body: JSON.stringify({
           order_id: rmaModal.id,

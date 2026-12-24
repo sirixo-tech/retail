@@ -6,7 +6,6 @@ namespace App\Modules\Orders\Http\Controllers;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Customers\Support\CustomerWalletService;
-use App\Modules\Customers\Support\KhataLedger;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
@@ -84,10 +83,11 @@ class OrderReturnController
                 : (in_array('original_gateway', $allowedRefundMethods, true) ? 'original_gateway' : $allowedRefundMethods[0]));
 
         $refundMethod = strtolower(trim((string) ($data['refund_method'] ?? $defaultRefundMethod)));
+        if ($refundMethod === 'store_credit_khata') {
+            $refundMethod = 'store_wallet';
+        }
         if ($requestType !== 'replacement') {
-            $methodAllowed = in_array($refundMethod, $allowedRefundMethods, true)
-                || ($refundMethod === 'store_credit_khata' && in_array('store_wallet', $allowedRefundMethods, true))
-                || ($refundMethod === 'store_wallet' && in_array('store_credit_khata', $allowedRefundMethods, true));
+            $methodAllowed = in_array($refundMethod, $allowedRefundMethods, true);
             if (! $methodAllowed) {
                 throw new RuntimeException("Refund method '{$refundMethod}' is not enabled by this store.");
             }
@@ -936,6 +936,9 @@ class OrderReturnController
 
         $requestType = (string) ($initialRow->request_type ?? 'return_refund');
         $refundMethod = (string) ($data['refund_method'] ?? ($requestType === 'replacement' ? 'none' : ($initialRow->refund_method ?: 'store_wallet')));
+        if ($refundMethod === 'store_credit_khata') {
+            $refundMethod = 'store_wallet';
+        }
         $store = Store::query()->where('id', $initialRow->store_id)->where('tenant_id', $tenantId)->firstOrFail();
 
         $capturedGatewayPayment = null;
@@ -1015,7 +1018,17 @@ class OrderReturnController
 
                         $item = StoreItem::withTrashed()->where('id', $line->store_item_id)->where('store_id', $store->id)->first();
                         if ($item && $qtyRestocked > 0) {
-                            $this->stock->post($item, $qtyRestocked, 'order_return_restock', (int) ($item->cost_paise ?? 0), false);
+                            $restockCost = (int) ($item->cost_paise ?? 0);
+                            $this->stock->post(
+                                $item,
+                                $qtyRestocked,
+                                'order_return_restock',
+                                $restockCost > 0 ? $restockCost : null,
+                                false,
+                                'order_return',
+                                (string) $row->id,
+                                $request->user()?->id ? (string) $request->user()->id : null,
+                            );
                         }
                         if ($item && $qtyDamaged > 0 && Schema::hasTable('stock_condition_buckets')) {
                             DB::table('stock_condition_buckets')->insert([
@@ -1167,7 +1180,7 @@ class OrderReturnController
                     $refundStatus = 'none';
                     $nextStatus = 'closed';
                     $refundAmountPaise = 0;
-                } elseif (in_array($refundMethod, ['store_wallet', 'store_credit_khata'], true) && $refundAmountPaise > 0) {
+                } elseif ($refundMethod === 'store_wallet' && $refundAmountPaise > 0) {
                     $targetCustomerId = $row->customer_id ? (string) $row->customer_id : null;
                     if (! $targetCustomerId && ! empty($row->requester_phone)) {
                         $custObj = $this->customerAuth->findOrCreateByPhone(
@@ -1191,67 +1204,10 @@ class OrderReturnController
                             ->first()
                         : null;
 
-                    $existingKhataOffset = ($refundMethod === 'store_credit_khata' && Schema::hasColumn('khata_entries', 'reference'))
-                        ? DB::table('khata_entries')
-                            ->where('tenant_id', $tenantId)
-                            ->where('customer_id', $targetCustomerId)
-                            ->where('direction', 'collect')
-                            ->where('source', 'order_return')
-                            ->where('reference', (string) $row->rma_number)
-                            ->first()
-                        : null;
-
-                    if ($existingWalletTx || $existingKhataOffset) {
+                    if ($existingWalletTx) {
                         $walletBalanceAfter = $this->wallets->balancePaise($tenantId, $targetCustomerId);
                         if ($refundRef === '') {
-                            $refundRef = $existingWalletTx
-                                ? 'WALLET-'.strtoupper(substr((string) $existingWalletTx->id, 0, 8))
-                                : 'KHATA-'.strtoupper(substr((string) $existingKhataOffset->id, 0, 8));
-                        }
-                    } elseif ($refundMethod === 'store_credit_khata') {
-                        $lockedCustomer = DB::table('customers')
-                            ->where('id', $targetCustomerId)
-                            ->where('tenant_id', $tenantId)
-                            ->lockForUpdate()
-                            ->first();
-                        $khataDuePaise = max(0, (int) ($lockedCustomer->khata_balance_paise ?? 0));
-                        $appliedToKhata = min($refundAmountPaise, $khataDuePaise);
-                        $surplusToWallet = max(0, $refundAmountPaise - $appliedToKhata);
-
-                        if ($appliedToKhata > 0) {
-                            $khataResult = KhataLedger::post($tenantId, $targetCustomerId, 'collect', $appliedToKhata, [
-                                'store_id' => $store->id,
-                                'sale_id' => $row->sale_id ?: null,
-                                'payment_method' => 'adjustment',
-                                'reference' => (string) $row->rma_number,
-                                'note' => "Return credit applied to Khata for {$row->rma_number}",
-                                'source' => 'order_return',
-                                'recorded_by' => $request->user()?->id ? (string) $request->user()->id : null,
-                                'cap_to_balance' => true,
-                            ]);
-                            if ($refundRef === '') {
-                                $refundRef = 'KHATA-'.strtoupper(substr((string) $khataResult['id'], 0, 8));
-                            }
-                        }
-
-                        if ($surplusToWallet > 0) {
-                            $credited = $this->wallets->credit($tenantId, $targetCustomerId, $surplusToWallet, [
-                                'store_id' => $store->id,
-                                'order_id' => $row->order_id,
-                                'order_return_id' => $row->id,
-                                'source' => 'order_return',
-                                'reference' => $row->rma_number,
-                                'note' => $appliedToKhata > 0
-                                    ? "Surplus store credit refund for {$row->rma_number} after Khata offset"
-                                    : "Store credit refund for {$row->rma_number}",
-                                'actor_user_id' => $request->user()?->id,
-                            ]);
-                            $walletBalanceAfter = (int) $credited['balance_paise'];
-                            if ($refundRef === '') {
-                                $refundRef = 'WALLET-'.strtoupper(substr((string) $credited['transaction']->id, 0, 8));
-                            }
-                        } else {
-                            $walletBalanceAfter = $this->wallets->balancePaise($tenantId, $targetCustomerId);
+                            $refundRef = 'WALLET-'.strtoupper(substr((string) $existingWalletTx->id, 0, 8));
                         }
                     } else {
                         $credited = $this->wallets->credit($tenantId, $targetCustomerId, $refundAmountPaise, [
@@ -1276,13 +1232,6 @@ class OrderReturnController
                 } else {
                     $refundStatus = 'none';
                     $nextStatus = 'closed';
-                }
-
-                if ($refundStatus === 'refunded' && $row->sale_id && $refundAmountPaise > 0 && ! in_array($refundMethod, ['store_wallet', 'store_credit_khata'], true)) {
-                    $sale = DB::table('sales')->where('id', $row->sale_id)->first();
-                    if ($sale) {
-                        KhataLedger::reverseSaleKhata($sale, $refundAmountPaise, "Khata reversal for {$row->rma_number}");
-                    }
                 }
 
                 $returnUpdates = [
@@ -1372,12 +1321,6 @@ class OrderReturnController
                     }
 
                     $refundAmountPaise = (int) $phase1['refund_amount_paise'];
-                    if ($refundStatus === 'refunded' && ! empty($phase1['sale_id']) && $refundAmountPaise > 0) {
-                        $sale = DB::table('sales')->where('id', $phase1['sale_id'])->first();
-                        if ($sale) {
-                            KhataLedger::reverseSaleKhata($sale, $refundAmountPaise, "Khata reversal for {$phase1['rma_number']}");
-                        }
-                    }
 
                     DB::table('order_returns')->where('id', $phase1['row_id'])->update([
                         'status' => $nextStatus,

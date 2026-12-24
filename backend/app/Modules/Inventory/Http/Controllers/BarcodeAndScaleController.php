@@ -8,8 +8,10 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
+use App\Support\SpreadsheetSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -504,6 +506,165 @@ class BarcodeAndScaleController extends Controller
         }
 
         return ApiResponse::error('resource.not_found', "No product matched code '{$code}'.", 404);
+    }
+
+    /**
+     * GET /api/v1/stores/{store}/scale/plu-export?format=essae|tvs|cas|mettler|csv
+     * Export all weighted / PLU items as a ready-to-upload Weighing Scale PLU Master file.
+     */
+    public function exportScalePlu(Request $request, string $storeId): Response|JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
+        if (! $store) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, $store->id, $tenantId)) {
+            return $denied;
+        }
+
+        $format = strtolower(trim((string) $request->query('format', 'csv')));
+        if (! in_array($format, ['essae', 'tvs', 'cas', 'mettler', 'csv'], true)) {
+            return ApiResponse::error('validation.failed', 'Format must be one of: essae, tvs, cas, mettler, csv.', 422);
+        }
+
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $scaleCfg = array_merge(
+            $this->defaultWeighingScale(),
+            is_array($settings['pos']['weighingScale'] ?? null) ? $settings['pos']['weighingScale'] : []
+        );
+        $barcodePrefix = (string) ($scaleCfg['prefix'] ?? '20');
+        $pluDigits = max(3, min(6, (int) ($scaleCfg['plu_digits'] ?? 5)));
+
+        $unitsById = Schema::hasTable('tenant_units')
+            ? DB::table('tenant_units')->where('tenant_id', $tenantId)->pluck('short_name', 'id')->all()
+            : [];
+
+        $hasPluCol = Schema::hasColumn('store_items', 'plu_code');
+        $hasShelfLifeVal = Schema::hasColumn('store_items', 'shelf_life_value');
+        $hasShelfLifeUnit = Schema::hasColumn('store_items', 'shelf_life_unit');
+
+        $cols = ['id', 'sku', 'name_override', 'unit_id', 'details'];
+        if ($hasPluCol) {
+            $cols[] = 'plu_code';
+        }
+        if ($hasShelfLifeVal) {
+            $cols[] = 'shelf_life_value';
+        }
+        if ($hasShelfLifeUnit) {
+            $cols[] = 'shelf_life_unit';
+        }
+
+        $allItems = DB::table('store_items')
+            ->where('tenant_id', $tenantId)
+            ->where('store_id', $store->id)
+            ->whereNull('deleted_at')
+            ->where('status', 'active')
+            ->orderBy('sku')
+            ->get($cols);
+
+        $weightedItems = [];
+        $autoPluSeq = 1;
+        foreach ($allItems as $item) {
+            $details = is_string($item->details) ? (json_decode($item->details, true) ?: []) : (is_array($item->details) ? $item->details : []);
+            $rawPlu = trim((string) (($hasPluCol ? ($item->plu_code ?? '') : '') ?: ($details['plu'] ?? '')));
+            $unitShort = strtolower(trim((string) ($item->unit_id ? ($unitsById[$item->unit_id] ?? '') : ($details['unit'] ?? ''))));
+            $soldBy = strtolower(trim((string) ($details['sold_by'] ?? ($details['product_type'] ?? ($details['type'] ?? '')))));
+            $isWeighted = in_array($unitShort, ['kg', 'g', 'gm', 'gms', 'gram', 'grams', 'kgs'], true)
+                || in_array($soldBy, ['weight', 'weighted', 'loose'], true);
+
+            if ($rawPlu === '' && ! $isWeighted) {
+                continue;
+            }
+
+            $plu = $rawPlu !== '' ? str_pad(preg_replace('/\D+/', '', $rawPlu) ?: $rawPlu, $pluDigits, '0', STR_PAD_LEFT) : str_pad((string) $autoPluSeq++, $pluDigits, '0', STR_PAD_LEFT);
+            $tareG = isset($details['tare_g']) && is_numeric($details['tare_g']) ? max(0, (int) $details['tare_g']) : 0;
+
+            $shelfLifeDays = 0;
+            if ($hasShelfLifeVal && ! empty($item->shelf_life_value)) {
+                $val = (int) $item->shelf_life_value;
+                $u = strtolower(trim((string) ($hasShelfLifeUnit ? ($item->shelf_life_unit ?? 'days') : 'days')));
+                $shelfLifeDays = match ($u) {
+                    'months', 'month' => $val * 30,
+                    'weeks', 'week' => $val * 7,
+                    'years', 'year' => $val * 365,
+                    default => $val,
+                };
+            } elseif (isset($details['shelf_life_days']) && is_numeric($details['shelf_life_days'])) {
+                $shelfLifeDays = max(0, (int) $details['shelf_life_days']);
+            }
+
+            $weightedItems[] = [
+                'id' => (string) $item->id,
+                'plu_code' => $plu,
+                'name' => trim((string) ($item->name_override ?: $item->sku)),
+                'unit_type' => $isWeighted ? 'weight' : 'piece',
+                'tare_g' => $tareG,
+                'shelf_life_days' => $shelfLifeDays,
+                'barcode_prefix' => $barcodePrefix,
+            ];
+        }
+
+        $pricesById = ActiveItemPrice::forItems(array_column($weightedItems, 'id'));
+
+        $stream = fopen('php://temp', 'r+');
+        $ext = 'csv';
+        $contentType = 'text/csv; charset=UTF-8';
+        $delimiter = ',';
+
+        if ($format === 'essae') {
+            // Essae DS-852 / SI-810 PLU Master CSV
+            fputcsv($stream, ['PLU_NO', 'ITEM_NAME', 'RATE_PER_KG', 'UNIT_TYPE', 'TARE_G', 'SHELF_LIFE_DAYS', 'PREFIX']);
+        } elseif ($format === 'tvs') {
+            // TVS Electronics Scale Master CSV
+            fputcsv($stream, ['PLUCode', 'ItemName', 'UnitPrice', 'WeighFlag', 'TareGrams', 'ExpiryDays', 'BarcodePrefix']);
+        } elseif ($format === 'cas') {
+            // CAS CL-5200 / LP-1000 Tab-separated TXT
+            $ext = 'txt';
+            $contentType = 'text/plain; charset=UTF-8';
+            $delimiter = "\t";
+            fputcsv($stream, ['PLU', 'NAME', 'UNIT_PRICE', 'ITEM_TYPE', 'TARE', 'SELL_BY_DAYS', 'BARCODE_PREFIX'], $delimiter);
+        } elseif ($format === 'mettler') {
+            // Mettler Toledo bCom Semicolon-delimited CSV
+            $delimiter = ';';
+            fputcsv($stream, ['PLU_CODE', 'ARTICLE_TEXT', 'PRICE_PER_KG', 'UNIT_CODE', 'TARE_G', 'SHELF_LIFE_DAYS', 'PREFIX'], $delimiter);
+        } else {
+            fputcsv($stream, ['plu_code', 'name', 'rate_per_kg', 'unit_type', 'tare_g', 'shelf_life_days', 'barcode_prefix']);
+        }
+
+        foreach ($weightedItems as $row) {
+            $priceRow = $pricesById[$row['id']] ?? null;
+            $ratePerKg = $priceRow ? number_format(((int) $priceRow->selling_price_paise) / 100, 2, '.', '') : '0.00';
+
+            $unitCol = match ($format) {
+                'essae' => $row['unit_type'] === 'weight' ? 'KG' : 'PCS',
+                'tvs' => $row['unit_type'] === 'weight' ? '1' : '0',
+                'cas' => $row['unit_type'] === 'weight' ? 'W' : 'P',
+                'mettler' => $row['unit_type'] === 'weight' ? 'KG' : 'PC',
+                default => $row['unit_type'],
+            };
+
+            fputcsv($stream, [
+                SpreadsheetSanitizer::cell($row['plu_code']),
+                SpreadsheetSanitizer::cell($row['name']),
+                $ratePerKg,
+                $unitCol,
+                $row['tare_g'],
+                $row['shelf_life_days'],
+                $row['barcode_prefix'],
+            ], $delimiter);
+        }
+
+        rewind($stream);
+        $body = (string) stream_get_contents($stream);
+        fclose($stream);
+
+        $safeStoreCode = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($store->code ?: 'store')) ?: 'store';
+
+        return response($body, 200, [
+            'Content-Type' => $contentType,
+            'Content-Disposition' => "attachment; filename=\"scale-plu-{$format}-{$safeStoreCode}.{$ext}\"",
+        ]);
     }
 
     private function presentPriceCheck(Store $store, string $itemId, float $qty, string $matchType, ?array $scaleInfo): JsonResponse

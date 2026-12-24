@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, DatePicker, getStatusStyle, notify } from "@selfx/ui";
+import { Button, DatePicker, Modal, getStatusStyle, notify, type StatusColorKey } from "@selfx/ui";
 import { formatInr } from "@selfx/types";
 import {
   AlertTriangle,
@@ -16,8 +16,10 @@ import {
   ClipboardList,
   Clock,
   CreditCard,
+  Download,
   ExternalLink,
   Eye,
+  FileCode2,
   FileText,
   ListChecks,
   Mail,
@@ -152,6 +154,12 @@ type OrderDetail = {
   round_off_paise?: number;
   total_paise: number;
   sale_id?: string | null;
+  eway_bill_no?: string | null;
+  eway_bill_valid_until?: string | null;
+  transporter_id?: string | null;
+  transporter_name?: string | null;
+  transport_mode?: string | null;
+  approx_distance_km?: number | null;
   store_id?: string | null;
   allocated_store_id?: string | null;
   allocated_store_name?: string | null;
@@ -246,6 +254,81 @@ function formatDurationMinutes(startIso?: string | null, endIso?: string | null)
   const rem = mins % 60;
   return `${hrs}h ${rem}m`;
 }
+
+const ORDER_ACCENT_BY_COLOR: Record<
+  StatusColorKey,
+  {
+    tokenTile: string;
+    kpiText: string;
+    stepCurrent: string;
+    stepDone: string;
+    stepLine: string;
+  }
+> = {
+  amber: {
+    tokenTile: "bg-amber-500 text-white",
+    kpiText: "text-amber-600 dark:text-amber-400",
+    stepCurrent: "border-amber-500 bg-amber-500 text-white shadow-xs ring-4 ring-amber-500/20",
+    stepDone: "border-amber-500 bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300",
+    stepLine: "bg-amber-500",
+  },
+  blue: {
+    tokenTile: "bg-blue-600 text-white",
+    kpiText: "text-blue-600 dark:text-blue-400",
+    stepCurrent: "border-blue-600 bg-blue-600 text-white shadow-xs ring-4 ring-blue-500/20",
+    stepDone: "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
+    stepLine: "bg-blue-500",
+  },
+  indigo: {
+    tokenTile: "bg-indigo-600 text-white",
+    kpiText: "text-indigo-600 dark:text-indigo-400",
+    stepCurrent: "border-indigo-600 bg-indigo-600 text-white shadow-xs ring-4 ring-indigo-500/20",
+    stepDone: "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
+    stepLine: "bg-indigo-500",
+  },
+  violet: {
+    tokenTile: "bg-violet-600 text-white",
+    kpiText: "text-violet-600 dark:text-violet-400",
+    stepCurrent: "border-violet-600 bg-violet-600 text-white shadow-xs ring-4 ring-violet-500/20",
+    stepDone: "border-violet-500 bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300",
+    stepLine: "bg-violet-500",
+  },
+  sky: {
+    tokenTile: "bg-sky-500 text-white",
+    kpiText: "text-sky-600 dark:text-sky-400",
+    stepCurrent: "border-sky-500 bg-sky-500 text-white shadow-xs ring-4 ring-sky-500/20",
+    stepDone: "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300",
+    stepLine: "bg-sky-500",
+  },
+  teal: {
+    tokenTile: "bg-teal-600 text-white",
+    kpiText: "text-teal-600 dark:text-teal-400",
+    stepCurrent: "border-teal-600 bg-teal-600 text-white shadow-xs ring-4 ring-teal-500/20",
+    stepDone: "border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
+    stepLine: "bg-teal-500",
+  },
+  emerald: {
+    tokenTile: "bg-emerald-600 text-white",
+    kpiText: "text-emerald-600 dark:text-emerald-400",
+    stepCurrent: "border-emerald-600 bg-emerald-600 text-white shadow-xs ring-4 ring-emerald-500/20",
+    stepDone: "border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+    stepLine: "bg-emerald-500",
+  },
+  rose: {
+    tokenTile: "bg-rose-600 text-white",
+    kpiText: "text-rose-600 dark:text-rose-400",
+    stepCurrent: "border-rose-600 bg-rose-600 text-white shadow-xs ring-4 ring-rose-500/20",
+    stepDone: "border-rose-500 bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300",
+    stepLine: "bg-rose-500",
+  },
+  slate: {
+    tokenTile: "bg-slate-600 text-white",
+    kpiText: "text-slate-600 dark:text-slate-300",
+    stepCurrent: "border-slate-600 bg-slate-600 text-white shadow-xs ring-4 ring-slate-500/20",
+    stepDone: "border-slate-500 bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200",
+    stepLine: "bg-slate-500",
+  },
+};
 
 function statusPillMeta(status: string): { label: string; cls: string } {
   const s = (status || "").toLowerCase();
@@ -369,12 +452,22 @@ export default function OrderDetailPage() {
   const [inspectModalTarget, setInspectModalTarget] = useState<OrderReturnSummary | null>(null);
   const [inspectLineQtys, setInspectLineQtys] = useState<Record<string, { restock: string; damaged: string }>>({});
   const [inspectRefundMethod, setInspectRefundMethod] = useState<
-    "original_gateway" | "store_wallet" | "store_credit_khata" | "upi" | "bank_transfer" | "cash"
+    "original_gateway" | "store_wallet" | "upi" | "bank_transfer" | "cash"
   >("original_gateway");
   const [inspectRefundRef, setInspectRefundRef] = useState("");
   const [inspectNotes, setInspectNotes] = useState("");
   const [inspectAmountRupees, setInspectAmountRupees] = useState("");
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+
+  // B2B / High-Value E-Way Bill Modal state
+  const [ewbModalOpen, setEwbModalOpen] = useState(false);
+  const [ewbNo, setEwbNo] = useState("");
+  const [ewbValidUntil, setEwbValidUntil] = useState("");
+  const [ewbTransporterId, setEwbTransporterId] = useState("");
+  const [ewbTransporterName, setEwbTransporterName] = useState("");
+  const [ewbMode, setEwbMode] = useState("road");
+  const [ewbDistanceKm, setEwbDistanceKm] = useState("");
+  const [savingEwb, setSavingEwb] = useState(false);
 
   const loadOrder = useCallback(async (silent = false, signal?: AbortSignal) => {
     if (!orderId) return;
@@ -608,10 +701,7 @@ export default function OrderDetailPage() {
           }),
         });
 
-      let res = await postInspect(reqType === "replacement" ? "none" : inspectRefundMethod);
-      if (res.status === 422 && reqType !== "replacement" && inspectRefundMethod === "store_wallet") {
-        res = await postInspect("store_credit_khata");
-      }
+      const res = await postInspect(reqType === "replacement" ? "none" : inspectRefundMethod);
 
       const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
       if (!res.ok) {
@@ -792,8 +882,13 @@ export default function OrderDetailPage() {
     order.token_display ??
     (order.number.match(/(\d+)$/)?.[1]?.slice(-3).replace(/^0+/, "") || "1");
 
+  const statusStyle = getStatusStyle(order.status);
+  const statusAccent = ORDER_ACCENT_BY_COLOR[statusStyle.color] ?? ORDER_ACCENT_BY_COLOR.slate;
   const statusMeta = statusPillMeta(order.status);
   const payMeta = paymentStatusMeta(order.payment_status);
+  const fulfillmentLabel = (order.fulfillment || "counter").trim();
+  const channelLabel = (order.channel || "online").trim();
+  const showChannelBadge = channelLabel.toLowerCase() !== fulfillmentLabel.toLowerCase();
 
   // 5-Step Progress Computation (Image 10)
   const stepIndex = isCompleted
@@ -946,12 +1041,12 @@ export default function OrderDetailPage() {
 
         {/* HERO ORDER HEADER CARD (Image 10) */}
         <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
-          <div className={`h-1.5 w-full ${isCancelled ? "bg-rose-500" : isCompleted ? "bg-emerald-500" : "bg-accent"}`} />
+          <div className={`h-1.5 w-full ${statusStyle.strip}`} />
 
           {/* Title & Top Actions Row */}
           <div className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
             <div className="flex items-start gap-3.5 min-w-0">
-              <div className="flex shrink-0 flex-col items-center justify-center rounded-2xl bg-accent px-3.5 py-2 text-accent-ink shadow-xs">
+              <div className={`flex shrink-0 flex-col items-center justify-center rounded-2xl px-3.5 py-2 shadow-xs ${statusAccent.tokenTile}`}>
                 <span className="text-[14px] font-semibold uppercase tracking-widest opacity-85">Token</span>
                 <span className="text-xl font-semibold leading-tight">{tokenNum}</span>
               </div>
@@ -959,13 +1054,15 @@ export default function OrderDetailPage() {
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-2 py-0.5 text-[13.5px] font-semibold capitalize text-ink">
-                    {order.fulfillment || "counter"}
+                    {fulfillmentLabel}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-2 py-0.5 text-[13.5px] font-semibold capitalize text-muted">
-                    {order.channel || "online"}
-                  </span>
+                  {showChannelBadge ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-2 py-0.5 text-[13.5px] font-semibold capitalize text-muted">
+                      {channelLabel}
+                    </span>
+                  ) : null}
                   {order.delivery_slot && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[13.5px] font-semibold text-sky-700">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[13.5px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
                       <Clock size={10} />
                       {order.delivery_slot}
                     </span>
@@ -1061,6 +1158,48 @@ export default function OrderDetailPage() {
                   <span>Tax Invoice PDF</span>
                 </a>
               ) : null}
+              {order.sale_id && (order.total_paise >= 5000000 || order.eway_bill_no) ? (
+                <>
+                  <a
+                    href={`/api/v1/sales/${encodeURIComponent(order.sale_id)}/eway-bill.json`}
+                    download
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 text-[13px] font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300"
+                  >
+                    <FileCode2 size={14} />
+                    <span>Download NIC E-Way Bill JSON</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEwbNo(order.eway_bill_no || "");
+                      setEwbValidUntil(
+                        order.eway_bill_valid_until
+                          ? String(order.eway_bill_valid_until).slice(0, 10)
+                          : "",
+                      );
+                      setEwbTransporterId(order.transporter_id || "");
+                      setEwbTransporterName(order.transporter_name || "");
+                      setEwbMode(order.transport_mode || "road");
+                      setEwbDistanceKm(
+                        order.approx_distance_km != null ? String(order.approx_distance_km) : "",
+                      );
+                      setEwbModalOpen(true);
+                    }}
+                    className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-[13px] font-semibold ${
+                      order.eway_bill_no
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200"
+                    }`}
+                  >
+                    <ShieldCheck size={14} />
+                    <span>
+                      {order.eway_bill_no
+                        ? `EWB: ${order.eway_bill_no}`
+                        : "E-Way Bill Required"}
+                    </span>
+                  </button>
+                </>
+              ) : null}
               <a
                 href="/store-display"
                 target="_blank"
@@ -1096,7 +1235,7 @@ export default function OrderDetailPage() {
             </div>
             <div className="px-5 py-3">
               <p className="text-[14px] font-semibold uppercase tracking-wider text-muted">Time Taken</p>
-              <p className="mt-0.5 text-base font-semibold text-accent">
+              <p className={`mt-0.5 text-base font-semibold ${statusAccent.kpiText}`}>
                 {formatDurationMinutes(order.created_at, isCompleted || isCancelled ? order.updated_at : null)}
               </p>
               <p className="text-[13.5px] text-muted">
@@ -1108,8 +1247,8 @@ export default function OrderDetailPage() {
           {/* Stepper OR Cancellation Banner */}
           <div className="border-t border-line/80 px-5 py-4">
             {isCancelled ? (
-              <div className="flex flex-wrap items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900">
-                <Ban size={18} className="mt-0.5 shrink-0 text-rose-600" />
+              <div className="flex flex-wrap items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200">
+                <Ban size={18} className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="text-[14px] font-semibold">
                     Order Cancelled {order.cancelled_at ? `· ${formatDateTime(order.cancelled_at)}` : ""}
@@ -1120,10 +1259,10 @@ export default function OrderDetailPage() {
                     </p>
                   )}
                   {order.cancel_comments && (
-                    <p className="text-[14px] text-rose-700">{order.cancel_comments}</p>
+                    <p className="text-[14px] text-rose-700 dark:text-rose-300">{order.cancel_comments}</p>
                   )}
                   {order.refund_method && (
-                    <p className="text-[13.5px] font-semibold uppercase tracking-wide text-rose-700">
+                    <p className="text-[13.5px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">
                       Refund: {order.refund_method.replace(/_/g, " ")}
                     </p>
                   )}
@@ -1140,16 +1279,16 @@ export default function OrderDetailPage() {
                       {idx < progressSteps.length - 1 && (
                         <div
                           className={`absolute top-4 left-[56%] right-[-44%] h-[2px] ${
-                            idx < stepIndex ? "bg-accent" : "bg-line"
+                            idx < stepIndex ? statusAccent.stepLine : "bg-line"
                           }`}
                         />
                       )}
                       <div
                         className={`relative z-10 flex size-8 items-center justify-center rounded-full border-2 transition ${
                           current
-                            ? "border-accent bg-accent text-accent-ink shadow-xs ring-4 ring-accent/15"
+                            ? statusAccent.stepCurrent
                             : done
-                              ? "border-accent bg-accent-soft text-accent"
+                              ? statusAccent.stepDone
                               : "border-line bg-surface text-muted"
                         }`}
                       >
@@ -1735,7 +1874,7 @@ export default function OrderDetailPage() {
                   This order has been cancelled and closed. Inventory and reporting reflect the cancellation state.
                 </p>
               ) : isCompleted ? (
-                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[14px] font-semibold text-emerald-800">
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[14px] font-semibold text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200">
                   <CheckCircle2 size={16} className="shrink-0" />
                   <span>Order fulfilled and completed.</span>
                 </div>
@@ -2035,36 +2174,22 @@ export default function OrderDetailPage() {
       />
 
       {/* Reject Return Reason Modal */}
-      {rejectModalTarget ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !returnBusyId) setRejectModalTarget(null);
-          }}
-        >
-          <form
-            onSubmit={(e) => void handleConfirmRejectReturn(e)}
-            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Ban size={18} className="text-rose-600 dark:text-rose-400" />
-                <h3 className="text-[15px] font-semibold text-ink">
-                  Reject {rejectModalTarget.rma_number}
-                </h3>
-              </div>
-              <button
-                type="button"
-                aria-label="Close reject modal"
-                onClick={() => setRejectModalTarget(null)}
-                className="cursor-pointer rounded-lg p-1 text-muted hover:bg-bg hover:text-ink"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <p className="text-[12.5px] text-muted">
-              Enter a clear rejection reason. Customer will see this rejection reason in their order history.
-            </p>
+      <Modal
+        open={Boolean(rejectModalTarget)}
+        onClose={() => {
+          if (!returnBusyId) setRejectModalTarget(null);
+        }}
+        closeOnBackdrop={!returnBusyId}
+        closeOnEscape={!returnBusyId}
+        title={rejectModalTarget ? `Reject ${rejectModalTarget.rma_number}` : "Reject Return"}
+        eyebrow="RETURN REVIEW"
+        description="Enter a clear rejection reason. Customer will see this rejection reason in their order history."
+        icon={<Ban size={16} />}
+        tone="danger"
+        size="sm"
+      >
+        {rejectModalTarget ? (
+          <form onSubmit={(e) => void handleConfirmRejectReturn(e)} className="space-y-4">
             <textarea
               rows={3}
               required
@@ -2074,7 +2199,7 @@ export default function OrderDetailPage() {
               placeholder="e.g. Product seal was broken and outside the 7-day return window..."
               className="w-full rounded-xl border border-line bg-bg px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent"
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <Button
                 type="button"
                 variant="secondary"
@@ -2094,170 +2219,161 @@ export default function OrderDetailPage() {
               </Button>
             </div>
           </form>
-        </div>
-      ) : null}
+        ) : null}
+      </Modal>
 
       {/* Inspect & Refund Return Modal */}
-      {inspectModalTarget ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !returnBusyId) setInspectModalTarget(null);
-          }}
-        >
-          <div className="w-full max-w-xl rounded-2xl border border-line bg-surface p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-line pb-3">
-              <div>
-                <h3 className="text-[16px] font-semibold text-ink">
-                  {(inspectModalTarget.request_type || "").toLowerCase() === "replacement"
-                    ? `Complete Replacement ${inspectModalTarget.rma_number}`
-                    : `Inspect & Refund ${inspectModalTarget.rma_number}`}
-                </h3>
-                <p className="text-[12px] text-muted">
-                  Order #{order.number} · Allocate returned items to Saleable restock or Damaged bucket
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close inspect modal"
-                onClick={() => setInspectModalTarget(null)}
-                className="cursor-pointer rounded-lg p-1.5 text-muted hover:bg-bg hover:text-ink"
-              >
-                <X size={16} />
-              </button>
+      <Modal
+        open={Boolean(inspectModalTarget)}
+        onClose={() => {
+          if (!returnBusyId) setInspectModalTarget(null);
+        }}
+        closeOnBackdrop={!returnBusyId}
+        closeOnEscape={!returnBusyId}
+        title={
+          inspectModalTarget
+            ? (inspectModalTarget.request_type || "").toLowerCase() === "replacement"
+              ? `Complete Replacement ${inspectModalTarget.rma_number}`
+              : `Inspect & Refund ${inspectModalTarget.rma_number}`
+            : "Inspect & Refund Return"
+        }
+        eyebrow="RETURN INSPECTION"
+        description={`Order #${order.number} · Allocate returned items to Saleable restock or Damaged bucket`}
+        icon={<RotateCcw size={16} />}
+        tone="warning"
+        size="lg"
+      >
+        {inspectModalTarget ? (
+          <form onSubmit={(e) => void handleInspectRefundSubmit(e)} className="space-y-4">
+            <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
+              {(inspectModalTarget.lines ?? []).map((ln) => {
+                const val = inspectLineQtys[ln.id] ?? { restock: "0", damaged: "0" };
+                return (
+                  <div key={ln.id} className="rounded-xl border border-line bg-bg/50 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[12.5px] font-semibold text-ink">
+                      <span>{ln.name_snapshot}</span>
+                      <span className="text-[11.5px] text-muted">
+                        Approved: {ln.qty_approved ?? ln.qty_requested}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        Restock (Saleable Qty)
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={val.restock}
+                          onChange={(e) =>
+                            setInspectLineQtys((cur) => ({
+                              ...cur,
+                              [ln.id]: { ...val, restock: e.target.value },
+                            }))
+                          }
+                          className="num mt-1 h-9 w-full rounded-xl border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-ink"
+                        />
+                      </label>
+                      <label className="text-[11.5px] font-semibold text-amber-700 dark:text-amber-300">
+                        Damaged / Write-off Qty
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={val.damaged}
+                          onChange={(e) =>
+                            setInspectLineQtys((cur) => ({
+                              ...cur,
+                              [ln.id]: { ...val, damaged: e.target.value },
+                            }))
+                          }
+                          className="num mt-1 h-9 w-full rounded-xl border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-ink"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
-            <form onSubmit={(e) => void handleInspectRefundSubmit(e)} className="mt-4 space-y-4">
-              <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
-                {(inspectModalTarget.lines ?? []).map((ln) => {
-                  const val = inspectLineQtys[ln.id] ?? { restock: "0", damaged: "0" };
-                  return (
-                    <div key={ln.id} className="rounded-xl border border-line bg-bg/50 p-3 space-y-2">
-                      <div className="flex items-center justify-between text-[12.5px] font-semibold text-ink">
-                        <span>{ln.name_snapshot}</span>
-                        <span className="text-[11.5px] text-muted">
-                          Approved: {ln.qty_approved ?? ln.qty_requested}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <label className="text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          Restock (Saleable Qty)
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={val.restock}
-                            onChange={(e) =>
-                              setInspectLineQtys((cur) => ({
-                                ...cur,
-                                [ln.id]: { ...val, restock: e.target.value },
-                              }))
-                            }
-                            className="num mt-1 h-9 w-full rounded-xl border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-ink"
-                          />
-                        </label>
-                        <label className="text-[11.5px] font-semibold text-amber-700 dark:text-amber-300">
-                          Damaged / Write-off Qty
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={val.damaged}
-                            onChange={(e) =>
-                              setInspectLineQtys((cur) => ({
-                                ...cur,
-                                [ln.id]: { ...val, damaged: e.target.value },
-                              }))
-                            }
-                            className="num mt-1 h-9 w-full rounded-xl border border-line bg-surface px-2.5 text-[12.5px] font-semibold text-ink"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {(inspectModalTarget.request_type || "").toLowerCase() !== "replacement" ? (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="text-[12px] font-semibold text-ink">
-                    Refund Settlement Method
-                    <select
-                      value={inspectRefundMethod}
-                      onChange={(e) =>
-                        setInspectRefundMethod(e.target.value as typeof inspectRefundMethod)
-                      }
-                      className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink"
-                    >
-                      <option value="original_gateway" disabled={isCodOrderPayment(order.payment_method)}>
-                        Original Payment Gateway {isCodOrderPayment(order.payment_method) ? "(Disabled for COD)" : ""}
-                      </option>
-                      <option value="store_wallet">Store Credit / Wallet</option>
-                      <option value="upi">Manual UPI</option>
-                      <option value="bank_transfer">Bank Transfer</option>
-                      <option value="cash">Cash</option>
-                    </select>
-                  </label>
-                  <label className="text-[12px] font-semibold text-ink">
-                    Refund Amount (₹)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      required
-                      value={inspectAmountRupees}
-                      onChange={(e) => setInspectAmountRupees(e.target.value)}
-                      className="num mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink"
-                    />
-                  </label>
-                </div>
-              ) : null}
-
+            {(inspectModalTarget.request_type || "").toLowerCase() !== "replacement" ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="text-[12px] font-semibold text-ink">
-                  Refund Transaction Ref (Optional)
-                  <input
-                    type="text"
-                    value={inspectRefundRef}
-                    onChange={(e) => setInspectRefundRef(e.target.value)}
-                    placeholder="e.g. UTR / Gateway Refund ID"
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] text-ink"
-                  />
+                  Refund Settlement Method
+                  <select
+                    value={inspectRefundMethod}
+                    onChange={(e) =>
+                      setInspectRefundMethod(e.target.value as typeof inspectRefundMethod)
+                    }
+                    className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink"
+                  >
+                    <option value="original_gateway" disabled={isCodOrderPayment(order.payment_method)}>
+                      Original Payment Gateway {isCodOrderPayment(order.payment_method) ? "(Disabled for COD)" : ""}
+                    </option>
+                    <option value="store_wallet">Store Credit / Wallet</option>
+                    <option value="upi">Manual UPI</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="cash">Cash</option>
+                  </select>
                 </label>
                 <label className="text-[12px] font-semibold text-ink">
-                  Inspection Notes (Optional)
+                  Refund Amount (₹)
                   <input
-                    type="text"
-                    value={inspectNotes}
-                    onChange={(e) => setInspectNotes(e.target.value)}
-                    placeholder="Seal intact / damaged outer pack..."
-                    className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] text-ink"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={inspectAmountRupees}
+                    onChange={(e) => setInspectAmountRupees(e.target.value)}
+                    className="num mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink"
                   />
                 </label>
               </div>
+            ) : null}
 
-              <div className="flex justify-end gap-2 border-t border-line pt-3">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={Boolean(returnBusyId)}
-                  onClick={() => setInspectModalTarget(null)}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm" disabled={Boolean(returnBusyId)}>
-                  {returnBusyId
-                    ? "Processing..."
-                    : (inspectModalTarget.request_type || "").toLowerCase() === "replacement"
-                      ? "Complete Replacement"
-                      : "Inspect & Issue Refund"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="text-[12px] font-semibold text-ink">
+                Refund Transaction Ref (Optional)
+                <input
+                  type="text"
+                  value={inspectRefundRef}
+                  onChange={(e) => setInspectRefundRef(e.target.value)}
+                  placeholder="e.g. UTR / Gateway Refund ID"
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] text-ink"
+                />
+              </label>
+              <label className="text-[12px] font-semibold text-ink">
+                Inspection Notes (Optional)
+                <input
+                  type="text"
+                  value={inspectNotes}
+                  onChange={(e) => setInspectNotes(e.target.value)}
+                  placeholder="Seal intact / damaged outer pack..."
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[12.5px] text-ink"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(returnBusyId)}
+                onClick={() => setInspectModalTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={Boolean(returnBusyId)}>
+                {returnBusyId
+                  ? "Processing..."
+                  : (inspectModalTarget.request_type || "").toLowerCase() === "replacement"
+                    ? "Complete Replacement"
+                    : "Inspect & Issue Refund"}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
 
       {/* Evidence Photo Lightbox */}
       {previewPhotoUrl ? (
@@ -2285,25 +2401,18 @@ export default function OrderDetailPage() {
       ) : null}
 
       {/* Delivery OTP Verification Modal (No window.prompt) */}
-      {otpModalOpen && pendingTransitionTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]">
-          <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck size={18} className="text-accent" />
-                <h3 className="text-[14.5px] font-semibold text-ink">Enter Customer Delivery OTP</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOtpModalOpen(false)}
-                className="cursor-pointer rounded-lg p-1 text-muted hover:bg-bg"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <p className="text-[14px] text-muted">
-              Ask the customer for their 4-digit delivery OTP to mark <strong className="font-semibold">{order.number}</strong> as delivered.
-            </p>
+      <Modal
+        open={Boolean(otpModalOpen && pendingTransitionTarget)}
+        onClose={() => setOtpModalOpen(false)}
+        title="Enter Customer Delivery OTP"
+        eyebrow="DELIVERY VERIFICATION"
+        description={`Ask the customer for their 4-digit delivery OTP to mark ${order.number} as delivered.`}
+        icon={<ShieldCheck size={16} />}
+        tone="success"
+        size="sm"
+      >
+        {pendingTransitionTarget ? (
+          <div className="space-y-4">
             <input
               type="text"
               inputMode="numeric"
@@ -2314,7 +2423,7 @@ export default function OrderDetailPage() {
               autoFocus
               className="h-11 w-full rounded-xl border border-line bg-bg px-4 text-center font-mono text-lg font-semibold tracking-[0.4em] text-ink outline-none focus:border-accent"
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
               <button
                 type="button"
                 onClick={() => setOtpModalOpen(false)}
@@ -2326,14 +2435,190 @@ export default function OrderDetailPage() {
                 type="button"
                 disabled={otpInput.trim().length < 4 || busy}
                 onClick={() => void runTransition(pendingTransitionTarget, otpInput.trim())}
-                className="h-9 cursor-pointer rounded-xl bg-accent px-4 text-[14px] font-semibold text-accent-ink hover:opacity-95 disabled:opacity-45"
+                className="h-9 cursor-pointer rounded-xl bg-emerald-600 px-4 text-[14px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
               >
                 Verify &amp; Deliver
               </button>
             </div>
           </div>
+        ) : null}
+      </Modal>
+
+      {/* B2B / High-Value Invoice NIC E-Way Bill Modal */}
+      <Modal
+        open={ewbModalOpen}
+        onClose={() => {
+          if (!savingEwb) setEwbModalOpen(false);
+        }}
+        title="NIC E-Way Bill Details"
+        eyebrow="GST E-WAY BILL (≥ ₹50,000)"
+        description={`Save the 12-digit EWB No. and transporter details for invoice ${order.number}.`}
+        icon={<ShieldCheck size={16} />}
+        headerBadge={formatInr(order.total_paise)}
+        tone="info"
+        size="md"
+      >
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-semibold text-ink">
+              12-Digit E-Way Bill No.
+              <input
+                value={ewbNo}
+                onChange={(e) => setEwbNo(e.target.value.replace(/\s+/g, "").slice(0, 40))}
+                placeholder="e.g. 181000012345"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <div className="text-xs font-semibold text-ink">
+              <span className="mb-1 block">Valid Until</span>
+              <DatePicker
+                value={ewbValidUntil}
+                onChange={setEwbValidUntil}
+                placeholder="Select validity date"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-semibold text-ink">
+              Transporter Name
+              <input
+                value={ewbTransporterName}
+                onChange={(e) => setEwbTransporterName(e.target.value)}
+                placeholder="e.g. BlueDart / Self Fleet"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Transporter ID / GSTIN
+              <input
+                value={ewbTransporterId}
+                onChange={(e) => setEwbTransporterId(e.target.value.toUpperCase())}
+                placeholder="15-char GSTIN (Optional)"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-semibold text-ink">
+              Transport Mode
+              <select
+                value={ewbMode}
+                onChange={(e) => setEwbMode(e.target.value)}
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              >
+                <option value="road">Road (1)</option>
+                <option value="rail">Rail (2)</option>
+                <option value="air">Air (3)</option>
+                <option value="ship">Ship (4)</option>
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Approx Distance (km)
+              <input
+                type="number"
+                min="1"
+                max="5000"
+                value={ewbDistanceKm}
+                onChange={(e) => setEwbDistanceKm(e.target.value)}
+                placeholder="e.g. 50"
+                className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+            {order.sale_id ? (
+              <a
+                href={`/api/v1/sales/${encodeURIComponent(order.sale_id)}/eway-bill.json`}
+                download
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
+              >
+                <Download size={13} /> Download NIC JSON
+              </a>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={savingEwb}
+                onClick={() => setEwbModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={savingEwb || !order.sale_id}
+                onClick={async () => {
+                  if (!order.sale_id) return;
+                  setSavingEwb(true);
+                  try {
+                    const csrf = decodeURIComponent(
+                      document.cookie
+                        .split("; ")
+                        .find((row) => row.startsWith("XSRF-TOKEN="))
+                        ?.slice("XSRF-TOKEN=".length) ?? "",
+                    );
+                    const res = await fetch(
+                      `/api/v1/sales/${encodeURIComponent(order.sale_id)}/eway-bill`,
+                      {
+                        method: "PATCH",
+                        credentials: "include",
+                        headers: {
+                          "Content-Type": "application/json",
+                          Accept: "application/json",
+                          "X-XSRF-TOKEN": csrf,
+                        },
+                        body: JSON.stringify({
+                          eway_bill_no: ewbNo.trim() || null,
+                          eway_bill_valid_until: ewbValidUntil || null,
+                          transporter_id: ewbTransporterId.trim() || null,
+                          transporter_name: ewbTransporterName.trim() || null,
+                          transport_mode: ewbMode || "road",
+                          approx_distance_km: ewbDistanceKm.trim()
+                            ? Number(ewbDistanceKm)
+                            : null,
+                        }),
+                      },
+                    );
+                    const body = await res.json().catch(() => null);
+                    if (!res.ok) {
+                      notify.error(
+                        body?.error?.message || "Could not save E-Way Bill details.",
+                      );
+                      return;
+                    }
+                    notify.success("E-Way Bill saved on invoice.");
+                    setOrder((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            eway_bill_no: ewbNo.trim() || null,
+                            eway_bill_valid_until: ewbValidUntil || null,
+                            transporter_id: ewbTransporterId.trim() || null,
+                            transporter_name: ewbTransporterName.trim() || null,
+                            transport_mode: ewbMode || "road",
+                            approx_distance_km: ewbDistanceKm.trim()
+                              ? Number(ewbDistanceKm)
+                              : null,
+                          }
+                        : prev,
+                    );
+                    setEwbModalOpen(false);
+                  } finally {
+                    setSavingEwb(false);
+                  }
+                }}
+              >
+                {savingEwb ? "Saving..." : "Save E-Way Bill"}
+              </Button>
+            </div>
+          </div>
         </div>
-      )}
+      </Modal>
 
       {/* Printable Thermal Receipt / Pick Slip Sheet */}
       <div className="hidden print:block p-6 text-[14px] text-black font-mono">

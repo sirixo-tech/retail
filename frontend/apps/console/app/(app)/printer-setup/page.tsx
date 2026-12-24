@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, useToast } from "@selfx/ui";
+import { Button, StickySettingsSaveBar, useToast } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowDown,
@@ -496,7 +496,7 @@ const defaultPrinterState: PrinterSetupState = {
     {
       id: "payment_tender",
       title: "Payment Mode, Tendered Cash & Change",
-      subtitle: "Breakdown of Cash, Card, UPI, or Khata tender and change returned",
+      subtitle: "Breakdown of Cash, Card, or UPI tender and change returned",
       enabled: true,
       fontSize: "S",
       align: "left",
@@ -505,13 +505,13 @@ const defaultPrinterState: PrinterSetupState = {
     },
     {
       id: "loyalty_khata",
-      title: "Loyalty Points & Khata Balance Summary",
-      subtitle: "Points earned on this bill, available points, and credit due",
+      title: "Loyalty Points Summary",
+      subtitle: "Points earned on this bill and available customer loyalty balance",
       enabled: true,
       fontSize: "S",
       align: "center",
       bold: false,
-      tags: ["Points Earned", "Total Points", "Khata Balance"],
+      tags: ["Points Earned", "Total Points"],
     },
     {
       id: "upi_qr_code",
@@ -2070,17 +2070,6 @@ export default function PrinterSetupPage() {
     });
   }
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void saveAllSettings(state);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state]);
-
   function blockStyle(block: ReceiptBlock) {
     const size =
       block.fontSize === "L" ? "text-[13.5px]" : block.fontSize === "M" ? "text-[12px]" : "text-[10.5px]";
@@ -2985,7 +2974,8 @@ export default function PrinterSetupPage() {
               </div>
             </div>
 
-            <table className="mt-3 w-full text-left text-[12.5px]">
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full min-w-[460px] text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-line text-[10.5px] font-semibold uppercase tracking-wider text-muted">
                   <th className="py-2">Channel</th>
@@ -3070,7 +3060,8 @@ export default function PrinterSetupPage() {
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
 
           {/* Panel 2: Per-Channel Paper Width & Template Matrix (Image 3 Reference) */}
@@ -4627,39 +4618,14 @@ export default function PrinterSetupPage() {
         </div>
       </section>
 
-      {/* Floating Sticky Bottom Save Bar */}
-      <div className="sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface/95 px-4 py-3 shadow-lg backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent text-accent-ink shadow-2xs">
-            <Printer size={17} />
-          </span>
-          <div>
-            <p className="text-[13.5px] font-semibold text-ink">Receipt &amp; printing</p>
-            <p className="flex items-center gap-1.5 text-[11.5px] text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 size={12} />
-              <span>{saving ? "Saving settings..." : "Ready to save changes"}</span>
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <span className="hidden items-center gap-1 text-[11.5px] text-muted sm:inline-flex">
-            <kbd className="rounded border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink">
-              ⌘S
-            </kbd>
-            <span>to save</span>
-          </span>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void saveAllSettings(state)}
-            className="inline-flex h-9.5 cursor-pointer items-center gap-2 rounded-xl bg-accent-btn px-4 text-[13px] font-semibold text-accent-ink shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Save size={14} />
-            {saving ? "Saving..." : "Save Settings"}
-          </button>
-        </div>
-      </div>
+      <StickySettingsSaveBar
+        title="Receipt & printing"
+        icon={<Printer size={17} />}
+        saving={saving}
+        cleanLabel="Ready to save changes"
+        saveLabel="Save Settings"
+        onSave={() => void saveAllSettings(state)}
+      />
 
       {/* Pair Print Agent Modal */}
       {showPairModal ? (

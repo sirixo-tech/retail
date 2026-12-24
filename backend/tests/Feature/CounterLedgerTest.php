@@ -94,9 +94,11 @@ class CounterLedgerTest extends TestCase
             'name' => 'Meera',
             'phone' => '9876543210',
         ])->assertCreated();
+        // Khata payment method is retired and rejected with 422
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => '018f1a00-0000-7000-8000-0000000000c2',
             'cash_tender_paise' => 0,
+            'customer_id' => $customer->json('data.id'),
             'payments' => [['method' => 'khata', 'amount_paise' => $total]],
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertStatus(422);
@@ -104,22 +106,21 @@ class CounterLedgerTest extends TestCase
             'client_uuid' => '018f1a00-0000-7000-8000-0000000000c3',
             'cash_tender_paise' => 0,
             'customer_id' => $customer->json('data.id'),
-            'payments' => [['method' => 'khata', 'amount_paise' => $total]],
+            'payments' => [['method' => 'upi', 'amount_paise' => $total]],
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
         ])->assertCreated();
-        $this->assertSame($total, (int) DB::table('customers')->value('khata_balance_paise'));
 
         $this->getJson("/api/v1/stores/{$this->storeId}/shifts/reading")
             ->assertOk()
             ->assertJsonPath('data.expected_paise', $total);
 
         $payments = $this->getJson('/api/v1/reports/payments')->assertOk();
-        $this->assertSame('cash', $payments->json('data.0.method'));
-        $this->assertSame('khata', $payments->json('data.1.method'));
+        $methods = collect($payments->json('data'))->pluck('method')->all();
+        $this->assertContains('cash', $methods);
+        $this->assertContains('upi', $methods);
 
         $tally = $this->get('/api/v1/reports/sales?format=tally')->assertOk();
         $this->assertStringContainsString('Output CGST', $tally->getContent());
-        $this->assertStringContainsString('Khata', $tally->getContent());
 
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/close", [
             'actual_cash_paise' => $total,

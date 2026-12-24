@@ -7,7 +7,7 @@ import {
   WarehouseOnlyGuardrailBanner,
   type OpeningStockLocation,
 } from "./opening-stock-card";
-import { randomCode } from "./products-helpers";
+import { computeExpiryFromShelfLife, randomCode } from "./products-helpers";
 import type { VariantDraft } from "./products-types";
 
 export interface ProductStudioVariantsMatrixProps {
@@ -26,6 +26,9 @@ export interface ProductStudioVariantsMatrixProps {
   isSingleStoreOnly: boolean;
   trackExpiry: boolean;
   unitShort: string;
+  shelfLifeValue?: string;
+  shelfLifeUnit?: string;
+  isEditMode?: boolean;
 }
 
 const VARIANT_QUICK_PRESETS = [
@@ -58,6 +61,9 @@ export function ProductStudioVariantsMatrix({
   isSingleStoreOnly,
   trackExpiry,
   unitShort,
+  shelfLifeValue,
+  shelfLifeUnit,
+  isEditMode = false,
 }: ProductStudioVariantsMatrixProps) {
   let variantTotalRetailQty = 0;
   let variantTotalWarehouseQty = 0;
@@ -78,7 +84,7 @@ export function ProductStudioVariantsMatrix({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[13.5px] font-semibold text-ink">
-              Variants &amp; Opening Stock Matrix
+              {isEditMode ? "Add New Sibling Variants" : "Variants & Opening Stock Matrix"}
             </h3>
             {variants.length > 0 ? (
               <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent tabular-nums">
@@ -229,6 +235,7 @@ export function ProductStudioVariantsMatrix({
                 {trackExpiry ? (
                   <>
                     <th className="px-2 py-2.5 whitespace-nowrap">Batch #</th>
+                    <th className="px-2 py-2.5 whitespace-nowrap">Mfg Date</th>
                     <th className="px-2 py-2.5 whitespace-nowrap">Expiry</th>
                   </>
                 ) : null}
@@ -404,6 +411,31 @@ export function ProductStudioVariantsMatrix({
                         </td>
                         <td className="px-2 py-2 align-top">
                           <DatePicker
+                            value={v.manufacturing_date}
+                            onChange={(iso) => {
+                              const autoExp = computeExpiryFromShelfLife(
+                                iso,
+                                shelfLifeValue,
+                                shelfLifeUnit,
+                              );
+                              setVariants((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        manufacturing_date: iso,
+                                        expiry_date: autoExp || item.expiry_date,
+                                      }
+                                    : item,
+                                ),
+                              );
+                            }}
+                            placeholder="MFG"
+                            triggerClassName="h-8 min-w-[122px] rounded-lg border-line bg-bg text-xs font-normal"
+                          />
+                        </td>
+                        <td className="px-2 py-2 align-top">
+                          <DatePicker
                             value={v.expiry_date}
                             onChange={(iso) =>
                               setVariants((prev) =>
@@ -413,7 +445,7 @@ export function ProductStudioVariantsMatrix({
                               )
                             }
                             placeholder="Expiry"
-                            triggerClassName="h-8 min-w-[128px] rounded-lg border-line bg-bg text-xs font-normal"
+                            triggerClassName="h-8 min-w-[122px] rounded-lg border-line bg-bg text-xs font-normal"
                           />
                         </td>
                       </>

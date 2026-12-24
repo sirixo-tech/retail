@@ -1199,7 +1199,6 @@ class GlobalShopperController extends Controller
                     'total_points' => 0,
                     'total_points_value_paise' => 0,
                     'total_wallet_paise' => 0,
-                    'total_khata_paise' => 0,
                     'stores' => [],
                 ];
             }
@@ -1233,7 +1232,6 @@ class GlobalShopperController extends Controller
             $totalPoints = 0;
             $totalPointsValuePaise = 0;
             $totalWalletPaise = 0;
-            $totalKhataPaise = 0;
             $cards = [];
 
             foreach ($linkedCustomers as $cust) {
@@ -1264,13 +1262,11 @@ class GlobalShopperController extends Controller
                 $points = max(0, (int) ($cust->loyalty_points ?? 0));
                 $pointsValuePaise = $points * $paisePerPoint;
                 $walletBalancePaise = (int) ($walletsByCustomer->get($tenantId.':'.$customerId) ?? 0);
-                $khataBalancePaise = (int) ($cust->khata_balance_paise ?? 0);
                 $enrolled = ! empty($cust->loyalty_enrolled_at);
 
                 $totalPoints += $points;
                 $totalPointsValuePaise += $pointsValuePaise;
                 $totalWalletPaise += $walletBalancePaise;
-                $totalKhataPaise += $khataBalancePaise;
 
                 $cards[] = [
                     'store_id' => (string) $store->id,
@@ -1289,7 +1285,6 @@ class GlobalShopperController extends Controller
                     'points_value_paise' => $pointsValuePaise,
                     'redeem_paise_per_point' => $paisePerPoint,
                     'wallet_balance_paise' => $walletBalancePaise,
-                    'khata_balance_paise' => $khataBalancePaise,
                     'tier_name' => $enrolled ? 'Member' : null,
                     'enrolled' => $enrolled,
                     'loyalty_enabled' => ! empty($program['enabled']) && ! empty($program['onlineEnabled']),
@@ -1300,7 +1295,6 @@ class GlobalShopperController extends Controller
                 'total_points' => $totalPoints,
                 'total_points_value_paise' => $totalPointsValuePaise,
                 'total_wallet_paise' => $totalWalletPaise,
-                'total_khata_paise' => $totalKhataPaise,
                 'stores' => $cards,
             ];
         });
@@ -1541,13 +1535,6 @@ class GlobalShopperController extends Controller
                 if (! empty($blockers['wallet_balance_paise'])) {
                     $rs = number_format(((int) $blockers['wallet_balance_paise']) / 100, 2);
                     $blockerMessages[] = "{$storeLabel}: ₹{$rs} remaining wallet balance";
-                }
-                if (! empty($blockers['khata_balance_paise'])) {
-                    $rs = number_format(abs((int) $blockers['khata_balance_paise']) / 100, 2);
-                    $blockerMessages[] = "{$storeLabel}: ₹{$rs} unsettled khata balance";
-                }
-                if (! empty($blockers['pending_utrs_count'])) {
-                    $blockerMessages[] = "{$storeLabel}: {$blockers['pending_utrs_count']} pending payment verification(s)";
                 }
             }
         });

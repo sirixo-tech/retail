@@ -29,6 +29,7 @@ import {
   Barcode,
   Boxes,
   Briefcase,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -43,16 +44,20 @@ import {
   ImagePlus,
   Languages,
   Layers,
+  Leaf,
   Loader2,
   MoreHorizontal,
   Package,
+  PackageCheck,
   PackagePlus,
   Plus,
   Printer,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Scale,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Star,
   Stethoscope,
@@ -71,12 +76,13 @@ import {
 } from "./opening-stock-card";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { renderCode128Svg } from "../barcode-generator/page";
+import { renderCode128Svg } from "../../lib/barcode-utils";
 import { ProductImageStudio } from "./ai-image-studio";
 import { ProductLivePreview } from "./product-live-preview";
 import { ProductStudioComboCard } from "./product-studio-combo-card";
 import { ProductStudioVariantsMatrix } from "./product-studio-variants-matrix";
 import {
+  computeExpiryFromShelfLife,
   getRecommendedFashionSizes,
   isComboItem,
   isServiceItem,
@@ -98,16 +104,27 @@ import {
 import {
   FASHION_APPAREL_CATEGORIES,
   FASHION_MODE_CATEGORIES,
+  GST_STANDARD_SLABS,
+  INVENTORY_TYPE_OPTIONS,
   LABEL_SETTINGS_KEY,
+  PACKAGING_TYPE_OPTIONS,
+  PRODUCT_FORM_OPTIONS,
+  SELLING_FORMAT_OPTIONS,
+  STORAGE_TYPE_OPTIONS,
+  SUBSCRIPTION_FREQUENCY_OPTIONS,
   TRANSLATION_LANGUAGES,
   viewMeta,
   type BrandRow,
   type BulkTranslateResult,
   type CategoryRow,
   type ComboComponentDraft,
+  type InventoryClassification,
+  type InventoryTypeOption,
   type Item,
   type OpeningAllocationInput,
   type RetailProductType,
+  type ShelfLifeUnit,
+  type SupplierOption,
   type UnitRow,
   type VariantDraft,
   type View,
@@ -138,6 +155,7 @@ export function ProductWorkspace({
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [brands, setBrands] = useState<BrandRow[]>([]);
   const [units, setUnits] = useState<UnitRow[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [labels, setLabels] = useState<{ sku: string; name: string; selling_price_paise: number }[]>([]);
   const [masters, setMasters] = useState<{ id: string; name: string; reference_mrp_paise?: number | null; barcodes?: { value: string }[] }[]>([]);
   const [addedMasters, setAddedMasters] = useState<Record<string, boolean>>({});
@@ -324,6 +342,32 @@ export function ProductWorkspace({
     prodType === "Single" || prodType === "Variable" || prodType === "Weighted";
 
   const [prodAlertQty, setProdAlertQty] = useState("5");
+  const [prodMaxStock, setProdMaxStock] = useState("");
+  const [prodReorderQty, setProdReorderQty] = useState("");
+  const [prodPreferredSupplierId, setProdPreferredSupplierId] = useState("");
+  const [inventoryClassification, setInventoryClassification] =
+    useState<InventoryClassification>("company_non_food");
+  const [inventoryType, setInventoryType] = useState<InventoryTypeOption>("finished_goods");
+  const [prodManufacturer, setProdManufacturer] = useState("");
+  const [prodFssaiLicenseNo, setProdFssaiLicenseNo] = useState("");
+  const [prodPackSize, setProdPackSize] = useState("");
+  const [prodPackConfigUnits, setProdPackConfigUnits] = useState("");
+  const [prodPackagingType, setProdPackagingType] = useState("");
+  const [prodProductForm, setProdProductForm] = useState("");
+  const [prodSellingFormat, setProdSellingFormat] = useState("Pre-packed Unit");
+  const [prodStorageType, setProdStorageType] = useState("Ambient / Dry");
+  const [prodShelfLifeValue, setProdShelfLifeValue] = useState("");
+  const [prodShelfLifeUnit, setProdShelfLifeUnit] = useState<ShelfLifeUnit>("days");
+  const [prodCustomGstMode, setProdCustomGstMode] = useState(false);
+  const [prodBatchQty, setProdBatchQty] = useState("");
+  const [prodIsSubscribable, setProdIsSubscribable] = useState(false);
+  const [prodSubscriptionDiscountPct, setProdSubscriptionDiscountPct] = useState("5");
+  const [prodSubscriptionFrequencies, setProdSubscriptionFrequencies] = useState<string[]>([
+    "daily",
+    "alternate_days",
+    "weekly",
+  ]);
+  const [showEditAddVariants, setShowEditAddVariants] = useState(false);
   const [prodPoints, setProdPoints] = useState("0");
   const [prodWeight, setProdWeight] = useState("");
   const [pluCode, setPluCode] = useState("");
@@ -611,8 +655,9 @@ export function ProductWorkspace({
     const needCatalog = view === "catalog" && sharedCatalogEnabledRef.current;
     const needReceipt = view === "list" || view === "create" || view === "labels";
     const needAiStatus = view === "list" || view === "create";
+    const needSuppliers = view === "list" || view === "create";
 
-    const [stock, cats, brandRows, unitRows, labelRows, catalog, receiptRes, aiStatusRes] = await Promise.all([
+    const [stock, cats, brandRows, unitRows, labelRows, catalog, receiptRes, aiStatusRes, supplierRes] = await Promise.all([
       fetch(`/api/v1/stores/${id}/items`, { credentials: "include", headers: { Accept: "application/json" } }),
       needCategories
         ? fetch("/api/v1/catalog/own/categories", { credentials: "include", headers: { Accept: "application/json" } })
@@ -635,6 +680,9 @@ export function ProductWorkspace({
       needAiStatus
         ? fetch("/api/v1/ai/status", { credentials: "include", headers: { Accept: "application/json" } }).catch(() => null)
         : Promise.resolve(null),
+      needSuppliers
+        ? fetch("/api/v1/suppliers", { credentials: "include", headers: { Accept: "application/json" } }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     if (stock.status === 403 || (labelRows && labelRows.status === 403)) {
@@ -655,6 +703,17 @@ export function ProductWorkspace({
     if (cats && cats.ok) setCategories(((await cats.json()) as { data: CategoryRow[] }).data);
     if (brandRows && brandRows.ok) setBrands(((await brandRows.json()) as { data: BrandRow[] }).data);
     if (unitRows && unitRows.ok) setUnits(((await unitRows.json()) as { data: UnitRow[] }).data);
+    if (supplierRes && supplierRes.ok) {
+      const supJson = (await supplierRes.json().catch(() => null)) as {
+        data?: SupplierOption[] | { data?: SupplierOption[] };
+      } | null;
+      const supList = Array.isArray(supJson?.data)
+        ? supJson.data
+        : Array.isArray(supJson?.data?.data)
+          ? supJson.data.data
+          : [];
+      setSuppliers(supList);
+    }
     if (labelRows && labelRows.ok) {
       setLabels(((await labelRows.json()) as { data: { sku: string; name: string; selling_price_paise: number }[] }).data);
     }
@@ -1272,12 +1331,102 @@ export function ProductWorkspace({
 
   function handleSelectProductType(nextType: RetailProductType) {
     setProdType(nextType);
-    if (nextType === "Weighted" && !pluCode.trim()) {
-      setPluCode(suggestNextPlu());
-    }
-    if (nextType === "Service" || nextType === "Combo") {
+    if (nextType === "Weighted") {
+      if (!pluCode.trim()) setPluCode(suggestNextPlu());
+      setProdSellingFormat("Loose / Counter-Weighed");
+    } else if (nextType === "Combo") {
+      setProdSellingFormat("Combo");
+      setTrackExpiry(false);
+    } else if (nextType === "Service") {
+      setInventoryType("service");
       setTrackExpiry(false);
     }
+  }
+
+  function handleClassificationChange(next: InventoryClassification) {
+    setInventoryClassification(next);
+    if (next === "company_perishable") {
+      setTrackExpiry(true);
+      if (!prodStorageType || prodStorageType === "Ambient / Dry") {
+        setProdStorageType("Cool & Dry");
+      }
+    }
+  }
+
+  function handleMfgDateChange(iso: string) {
+    setPharmacyMfgDate(iso);
+    const autoExp = computeExpiryFromShelfLife(iso, prodShelfLifeValue, prodShelfLifeUnit);
+    if (autoExp) {
+      setPharmacyExpDate(autoExp);
+    }
+  }
+
+  function handleShelfLifeChange(nextVal: string, nextUnit: ShelfLifeUnit) {
+    setProdShelfLifeValue(nextVal);
+    setProdShelfLifeUnit(nextUnit);
+    const autoExp = computeExpiryFromShelfLife(pharmacyMfgDate, nextVal, nextUnit);
+    if (autoExp) {
+      setPharmacyExpDate(autoExp);
+    }
+  }
+
+  function handleBiDirPriceChange(nextPriceStr: string) {
+    setProdPrice(nextPriceStr);
+    const nextPrice = Number(nextPriceStr);
+    if (!mrpManuallyEdited) {
+      setProdMrp(nextPriceStr);
+      setProdDiscount("0");
+      return;
+    }
+    const curMrp = Number(prodMrp);
+    if (Number.isFinite(curMrp) && curMrp > 0 && Number.isFinite(nextPrice) && nextPrice >= 0) {
+      const diff = Math.max(0, curMrp - nextPrice);
+      if (prodDiscountType === "Percentage") {
+        setProdDiscount(((diff / curMrp) * 100).toFixed(2).replace(/\.00$/, ""));
+      } else {
+        setProdDiscount(diff.toFixed(2).replace(/\.00$/, ""));
+      }
+    }
+  }
+
+  function handleBiDirMrpChange(nextMrpStr: string) {
+    setMrpManuallyEdited(nextMrpStr.trim() !== "");
+    setProdMrp(nextMrpStr);
+    const nextMrp = Number(nextMrpStr);
+    const curPrice = Number(prodPrice);
+    const curDisc = Number(prodDiscount);
+    if (!Number.isFinite(nextMrp) || nextMrp <= 0) return;
+    if (prodPrice.trim() === "" && Number.isFinite(curDisc) && curDisc > 0) {
+      const computed =
+        prodDiscountType === "Percentage"
+          ? Math.max(0, nextMrp * (1 - curDisc / 100))
+          : Math.max(0, nextMrp - curDisc);
+      setProdPrice(computed.toFixed(2));
+    } else if (Number.isFinite(curPrice) && curPrice > 0) {
+      const diff = Math.max(0, nextMrp - curPrice);
+      if (prodDiscountType === "Percentage") {
+        setProdDiscount(((diff / nextMrp) * 100).toFixed(2).replace(/\.00$/, ""));
+      } else {
+        setProdDiscount(diff.toFixed(2).replace(/\.00$/, ""));
+      }
+    }
+  }
+
+  function handleBiDirDiscountChange(nextDiscStr: string, nextType: string = prodDiscountType) {
+    setProdDiscount(nextDiscStr);
+    setProdDiscountType(nextType);
+    const disc = Number(nextDiscStr);
+    const baseMrp = Number(prodMrp || prodPrice);
+    if (!Number.isFinite(baseMrp) || baseMrp <= 0 || !Number.isFinite(disc) || disc < 0) return;
+    if (!prodMrp.trim() && prodPrice.trim()) {
+      setProdMrp(prodPrice);
+      setMrpManuallyEdited(true);
+    }
+    const computed =
+      nextType === "Percentage"
+        ? Math.max(0, baseMrp * (1 - Math.min(100, disc) / 100))
+        : Math.max(0, baseMrp - disc);
+    setProdPrice(computed.toFixed(2));
   }
 
   function addVariantRow(rawName: string, attributes?: Record<string, string>) {
@@ -1304,8 +1453,9 @@ export function ProductWorkspace({
         mrp: prodMrp || prodPrice,
         attributes,
         qty_by_loc: {},
-        batch_number: "",
-        expiry_date: "",
+        batch_number: pharmacyBatchNumber.trim(),
+        manufacturing_date: pharmacyMfgDate,
+        expiry_date: pharmacyExpDate,
       },
     ]);
     return true;
@@ -1379,8 +1529,9 @@ export function ProductWorkspace({
         mrp: prodMrp || prodPrice,
         attributes: c.attributes,
         qty_by_loc: {},
-        batch_number: "",
-        expiry_date: "",
+        batch_number: pharmacyBatchNumber.trim(),
+        manufacturing_date: pharmacyMfgDate,
+        expiry_date: pharmacyExpDate,
       });
     }
 
@@ -1452,6 +1603,11 @@ export function ProductWorkspace({
       setShowPharmacyDetails(false);
       setProdIsReturnable(true);
       setProdReturnWindowDays("");
+      setInventoryClassification("company_non_food");
+      setInventoryType("finished_goods");
+      setProdSellingFormat("Pre-packed Unit");
+      setProdStorageType("Ambient / Dry");
+      setProdCustomGstMode(false);
     }
     setProdName("");
     setProdSku(randomCode());
@@ -1468,6 +1624,22 @@ export function ProductWorkspace({
     setProdHsn("");
     setOpeningQtyByLoc({});
     setProdAlertQty("5");
+    setProdMaxStock("");
+    setProdReorderQty("");
+    setProdPreferredSupplierId("");
+    setProdManufacturer("");
+    setProdFssaiLicenseNo("");
+    setProdPackSize("");
+    setProdPackConfigUnits("");
+    setProdPackagingType("");
+    setProdProductForm("");
+    setProdShelfLifeValue("");
+    setProdShelfLifeUnit("days");
+    setProdBatchQty("");
+    setProdIsSubscribable(false);
+    setProdSubscriptionDiscountPct("5");
+    setProdSubscriptionFrequencies(["daily", "alternate_days", "weekly"]);
+    setShowEditAddVariants(false);
     setProdPoints("0");
     setProdWeight("");
     setPluCode(keepContext && prodType === "Weighted" ? suggestNextPlu() : "");
@@ -1560,13 +1732,61 @@ export function ProductWorkspace({
     );
     setProdWholesale(item.wholesale_paise ? (item.wholesale_paise / 100).toFixed(2) : "");
     setProdMinPrice(item.min_price_paise ? (item.min_price_paise / 100).toFixed(2) : "");
-    setProdGst(item.gst_bps ? String(item.gst_bps / 100) : "0");
+    const gstPctStr = item.gst_bps ? String(item.gst_bps / 100) : "0";
+    setProdGst(gstPctStr);
+    setProdCustomGstMode(
+      !GST_STANDARD_SLABS.includes(gstPctStr as (typeof GST_STANDARD_SLABS)[number]),
+    );
     setProdTaxType(String(d.tax_type || "Exclusive"));
     setProdDiscountType(String(d.discount_type || "Fixed"));
     setProdDiscount(String(d.discount ?? "0"));
-    setProdHsn(item.hsn_code || "");
+    setProdHsn(item.hsn_code && item.hsn_code !== "0000" ? item.hsn_code : "");
     setOpeningQtyByLoc({});
     setProdAlertQty(item.reorder_point || "5");
+    setProdMaxStock(item.max_stock != null && String(item.max_stock).trim() !== "" ? String(item.max_stock) : "");
+    setProdReorderQty(item.reorder_qty != null && String(item.reorder_qty).trim() !== "" ? String(item.reorder_qty) : "");
+    setProdPreferredSupplierId(String(item.preferred_supplier_id || d.preferred_supplier_id || ""));
+
+    const hydratedClass: InventoryClassification =
+      String(item.inventory_classification || d.inventory_classification || "") === "company_perishable"
+        ? "company_perishable"
+        : "company_non_food";
+    setInventoryClassification(hydratedClass);
+    setInventoryType(
+      (String(item.inventory_type || d.inventory_type || "finished_goods") as InventoryTypeOption) ||
+        "finished_goods",
+    );
+    const ph0 = (d.pharmacy ?? {}) as Record<string, any>;
+    setProdManufacturer(String(item.manufacturer || d.manufacturer || ph0.manufacturer || ""));
+    setProdFssaiLicenseNo(String(item.fssai_license_no || d.fssai_license_no || ph0.drug_license_no || ""));
+    setProdPackSize(String(item.pack_size || d.pack_size || ph0.pack_size || ""));
+    setProdPackConfigUnits(String(item.pack_config_units || d.pack_config_units || ""));
+    setProdPackagingType(String(item.packaging_type || d.packaging_type || ""));
+    setProdProductForm(String(item.product_form || d.product_form || ""));
+    setProdSellingFormat(String(item.selling_format || d.selling_format || "Pre-packed Unit"));
+    setProdStorageType(String(item.storage_type || d.storage_type || "Ambient / Dry"));
+    setProdShelfLifeValue(
+      item.shelf_life_value != null
+        ? String(item.shelf_life_value)
+        : d.shelf_life_value != null
+          ? String(d.shelf_life_value)
+          : "",
+    );
+    const slUnit = String(item.shelf_life_unit || d.shelf_life_unit || "days").toLowerCase();
+    setProdShelfLifeUnit(
+      slUnit === "months" || slUnit === "years" ? slUnit : "days",
+    );
+    setProdBatchQty("");
+    setProdIsSubscribable(Boolean(item.is_subscribable ?? d.is_subscribable ?? false));
+    const subBps = Number(item.subscription_discount_bps ?? d.subscription_discount_bps ?? 0);
+    setProdSubscriptionDiscountPct(subBps > 0 ? String(subBps / 100) : "5");
+    const subFreqs = Array.isArray(item.subscription_frequencies)
+      ? item.subscription_frequencies
+      : Array.isArray(d.subscription_frequencies)
+        ? (d.subscription_frequencies as string[])
+        : ["daily", "alternate_days", "weekly"];
+    setProdSubscriptionFrequencies(subFreqs.length > 0 ? subFreqs : ["daily", "alternate_days", "weekly"]);
+    setShowEditAddVariants(false);
     setProdPoints(String(d.points ?? "0"));
     setProdWeight(String(d.weight || ""));
     setPluCode(String(item.plu_code || d.plu || ""));
@@ -1600,13 +1820,17 @@ export function ProductWorkspace({
     setFashionCutoutUrl(fashionOn ? String(d.tryon_cutout_url || "") : "");
 
     const expiryOn = Boolean(
-      item.enable_batch_tracking || d.track_expiry || d.pharmacy_batch_mode,
+      hydratedClass === "company_perishable" ||
+        item.enable_batch_tracking ||
+        d.track_expiry ||
+        d.pharmacy_batch_mode,
     );
     setTrackExpiry(expiryOn);
     const ph = (d.pharmacy ?? {}) as Record<string, any>;
-    setPharmacyBatchNumber(String(ph.batch_number || ""));
-    setPharmacyMfgDate(String(ph.mfg_date || ""));
-    setPharmacyExpDate(String(ph.expiry_date || ""));
+    const firstBatch = Array.isArray(item.batches) && item.batches.length > 0 ? item.batches[0] : null;
+    setPharmacyBatchNumber(String(firstBatch?.batch_number || ph.batch_number || ""));
+    setPharmacyMfgDate(String(firstBatch?.manufacturing_date || ph.mfg_date || ""));
+    setPharmacyExpDate(String(firstBatch?.expiry_date || ph.expiry_date || ""));
     setPharmacyComposition(String(ph.composition || ""));
     setPharmacySchedule(String(ph.schedule || "OTC"));
     setPharmacyDosageForm(String(ph.dosage_form || "Tablets"));
@@ -1782,6 +2006,8 @@ export function ProductWorkspace({
     }
 
     const isVariableCreate = prodType === "Variable" && !editingItem;
+    const isEditAddingVariants = Boolean(editingItem && variants.length > 0);
+    const hasVariantsToSubmit = isVariableCreate || isEditAddingVariants;
 
     if (prodType === "Combo") {
       if (comboComponents.length === 0) {
@@ -1795,8 +2021,8 @@ export function ProductWorkspace({
       }
     }
 
-    if (isVariableCreate) {
-      if (variants.length === 0) {
+    if (hasVariantsToSubmit) {
+      if (isVariableCreate && variants.length === 0) {
         notify.error("Add at least one variant to your Variable product (or switch to Standard).");
         return;
       }
@@ -1861,9 +2087,11 @@ export function ProductWorkspace({
     const mrpPaise = Math.round(mrpNum * 100);
     const costPaise = Math.round(Number(prodCost || fallbackVariantCost || 0) * 100);
     const primaryImage = prodImage || prodGallery[0] || null;
-    const resolvedFashionCatId = fashionModeEnabled
-      ? (categories.find((c) => !c.parent_id && c.name.toLowerCase() === fashionCategory.toLowerCase())?.id ?? null)
-      : (prodCategoryId || null);
+    const resolvedFashionCatId =
+      prodCategoryId ||
+      (fashionModeEnabled
+        ? (categories.find((c) => !c.parent_id && c.name.toLowerCase() === fashionCategory.toLowerCase())?.id ?? null)
+        : null);
 
     const parsedReturnWindowRaw =
       prodReturnWindowDays.trim() === "" ? null : Math.round(Number(prodReturnWindowDays));
@@ -1875,7 +2103,9 @@ export function ProductWorkspace({
         ? Math.min(90, parsedReturnWindowRaw)
         : null;
 
-    const effectiveTrackExpiry = isPhysicalStockType && trackExpiry;
+    const effectiveTrackExpiry =
+      isPhysicalStockType &&
+      (inventoryClassification === "company_perishable" || trackExpiry);
 
     // Atomic opening_allocations for Standard / Weighted (Create mode only)
     const singleAllocations: OpeningAllocationInput[] =
@@ -1885,10 +2115,13 @@ export function ProductWorkspace({
               const qty = Number(rawQty);
               if (!Number.isFinite(qty) || qty <= 0) return null;
               const alloc: OpeningAllocationInput = { store_id: locId, qty };
-              if (effectiveTrackExpiry && pharmacyBatchNumber.trim()) {
+              if (pharmacyBatchNumber.trim()) {
                 alloc.batch_number = pharmacyBatchNumber.trim();
               }
-              if (effectiveTrackExpiry && pharmacyExpDate) {
+              if (pharmacyMfgDate) {
+                alloc.manufacturing_date = pharmacyMfgDate;
+              }
+              if (pharmacyExpDate) {
                 alloc.expiry_date = pharmacyExpDate;
               }
               return alloc;
@@ -1903,25 +2136,25 @@ export function ProductWorkspace({
         ? Math.max(0, Number(openingQtyByLoc[primaryRetailStoreId] || 0) || 0)
         : 0;
 
-    // Atomic variants payload with per-variant barcode + opening_allocations
-    const mappedVariants = isVariableCreate
+    // Atomic variants payload with per-variant barcode + manufacturing_date + opening_allocations (Create & Edit!)
+    const mappedVariants = hasVariantsToSubmit
       ? variants.map((v) => {
           const vSellingPaise = Math.round(Number(v.price || prodPrice || 0) * 100);
           const vMrpPaise = Math.round(
             Number(v.mrp || v.price || prodMrp || prodPrice || 0) * 100,
           );
           const vCostPaise = Math.round(Number(v.cost || prodCost || 0) * 100);
+          const vBatchNum = v.batch_number.trim() || pharmacyBatchNumber.trim() || undefined;
+          const vMfgDate = v.manufacturing_date || pharmacyMfgDate || undefined;
+          const vExpDate = v.expiry_date || pharmacyExpDate || undefined;
           const vAllocations: OpeningAllocationInput[] = Object.entries(v.qty_by_loc)
             .map(([locId, rawQty]) => {
               const qty = Number(rawQty);
               if (!Number.isFinite(qty) || qty <= 0) return null;
               const alloc: OpeningAllocationInput = { store_id: locId, qty };
-              if (effectiveTrackExpiry && (v.batch_number.trim() || pharmacyBatchNumber.trim())) {
-                alloc.batch_number = v.batch_number.trim() || pharmacyBatchNumber.trim();
-              }
-              if (effectiveTrackExpiry && (v.expiry_date || pharmacyExpDate)) {
-                alloc.expiry_date = v.expiry_date || pharmacyExpDate;
-              }
+              if (vBatchNum) alloc.batch_number = vBatchNum;
+              if (vMfgDate) alloc.manufacturing_date = vMfgDate;
+              if (vExpDate) alloc.expiry_date = vExpDate;
               return alloc;
             })
             .filter((x): x is OpeningAllocationInput => x !== null);
@@ -1941,10 +2174,39 @@ export function ProductWorkspace({
                 : undefined,
             opening_stock: vPrimaryRetailQty,
             opening_qty: vPrimaryRetailQty,
+            batch_number: vBatchNum,
+            manufacturing_date: vMfgDate,
+            expiry_date: vExpDate,
             opening_allocations: vAllocations,
           };
         })
       : undefined;
+
+    const parsedMaxStock =
+      prodMaxStock.trim() !== "" && Number.isFinite(Number(prodMaxStock))
+        ? Math.max(0, Number(prodMaxStock))
+        : null;
+    const parsedReorderQty =
+      prodReorderQty.trim() !== "" && Number.isFinite(Number(prodReorderQty))
+        ? Math.max(0, Number(prodReorderQty))
+        : null;
+    const parsedShelfLifeVal =
+      prodShelfLifeValue.trim() !== "" &&
+      Number.isFinite(Number(prodShelfLifeValue)) &&
+      Number(prodShelfLifeValue) >= 1
+        ? Math.round(Number(prodShelfLifeValue))
+        : null;
+    const parsedBatchQty =
+      editingItem &&
+      prodBatchQty.trim() !== "" &&
+      Number.isFinite(Number(prodBatchQty)) &&
+      Number(prodBatchQty) >= 0
+        ? Number(prodBatchQty)
+        : undefined;
+    const subDiscountBps = prodIsSubscribable
+      ? Math.max(0, Math.min(9000, Math.round(Number(prodSubscriptionDiscountPct || 0) * 100)))
+      : 0;
+    const subFrequenciesClean = prodIsSubscribable ? prodSubscriptionFrequencies : [];
 
     // Strip removed dead UI-only keys from existing details when editing
     const baseExistingDetails: Record<string, unknown> = { ...(editingItem?.details ?? {}) };
@@ -1963,7 +2225,7 @@ export function ProductWorkspace({
       effective_from: priceEffectiveFrom || null,
       cost_paise: costPaise,
       gst_bps: Math.round(Number(prodGst || 0) * 100),
-      hsn_code: prodHsn.trim() || "0000",
+      hsn_code: prodHsn.trim() || null,
       barcode: isVariableCreate ? undefined : (prodBarcode.trim() || prodSku.trim()),
       barcode_symbology: prodSymbology,
       sold_by: soldBy,
@@ -1976,11 +2238,33 @@ export function ProductWorkspace({
         !editingItem && (prodType === "Single" || prodType === "Weighted") && singleAllocations.length > 0
           ? singleAllocations
           : undefined,
+      batch_number: pharmacyBatchNumber.trim() || null,
+      manufacturing_date: pharmacyMfgDate || null,
+      expiry_date: pharmacyExpDate || null,
+      ...(parsedBatchQty !== undefined ? { batch_qty: parsedBatchQty } : {}),
+      inventory_classification: inventoryClassification,
+      inventory_type: prodType === "Service" ? "service" : inventoryType,
+      manufacturer: prodManufacturer.trim() || null,
+      fssai_license_no: prodFssaiLicenseNo.trim() || null,
+      pack_size: prodPackSize.trim() || null,
+      pack_config_units: prodPackConfigUnits.trim() || null,
+      packaging_type: prodPackagingType || null,
+      product_form: prodProductForm || null,
+      selling_format: prodSellingFormat || null,
+      shelf_life_value: parsedShelfLifeVal,
+      shelf_life_unit: parsedShelfLifeVal !== null ? prodShelfLifeUnit : null,
+      storage_type: prodStorageType || null,
+      preferred_supplier_id: prodPreferredSupplierId || null,
       category_id: resolvedFashionCatId,
-      sub_category_id: fashionModeEnabled ? null : (prodSubCategoryId || null),
+      sub_category_id: prodSubCategoryId || null,
       brand_id: prodBrandId || null,
       unit_id: prodUnitId || null,
       reorder_point: prodType === "Service" || prodType === "Combo" ? 0 : Number(prodAlertQty || 0),
+      max_stock: prodType === "Service" || prodType === "Combo" ? null : parsedMaxStock,
+      reorder_qty: prodType === "Service" || prodType === "Combo" ? null : parsedReorderQty,
+      is_subscribable: prodIsSubscribable,
+      subscription_discount_bps: subDiscountBps,
+      subscription_frequencies: subFrequenciesClean,
       online_visible: !hideFromOnline,
       is_returnable: prodIsReturnable,
       return_window_days: parsedReturnWindow,
@@ -1997,6 +2281,22 @@ export function ProductWorkspace({
       details: {
         ...baseExistingDetails,
         type: prodType,
+        inventory_classification: inventoryClassification,
+        inventory_type: prodType === "Service" ? "service" : inventoryType,
+        manufacturer: prodManufacturer.trim() || null,
+        fssai_license_no: prodFssaiLicenseNo.trim() || null,
+        pack_size: prodPackSize.trim() || null,
+        pack_config_units: prodPackConfigUnits.trim() || null,
+        packaging_type: prodPackagingType || null,
+        product_form: prodProductForm || null,
+        selling_format: prodSellingFormat || null,
+        shelf_life_value: parsedShelfLifeVal,
+        shelf_life_unit: parsedShelfLifeVal !== null ? prodShelfLifeUnit : null,
+        storage_type: prodStorageType || null,
+        preferred_supplier_id: prodPreferredSupplierId || null,
+        is_subscribable: prodIsSubscribable,
+        subscription_discount_bps: subDiscountBps,
+        subscription_frequencies: subFrequenciesClean,
         barcode_symbology: prodSymbology,
         barcode: prodSymbology,
         predefined_barcode: isVariableCreate ? "" : prodBarcode.trim(),
@@ -2023,7 +2323,7 @@ export function ProductWorkspace({
             : undefined,
         track_expiry: effectiveTrackExpiry,
         pharmacy_batch_mode: effectiveTrackExpiry,
-        pharmacy: effectiveTrackExpiry
+        pharmacy: effectiveTrackExpiry || showPharmacyDetails
           ? {
               batch_number: pharmacyBatchNumber.trim(),
               mfg_date: pharmacyMfgDate,
@@ -2031,10 +2331,10 @@ export function ProductWorkspace({
               composition: pharmacyComposition.trim(),
               schedule: pharmacySchedule,
               dosage_form: pharmacyDosageForm,
-              pack_size: pharmacyPackSize.trim(),
-              manufacturer: pharmacyManufacturer.trim(),
-              drug_license_no: pharmacyDrugLicense.trim(),
-              storage_condition: pharmacyStorageCondition,
+              pack_size: prodPackSize.trim() || pharmacyPackSize.trim(),
+              manufacturer: prodManufacturer.trim() || pharmacyManufacturer.trim(),
+              drug_license_no: prodFssaiLicenseNo.trim() || pharmacyDrugLicense.trim(),
+              storage_condition: prodStorageType || pharmacyStorageCondition,
               requires_prescription: pharmacyRequiresRx,
               is_narcotic: pharmacyIsNarcotic,
             }
@@ -2715,7 +3015,76 @@ export function ProductWorkspace({
               </div>
             </header>
 
-            {/* 2. Single-Row Segmented Product Type Bar + 1-Line Plain-English Explainer Pill */}
+            {/* 2A. Inventory Classification — 2-Card Selector (Perishable vs Non-Food) */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => handleClassificationChange("company_perishable")}
+                className={`group flex cursor-pointer items-start gap-3.5 rounded-2xl border p-4 text-left transition ${
+                  inventoryClassification === "company_perishable"
+                    ? "border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20 dark:border-emerald-500/80 dark:bg-emerald-950/35"
+                    : "border-line bg-surface hover:border-emerald-400/60 hover:bg-bg/70"
+                }`}
+              >
+                <span
+                  className={`grid size-10 shrink-0 place-items-center rounded-xl transition ${
+                    inventoryClassification === "company_perishable"
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  }`}
+                >
+                  <Leaf size={18} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-ink">
+                      Perishable / Manage Expiry &amp; Wastage
+                    </span>
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200">
+                      Class 1 · Auto FEFO
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11.5px] leading-snug text-ink-2">
+                    Auto-enables Batch #, Mfg Date, Expiry / Best-Before, Shelf Life, Storage Type &amp; FSSAI compliance.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleClassificationChange("company_non_food")}
+                className={`group flex cursor-pointer items-start gap-3.5 rounded-2xl border p-4 text-left transition ${
+                  inventoryClassification === "company_non_food"
+                    ? "border-accent bg-accent-soft/55 ring-2 ring-accent/20"
+                    : "border-line bg-surface hover:border-accent/50 hover:bg-bg/70"
+                }`}
+              >
+                <span
+                  className={`grid size-10 shrink-0 place-items-center rounded-xl transition ${
+                    inventoryClassification === "company_non_food"
+                      ? "bg-accent text-accent-ink shadow-xs"
+                      : "bg-surface-muted text-ink-2"
+                  }`}
+                >
+                  <PackageCheck size={18} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-ink">
+                      Non-Food / Standard Retail
+                    </span>
+                    <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                      Class 2 · Min/Max Stock
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11.5px] leading-snug text-ink-2">
+                    Batch/Expiry optional. Highlights Min Reorder, Max Stock Cap, Reorder Qty &amp; Preferred Vendor.
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {/* 2B. Single-Row Segmented Product Type Bar + 1-Line Plain-English Explainer Pill */}
             <div className="rounded-2xl border border-line bg-surface p-2 shadow-2xs space-y-2">
               <div
                 role="radiogroup"
@@ -2826,8 +3195,9 @@ export function ProductWorkspace({
                               const matchedParent = parents.find(
                                 (c) => c.name.toLowerCase() === val.toLowerCase(),
                               );
-                              setProdCategoryId(matchedParent?.id ?? "");
-                              setProdSubCategoryId("");
+                              if (matchedParent?.id) {
+                                setProdCategoryId(matchedParent.id);
+                              }
                             }}
                             className="mt-1.5 h-10 w-full rounded-xl border border-orange-300 bg-orange-50/40 px-3 text-[13px] font-medium text-ink outline-none focus:border-orange-500 focus:bg-surface dark:border-orange-700/70 dark:bg-orange-950/30"
                           >
@@ -2872,11 +3242,10 @@ export function ProductWorkspace({
                         <div className="mt-1.5 flex gap-1.5">
                           <select
                             value={prodSubCategoryId}
-                            disabled={fashionModeEnabled}
                             onChange={(e) => setProdSubCategoryId(e.target.value)}
-                            className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-2.5 text-[13px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface disabled:opacity-50"
+                            className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-2.5 text-[13px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
                           >
-                            <option value="">{fashionModeEnabled ? "Managed by Fashion" : "Optional"}</option>
+                            <option value="">Optional</option>
                             {filteredSubCategories.map((sub) => (
                               <option key={sub.id} value={sub.id}>
                                 {sub.name}
@@ -2885,11 +3254,10 @@ export function ProductWorkspace({
                           </select>
                           <button
                             type="button"
-                            disabled={fashionModeEnabled}
                             onClick={() => setQuickModal("subcategory")}
                             title="Quick Create Subcategory"
                             aria-label="Quick Create Subcategory"
-                            className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink disabled:cursor-not-allowed disabled:opacity-40"
+                            className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
                           >
                             <Plus size={15} />
                           </button>
@@ -2970,6 +3338,209 @@ export function ProductWorkspace({
                         placeholder="Highlight key features, ingredients, sizing notes, or storefront selling points..."
                         className="mt-1.5 w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13.5px] font-normal text-ink outline-none transition placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
                       />
+                    </div>
+
+                    {/* First-Class 33-Field Product Identity, Packaging, Shelf Life & Storage */}
+                    <div className="rounded-xl border border-line bg-bg/45 p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck size={15} className="text-accent" />
+                          <span className="text-[12.5px] font-semibold text-ink">
+                            Product Master, Packaging &amp; Storage Profile
+                          </span>
+                        </div>
+                        {inventoryClassification === "company_perishable" ? (
+                          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            Perishable · FSSAI, Shelf Life &amp; Cold-Chain Recommended
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Inventory Type
+                          <select
+                            value={prodType === "Service" ? "service" : inventoryType}
+                            disabled={prodType === "Service"}
+                            onChange={(e) => setInventoryType(e.target.value as InventoryTypeOption)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-60"
+                          >
+                            {INVENTORY_TYPE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Manufacturer
+                          <input
+                            value={prodManufacturer}
+                            onChange={(e) => setProdManufacturer(e.target.value)}
+                            placeholder="e.g. GCMMF Ltd / HUL / Sun Pharma"
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          <span>
+                            FSSAI / Licence No.
+                            {inventoryClassification === "company_perishable" ? (
+                              <span className="ml-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                (Food/Pharma)
+                              </span>
+                            ) : null}
+                          </span>
+                          <input
+                            value={prodFssaiLicenseNo}
+                            onChange={(e) => setProdFssaiLicenseNo(e.target.value)}
+                            placeholder="14-digit FSSAI or DL No."
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Pack Size
+                          <input
+                            value={prodPackSize}
+                            onChange={(e) => setProdPackSize(e.target.value)}
+                            placeholder="e.g. 500g, 1L, 10 Tabs"
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Pack Config / Units per Case
+                          <input
+                            value={prodPackConfigUnits}
+                            onChange={(e) => setProdPackConfigUnits(e.target.value)}
+                            placeholder="e.g. 12 per case / 24 per box"
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Packaging Type
+                          <select
+                            value={prodPackagingType}
+                            onChange={(e) => setProdPackagingType(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            <option value="">Select Packaging</option>
+                            {PACKAGING_TYPE_OPTIONS.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Product Form
+                          <select
+                            value={prodProductForm}
+                            onChange={(e) => setProdProductForm(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            <option value="">Select Form</option>
+                            {PRODUCT_FORM_OPTIONS.map((f) => (
+                              <option key={f} value={f}>
+                                {f}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Selling Format
+                          <select
+                            value={prodSellingFormat}
+                            onChange={(e) => setProdSellingFormat(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            {SELLING_FORMAT_OPTIONS.map((sf) => (
+                              <option key={sf} value={sf}>
+                                {sf}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Storage Type
+                          <select
+                            value={prodStorageType}
+                            onChange={(e) => setProdStorageType(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            {STORAGE_TYPE_OPTIONS.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="text-[12px] font-semibold text-ink">
+                          <span className="inline-flex items-center gap-1">
+                            Shelf Life
+                            <span className="text-[10.5px] font-normal text-ink-3">
+                              (auto-calculates Expiry from Mfg Date)
+                            </span>
+                          </span>
+                          <div className="mt-1.5 flex gap-1.5">
+                            <input
+                              type="number"
+                              min="1"
+                              max="36500"
+                              value={prodShelfLifeValue}
+                              onChange={(e) =>
+                                handleShelfLifeChange(e.target.value, prodShelfLifeUnit)
+                              }
+                              placeholder="e.g. 180"
+                              className="num h-9.5 min-w-0 flex-1 rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                            />
+                            <select
+                              value={prodShelfLifeUnit}
+                              onChange={(e) =>
+                                handleShelfLifeChange(
+                                  prodShelfLifeValue,
+                                  e.target.value as ShelfLifeUnit,
+                                )
+                              }
+                              className="h-9.5 w-28 rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                            >
+                              <option value="days">Days</option>
+                              <option value="months">Months</option>
+                              <option value="years">Years</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Preferred Vendor / Supplier
+                          <select
+                            value={prodPreferredSupplierId}
+                            onChange={(e) => setProdPreferredSupplierId(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            <option value="">Select Preferred Vendor (Optional)</option>
+                            {suppliers.map((sup) => (
+                              <option key={sup.id} value={sup.id}>
+                                {sup.name}
+                                {sup.gstin ? ` (${sup.gstin})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
                     </div>
 
                     {/* Collapsible Accordion: Codes & Barcodes (Collapsed by default with live SKU chip!) */}
@@ -3098,14 +3669,14 @@ export function ProductWorkspace({
                       </div>
                     </div>
 
-                    {/* Hero 3-Col Pricing Strip */}
-                    <div className="grid gap-3.5 sm:grid-cols-3">
+                    {/* Hero 4-Col Bi-Directional Pricing Strip (Cost, Selling ↔ MRP ↔ Discount) */}
+                    <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
                       <label className="block text-[12.5px] font-semibold text-ink">
                         <span className="inline-flex items-center">
                           {prodType === "Variable" && !editingItem
                             ? "Default Cost (₹)"
                             : prodType === "Weighted"
-                              ? "Purchase Cost / kg (₹)"
+                              ? "Cost / kg (₹)"
                               : "Purchase Cost (₹)"}{" "}
                           {!(prodType === "Variable" && !editingItem) ? (
                             <span className="ml-0.5 text-rose-500">*</span>
@@ -3122,39 +3693,7 @@ export function ProductWorkspace({
                           value={prodCost}
                           onChange={(e) => setProdCost(e.target.value)}
                           placeholder="0.00"
-                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-bg px-3 text-[14.5px] font-medium text-ink outline-none transition focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
-                        />
-                      </label>
-
-                      <label className="block text-[12.5px] font-semibold text-ink">
-                        <span className="inline-flex items-center">
-                          {prodType === "Variable" && !editingItem
-                            ? "Default Selling Price (₹)"
-                            : prodType === "Weighted"
-                              ? "Selling Price / kg (₹)"
-                              : "Selling Price (₹)"}{" "}
-                          {!(prodType === "Variable" && !editingItem) ? (
-                            <span className="ml-0.5 text-rose-500">*</span>
-                          ) : null}
-                          <InfoTooltip
-                            title="Selling Price"
-                            content="The checkout price shoppers pay on Counter POS and your Online Store."
-                          />
-                        </span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          required={!(prodType === "Variable" && !editingItem)}
-                          value={prodPrice}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            setProdPrice(next);
-                            if (!mrpManuallyEdited) {
-                              setProdMrp(next);
-                            }
-                          }}
-                          placeholder="0.00"
-                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-bg px-3 text-[14.5px] font-semibold text-ink outline-none transition focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-bg px-3 text-[14px] font-medium text-ink outline-none transition focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
                         />
                       </label>
 
@@ -3163,7 +3702,7 @@ export function ProductWorkspace({
                           {prodType === "Variable" && !editingItem ? "Default MRP (₹)" : "MRP (₹)"}
                           <InfoTooltip
                             title="Maximum Retail Price (MRP)"
-                            content="Auto-fills from Selling Price. Raise MRP above Selling Price to show strikeout savings on Storefront & receipts."
+                            content="Bi-directionally synced with Discount and Selling Price. Raise MRP above Selling Price to show strikeout savings."
                           />
                         </span>
                         <input
@@ -3171,12 +3710,9 @@ export function ProductWorkspace({
                           step="0.01"
                           min={prodPrice ? Number(prodPrice).toFixed(2) : undefined}
                           value={prodMrp}
-                          onChange={(e) => {
-                            setMrpManuallyEdited(e.target.value.trim() !== "");
-                            setProdMrp(e.target.value);
-                          }}
+                          onChange={(e) => handleBiDirMrpChange(e.target.value)}
                           placeholder={prodPrice || "0.00"}
-                          className={`num mt-1.5 h-10.5 w-full rounded-xl border bg-bg px-3 text-[14.5px] font-medium text-ink outline-none transition focus:bg-surface focus:ring-2 focus:ring-accent/15 ${
+                          className={`num mt-1.5 h-10.5 w-full rounded-xl border bg-bg px-3 text-[14px] font-medium text-ink outline-none transition focus:bg-surface focus:ring-2 focus:ring-accent/15 ${
                             mrpBelowSelling
                               ? "border-rose-500 focus:border-rose-500"
                               : "border-line focus:border-accent"
@@ -3188,43 +3724,168 @@ export function ProductWorkspace({
                           </span>
                         ) : liveSavingsPct !== null && liveSavingsPct > 0 ? (
                           <span className="mt-1 block text-[11px] font-medium text-emerald-700 tabular-nums dark:text-emerald-300">
-                            Shoppers save ₹{(liveMrpNum - livePriceNum).toFixed(2)} ({liveSavingsPct}% OFF)
+                            Saves ₹{(liveMrpNum - livePriceNum).toFixed(2)} ({liveSavingsPct}% OFF)
                           </span>
                         ) : null}
                       </label>
+
+                      <div className="block text-[12.5px] font-semibold text-ink">
+                        <span className="inline-flex items-center">
+                          Discount (MRP → Price)
+                          <InfoTooltip
+                            title="Bi-directional Discount Calculator"
+                            content="Edit Discount (% or ₹) to auto-calculate Selling Price, or edit Selling Price to auto-update Discount."
+                          />
+                        </span>
+                        <div className="mt-1.5 flex gap-1">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={prodDiscount}
+                            onChange={(e) => handleBiDirDiscountChange(e.target.value)}
+                            placeholder="0"
+                            className="num h-10.5 min-w-0 flex-1 rounded-xl border border-line bg-bg px-2.5 text-[14px] font-medium text-ink outline-none transition focus:border-accent focus:bg-surface"
+                          />
+                          <select
+                            aria-label="Discount Type"
+                            value={prodDiscountType}
+                            onChange={(e) =>
+                              handleBiDirDiscountChange(prodDiscount, e.target.value)
+                            }
+                            className="h-10.5 w-18 shrink-0 rounded-xl border border-line bg-bg px-1.5 text-xs font-semibold text-ink outline-none focus:border-accent"
+                          >
+                            <option value="Percentage">%</option>
+                            <option value="Fixed">₹</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <label className="block text-[12.5px] font-semibold text-ink">
+                        <span className="inline-flex items-center">
+                          {prodType === "Variable" && !editingItem
+                            ? "Default Selling (₹)"
+                            : prodType === "Weighted"
+                              ? "Selling / kg (₹)"
+                              : "Selling Price (₹)"}{" "}
+                          {!(prodType === "Variable" && !editingItem) ? (
+                            <span className="ml-0.5 text-rose-500">*</span>
+                          ) : null}
+                          <InfoTooltip
+                            title="Selling Price"
+                            content="The checkout price shoppers pay on Counter POS and Online Store. Auto-syncs Discount against MRP."
+                          />
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          required={!(prodType === "Variable" && !editingItem)}
+                          value={prodPrice}
+                          onChange={(e) => handleBiDirPriceChange(e.target.value)}
+                          placeholder="0.00"
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-bg px-3 text-[14px] font-semibold text-ink outline-none transition focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/15"
+                        />
+                      </label>
                     </div>
 
-                    {/* Clean 2-Col Tax Strip */}
-                    <div className="grid gap-3.5 sm:grid-cols-2">
-                      <label className="block text-[12.5px] font-semibold text-ink">
-                        GST %
-                        <select
-                          value={prodGst}
-                          onChange={(e) => setProdGst(e.target.value)}
-                          className="mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
-                        >
-                          <option value="0">0% (Exempt / Nil)</option>
-                          <option value="5">5% GST</option>
-                          <option value="12">12% GST</option>
-                          <option value="18">18% GST</option>
-                          <option value="28">28% GST</option>
-                        </select>
-                      </label>
+                    {/* Unified GST Slab Picker (Q2 = Option A) with Live CGST + SGST Split Pills & Main HSN */}
+                    <div className="rounded-xl border border-line bg-bg/45 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold text-ink">
+                          GST Tax Slab &amp; HSN Classification
+                        </span>
+                        {(() => {
+                          const gstRate = Math.max(0, Number(prodGst || 0) || 0);
+                          const half = Number((gstRate / 2).toFixed(3));
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                CGST {half}%
+                              </span>
+                              <span className="text-[11px] font-bold text-ink-3">+</span>
+                              <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300">
+                                SGST {half}%
+                              </span>
+                              <span className="text-[10.5px] text-ink-3">
+                                (Inter-state IGST {gstRate}%)
+                              </span>
+                            </div>
+                          );
+                        })()}
+                      </div>
 
-                      <label className="block text-[12.5px] font-semibold text-ink">
-                        Tax Method
-                        <select
-                          value={prodTaxType}
-                          onChange={(e) => setProdTaxType(e.target.value)}
-                          className="mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {GST_STANDARD_SLABS.map((slab) => {
+                          const active = !prodCustomGstMode && prodGst === slab;
+                          return (
+                            <button
+                              key={slab}
+                              type="button"
+                              onClick={() => {
+                                setProdCustomGstMode(false);
+                                setProdGst(slab);
+                              }}
+                              className={`h-8 cursor-pointer rounded-lg border px-2.5 text-xs font-semibold tabular-nums transition ${
+                                active
+                                  ? "border-accent bg-accent text-accent-ink shadow-2xs"
+                                  : "border-line bg-surface text-ink hover:border-accent/40"
+                              }`}
+                            >
+                              {slab}%
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() => setProdCustomGstMode(true)}
+                          className={`h-8 cursor-pointer rounded-lg border px-2.5 text-xs font-semibold transition ${
+                            prodCustomGstMode
+                              ? "border-accent bg-accent text-accent-ink shadow-2xs"
+                              : "border-line bg-surface text-ink-2 hover:border-accent/40"
+                          }`}
                         >
-                          <option value="Exclusive">Exclusive (GST added at checkout)</option>
-                          <option value="Inclusive">Inclusive (GST included in price)</option>
-                        </select>
-                      </label>
+                          Custom %
+                        </button>
+                        {prodCustomGstMode ? (
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="40"
+                            value={prodGst}
+                            onChange={(e) => setProdGst(e.target.value)}
+                            placeholder="e.g. 1.5"
+                            className="num h-8 w-24 rounded-lg border border-accent bg-surface px-2 text-xs font-semibold text-ink outline-none"
+                          />
+                        ) : null}
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block text-[12px] font-semibold text-ink">
+                          HSN / SAC Code (4–8 digits)
+                          <input
+                            value={prodHsn}
+                            onChange={(e) => setProdHsn(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                            placeholder="e.g. 0401, 210690"
+                            className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
+                          Tax Method
+                          <select
+                            value={prodTaxType}
+                            onChange={(e) => setProdTaxType(e.target.value)}
+                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
+                          >
+                            <option value="Exclusive">Exclusive (GST added at checkout)</option>
+                            <option value="Inclusive">Inclusive (GST included in price)</option>
+                          </select>
+                        </label>
+                      </div>
                     </div>
 
-                    {/* Collapsible Accordion: Advanced Pricing, HSN & Scheduling */}
+                    {/* Collapsible Accordion: Advanced Pricing & Scheduling */}
                     <div className="rounded-xl border border-line bg-bg/55">
                       <button
                         type="button"
@@ -3235,7 +3896,7 @@ export function ProductWorkspace({
                         <div className="flex items-center gap-2">
                           <SlidersHorizontal size={14} className="text-accent" />
                           <span className="text-[12.5px] font-semibold text-ink">
-                            Advanced Pricing, HSN &amp; Scheduling
+                            Wholesale, Floor Price &amp; Scheduled Pricing
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -3250,7 +3911,7 @@ export function ProductWorkspace({
                             ))
                           ) : (
                             <span className="text-[11px] text-ink-3">
-                              Wholesale · HSN · Discount · Loyalty
+                              Wholesale · Min Floor · Schedule · Loyalty
                             </span>
                           )}
                           {showAdvancedPricing ? (
@@ -3286,40 +3947,6 @@ export function ProductWorkspace({
                               className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
                             />
                           </label>
-
-                          <label className="block text-[12px] font-semibold text-ink">
-                            HSN / SAC Code
-                            <input
-                              value={prodHsn}
-                              onChange={(e) => setProdHsn(e.target.value)}
-                              placeholder="e.g. 2101"
-                              className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
-                            />
-                          </label>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="block text-[12px] font-semibold text-ink">
-                              Discount
-                              <input
-                                type="number"
-                                step="0.01"
-                                value={prodDiscount}
-                                onChange={(e) => setProdDiscount(e.target.value)}
-                                className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
-                              />
-                            </label>
-                            <label className="block text-[12px] font-semibold text-ink">
-                              Type
-                              <select
-                                value={prodDiscountType}
-                                onChange={(e) => setProdDiscountType(e.target.value)}
-                                className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2 text-xs font-normal text-ink outline-none focus:border-accent"
-                              >
-                                <option value="Fixed">₹ Fixed</option>
-                                <option value="Percentage">% Off</option>
-                              </select>
-                            </label>
-                          </div>
 
                           <label className="block text-[12px] font-semibold text-ink">
                             Bonus Loyalty Points
@@ -3450,8 +4077,8 @@ export function ProductWorkspace({
                       />
                     ) : null}
 
-                    {/* Product Unit + Reorder Alert Level Row */}
-                    <div className={`grid gap-3.5 ${isPhysicalStockType ? "sm:grid-cols-2" : "sm:grid-cols-1"}`}>
+                    {/* Product Unit + Min / Max / Reorder Qty Controls */}
+                    <div className={`grid gap-3.5 ${isPhysicalStockType ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-1"}`}>
                       <div className="min-w-0 text-[12.5px] font-semibold text-ink">
                         <span className="inline-flex items-center">
                           Product Unit <span className="ml-0.5 text-rose-500">*</span>
@@ -3486,25 +4113,268 @@ export function ProductWorkspace({
                       </div>
 
                       {isPhysicalStockType ? (
-                        <label className="min-w-0 text-[12.5px] font-semibold text-ink">
-                          <span className="inline-flex items-center">
-                            {prodType === "Weighted"
-                              ? "Reorder Alert Level (kg)"
-                              : "Reorder Alert Level"}
-                            <InfoTooltip
-                              title="Reorder Alert Level"
-                              content="Flags this product as Low Stock when on-hand quantity falls to or below this threshold."
+                        <>
+                          <label className="min-w-0 text-[12.5px] font-semibold text-ink">
+                            <span className="inline-flex items-center">
+                              {prodType === "Weighted" ? "Min / Reorder (kg)" : "Min / Reorder Level"}
+                              <InfoTooltip
+                                title="Min / Reorder Level"
+                                content="Flags this product as Low Stock and triggers purchase reorder suggestions at or below this quantity."
+                              />
+                            </span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={prodAlertQty}
+                              onChange={(e) => setProdAlertQty(e.target.value)}
+                              placeholder="5"
+                              className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
                             />
-                          </span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={prodAlertQty}
-                            onChange={(e) => setProdAlertQty(e.target.value)}
-                            placeholder="5"
-                            className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface"
+                          </label>
+
+                          <label className="min-w-0 text-[12.5px] font-semibold text-ink">
+                            <span className="inline-flex items-center">
+                              Max Stock Level
+                              <InfoTooltip
+                                title="Max Stock Cap"
+                                content="Upper inventory ceiling used by Automated Reorder Suggestions to avoid overstocking."
+                              />
+                            </span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={prodMaxStock}
+                              onChange={(e) => setProdMaxStock(e.target.value)}
+                              placeholder="e.g. 100"
+                              className={`num mt-1.5 h-10 w-full rounded-xl border px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface ${
+                                inventoryClassification === "company_non_food"
+                                  ? "border-accent/40 bg-accent-soft/20"
+                                  : "border-line bg-bg"
+                              }`}
+                            />
+                          </label>
+
+                          <label className="min-w-0 text-[12.5px] font-semibold text-ink">
+                            <span className="inline-flex items-center">
+                              Reorder Qty
+                              <InfoTooltip
+                                title="Standard Reorder Quantity"
+                                content="Default quantity pre-filled when generating Draft Purchase Orders from Reorder Suggestions."
+                              />
+                            </span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={prodReorderQty}
+                              onChange={(e) => setProdReorderQty(e.target.value)}
+                              placeholder="e.g. 25"
+                              className={`num mt-1.5 h-10 w-full rounded-xl border px-3 text-[13.5px] font-normal text-ink outline-none transition focus:border-accent focus:bg-surface ${
+                                inventoryClassification === "company_non_food"
+                                  ? "border-accent/40 bg-accent-soft/20"
+                                  : "border-line bg-bg"
+                              }`}
+                            />
+                          </label>
+                        </>
+                      ) : null}
+                    </div>
+
+                    {/* Universal Initial Batch #, Mfg Date & Expiry / Best-Before Controls */}
+                    {isPhysicalStockType ? (
+                      <div
+                        className={`rounded-xl border p-4 space-y-3 ${
+                          inventoryClassification === "company_perishable" || trackExpiry
+                            ? "border-emerald-300/80 bg-emerald-50/45 dark:border-emerald-800/70 dark:bg-emerald-950/25"
+                            : "border-line bg-bg/45"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <CalendarClock
+                              size={15}
+                              className={
+                                inventoryClassification === "company_perishable" || trackExpiry
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-ink-2"
+                              }
+                            />
+                            <div>
+                              <span className="text-[12.5px] font-semibold text-ink">
+                                Batch, Manufacturing Date &amp; Expiry (FEFO)
+                              </span>
+                              <span className="ml-2 text-[11px] text-ink-3">
+                                {inventoryClassification === "company_perishable"
+                                  ? "Required for Class 1 Perishables"
+                                  : "Optional for Class 2 Non-Food"}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={trackExpiry || inventoryClassification === "company_perishable"}
+                            disabled={inventoryClassification === "company_perishable"}
+                            onClick={() => setTrackExpiry((v) => !v)}
+                            className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-75 ${
+                              trackExpiry || inventoryClassification === "company_perishable"
+                                ? "bg-emerald-600"
+                                : "bg-slate-300 dark:bg-slate-600"
+                            }`}
+                          >
+                            <span
+                              className={`inline-block size-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                                trackExpiry || inventoryClassification === "company_perishable"
+                                  ? "translate-x-5"
+                                  : "translate-x-0.5"
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        <div
+                          className={`grid gap-3 ${
+                            editingItem ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"
+                          }`}
+                        >
+                          <label className="block text-[12px] font-semibold text-ink">
+                            {editingItem
+                              ? "Sync / Add Batch #"
+                              : prodType === "Variable"
+                                ? "Default Batch #"
+                                : "Initial Batch #"}
+                            <input
+                              value={pharmacyBatchNumber}
+                              onChange={(e) => setPharmacyBatchNumber(e.target.value)}
+                              placeholder="e.g. BT-2026-01"
+                              className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 font-mono text-xs font-normal text-ink outline-none focus:border-emerald-500"
+                            />
+                          </label>
+
+                          <div className="text-[12px] font-semibold text-ink">
+                            <span className="mb-1.5 block">Mfg Date</span>
+                            <DatePicker
+                              value={pharmacyMfgDate}
+                              onChange={handleMfgDateChange}
+                              placeholder="Select Mfg Date"
+                              triggerClassName="h-9.5 rounded-xl border-line bg-surface text-xs font-normal"
+                            />
+                          </div>
+
+                          <div className="text-[12px] font-semibold text-ink">
+                            <span className="mb-1.5 flex items-center justify-between gap-1">
+                              <span>Expiry / Best-Before</span>
+                              {pharmacyMfgDate && prodShelfLifeValue ? (
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  Auto-calc
+                                </span>
+                              ) : null}
+                            </span>
+                            <DatePicker
+                              value={pharmacyExpDate}
+                              onChange={setPharmacyExpDate}
+                              placeholder="Select Expiry Date"
+                              triggerClassName="h-9.5 rounded-xl border-line bg-surface text-xs font-normal"
+                            />
+                          </div>
+
+                          {editingItem ? (
+                            <label className="block text-[12px] font-semibold text-ink">
+                              Batch Qty to Sync (Optional)
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={prodBatchQty}
+                                onChange={(e) => setProdBatchQty(e.target.value)}
+                                placeholder="e.g. 20"
+                                className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-emerald-500"
+                              />
+                            </label>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* Pack 3: Subscription Eligibility (Recurring Daily/Weekly Essentials) */}
+                    <div className="rounded-xl border border-line bg-bg/45 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <Repeat size={15} className="text-accent" />
+                          <div>
+                            <span className="block text-[12.5px] font-semibold text-ink">
+                              Subscription Eligibility (Recurring Delivery)
+                            </span>
+                            <span className="block text-[11px] text-ink-3">
+                              Allow shoppers to subscribe for automated daily, alternate-day, or weekly deliveries.
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={prodIsSubscribable}
+                          aria-label="Subscription Eligibility"
+                          onClick={() => setProdIsSubscribable((v) => !v)}
+                          className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                            prodIsSubscribable ? "bg-accent" : "bg-slate-300 dark:bg-slate-600"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block size-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                              prodIsSubscribable ? "translate-x-5" : "translate-x-0.5"
+                            }`}
                           />
-                        </label>
+                        </button>
+                      </div>
+
+                      {prodIsSubscribable ? (
+                        <div className="grid gap-3 border-t border-line pt-3 sm:grid-cols-[180px_1fr]">
+                          <label className="block text-[12px] font-semibold text-ink">
+                            Subscription Discount (%)
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="50"
+                              value={prodSubscriptionDiscountPct}
+                              onChange={(e) => setProdSubscriptionDiscountPct(e.target.value)}
+                              placeholder="5"
+                              className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
+                            />
+                          </label>
+
+                          <div className="text-[12px] font-semibold text-ink">
+                            <span>Allowed Delivery Frequencies</span>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {SUBSCRIPTION_FREQUENCY_OPTIONS.map((freq) => {
+                                const active = prodSubscriptionFrequencies.includes(freq.value);
+                                return (
+                                  <button
+                                    key={freq.value}
+                                    type="button"
+                                    onClick={() =>
+                                      setProdSubscriptionFrequencies((prev) =>
+                                        prev.includes(freq.value)
+                                          ? prev.filter((f) => f !== freq.value)
+                                          : [...prev, freq.value],
+                                      )
+                                    }
+                                    className={`h-8 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-semibold transition ${
+                                      active
+                                        ? "border-accent bg-accent text-accent-ink"
+                                        : "border-line bg-surface text-ink-2 hover:border-accent/40"
+                                    }`}
+                                  >
+                                    {freq.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
                       ) : null}
                     </div>
 
@@ -3643,25 +4513,68 @@ export function ProductWorkspace({
                           prodMrp={prodMrp}
                           effectiveStockLocations={effectiveStockLocations}
                           isSingleStoreOnly={isSingleStoreOnly}
-                          trackExpiry={trackExpiry}
+                          trackExpiry={trackExpiry || inventoryClassification === "company_perishable"}
                           unitShort={activeUnitShort}
+                          shelfLifeValue={prodShelfLifeValue}
+                          shelfLifeUnit={prodShelfLifeUnit}
                         />
                       </div>
                     ) : null}
 
-                    {/* EDIT MODE — Current Store On-Hand Stock Strip */}
+                    {/* EDIT MODE — Current Store On-Hand Stock Strip + Add Sibling Variants */}
                     {editingItem && isPhysicalStockType ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg/65 px-3.5 py-2.5 text-xs text-ink-2">
-                        <span>
-                          Current store stock:{" "}
-                          <strong className="num text-ink">
-                            {editingItem.on_hand} {editingItem.unit_short || "units"}
-                          </strong>{" "}
-                          — adjust or transfer stock from Stock Management.
-                        </span>
-                        <Link href="/stock" className="font-semibold text-accent hover:underline">
-                          Manage Stock →
-                        </Link>
+                      <div className="space-y-3 border-t border-line pt-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg/65 px-3.5 py-2.5 text-xs text-ink-2">
+                          <span>
+                            Current store stock:{" "}
+                            <strong className="num text-ink">
+                              {editingItem.on_hand} {editingItem.unit_short || "units"}
+                            </strong>{" "}
+                            — adjust or transfer stock from Stock Management.
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setShowEditAddVariants((v) => !v)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-2.5 py-1 text-[11.5px] font-semibold text-accent transition hover:opacity-90"
+                            >
+                              <Plus size={12} />
+                              {showEditAddVariants
+                                ? "Hide Sibling Variants"
+                                : `Add Sibling Variants${variants.length > 0 ? ` (${variants.length})` : ""}`}
+                            </button>
+                            <Link href="/stock" className="font-semibold text-accent hover:underline">
+                              Manage Stock →
+                            </Link>
+                          </div>
+                        </div>
+
+                        {showEditAddVariants ? (
+                          <div className="rounded-xl border border-line bg-bg/35 p-3.5">
+                            <ProductStudioVariantsMatrix
+                              isEditMode
+                              variants={variants}
+                              setVariants={setVariants}
+                              variantInputName={variantInputName}
+                              setVariantInputName={setVariantInputName}
+                              onAddVariantRow={(raw) => addVariantRow(raw)}
+                              onGenerateFashionVariants={generateFashionVariants}
+                              fashionModeEnabled={fashionModeEnabled}
+                              hasFashionDimensions={
+                                fashionSizes.length > 0 || fashionColors.trim() !== ""
+                              }
+                              prodCost={prodCost}
+                              prodPrice={prodPrice}
+                              prodMrp={prodMrp}
+                              effectiveStockLocations={effectiveStockLocations}
+                              isSingleStoreOnly={isSingleStoreOnly}
+                              trackExpiry={trackExpiry || inventoryClassification === "company_perishable"}
+                              unitShort={activeUnitShort}
+                              shelfLifeValue={prodShelfLifeValue}
+                              shelfLifeUnit={prodShelfLifeUnit}
+                            />
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </section>
@@ -3815,47 +4728,20 @@ export function ProductWorkspace({
                             </button>
                           </div>
 
-                          {trackExpiry ? (
+                          {trackExpiry || inventoryClassification === "company_perishable" ? (
                             <div className="space-y-2.5 border-t border-emerald-200/70 pt-2.5 dark:border-emerald-800/60">
-                              <label className="block text-[11.5px] font-semibold text-ink">
-                                {prodType === "Variable" ? "Default Batch #" : "Initial Batch #"}
-                                <input
-                                  value={pharmacyBatchNumber}
-                                  onChange={(e) => setPharmacyBatchNumber(e.target.value)}
-                                  placeholder="e.g. BT-2026-01"
-                                  className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-emerald-500"
-                                />
-                              </label>
+                              <p className="text-[11px] text-ink-2">
+                                Batch #, Mfg Date, Expiry, Manufacturer, Pack Size, Storage &amp; FSSAI are managed directly in the main form cards.
+                              </p>
 
-                              <div className="grid grid-cols-2 gap-2">
-                                <div className="text-[11.5px] font-semibold text-ink">
-                                  <span className="mb-1 block">Mfg Date</span>
-                                  <DatePicker
-                                    value={pharmacyMfgDate}
-                                    onChange={setPharmacyMfgDate}
-                                    placeholder="MFG"
-                                    triggerClassName="h-9 rounded-lg border-line bg-surface text-xs font-normal"
-                                  />
-                                </div>
-                                <div className="text-[11.5px] font-semibold text-ink">
-                                  <span className="mb-1 block">Expiry Date</span>
-                                  <DatePicker
-                                    value={pharmacyExpDate}
-                                    onChange={setPharmacyExpDate}
-                                    placeholder="EXP"
-                                    triggerClassName="h-9 rounded-lg border-line bg-surface text-xs font-normal"
-                                  />
-                                </div>
-                              </div>
-
-                              {/* Optional Pharmacy / Rx Details */}
+                              {/* Optional Pharmacy / Rx-Specific Details */}
                               <button
                                 type="button"
                                 aria-expanded={showPharmacyDetails}
                                 onClick={() => setShowPharmacyDetails((v) => !v)}
                                 className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11.5px] font-semibold text-ink transition hover:bg-bg"
                               >
-                                <span>Pharmacy &amp; Rx Compliance</span>
+                                <span>Pharmacy &amp; Rx Compliance (Optional)</span>
                                 {showPharmacyDetails ? (
                                   <ChevronUp size={13} />
                                 ) : (
@@ -5515,7 +6401,7 @@ export function ProductWorkspace({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Link
-                href="/barcode-generator"
+                href="/products/labels"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-medium text-ink shadow-2xs transition hover:bg-surface-muted"
               >
                 <Barcode size={14} className="text-accent" />

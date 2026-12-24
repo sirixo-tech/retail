@@ -544,9 +544,8 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
     {
         $this->bootTenant('s23kht', 'owner@s23kht.test');
 
-        // Configure store defaultKhataLimitRupees = 1000 (₹1000 = 100000 paise) + online returns enabled
+        // Configure online returns enabled (legacy store_credit_khata normalizes to store_wallet!)
         $this->putJson("/api/v1/stores/{$this->storeId}/receipt", [
-            'tenant_settings' => ['defaultKhataLimitRupees' => 1000],
             'online_store_settings' => [
                 'returns' => [
                     'enabled' => true,
@@ -561,135 +560,58 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
         ])->assertOk();
 
         $custId = (string) $this->postJson('/api/v1/customers', [
-            'name' => 'Ramesh Khata',
+            'name' => 'Ramesh Shopper',
             'phone' => '9876540001',
         ])->assertCreated()->json('data.id');
+        $otherCustId = (string) $this->postJson('/api/v1/customers', [
+            'name' => 'Second Shopper',
+            'phone' => '9876540002',
+        ])->assertCreated()->json('data.id');
 
-        // Bug 1: Console manual debit (+) with payment_method='khata' succeeds (no 422!)
+        // Khata & customer-portal payment routes are retired (404)
         $this->postJson("/api/v1/customers/{$custId}/khata", [
             'direction' => 'charge',
             'amount_paise' => 40000,
-            'payment_method' => 'khata',
-            'note' => 'Manual credit debit',
-        ])->assertOk()->assertJsonPath('data.khata_balance_paise', 40000);
+        ])->assertNotFound();
+        $this->getJson("/api/v1/customers/{$custId}/khata/ledger")->assertNotFound();
 
-        // Collect with payment_method='khata' is rejected with 422
-        $this->postJson("/api/v1/customers/{$custId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 10000,
-            'payment_method' => 'khata',
-        ])->assertStatus(422);
-
-        // Bug 2: Portal UTR payments appear on khataLedger() & show() + effective_credit_limit_paise uses store default + reject/approve work
         $custRow = DB::table('customers')->where('id', $custId)->first();
         $portalToken = CustomerPortalController::issueTokenForCustomer($custRow);
-
-        $init1 = $this->withHeader('X-Customer-Portal-Token', $portalToken)
+        $this->withHeader('X-Customer-Portal-Token', $portalToken)
             ->postJson('/api/v1/customer-portal/payments/initiate', ['amount_paise' => 15000])
-            ->assertCreated();
-        $payId1 = (string) $init1->json('data.payment_id');
-        $this->withHeader('X-Customer-Portal-Token', $portalToken)
-            ->postJson("/api/v1/customer-portal/payments/{$payId1}/verify", [
-                'payment_method' => 'manual_utr',
-                'reference' => 'UTR111122223333',
-            ])->assertOk()->assertJsonPath('data.status', 'pending_verification');
+            ->assertNotFound();
 
-        $ledgerRes = $this->getJson("/api/v1/customers/{$custId}/khata/ledger")->assertOk();
-        $ledgerRes->assertJsonPath('data.effective_credit_limit_paise', 100000)
-            ->assertJsonPath('data.portal_payments.0.id', $payId1)
-            ->assertJsonPath('data.portal_payments.0.status', 'pending_verification');
-
-        $showRes = $this->getJson("/api/v1/customers/{$custId}")->assertOk();
-        $showRes->assertJsonPath('data.portal_payments.0.id', $payId1)
-            ->assertJsonPath('data.effective_credit_limit_paise', 100000);
-
-        // Reject UTR #1 with note -> status='rejected', Khata unchanged, cannot later approve
-        $this->postJson("/api/v1/customers/{$custId}/portal-payments/{$payId1}/reject", [
-            'note' => 'UTR not found in bank statement',
-        ])->assertOk()
-            ->assertJsonPath('data.status', 'rejected')
-            ->assertJsonPath('data.note', 'UTR not found in bank statement');
-        $this->assertSame('UTR not found in bank statement', DB::table('customer_portal_payments')->where('id', $payId1)->value('note'));
-        $this->assertSame(40000, (int) DB::table('customers')->where('id', $custId)->value('khata_balance_paise'));
-        $this->postJson("/api/v1/customers/{$custId}/portal-payments/{$payId1}/approve")->assertStatus(409);
-
-        // Submit UTR #2 and approve -> Khata drops 40000 -> 20000
-        $payId2 = (string) $this->withHeader('X-Customer-Portal-Token', $portalToken)
-            ->postJson('/api/v1/customer-portal/payments/initiate', ['amount_paise' => 20000])
-            ->assertCreated()
-            ->json('data.payment_id');
-        $this->withHeader('X-Customer-Portal-Token', $portalToken)
-            ->postJson("/api/v1/customer-portal/payments/{$payId2}/verify", [
-                'payment_method' => 'manual_utr',
-                'reference' => 'UTR999988887777',
-            ])->assertOk();
-        $this->postJson("/api/v1/customers/{$custId}/portal-payments/{$payId2}/approve")
-            ->assertOk()
-            ->assertJsonPath('data.status', 'verified')
-            ->assertJsonPath('data.khata_balance_paise', 20000);
-
-        // Bug 3 (CRITICAL MONEY BUG): Exchanging a Khata-paid sale NEVER double-credits Khata!
-        $shiftId = (string) $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 5000])
-            ->assertCreated()
-            ->json('data.id');
+        // POS Khata payment method is rejected with 422, while cash sale & exchange work cleanly
+        $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 5000])->assertCreated();
         $itemA = $this->createItem($this->storeId, 'KHT-SHIRT-M', 'Shirt Size M', 30000, 15000, 10.0);
         $itemB = $this->createItem($this->storeId, 'KHT-SHIRT-L', 'Shirt Size L', 30000, 15000, 10.0);
 
-        $khataSaleId = (string) $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
+        $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'customer_id' => $custId,
             'cash_tender_paise' => 0,
             'payments' => [['method' => 'khata', 'amount_paise' => 30000]],
             'lines' => [['store_item_id' => $itemA->id, 'qty' => 1]],
-        ])->assertCreated()->json('data.id');
-        $saleLineId = (string) DB::table('sale_lines')->where('sale_id', $khataSaleId)->value('id');
-        $this->assertSame(50000, (int) DB::table('customers')->where('id', $custId)->value('khata_balance_paise'));
+        ])->assertStatus(422);
 
-        $this->postJson("/api/v1/sales/{$khataSaleId}/exchange", [
+        $cashSaleId = (string) $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
+            'client_uuid' => (string) Str::uuid7(),
+            'customer_id' => $custId,
+            'cash_tender_paise' => 30000,
+            'payments' => [['method' => 'cash', 'amount_paise' => 30000]],
+            'lines' => [['store_item_id' => $itemA->id, 'qty' => 1]],
+        ])->assertCreated()->json('data.id');
+        $saleLineId = (string) DB::table('sale_lines')->where('sale_id', $cashSaleId)->value('id');
+
+        $this->postJson("/api/v1/sales/{$cashSaleId}/exchange", [
             'reason' => 'Size swap M to L',
             'lines' => [['sale_line_id' => $saleLineId, 'qty' => 1]],
             'replacement' => [['store_item_id' => $itemB->id, 'qty' => 1]],
             'cash_tender_paise' => 0,
             'client_uuid' => (string) Str::uuid7(),
         ])->assertCreated();
-        // Khata balance MUST stay 50000 (not reversed to 20000!)
-        $this->assertSame(50000, (int) DB::table('customers')->where('id', $custId)->value('khata_balance_paise'));
 
-        // Bug 4 (0 = Unlimited Bug): credit_limit_paise = 0 STRICTLY blocks Khata in BOTH Console & POS!
-        $blockedCustId = (string) $this->postJson('/api/v1/customers', [
-            'name' => 'No Credit Customer',
-            'phone' => '9876540002',
-            'credit_limit_paise' => 0,
-        ])->assertCreated()->json('data.id');
-
-        $this->postJson("/api/v1/customers/{$blockedCustId}/khata", [
-            'direction' => 'charge',
-            'amount_paise' => 100,
-            'payment_method' => 'khata',
-        ])->assertStatus(422)->assertJsonPath('error.code', 'khata.limit_exceeded');
-
-        $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
-            'client_uuid' => (string) Str::uuid7(),
-            'customer_id' => $blockedCustId,
-            'cash_tender_paise' => 0,
-            'payments' => [['method' => 'khata', 'amount_paise' => 30000]],
-            'lines' => [['store_item_id' => $itemA->id, 'qty' => 1]],
-        ])->assertStatus(422)->assertJsonPath('error.code', 'khata.limit_exceeded');
-
-        // Bug 5 (store_credit_khata Refund Bug): First reduces Khata due (20000), credits ONLY surplus (15000) to wallet!
-        // Collect 30000 first so $custId has 20000 Khata due; also tests Bug 6 shift/store attribution via X-Store-Id header!
-        $collectRes = $this->withHeader('X-Store-Id', $this->storeId)
-            ->postJson("/api/v1/customers/{$custId}/khata", [
-                'direction' => 'collect',
-                'amount_paise' => 30000,
-                'payment_method' => 'cash',
-                'note' => 'Cash counter collection',
-            ])->assertOk()->assertJsonPath('data.khata_balance_paise', 20000);
-        $entryId = (string) $collectRes->json('data.id');
-        $khataEntry = DB::table('khata_entries')->where('id', $entryId)->first();
-        $this->assertSame($this->storeId, (string) $khataEntry->store_id);
-        $this->assertSame($shiftId, (string) $khataEntry->shift_id);
-
+        // Legacy `store_credit_khata` refund normalizes cleanly to `store_wallet`, crediting full 35000 to wallet!
         $orderId = (string) Str::uuid7();
         DB::table('orders')->insert([
             'id' => $orderId,
@@ -701,7 +623,7 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
             'status' => 'delivered',
             'fulfillment' => 'delivery',
             'channel' => 'online',
-            'customer_name' => 'Ramesh Khata',
+            'customer_name' => 'Ramesh Shopper',
             'customer_phone' => '9876540001',
             'payment_method' => 'cod',
             'payment_status' => 'paid',
@@ -737,12 +659,11 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
             'lines' => [['line_id' => $returnLineId, 'qty_restocked' => 1, 'qty_damaged' => 0, 'disposition' => 'saleable']],
         ])->assertOk()->assertJsonPath('data.return.refund_status', 'refunded');
 
-        $this->assertSame(0, (int) DB::table('customers')->where('id', $custId)->value('khata_balance_paise'));
-        $this->assertSame(15000, (int) DB::table('customer_wallets')->where('customer_id', $custId)->value('balance_paise'));
+        $this->assertSame(35000, (int) DB::table('customer_wallets')->where('customer_id', $custId)->value('balance_paise'));
 
-        // Bug 6: Duplicate phone conflict on update returns 422 conflict.duplicate (never 500) + Customer pagination
-        $this->putJson("/api/v1/customers/{$blockedCustId}", [
-            'name' => 'No Credit Customer',
+        // Duplicate phone conflict on update returns 422 conflict.duplicate (never 500) + Customer pagination
+        $this->putJson("/api/v1/customers/{$otherCustId}", [
+            'name' => 'Second Shopper',
             'phone' => '9876540001',
         ])->assertStatus(422)->assertJsonPath('error.code', 'conflict.duplicate');
 
@@ -873,7 +794,7 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
         $dash = $this->withHeader('X-Customer-Portal-Token', $token)
             ->getJson('/api/v1/customer-portal/dashboard')
             ->assertOk();
-        $dash->assertJsonPath('data.right_now.unpaid_invoices', 0);
+        $dash->assertJsonPath('data.right_now.active_orders', 0);
         $this->assertTrue(collect($dash->json('data.orders'))->pluck('id')->contains($orderId));
 
         // 3. Support ticket reply (owner allowed, other customer 403)
@@ -967,19 +888,39 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
         $this->bootTenant('s23del', 'owner@s23del.test');
 
         // =========================================================================
-        // FLOW A: Customer WITH GST invoice & unpaid Khata -> Q4 Option A anonymize
+        // FLOW A: Customer WITH GST invoice & active order -> blocked until order completes, then Q4 Option A anonymize
         // =========================================================================
         $custAId = (string) $this->postJson('/api/v1/customers', [
             'name' => 'Aarav Invoice Customer',
             'phone' => '9800001111',
             'email' => 'aarav@example.com',
             'gstin' => '29ABCDE1234F1Z5',
-            'opening_khata_paise' => 50000,
             'portal_password' => 'SecretPass99!',
         ])->assertCreated()->json('data.id');
         DB::table('customers')->where('id', $custAId)->update([
             'google_sub' => 'google-sub-aarav-123',
             'loyalty_points' => 45,
+        ]);
+
+        $blockingOrderId = (string) Str::uuid7();
+        DB::table('orders')->insert([
+            'id' => $blockingOrderId,
+            'tenant_id' => $this->tenantId,
+            'store_id' => $this->storeId,
+            'allocated_store_id' => $this->storeId,
+            'customer_id' => $custAId,
+            'number' => 'ORD-DEL-BLOCK-1',
+            'status' => 'placed',
+            'fulfillment' => 'delivery',
+            'channel' => 'online',
+            'customer_name' => 'Aarav Invoice Customer',
+            'customer_phone' => '9800001111',
+            'payment_method' => 'cod',
+            'payment_status' => 'pending',
+            'subtotal_paise' => 50000,
+            'total_paise' => 50000,
+            'created_at' => now(),
+            'updated_at' => now(),
         ]);
 
         // Seed GST sale + ephemeral personal data + marketing & closed support ticket
@@ -1088,7 +1029,7 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
             ->postJson('/api/v1/customer-portal/deletion-request', ['reason' => 'Closing my account'])
             ->assertCreated();
         $reqAId = (string) $reqARes->json('data.request.id');
-        $reqARes->assertJsonPath('data.blockers.khata_balance_paise', 50000)
+        $reqARes->assertJsonPath('data.blockers.open_orders_count', 1)
             ->assertJsonPath('data.blockers.can_delete', false);
 
         // Tenant lists pending deletion requests
@@ -1097,21 +1038,17 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
             ->assertJsonPath('data.counts.pending', 1)
             ->assertJsonPath('data.requests.0.id', $reqAId);
 
-        // Tenant tries to approve while Khata due = 50000 -> BLOCKED with 409 conflict.deletion_blocked!
+        // Tenant tries to approve while active order exists -> BLOCKED with 409 conflict.deletion_blocked!
         $this->postJson("/api/v1/customers/deletion-requests/{$reqAId}/approve")
             ->assertStatus(409)
             ->assertJsonPath('error.code', 'conflict.deletion_blocked')
-            ->assertJsonPath('error.details.blockers.khata_balance_paise', 50000);
+            ->assertJsonPath('error.details.blockers.open_orders_count', 1);
 
-        // Settle Khata to 0, then approve -> 200 OK, GST-safe anonymize!
-        $this->postJson("/api/v1/customers/{$custAId}/khata", [
-            'direction' => 'collect',
-            'amount_paise' => 50000,
-            'payment_method' => 'upi',
-        ])->assertOk();
+        // Mark blocking order delivered, then approve -> 200 OK, GST-safe anonymize!
+        DB::table('orders')->where('id', $blockingOrderId)->update(['status' => 'delivered', 'updated_at' => now()]);
 
         $approveA = $this->postJson("/api/v1/customers/deletion-requests/{$reqAId}/approve", [
-            'review_notes' => 'Khata settled, GST invoice retained per Section 36',
+            'review_notes' => 'Orders delivered, GST invoice retained per Section 36',
         ])->assertOk();
         $approveA->assertJsonPath('data.erasure_mode', 'anonymized_gst_retained')
             ->assertJsonPath('data.had_financial_records', true)

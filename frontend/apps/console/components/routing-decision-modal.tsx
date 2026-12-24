@@ -471,22 +471,16 @@ export function RoutingDecisionModal({
       open={open && Boolean(order)}
       onClose={onClose}
       size="lg"
-      title={
-        <div className="flex items-center gap-2.5">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-            <Route size={17} />
+      tone="info"
+      eyebrow="ROUTING ENGINE"
+      icon={<Route size={18} />}
+      title="Why This Location?"
+      headerBadge={
+        order?.number ? (
+          <span className="rounded-md border border-white/25 bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+            {order.number}
           </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>Why This Location?</span>
-              {order?.number ? (
-                <span className="rounded-md border border-line bg-bg px-2 py-0.5 font-mono text-[11px] font-semibold text-muted">
-                  {order.number}
-                </span>
-              ) : null}
-            </div>
-          </div>
-        </div>
+        ) : undefined
       }
       description="Transparent proximity, stock, hours, and capacity evaluation log for this order."
       footer={
@@ -955,22 +949,16 @@ export function ReassignLocationModal({
         if (!submitting) onClose();
       }}
       size="md"
-      title={
-        <div className="flex items-center gap-2.5">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-            <ArrowLeftRight size={17} />
+      tone="brand"
+      eyebrow="FULFILLMENT"
+      icon={<ArrowLeftRight size={18} />}
+      title="Reassign Fulfillment Location"
+      headerBadge={
+        order?.number ? (
+          <span className="rounded-md border border-white/25 bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+            {order.number}
           </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>Reassign Fulfillment Location</span>
-              {order?.number ? (
-                <span className="rounded-md border border-line bg-bg px-2 py-0.5 font-mono text-[11px] font-semibold text-muted">
-                  {order.number}
-                </span>
-              ) : null}
-            </div>
-          </div>
-        </div>
+        ) : undefined
       }
       description="Move this active order to another Retail Store or Warehouse with available stock."
       footer={

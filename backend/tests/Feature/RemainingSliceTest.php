@@ -125,7 +125,7 @@ class RemainingSliceTest extends TestCase
         $this->assertStringContainsString('Worksheet', $this->get('/api/v1/reports/sales?format=xlsx')->assertOk()->getContent());
         $flags = $this->getJson('/api/v1/billing/features')->assertOk()->json('data');
         $this->assertTrue($flags['module.offline_pos']);
-        $this->assertTrue($flags['module.khata']);
+        $this->assertFalse((bool) ($flags['module.khata'] ?? false));
 
         $this->postJson('/api/v1/reports/schedules', ['email' => 'owner@annapurna.store'])->assertCreated();
         $this->artisan('reports:send-schedules', ['--force' => true])->assertSuccessful();

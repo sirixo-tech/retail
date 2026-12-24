@@ -46,6 +46,13 @@ class FleetVehicle extends Model
         'inactive',
     ];
 
+    /** @var list<string> */
+    public const TELEMETRY_PRIORITIES = [
+        'hardware_primary',
+        'driver_primary',
+        'latest_wins',
+    ];
+
     public $incrementing = false;
 
     protected $keyType = 'string';
@@ -73,6 +80,19 @@ class FleetVehicle extends Model
         'insurance_expires_on',
         'rc_number',
         'notes',
+        'is_cold_chain',
+        'target_temp_min_c',
+        'target_temp_max_c',
+        'speed_limit_kmh',
+        'telemetry_priority',
+        'last_telemetry_source',
+        'last_hardware_gps_at',
+        'last_driver_gps_at',
+        'last_ignition_on',
+        'last_temp_c',
+        'last_door_open',
+        'last_odometer_km',
+        'last_battery_v',
     ];
 
     protected function casts(): array
@@ -86,6 +106,17 @@ class FleetVehicle extends Model
             'last_speed_kmh' => 'float',
             'last_telemetry_at' => 'datetime',
             'insurance_expires_on' => 'date:Y-m-d',
+            'is_cold_chain' => 'boolean',
+            'target_temp_min_c' => 'float',
+            'target_temp_max_c' => 'float',
+            'speed_limit_kmh' => 'integer',
+            'last_hardware_gps_at' => 'datetime',
+            'last_driver_gps_at' => 'datetime',
+            'last_ignition_on' => 'boolean',
+            'last_temp_c' => 'float',
+            'last_door_open' => 'boolean',
+            'last_odometer_km' => 'float',
+            'last_battery_v' => 'float',
         ];
     }
 

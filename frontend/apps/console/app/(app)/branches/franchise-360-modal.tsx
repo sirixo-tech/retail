@@ -660,8 +660,8 @@ export function Franchise360Modal({
                 </form>
               ) : null}
 
-              <div className="overflow-hidden rounded-2xl border border-line">
-                <table className="w-full text-left text-[13px]">
+              <div className="overflow-x-auto rounded-2xl border border-line">
+                <table className="w-full min-w-[640px] text-left text-[13px]">
                   <thead className="border-b border-line bg-surface-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted">
                     <tr>
                       <th className="px-4 py-3">Invoice #</th>

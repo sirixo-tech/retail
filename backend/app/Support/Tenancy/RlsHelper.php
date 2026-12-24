@@ -176,8 +176,19 @@ class RlsHelper
         'fleet_trips',
         'fleet_trip_stops',
         'fleet_telemetry_logs',
+        'fleet_gps_devices',
+        'fleet_geofences',
+        'fleet_alerts',
         'recommendation_rules',
         'customer_deletion_requests',
+        'promotions',
+        'product_reviews',
+        'gift_cards',
+        'gift_card_transactions',
+        'customer_subscriptions',
+        'subscription_skips',
+        'subscription_runs',
+        'wallet_topup_intents',
     ];
 
     /**

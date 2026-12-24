@@ -180,6 +180,55 @@ class DriverTelemetryResolver
             }
         }
 
+        // Hardware GPS bridge: check fresh (<120s) hardware GPS on vehicles assigned to orders' trips or drivers
+        $hwGpsByOrderId = [];
+        $hwGpsByStaffId = [];
+        if (
+            Schema::hasTable('fleet_vehicles')
+            && Schema::hasColumn('fleet_vehicles', 'last_hardware_gps_at')
+        ) {
+            $hwCutoff = now()->subSeconds(120);
+            $orderIds = array_map(static fn (object $o): string => (string) $o->id, $orderList);
+
+            if ($orderIds !== [] && Schema::hasTable('fleet_trip_stops') && Schema::hasTable('fleet_trips')) {
+                $tripVehicleRows = DB::table('fleet_trip_stops as fts')
+                    ->join('fleet_trips as ft', 'ft.id', '=', 'fts.trip_id')
+                    ->join('fleet_vehicles as fv', 'fv.id', '=', 'ft.vehicle_id')
+                    ->whereIn('fts.order_id', $orderIds)
+                    ->whereIn('ft.status', ['planned', 'in_transit', 'delayed', 'on_hold'])
+                    ->whereNotNull('fv.last_hardware_gps_at')
+                    ->where('fv.last_hardware_gps_at', '>=', $hwCutoff)
+                    ->whereNotNull('fv.last_lat')
+                    ->whereNotNull('fv.last_lng')
+                    ->get(['fts.order_id', 'fv.last_lat', 'fv.last_lng']);
+
+                foreach ($tripVehicleRows as $row) {
+                    $hwGpsByOrderId[(string) $row->order_id] = [
+                        'lat' => (float) $row->last_lat,
+                        'lng' => (float) $row->last_lng,
+                    ];
+                }
+            }
+
+            if ($uniqueStaffIds !== []) {
+                $driverVehicleRows = DB::table('fleet_vehicles')
+                    ->whereIn('assigned_driver_id', $uniqueStaffIds)
+                    ->whereNull('deleted_at')
+                    ->whereNotNull('last_hardware_gps_at')
+                    ->where('last_hardware_gps_at', '>=', $hwCutoff)
+                    ->whereNotNull('last_lat')
+                    ->whereNotNull('last_lng')
+                    ->get(['assigned_driver_id', 'last_lat', 'last_lng']);
+
+                foreach ($driverVehicleRows as $row) {
+                    $hwGpsByStaffId[(string) $row->assigned_driver_id] = [
+                        'lat' => (float) $row->last_lat,
+                        'lng' => (float) $row->last_lng,
+                    ];
+                }
+            }
+        }
+
         $result = [];
         foreach ($orderList as $order) {
             $orderId = (string) $order->id;
@@ -212,7 +261,20 @@ class DriverTelemetryResolver
                 : null;
 
             $isClosed = in_array((string) ($order->status ?? ''), ['cancelled', 'rejected', 'voided'], true);
-            $gps = ($staffId && ! $isClosed && isset($gpsByStaffId[$staffId])) ? $gpsByStaffId[$staffId] : null;
+            $gps = null;
+            $gpsSource = null;
+            if (! $isClosed) {
+                if (isset($hwGpsByOrderId[$orderId])) {
+                    $gps = $hwGpsByOrderId[$orderId];
+                    $gpsSource = 'hardware_gps';
+                } elseif ($staffId && isset($hwGpsByStaffId[$staffId])) {
+                    $gps = $hwGpsByStaffId[$staffId];
+                    $gpsSource = 'hardware_gps';
+                } elseif ($staffId && isset($gpsByStaffId[$staffId])) {
+                    $gps = $gpsByStaffId[$staffId];
+                    $gpsSource = 'driver_app';
+                }
+            }
 
             $deliveryStatus = (string) ($order->delivery_status
                 ?? (($order->fulfillment ?? 'delivery') === 'delivery' ? 'unassigned' : 'not_applicable'));
@@ -225,6 +287,7 @@ class DriverTelemetryResolver
                 'delivery_vehicle_number' => $vehicleNumber,
                 'driver_lat' => $gps ? $gps['lat'] : null,
                 'driver_lng' => $gps ? $gps['lng'] : null,
+                'gps_source' => $gpsSource,
                 'share_phone' => $sharePhone,
             ];
         }

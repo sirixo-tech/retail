@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Modules\Tenancy\Models\Store;
+use App\Support\CatalogTable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -30,8 +31,8 @@ class HrmAndWarehouseFlowTest extends TestCase
         $created = $this->postJson('/api/v1/platform/catalog/products', [
             'name' => 'Aashirvaad Atta 5kg',
             'gtin' => '8901725111014',
-            'category_id' => DB::table('catalog_categories')->where('slug', 'staples')->value('id'),
-            'tax_class_id' => DB::table('catalog_tax_classes')->where('hsn', '1006')->value('id'),
+            'category_id' => DB::table(CatalogTable::name('categories'))->where('slug', 'staples')->value('id'),
+            'tax_class_id' => DB::table(CatalogTable::name('tax_classes'))->where('hsn', '1006')->value('id'),
             'reference_mrp_paise' => 28000,
             'description' => 'Whole wheat chakki atta 5kg.',
         ])->assertCreated();

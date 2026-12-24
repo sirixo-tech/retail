@@ -94,7 +94,7 @@ class BackupDatabase extends Command
             return Command::FAILURE;
         }
 
-        $binary = trim((string) shell_exec('command -v pg_dump'));
+        $binary = $this->resolvePgDumpBinary($connection);
         if ($binary === '') {
             $this->error('backup.wrong_engine');
             $this->error('pg_dump binary not found on PATH.');
@@ -208,6 +208,52 @@ class BackupDatabase extends Command
             'password' => $password,
             'sslmode' => $sslmode,
         ];
+    }
+
+    private function resolvePgDumpBinary(string $connection): string
+    {
+        $serverMajor = 0;
+        try {
+            $row = DB::connection($connection)->selectOne('SHOW server_version_num');
+            $num = (int) ($row->server_version_num ?? 0);
+            if ($num >= 100000) {
+                $serverMajor = intdiv($num, 10000);
+            }
+        } catch (\Throwable) {
+            // Fall through to PATH lookup
+        }
+
+        $candidates = [];
+        if ($serverMajor > 0) {
+            $candidates[] = "/opt/homebrew/opt/postgresql@{$serverMajor}/bin/pg_dump";
+            $candidates[] = "/usr/local/opt/postgresql@{$serverMajor}/bin/pg_dump";
+            $candidates[] = "/usr/lib/postgresql/{$serverMajor}/bin/pg_dump";
+            $candidates[] = '/opt/homebrew/opt/libpq/bin/pg_dump';
+            $candidates[] = '/usr/local/opt/libpq/bin/pg_dump';
+        }
+        $pathBinary = trim((string) shell_exec('command -v pg_dump'));
+        if ($pathBinary !== '') {
+            $candidates[] = $pathBinary;
+        }
+
+        $fallback = '';
+        foreach (array_unique($candidates) as $candidate) {
+            if ($candidate === '' || ! is_executable($candidate)) {
+                continue;
+            }
+            if ($fallback === '') {
+                $fallback = $candidate;
+            }
+            if ($serverMajor <= 0) {
+                return $candidate;
+            }
+            $verOut = trim((string) shell_exec(escapeshellarg($candidate).' --version 2>/dev/null'));
+            if (preg_match('/(\d+)\.\d+/', $verOut, $m) && (int) $m[1] >= $serverMajor) {
+                return $candidate;
+            }
+        }
+
+        return $fallback;
     }
 
     private function backupDir(): string

@@ -9,6 +9,7 @@ use App\Modules\Catalog\Support\Gtin;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
+use App\Services\BatchManagementService;
 use App\Support\ActiveItemPrice;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -332,12 +333,25 @@ class AddStoreItems
 
             $isPharmacy = ! empty($details['pharmacy_batch_mode']);
             $pharmacy = is_array($details['pharmacy'] ?? null) ? $details['pharmacy'] : [];
-            $enableBatchTracking = $isPharmacy
+            $inventoryClassification = strtolower(trim((string) ($input['inventory_classification'] ?? ($details['inventory_classification'] ?? 'company_non_food'))));
+            if (! in_array($inventoryClassification, ['company_perishable', 'company_non_food'], true)) {
+                $inventoryClassification = 'company_non_food';
+            }
+            $isPerishable = $inventoryClassification === 'company_perishable';
+            $enableBatchTracking = $isPerishable
+                || $isPharmacy
                 || ! empty($input['enable_batch_tracking'])
                 || ! empty($input['track_expiry'])
                 || ! empty($details['track_expiry']);
 
-            $item = StoreItem::query()->create([
+            $shelfLifeValue = isset($input['shelf_life_value']) && is_numeric($input['shelf_life_value'])
+                ? (int) $input['shelf_life_value']
+                : (isset($details['shelf_life_value']) && is_numeric($details['shelf_life_value']) ? (int) $details['shelf_life_value'] : null);
+            $shelfLifeUnit = isset($input['shelf_life_unit']) && trim((string) $input['shelf_life_unit']) !== ''
+                ? strtolower(trim((string) $input['shelf_life_unit']))
+                : (isset($details['shelf_life_unit']) && trim((string) $details['shelf_life_unit']) !== '' ? strtolower(trim((string) $details['shelf_life_unit'])) : null);
+
+            $createPayload = [
                 'tenant_id' => $store->tenant_id,
                 'store_id' => $store->id,
                 'master_product_id' => null,
@@ -360,7 +374,31 @@ class AddStoreItems
                 'image' => $input['image'] ?? ($details['image'] ?? null),
                 'details' => $details,
                 'translations' => isset($input['translations']) && is_array($input['translations']) ? $input['translations'] : null,
-            ]);
+            ];
+
+            if (Schema::hasColumn('store_items', 'inventory_classification')) {
+                $createPayload['inventory_classification'] = $inventoryClassification;
+                $createPayload['inventory_type'] = $input['inventory_type'] ?? ($details['inventory_type'] ?? null);
+                $createPayload['manufacturer'] = $input['manufacturer'] ?? ($details['manufacturer'] ?? null);
+                $createPayload['fssai_license_no'] = $input['fssai_license_no'] ?? ($details['fssai_license_no'] ?? null);
+                $createPayload['pack_size'] = $input['pack_size'] ?? ($details['pack_size'] ?? null);
+                $createPayload['pack_config_units'] = $input['pack_config_units'] ?? ($details['pack_config_units'] ?? null);
+                $createPayload['packaging_type'] = $input['packaging_type'] ?? ($details['packaging_type'] ?? null);
+                $createPayload['product_form'] = $input['product_form'] ?? ($details['product_form'] ?? null);
+                $createPayload['selling_format'] = $input['selling_format'] ?? ($details['selling_format'] ?? null);
+                $createPayload['shelf_life_value'] = $shelfLifeValue;
+                $createPayload['shelf_life_unit'] = $shelfLifeUnit;
+                $createPayload['storage_type'] = $input['storage_type'] ?? ($details['storage_type'] ?? null);
+                $createPayload['preferred_supplier_id'] = ! empty($input['preferred_supplier_id']) ? (string) $input['preferred_supplier_id'] : null;
+            }
+            if (array_key_exists('max_stock', $input) && Schema::hasColumn('store_items', 'max_stock')) {
+                $createPayload['max_stock'] = $input['max_stock'];
+            }
+            if (array_key_exists('reorder_qty', $input) && Schema::hasColumn('store_items', 'reorder_qty')) {
+                $createPayload['reorder_qty'] = $input['reorder_qty'];
+            }
+
+            $item = StoreItem::query()->create($createPayload);
             DB::table('store_item_prices')->insert([
                 'id' => (string) Str::uuid7(),
                 'store_item_id' => $item->id,
@@ -437,21 +475,34 @@ class AddStoreItems
                 ]);
             }
 
-            if ($enableBatchTracking && ! empty($pharmacy['batch_number'])) {
-                DB::table('stock_batches')->insert([
-                    'id' => (string) Str::uuid7(),
-                    'tenant_id' => $store->tenant_id,
-                    'store_item_id' => $item->id,
-                    'batch_number' => trim((string) $pharmacy['batch_number']),
-                    'manufacturing_date' => ! empty($pharmacy['mfg_date']) ? $pharmacy['mfg_date'] : null,
-                    'expiry_date' => ! empty($pharmacy['expiry_date']) ? $pharmacy['expiry_date'] : null,
-                    'qty_purchased' => $qty,
-                    'qty_remaining' => $qty,
-                    'cost_paise' => (int) ($input['cost_paise'] ?? 0),
-                    'status' => 'active',
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+            $batchNum = trim((string) ($input['batch_number'] ?? ($pharmacy['batch_number'] ?? '')));
+            $mfgDate = ! empty($input['manufacturing_date'])
+                ? (string) $input['manufacturing_date']
+                : (! empty($pharmacy['mfg_date']) ? (string) $pharmacy['mfg_date'] : null);
+            $expiryDate = ! empty($input['expiry_date'])
+                ? (string) $input['expiry_date']
+                : (! empty($pharmacy['expiry_date']) ? (string) $pharmacy['expiry_date'] : null);
+            if ($expiryDate === null && $mfgDate !== null) {
+                $expiryDate = BatchManagementService::computeExpiryDate($mfgDate, $shelfLifeValue, $shelfLifeUnit);
+            }
+
+            if (
+                Schema::hasTable('stock_batches')
+                && (
+                    ($qty > 0.0001 && ($enableBatchTracking || $batchNum !== '' || $expiryDate !== null || $mfgDate !== null))
+                    || ($enableBatchTracking && $batchNum !== '')
+                )
+            ) {
+                $resolvedBatch = $batchNum !== '' ? $batchNum : BatchManagementService::generateBatchNumber($mfgDate);
+                BatchManagementService::upsertBatch(
+                    tenantId: (string) $store->tenant_id,
+                    storeItemId: (string) $item->id,
+                    batchNumber: $resolvedBatch,
+                    qty: $qty,
+                    manufacturingDate: $mfgDate,
+                    expiryDate: $expiryDate,
+                    costPaise: (int) ($input['cost_paise'] ?? 0),
+                );
             }
 
             return $item;
@@ -621,6 +672,22 @@ class AddStoreItems
             'returnable' => (bool) ($item->is_returnable ?? true),
             'return_window_days' => $item->return_window_days !== null ? (int) $item->return_window_days : null,
             'track_expiry' => $trackExpiry,
+            'enable_batch_tracking' => (bool) ($item->enable_batch_tracking ?? false),
+            'inventory_classification' => $item->inventory_classification ?? 'company_non_food',
+            'inventory_type' => $item->inventory_type ?? null,
+            'manufacturer' => $item->manufacturer ?? null,
+            'fssai_license_no' => $item->fssai_license_no ?? null,
+            'pack_size' => $item->pack_size ?? null,
+            'pack_config_units' => $item->pack_config_units ?? null,
+            'packaging_type' => $item->packaging_type ?? null,
+            'product_form' => $item->product_form ?? null,
+            'selling_format' => $item->selling_format ?? null,
+            'shelf_life_value' => $item->shelf_life_value !== null ? (int) $item->shelf_life_value : null,
+            'shelf_life_unit' => $item->shelf_life_unit ?? null,
+            'storage_type' => $item->storage_type ?? null,
+            'preferred_supplier_id' => $item->preferred_supplier_id ?? null,
+            'max_stock' => $item->max_stock !== null ? (float) $item->max_stock : null,
+            'reorder_qty' => $item->reorder_qty !== null ? (float) $item->reorder_qty : null,
             'sold_by' => $soldBy,
             'is_popular' => ! empty($details['is_popular']) || ! empty($details['featured']),
             'translations' => is_array($item->translations) ? $item->translations : [],

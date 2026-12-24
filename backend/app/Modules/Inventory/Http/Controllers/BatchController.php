@@ -7,12 +7,15 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Services\BatchManagementService;
+use App\Support\ActiveItemPrice;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class BatchController
 {
@@ -214,6 +217,101 @@ class BatchController
         }
 
         return ApiResponse::ok($result);
+    }
+
+    /**
+     * POST /api/v1/inventory/batches/{batch}/markdown
+     * Apply near-expiry clearance markdown price or discount percentage on a batch.
+     */
+    public function applyMarkdown(Request $request, string $batch): JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        $data = $request->validate([
+            'markdown_price_paise' => ['nullable', 'integer', 'min:1'],
+            'markdown_pct' => ['nullable', 'numeric', 'min:0', 'max:99.99'],
+            'clear' => ['nullable', 'boolean'],
+        ]);
+
+        $record = DB::table('stock_batches')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $batch)
+            ->first();
+        if (! $record) {
+            return ApiResponse::error('batch.not_found', 'Batch not found.', 404);
+        }
+
+        $storeItem = DB::table('store_items')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $record->store_item_id)
+            ->first(['id', 'store_id', 'sku', 'name_override']);
+        if (! $storeItem) {
+            return ApiResponse::error('resource.not_found', 'Store item not found.', 404);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $storeItem->store_id, $tenantId)) {
+            return $denied;
+        }
+
+        if (! Schema::hasColumn('stock_batches', 'markdown_price_paise')) {
+            return ApiResponse::error('feature.unavailable', 'Batch markdown columns are not migrated yet.', 503);
+        }
+
+        if (! empty($data['clear'])) {
+            DB::table('stock_batches')->where('id', $record->id)->update([
+                'markdown_price_paise' => null,
+                'markdown_pct' => null,
+                'markdown_applied_at' => null,
+                'updated_at' => now(),
+            ]);
+        } else {
+            $activePrice = ActiveItemPrice::forItem((string) $storeItem->id);
+            $baseSelling = (int) ($activePrice?->selling_price_paise ?? 0);
+
+            $markdownPrice = isset($data['markdown_price_paise']) ? (int) $data['markdown_price_paise'] : null;
+            $markdownPct = isset($data['markdown_pct']) ? round((float) $data['markdown_pct'], 2) : null;
+
+            if ($markdownPrice === null && $markdownPct === null) {
+                return ApiResponse::error('validation.failed', 'Provide markdown_price_paise or markdown_pct.', 422);
+            }
+
+            if ($markdownPrice === null && $markdownPct !== null && $baseSelling > 0) {
+                $markdownPrice = max(1, (int) round($baseSelling * (1 - ($markdownPct / 100))));
+            }
+            if ($markdownPct === null && $markdownPrice !== null && $baseSelling > 0) {
+                $markdownPct = round(max(0.0, (($baseSelling - $markdownPrice) / $baseSelling) * 100), 2);
+            }
+
+            DB::table('stock_batches')->where('id', $record->id)->update([
+                'markdown_price_paise' => $markdownPrice,
+                'markdown_pct' => $markdownPct,
+                'markdown_applied_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'inventory',
+                action: 'batch.markdown_applied',
+                entityType: 'stock_batch',
+                entityId: (string) $record->id,
+                entityLabel: (string) $record->batch_number,
+                after: [
+                    'store_item_id' => (string) $storeItem->id,
+                    'sku' => (string) $storeItem->sku,
+                    'markdown_price_paise' => $markdownPrice,
+                    'markdown_pct' => $markdownPct,
+                ],
+                request: $request,
+            );
+        }
+
+        $updated = DB::table('stock_batches')->where('id', $record->id)->first();
+        if ($updated) {
+            $storeTz = $this->resolveStoreTimezone($tenantId, (string) $storeItem->store_id);
+            $updated = $this->attachExpiryFields($updated, $storeTz);
+        }
+
+        return ApiResponse::ok($updated);
     }
 
     private function resolveTenantId(Request $request): string

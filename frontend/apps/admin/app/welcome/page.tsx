@@ -35,10 +35,10 @@ const CAPABILITY_TABS = [
     icon: ShoppingBag,
     title: "High-Speed Counter Billing with Offline Resilience",
     description:
-      "Designed for high-throughput supermarket and retail counters. Scan barcodes at sub-50ms latency, hold and recall multiple customer carts, split payments across Cash, UPI, Card, and Khata, and print 58mm/80mm ESC/POS thermal receipts automatically.",
+      "Designed for high-throughput supermarket and retail counters. Scan barcodes at sub-50ms latency, hold and recall multiple customer carts, split payments across Cash, UPI, Card, and Store Wallet, and print 58mm/80mm ESC/POS thermal receipts automatically.",
     bullets: [
       "Instant barcode (GTIN/EAN) & keyboard shortcut billing (F2 Pay, F4 Hold, F8 Customer)",
-      "Multi-tender split payments: Cash, Dynamic UPI QR, Card Terminal, and Customer Khata",
+      "Multi-tender split payments: Cash, Dynamic UPI QR, Card Terminal, and Store Wallet",
       "IndexedDB offline-first queue that syncs bills automatically when connectivity returns",
       "Cashier Shift Opening Float, Cash In/Out drops, and blind Z-Report drawer reconciliation",
       "Direct WebUSB / Network TCP / Browser thermal receipt printing with GST & UPI QR",
@@ -111,13 +111,13 @@ const CAPABILITY_TABS = [
   },
   {
     id: "crm",
-    label: "Customers, Khata & Staff",
+    label: "Customers, Loyalty & Staff",
     icon: Users,
-    title: "Customer Khata Credit Ledger, Loyalty & Granular Staff RBAC",
+    title: "Customer CRM, Loyalty Wallet & Granular Staff RBAC",
     description:
-      "Build lasting customer relationships with digital Khata credit accounts and loyalty tracking while securing store operations with role-based permissions and staff attendance logs.",
+      "Build lasting customer relationships with store wallet credits and loyalty tracking while securing store operations with role-based permissions and staff attendance logs.",
     bullets: [
-      "Customer Khata ledger with credit limits, partial payment collection, and outstanding reminders",
+      "Customer loyalty points, tiered rewards, and store wallet credits with instant redemption",
       "Purchase history and lifetime spend analytics for every registered customer",
       "Custom Staff Roles (Store Manager, Head Cashier, Inventory Clerk, Billing Executive)",
       "Granular permission matrix controlling access to POS discounts, refunds, reports, and settings",
@@ -125,7 +125,7 @@ const CAPABILITY_TABS = [
     ],
     metrics: [
       { label: "Access Control", value: "Granular RBAC Matrix" },
-      { label: "Credit Tracking", value: "Digital Khata Ledger" },
+      { label: "Retention Engine", value: "Loyalty & Store Wallet" },
       { label: "Audit Trail", value: "100% Immutable Logs" },
     ],
   },
@@ -171,7 +171,7 @@ const VERTICALS = [
   },
   {
     title: "Kirana & Hyperlocal Grocery",
-    desc: "Quick touch POS, Customer Khata credit tracking, WhatsApp digital bills, and instant hyperlocal online ordering.",
+    desc: "Quick touch POS, Customer Loyalty & Store Wallet, WhatsApp digital bills, and instant hyperlocal online ordering.",
   },
   {
     title: "Pharmacy & Medical Retail",
@@ -326,7 +326,7 @@ export default function EnterpriseLandingPage() {
               </h1>
 
               <p className="mt-4 text-sm leading-relaxed text-slate-600 sm:text-base">
-                {brandShort} unifies high-speed Counter POS billing, multi-warehouse FIFO inventory, supplier GRN purchases, GST &amp; Tally accounting, Customer Khata, and a live hyperlocal Online Storefront into a single production-grade system.
+                {brandShort} unifies high-speed Counter POS billing, multi-warehouse FIFO inventory, supplier GRN purchases, GST &amp; Tally accounting, Customer Loyalty, and a live hyperlocal Online Storefront into a single production-grade system.
               </p>
 
               {/* Login & Portal CTA Row */}
@@ -492,7 +492,7 @@ export default function EnterpriseLandingPage() {
                           </td>
                           <td className="px-3.5 py-2">
                             <span className="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                              KHATA CREDIT
+                              CARD TERMINAL
                             </span>
                           </td>
                           <td className="num px-3.5 py-2 text-right font-semibold text-slate-900">
@@ -713,7 +713,7 @@ export default function EnterpriseLandingPage() {
               {
                 step: "05",
                 title: "GST & Tally Export",
-                desc: "Generate GSTR-1/3B tax summaries, customer Khata statements, and export vouchers directly to Tally Prime.",
+                desc: "Generate GSTR-1/3B tax summaries, profit & margin statements, and export vouchers directly to Tally Prime.",
               },
             ].map((w) => (
               <div
@@ -795,7 +795,7 @@ export default function EnterpriseLandingPage() {
                   "1 Retail Store & 2 POS Registers",
                   "Up to 5,000 Products & Barcode Labels",
                   "Full GST Invoicing & Thermal Printing",
-                  "Customer Khata Credit Ledger",
+                  "Customer CRM & Loyalty Wallet",
                   "Standard Sales & Stock Reports",
                 ],
                 featured: false,

@@ -141,9 +141,14 @@ class LicensedImportCommand extends Command
             }
 
             if (Schema::hasTable('stock_balances')) {
-                $actualOnHand = round((float) DB::table('stock_balances')
-                    ->where('tenant_id', $tenantId)
-                    ->sum('on_hand'), 4);
+                $actualOnHand = Schema::hasColumn('stock_balances', 'tenant_id')
+                    ? round((float) DB::table('stock_balances')
+                        ->where('tenant_id', $tenantId)
+                        ->sum('on_hand'), 4)
+                    : round((float) DB::table('stock_balances')
+                        ->join('stores', 'stores.id', '=', 'stock_balances.store_id')
+                        ->where('stores.tenant_id', $tenantId)
+                        ->sum('stock_balances.on_hand'), 4);
                 $expectedOnHand = round((float) ($archive['manifest']['stock_balance_on_hand'] ?? 0), 4);
                 if (abs($actualOnHand - $expectedOnHand) > 0.0001) {
                     $mismatches[] = "Stock balance on_hand mismatch: expected {$expectedOnHand}, found {$actualOnHand}.";

@@ -1,6 +1,6 @@
 "use client";
 
-import { FieldError, notify } from "@selfx/ui";
+import { FieldError, StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
 export type HelpFaqCategory =
   | "Orders & Tracking"
@@ -348,22 +348,6 @@ export default function OnlineStoreHelpFaqsPage() {
     [remoteOnlineSettings, storeId],
   );
 
-  const persistRef = useRef(persistFaqs);
-  persistRef.current = persistFaqs;
-  const faqsRef = useRef(faqs);
-  faqsRef.current = faqs;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void persistRef.current(faqsRef.current);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   // Derived metrics
   const liveCount = useMemo(() => faqs.filter((f) => f.enabled).length, [faqs]);
   const activeCategoriesCount = useMemo(
@@ -520,7 +504,7 @@ export default function OnlineStoreHelpFaqsPage() {
   }
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="space-y-6 pb-8">
       {/* Page Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex items-start gap-3.5">
@@ -645,16 +629,6 @@ export default function OnlineStoreHelpFaqsPage() {
                   </button>
                 ) : null}
               </div>
-
-              <button
-                type="button"
-                disabled={saving || !isDirty}
-                onClick={() => void persistFaqs(faqs)}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs hover:opacity-95 disabled:opacity-45 cursor-pointer"
-              >
-                <Save className="size-3.5" />
-                <span>{saving ? "Saving..." : "Save Changes"}</span>
-              </button>
             </div>
 
             {/* Category Filter Pills */}
@@ -1231,6 +1205,25 @@ export default function OnlineStoreHelpFaqsPage() {
           </div>
         </div>
       ) : null}
+      <StickySettingsSaveBar
+        saving={saving}
+        isDirty={isDirty}
+        dirtyLabel="You have unsaved Help & FAQ changes"
+        cleanLabel="Storefront Help & FAQs live synced"
+        saveLabel="Save Help & FAQs"
+        disabled={!isDirty}
+        onSave={() => void persistFaqs(faqs)}
+        onDiscard={
+          isDirty
+            ? () => {
+                try {
+                  if (savedSnapshot) setFaqs(JSON.parse(savedSnapshot) as HelpFaqItem[]);
+                } catch {}
+              }
+            : undefined
+        }
+        unsavedGuardLabel="Storefront Help & FAQs"
+      />
     </div>
   );
 }

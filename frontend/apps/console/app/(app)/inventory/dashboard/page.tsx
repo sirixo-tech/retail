@@ -1,6 +1,6 @@
 "use client";
 
-import { Chart, StatusBadge } from "@selfx/ui";
+import { Chart, StatusBadge, notify } from "@selfx/ui";
 import { formatInr } from "@selfx/types";
 import type { EChartsCoreOption } from "echarts";
 import {
@@ -8,13 +8,18 @@ import {
   ArrowRight,
   Boxes,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   History,
   LayoutDashboard,
+  Leaf,
+  Loader2,
+  MapPin,
   Package,
   PackageX,
   RefreshCw,
   ShoppingBag,
+  Sparkles,
   Store,
   Wallet,
   Warehouse,
@@ -52,6 +57,42 @@ interface MovementRow {
   reason: string;
   actor_name: string;
   occurred_at: string;
+}
+
+interface ReorderSuggestionRow {
+  store_item_id: string;
+  store_id: string;
+  sku: string;
+  name: string;
+  inventory_classification: "company_perishable" | "company_non_food" | string;
+  shelf_life_days?: number | null;
+  daily_sales_velocity?: number;
+  shelf_life_cap_applied?: boolean;
+  shelf_life_cap_qty?: number | null;
+  max_stock?: number | null;
+  on_hand: number;
+  available: number;
+  reorder_point: number;
+  suggested_qty: number;
+  estimated_unit_cost_paise: number;
+  estimated_total_paise: number;
+  supplier_id?: string | null;
+  supplier_name?: string;
+}
+
+interface SupplierOpt {
+  id: string;
+  name: string;
+}
+
+function readXsrfToken(): string {
+  if (typeof document === "undefined") return "";
+  return decodeURIComponent(
+    document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("XSRF-TOKEN="))
+      ?.slice("XSRF-TOKEN=".length) ?? "",
+  );
 }
 
 interface ChartThemeTokens {
@@ -99,6 +140,11 @@ export default function InventoryDashboardPage() {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [totalSkusCount, setTotalSkusCount] = useState<number>(0);
   const [movements, setMovements] = useState<MovementRow[]>([]);
+  const [reorderSuggestions, setReorderSuggestions] = useState<ReorderSuggestionRow[]>([]);
+  const [reorderClassFilter, setReorderClassFilter] = useState<"" | "company_perishable" | "company_non_food">("");
+  const [suppliers, setSuppliers] = useState<SupplierOpt[]>([]);
+  const [fallbackSupplierId, setFallbackSupplierId] = useState("");
+  const [creatingPoId, setCreatingPoId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [chartTokens, setChartTokens] = useState<ChartThemeTokens>(DEFAULT_CHART_TOKENS);
 
@@ -117,7 +163,7 @@ export default function InventoryDashboardPage() {
     if (!locId) return;
     setLoading(true);
     try {
-      const [firstPageRes, movRes] = await Promise.all([
+      const [firstPageRes, movRes, reorderRes, supRes] = await Promise.all([
         fetch(`/api/v1/stores/${encodeURIComponent(locId)}/items?page=1&per_page=${ITEMS_PAGE_SIZE}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -126,6 +172,14 @@ export default function InventoryDashboardPage() {
           credentials: "include",
           headers: { Accept: "application/json" },
         }),
+        fetch(`/api/v1/purchases/reorder-suggestions?store_id=${encodeURIComponent(locId)}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).catch(() => null),
+        fetch("/api/v1/suppliers", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).catch(() => null),
       ]);
 
       if (firstPageRes.ok) {
@@ -179,6 +233,30 @@ export default function InventoryDashboardPage() {
       } else {
         setMovements([]);
       }
+
+      if (reorderRes && reorderRes.ok) {
+        const rb = (await reorderRes.json().catch(() => null)) as {
+          data?: { suggestions?: ReorderSuggestionRow[] };
+        } | null;
+        setReorderSuggestions(Array.isArray(rb?.data?.suggestions) ? rb.data.suggestions : []);
+      } else {
+        setReorderSuggestions([]);
+      }
+
+      if (supRes && supRes.ok) {
+        const sb = (await supRes.json().catch(() => null)) as {
+          data?: SupplierOpt[] | { data?: SupplierOpt[] };
+        } | null;
+        const supList = Array.isArray(sb?.data)
+          ? sb.data
+          : Array.isArray(sb?.data?.data)
+            ? sb.data.data
+            : [];
+        setSuppliers(supList);
+        if (supList.length > 0) {
+          setFallbackSupplierId((prev) => prev || supList[0].id);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -231,6 +309,66 @@ export default function InventoryDashboardPage() {
       }
     })();
   }, [loadForLocation]);
+
+  async function handleCreateDraftPoFromSuggestion(s: ReorderSuggestionRow) {
+    const resolvedSupplier = s.supplier_id || fallbackSupplierId;
+    if (!resolvedSupplier) {
+      notify.error("Assign a preferred supplier or create a supplier first to generate a Draft PO.");
+      return;
+    }
+    if (s.suggested_qty <= 0) {
+      notify.error("Suggested quantity is 0 (already at max stock cap).");
+      return;
+    }
+    setCreatingPoId(s.store_item_id);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch("/api/v1/purchases", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-XSRF-TOKEN": readXsrfToken(),
+        },
+        body: JSON.stringify({
+          store_id: s.store_id || selectedLocId,
+          supplier_id: resolvedSupplier,
+          status: "draft",
+          notes: `Auto-generated from Smart Reorder Suggestion (${
+            s.inventory_classification === "company_perishable" ? "Perishable Shelf-Life Capped" : "Min/Max Non-Food"
+          })`,
+          lines: [
+            {
+              store_item_id: s.store_item_id,
+              qty: s.suggested_qty,
+              cost_paise: Math.max(0, s.estimated_unit_cost_paise || 0),
+            },
+          ],
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        data?: { number?: string };
+        error?: { message?: string };
+      } | null;
+      if (!res.ok) {
+        notify.error(body?.error?.message || "Could not create Draft Purchase Order.");
+        return;
+      }
+      notify.success(
+        `Draft PO ${body?.data?.number ? `${body.data.number} ` : ""}created for ${s.name} (${s.suggested_qty} units).`,
+      );
+    } finally {
+      setCreatingPoId(null);
+    }
+  }
+
+  const filteredSuggestions = useMemo(() => {
+    if (!reorderClassFilter) return reorderSuggestions;
+    return reorderSuggestions.filter(
+      (s) => s.inventory_classification === reorderClassFilter,
+    );
+  }, [reorderSuggestions, reorderClassFilter]);
 
   const activeLocation = locations.find((l) => l.id === selectedLocId);
 
@@ -641,8 +779,144 @@ export default function InventoryDashboardPage() {
         </div>
       </section>
 
+      {/* Smart Reorder Suggestions (Shelf-Life Capped Class 1 Perishable & Min/Max Class 2 Non-Food) */}
+      <section className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="grid size-8 place-items-center rounded-xl bg-accent-soft text-accent">
+              <Sparkles size={15} />
+            </span>
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-ink">
+                Smart Reorder Suggestions ({filteredSuggestions.length})
+              </h2>
+              <p className="text-[11.5px] text-ink-2">
+                Shelf-life safety-capped for Perishables (Class 1) and Min/Max stock-capped for Non-Food (Class 2).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: "", label: "All" },
+                { id: "company_perishable", label: "Perishable (Class 1)" },
+                { id: "company_non_food", label: "Non-Food (Class 2)" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id || "all"}
+                type="button"
+                onClick={() => setReorderClassFilter(opt.id)}
+                className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition ${
+                  reorderClassFilter === opt.id
+                    ? "bg-accent text-accent-ink"
+                    : "bg-bg text-ink-2 hover:text-ink"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {suppliers.length > 0 ? (
+              <select
+                value={fallbackSupplierId}
+                onChange={(e) => setFallbackSupplierId(e.target.value)}
+                title="Fallback supplier for unassigned items"
+                className="h-8 rounded-lg border border-line bg-bg px-2 text-[11.5px] text-ink outline-none focus:border-accent"
+              >
+                {suppliers.map((sup) => (
+                  <option key={sup.id} value={sup.id}>
+                    Default Vendor: {sup.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+        </div>
+
+        {filteredSuggestions.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line bg-bg/50 px-4 py-8 text-center text-xs text-ink-2">
+            No items currently below their Min / Reorder level in this view.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-line bg-surface-muted/60 text-[10.5px] font-semibold uppercase tracking-wider text-ink-2">
+                <tr>
+                  <th className="px-3.5 py-2.5">Item &amp; Classification</th>
+                  <th className="px-3.5 py-2.5 text-right">Available / Min</th>
+                  <th className="px-3.5 py-2.5 text-right">Suggested Qty</th>
+                  <th className="px-3.5 py-2.5">Preferred Vendor</th>
+                  <th className="px-3.5 py-2.5 text-right">Est. PO Value</th>
+                  <th className="px-3.5 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {filteredSuggestions.slice(0, 12).map((s) => {
+                  const isPerishable = s.inventory_classification === "company_perishable";
+                  return (
+                    <tr key={s.store_item_id} className="hover:bg-bg/40">
+                      <td className="px-3.5 py-2.5">
+                        <div className="font-semibold text-ink">{s.name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          <span className="font-mono text-ink-3">{s.sku}</span>
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 font-semibold ${
+                              isPerishable
+                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                : "bg-surface-muted text-ink-2"
+                            }`}
+                          >
+                            {isPerishable ? <Leaf size={9} /> : null}
+                            {isPerishable ? "Perishable" : "Non-Food"}
+                          </span>
+                          {s.shelf_life_cap_applied ? (
+                            <span className="rounded-full bg-amber-50 px-1.5 py-0.2 font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              Shelf-life capped ({s.shelf_life_days}d)
+                            </span>
+                          ) : s.max_stock ? (
+                            <span className="text-ink-3">Max {s.max_stock}</span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="num px-3.5 py-2.5 text-right text-ink-2">
+                        <strong className="text-danger">{s.available}</strong> / {s.reorder_point}
+                      </td>
+                      <td className="num px-3.5 py-2.5 text-right font-bold text-ink">
+                        {s.suggested_qty}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-ink-2">
+                        {s.supplier_name || "Unassigned"}
+                      </td>
+                      <td className="num px-3.5 py-2.5 text-right font-semibold text-ink">
+                        {formatInr(s.estimated_total_paise)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right">
+                        <button
+                          type="button"
+                          disabled={creatingPoId === s.store_item_id || s.suggested_qty <= 0}
+                          onClick={() => void handleCreateDraftPoFromSuggestion(s)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50"
+                        >
+                          {creatingPoId === s.store_item_id ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <ShoppingBag size={12} />
+                          )}
+                          Create Draft PO
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Bottom Quick Navigation Cards */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {[
           {
             href: "/inventory/warehouses",
@@ -650,6 +924,20 @@ export default function InventoryDashboardPage() {
             desc: "Manage warehouse hubs, browse per-warehouse inventory items, and view item activity.",
             icon: Warehouse,
             tone: "bg-accent-soft text-accent-strong",
+          },
+          {
+            href: "/inventory/counts",
+            title: "Cycle Counts & Variance",
+            desc: "Barcode-assisted physical stock audits, variance inspection, and atomic approval.",
+            icon: ClipboardCheck,
+            tone: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+          },
+          {
+            href: "/inventory/bins",
+            title: "Warehouse Bins & Putaway",
+            desc: "Organize storage zones, racks, shelves, guided putaway, and pick-path order.",
+            icon: MapPin,
+            tone: "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
           },
           {
             href: "/stock",

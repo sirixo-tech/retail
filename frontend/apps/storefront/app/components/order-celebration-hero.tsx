@@ -3,9 +3,7 @@
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   Clock,
-  Copy,
   RefreshCw,
   ShieldCheck,
   ShoppingBag,
@@ -18,7 +16,7 @@ export interface OrderCelebrationHeroProps {
   darkMode?: boolean;
   storeName: string;
   storeAddress?: string | null;
-  orderNumber: string;
+  orderNumber?: string;
   tokenNumber?: string | number | null;
   deliveryOtp?: string | null;
   estimatedDeliveryLabel?: string | null;
@@ -27,6 +25,7 @@ export interface OrderCelebrationHeroProps {
   onBackToStore: () => void;
   onRefreshStatus?: () => void;
   refreshingStatus?: boolean;
+  hideTopBackButton?: boolean;
   subtitle?: string;
 }
 
@@ -64,7 +63,7 @@ function buildConfettiPieces(primaryColor: string): ConfettiPiece[] {
     const spread = 82 + ((i * 37) % 108);
     const tx = Math.round(Math.cos(angleRad) * spread);
     const ty = Math.round(Math.sin(angleRad) * (spread * 0.88) - 18);
-    const rot = ((i % 2 === 0 ? 1 : -1) * (180 + ((i * 53) % 320)));
+    const rot = (i % 2 === 0 ? 1 : -1) * (180 + ((i * 53) % 320));
     const delay = (i % 7) * 28;
     const duration = 1250 + ((i * 89) % 620);
     const shapeIdx = i % 4;
@@ -105,7 +104,6 @@ export function OrderCelebrationHero({
   storeName,
   storeAddress,
   orderNumber,
-  tokenNumber,
   deliveryOtp,
   estimatedDeliveryLabel,
   trackHref,
@@ -113,10 +111,10 @@ export function OrderCelebrationHero({
   onBackToStore,
   onRefreshStatus,
   refreshingStatus = false,
+  hideTopBackButton = false,
   subtitle,
 }: OrderCelebrationHeroProps) {
   const [confettiVisible, setConfettiVisible] = useState(false);
-  const [copiedId, setCopiedId] = useState(false);
 
   const primary = brandPrimaryColor?.trim() || "#f26b21";
   const confettiPieces = useMemo(() => buildConfettiPieces(primary), [primary]);
@@ -137,28 +135,14 @@ export function OrderCelebrationHero({
     return () => window.clearTimeout(cleanupTimer);
   }, [orderNumber]);
 
-  const tokenDisplay = useMemo(() => {
-    if (tokenNumber !== null && tokenNumber !== undefined && String(tokenNumber).trim() !== "") {
-      return String(tokenNumber).trim();
-    }
-    const match = String(orderNumber || "").match(/(\d+)$/);
-    return match?.[1]?.slice(-3).replace(/^0+/, "") || "1";
-  }, [tokenNumber, orderNumber]);
-
-  const handleCopyOrderId = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(orderNumber).catch(() => null);
-    }
-    setCopiedId(true);
-    window.setTimeout(() => setCopiedId(false), 1800);
-  };
-
   const softTint = darkMode
     ? `color-mix(in srgb, ${primary} 18%, #151923)`
     : `color-mix(in srgb, ${primary} 10%, #ffffff)`;
   const borderTint = darkMode
     ? `color-mix(in srgb, ${primary} 32%, #2a303c)`
     : `color-mix(in srgb, ${primary} 24%, #e2e8f0)`;
+
+  const showTopStrip = !hideTopBackButton || Boolean(onRefreshStatus);
 
   return (
     <div
@@ -243,26 +227,28 @@ export function OrderCelebrationHero({
         }
       `}</style>
 
-      {/* Top Bar inside Confirmation Card: Back to Store + Store Badge + Refresh */}
-      <div
-        className={`relative z-20 flex items-center justify-between gap-2 border-b px-4 py-3 sm:px-5 ${
-          darkMode ? "border-[#2A303C]/80 bg-[#171B26]/90" : "border-slate-100 bg-slate-50/70"
-        }`}
-      >
-        <button
-          type="button"
-          onClick={onBackToStore}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition active:scale-95 cursor-pointer ${
-            darkMode
-              ? "border-[#2A303C] bg-[#1F2430] text-slate-100 hover:bg-[#272D3C]"
-              : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50 shadow-2xs"
-          }`}
+      {/* Top Bar inside Confirmation Card (shown on standalone /cart or when refresh is offered without duplicate Back) */}
+      {showTopStrip ? (
+        <div
+          className={`relative z-20 flex items-center gap-2 border-b px-4 py-3 sm:px-5 ${
+            !hideTopBackButton ? "justify-between" : "justify-end"
+          } ${darkMode ? "border-[#2A303C]/80 bg-[#171B26]/90" : "border-slate-100 bg-slate-50/70"}`}
         >
-          <ArrowLeft size={14} className="shrink-0" />
-          <span>Back to Store</span>
-        </button>
+          {!hideTopBackButton ? (
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition active:scale-95 cursor-pointer ${
+                darkMode
+                  ? "border-[#2A303C] bg-[#1F2430] text-slate-100 hover:bg-[#272D3C]"
+                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50 shadow-2xs"
+              }`}
+            >
+              <ArrowLeft size={14} className="shrink-0" />
+              <span>Back to Store</span>
+            </button>
+          ) : null}
 
-        <div className="flex items-center gap-2 min-w-0">
           {onRefreshStatus ? (
             <button
               type="button"
@@ -279,7 +265,7 @@ export function OrderCelebrationHero({
             </button>
           ) : null}
         </div>
-      </div>
+      ) : null}
 
       {/* Subtle top radial glow backdrop */}
       <div
@@ -291,7 +277,7 @@ export function OrderCelebrationHero({
       />
 
       {/* Celebration Center Stage */}
-      <div className="relative z-10 px-5 pt-7 pb-6 sm:px-7 space-y-5 text-center">
+      <div className="relative z-10 px-5 pt-8 pb-7 sm:px-7 space-y-5 text-center">
         {/* Animated Tick Badge + Sonar Ripples + Confetti Fountain */}
         <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
           {/* Confetti Ribbon Burst Layer */}
@@ -347,12 +333,7 @@ export function OrderCelebrationHero({
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-3 top-1.5 h-4 rounded-full bg-white/25 blur-[2px]"
             />
-            <svg
-              viewBox="0 0 80 80"
-              className="h-20 w-20"
-              fill="none"
-              aria-hidden="true"
-            >
+            <svg viewBox="0 0 80 80" className="h-20 w-20" fill="none" aria-hidden="true">
               <circle
                 cx="40"
                 cy="40"
@@ -416,140 +397,75 @@ export function OrderCelebrationHero({
           ) : null}
         </div>
 
-        {/* Elevated Token & Order ID + Delivery OTP Card */}
-        <div className="space-y-2.5 text-left">
+        {/* Delivery OTP Card */}
+        {deliveryOtp ? (
           <div
-            className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 ${
+            className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left ${
               darkMode
-                ? "border-[#2A303C] bg-[#1C212E]"
-                : "border-slate-200/80 bg-slate-50/85"
+                ? "border-[#2A303C] bg-[#1C212E]/85"
+                : "border-slate-200/85 bg-slate-50/80"
             }`}
           >
-            <div className="pr-2 shrink-0">
-              <p
-                className={`text-[10.5px] font-bold uppercase tracking-wider ${
-                  darkMode ? "text-slate-400" : "text-slate-400"
-                }`}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="flex size-9 shrink-0 items-center justify-center rounded-xl"
+                style={{ backgroundColor: softTint, color: primary }}
               >
-                Your Token
-              </p>
-              <p
-                style={{ color: primary }}
-                className="mt-0.5 text-[26px] font-extrabold leading-none tabular-nums"
-              >
-                #{tokenDisplay}
-              </p>
-            </div>
-
-            <div
-              className={`h-10 w-px shrink-0 ${darkMode ? "bg-[#2A303C]" : "bg-slate-200"}`}
-            />
-
-            <div className="min-w-0 flex-1">
-              <p
-                className={`text-[10.5px] font-bold uppercase tracking-wider ${
-                  darkMode ? "text-slate-400" : "text-slate-400"
-                }`}
-              >
-                Order ID
-              </p>
-              <p
-                className={`mt-0.5 truncate font-mono text-[13px] font-bold ${
-                  darkMode ? "text-slate-100" : "text-slate-900"
-                }`}
-              >
-                {orderNumber}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCopyOrderId}
-              title={copiedId ? "Copied!" : "Copy Order ID"}
-              aria-label="Copy Order ID"
-              className={`inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 ${
-                darkMode
-                  ? "border-[#2A303C] bg-[#151923] text-slate-300 hover:bg-[#232938]"
-                  : "border-slate-200 bg-white text-slate-600 shadow-2xs hover:bg-slate-50"
-              }`}
-            >
-              {copiedId ? (
-                <Check size={14} style={{ color: primary }} />
-              ) : (
-                <Copy size={14} />
-              )}
-            </button>
-          </div>
-
-          {deliveryOtp ? (
-            <div
-              className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${
-                darkMode
-                  ? "border-[#2A303C] bg-[#1C212E]/70"
-                  : "border-slate-200/80 bg-white"
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="flex size-8 shrink-0 items-center justify-center rounded-xl"
-                  style={{ backgroundColor: softTint, color: primary }}
-                >
-                  <ShieldCheck size={16} />
-                </div>
-                <div className="min-w-0">
-                  <p
-                    className={`text-[12.5px] font-bold leading-tight ${
-                      darkMode ? "text-slate-100" : "text-slate-800"
-                    }`}
-                  >
-                    Delivery OTP
-                  </p>
-                  <p
-                    className={`text-[11.5px] truncate ${
-                      darkMode ? "text-slate-400" : "text-slate-500"
-                    }`}
-                  >
-                    Share with rider on arrival
-                  </p>
-                </div>
+                <ShieldCheck size={17} />
               </div>
-              <span
-                className={`rounded-xl border px-3 py-1 font-mono text-[15px] font-extrabold tracking-[0.2em] ${
-                  darkMode
-                    ? "border-[#2A303C] bg-[#151923] text-white"
-                    : "border-slate-200 bg-slate-50 text-slate-900"
-                }`}
-              >
-                {deliveryOtp}
-              </span>
+              <div className="min-w-0">
+                <p
+                  className={`text-[13px] font-bold leading-tight ${
+                    darkMode ? "text-slate-100" : "text-slate-800"
+                  }`}
+                >
+                  Delivery OTP
+                </p>
+                <p
+                  className={`text-[11.5px] truncate ${
+                    darkMode ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  Share with rider on arrival
+                </p>
+              </div>
             </div>
-          ) : null}
-        </div>
+            <span
+              className={`rounded-xl border px-3.5 py-1.5 font-mono text-[16px] font-extrabold tracking-[0.22em] ${
+                darkMode
+                  ? "border-[#2A303C] bg-[#151923] text-white"
+                  : "border-slate-200 bg-white text-slate-900 shadow-2xs"
+              }`}
+            >
+              {deliveryOtp}
+            </span>
+          </div>
+        ) : null}
 
-        {/* Immediately Visible Primary CTAs Right Above the Fold */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+        {/* Primary View Order CTA + Subtle Continue Shopping */}
+        <div className="space-y-2.5 pt-1">
           <Link
             href={trackHref}
             style={{
               backgroundColor: primary,
               boxShadow: `0 10px 24px -8px color-mix(in srgb, ${primary} 62%, transparent)`,
             }}
-            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-4 text-[14px] font-bold text-white transition hover:opacity-95 active:scale-[0.98]"
+            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-5 text-[14.5px] font-bold text-white transition hover:opacity-95 active:scale-[0.98]"
           >
-            <span>Track Live Order</span>
+            <span>View Order</span>
             <ArrowRight size={16} className="shrink-0" />
           </Link>
 
           <button
             type="button"
             onClick={onContinueShopping}
-            className={`inline-flex h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border px-4 text-[14px] font-bold transition active:scale-[0.98] ${
+            className={`inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 text-[13px] font-semibold transition active:scale-[0.98] ${
               darkMode
-                ? "border-[#2A303C] bg-[#1C212E] text-slate-100 hover:bg-[#252B3B]"
-                : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                ? "text-slate-300 hover:bg-[#1F2430] hover:text-white"
+                : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
             }`}
           >
-            <ShoppingBag size={15} className="shrink-0" />
+            <ShoppingBag size={14} className="shrink-0" />
             <span>Continue Shopping</span>
           </button>
         </div>

@@ -65,6 +65,17 @@ class PostStock
                 }
             }
 
+            $safeRefId = ($referenceId !== null && trim($referenceId) !== '' && Str::isUuid(trim($referenceId)))
+                ? trim($referenceId)
+                : null;
+            $effectiveNotes = $notes;
+            if ($referenceId !== null && trim($referenceId) !== '' && $safeRefId === null) {
+                $refTag = 'ref:'.trim($referenceId);
+                $effectiveNotes = ($effectiveNotes !== null && trim($effectiveNotes) !== '')
+                    ? (str_contains($effectiveNotes, $refTag) ? $effectiveNotes : $effectiveNotes.' | '.$refTag)
+                    : $refTag;
+            }
+
             $entry = [
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $item->tenant_id,
@@ -74,17 +85,17 @@ class PostStock
                 'unit_cost_paise' => $unitCostPaise,
                 'reason' => $reason,
                 'reference_type' => $referenceType,
-                'reference_id' => $referenceId,
+                'reference_id' => $safeRefId,
                 'occurred_at' => now(),
                 'created_at' => now(),
             ];
             if (Schema::hasColumn('stock_ledger_entries', 'actor_id')) {
-                $entry['actor_id'] = $actorId;
-                $entry['warehouse_hub_id'] = $warehouseHubId;
+                $entry['actor_id'] = ($actorId !== null && Str::isUuid($actorId)) ? $actorId : null;
+                $entry['warehouse_hub_id'] = ($warehouseHubId !== null && Str::isUuid($warehouseHubId)) ? $warehouseHubId : null;
             }
             if (Schema::hasColumn('stock_ledger_entries', 'reason_code')) {
                 $entry['reason_code'] = $reasonCode;
-                $entry['notes'] = $notes;
+                $entry['notes'] = $effectiveNotes;
             }
             DB::table('stock_ledger_entries')->insert($entry);
 
@@ -154,6 +165,17 @@ class PostStock
                 return 0.0;
             }
 
+            $safeRefId = ($referenceId !== null && trim($referenceId) !== '' && Str::isUuid(trim($referenceId)))
+                ? trim($referenceId)
+                : null;
+            $effectiveNotes = $notes;
+            if ($referenceId !== null && trim($referenceId) !== '' && $safeRefId === null) {
+                $refTag = 'ref:'.trim($referenceId);
+                $effectiveNotes = ($effectiveNotes !== null && trim($effectiveNotes) !== '')
+                    ? (str_contains($effectiveNotes, $refTag) ? $effectiveNotes : $effectiveNotes.' | '.$refTag)
+                    : $refTag;
+            }
+
             $entry = [
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $item->tenant_id,
@@ -163,17 +185,17 @@ class PostStock
                 'unit_cost_paise' => $unitCostPaise,
                 'reason' => $reason,
                 'reference_type' => $referenceType,
-                'reference_id' => $referenceId,
+                'reference_id' => $safeRefId,
                 'occurred_at' => now(),
                 'created_at' => now(),
             ];
             if (Schema::hasColumn('stock_ledger_entries', 'actor_id')) {
-                $entry['actor_id'] = $actorId;
-                $entry['warehouse_hub_id'] = $warehouseHubId;
+                $entry['actor_id'] = ($actorId !== null && Str::isUuid($actorId)) ? $actorId : null;
+                $entry['warehouse_hub_id'] = ($warehouseHubId !== null && Str::isUuid($warehouseHubId)) ? $warehouseHubId : null;
             }
             if (Schema::hasColumn('stock_ledger_entries', 'reason_code')) {
                 $entry['reason_code'] = $reasonCode;
-                $entry['notes'] = $notes;
+                $entry['notes'] = $effectiveNotes;
             }
             DB::table('stock_ledger_entries')->insert($entry);
 

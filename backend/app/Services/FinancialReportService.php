@@ -162,32 +162,6 @@ class FinancialReportService
             $digitalInflow = (int) $digitalPayments;
         }
 
-        $khataCashIn = 0;
-        $khataDigitalIn = 0;
-        if (Schema::hasTable('khata_entries')) {
-            $khataQ = DB::table('khata_entries')
-                ->where('tenant_id', $tenantId)
-                ->where('direction', 'collect')
-                ->whereBetween('created_at', [$start, $end]);
-            if (Schema::hasColumn('khata_entries', 'source')) {
-                $khataQ->where('source', '!=', 'return_reversal');
-            }
-            if (Schema::hasColumn('khata_entries', 'payment_method')) {
-                $rows = $khataQ->get(['amount_paise', 'payment_method']);
-                foreach ($rows as $kr) {
-                    if (strtolower((string) ($kr->payment_method ?? 'cash')) === 'cash') {
-                        $khataCashIn += (int) $kr->amount_paise;
-                    } else {
-                        $khataDigitalIn += (int) $kr->amount_paise;
-                    }
-                }
-            } else {
-                $khataCashIn = (int) $khataQ->sum('amount_paise');
-            }
-            $cashInflow += $khataCashIn;
-            $digitalInflow += $khataDigitalIn;
-        }
-
         $franchiseInflow = 0;
         if (Schema::hasTable('franchise_payments')) {
             $franchiseInflow = (int) DB::table('franchise_payments')
@@ -249,7 +223,6 @@ class FinancialReportService
             'inflows' => [
                 'cash_sales_paise' => $cashInflow,
                 'digital_sales_paise' => $digitalInflow,
-                'khata_collections_paise' => $khataCashIn + $khataDigitalIn,
                 'franchise_receipts_paise' => $franchiseInflow,
                 'total_paise' => $totalInflows,
             ],
@@ -280,26 +253,8 @@ class FinancialReportService
                 ->value('total');
         }
 
-        // 2. Accounts Receivable (Khata outstanding + unpaid franchise dues)
+        // 2. Accounts Receivable (unpaid franchise dues)
         $receivables = 0;
-        if (Schema::hasTable('khata_entries')) {
-            $charges = (int) DB::table('khata_entries')
-                ->where('tenant_id', $tenantId)
-                ->where('created_at', '<=', $asOfDate)
-                ->where('direction', 'charge')
-                ->sum('amount_paise');
-            $collects = (int) DB::table('khata_entries')
-                ->where('tenant_id', $tenantId)
-                ->where('created_at', '<=', $asOfDate)
-                ->where('direction', 'collect')
-                ->sum('amount_paise');
-            $receivables = max(0, $charges - $collects);
-        } elseif (Schema::hasTable('customers')) {
-            $receivables = (int) DB::table('customers')
-                ->where('tenant_id', $tenantId)
-                ->whereNull('deleted_at')
-                ->sum('khata_balance_paise');
-        }
         if (Schema::hasTable('franchise_payments')) {
             $receivables += (int) DB::table('franchise_payments')
                 ->where('tenant_id', $tenantId)

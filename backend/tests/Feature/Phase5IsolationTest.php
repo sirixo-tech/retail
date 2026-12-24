@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class Phase5IsolationTest extends TestCase
@@ -24,6 +25,6 @@ class Phase5IsolationTest extends TestCase
 
         $this->postJson('/api/v1/platform/backups')
             ->assertCreated()
-            ->assertJsonPath('data.engine', 'sqlite');
+            ->assertJsonPath('data.engine', DB::getDriverName());
     }
 }

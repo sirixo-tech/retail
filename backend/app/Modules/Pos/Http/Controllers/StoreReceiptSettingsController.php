@@ -99,6 +99,7 @@ class StoreReceiptSettingsController
         $storeDisplayCfg = is_array($model->settings['store_display'] ?? null) ? $model->settings['store_display'] : [];
         $storeDisplay = [
             'show_kiosk_pickup' => (bool) ($storeDisplayCfg['show_kiosk_pickup'] ?? false),
+            'show_pos_orders' => (bool) ($storeDisplayCfg['show_pos_orders'] ?? false),
         ];
 
         $tenantRowForLogo = DB::table('tenants')->where('id', $model->tenant_id)->first(['settings']);
@@ -215,6 +216,7 @@ class StoreReceiptSettingsController
             'printer_settings' => ['nullable', 'array'],
             'store_display' => ['nullable', 'array'],
             'store_display.show_kiosk_pickup' => ['nullable', 'boolean'],
+            'store_display.show_pos_orders' => ['nullable', 'boolean'],
             'online_store_settings' => ['nullable', 'array'],
             'popular_items_settings' => ['nullable', 'array'],
             'fashion_store_settings' => ['nullable', 'array'],
@@ -278,6 +280,9 @@ class StoreReceiptSettingsController
             $existingDisplay = is_array($settings['store_display'] ?? null) ? $settings['store_display'] : [];
             if (array_key_exists('show_kiosk_pickup', $data['store_display'])) {
                 $existingDisplay['show_kiosk_pickup'] = (bool) $data['store_display']['show_kiosk_pickup'];
+            }
+            if (array_key_exists('show_pos_orders', $data['store_display'])) {
+                $existingDisplay['show_pos_orders'] = (bool) $data['store_display']['show_pos_orders'];
             }
             $settings['store_display'] = $existingDisplay;
         }
@@ -703,6 +708,7 @@ class StoreReceiptSettingsController
             'printer_settings' => $settings['printer'] ?? null,
             'store_display' => [
                 'show_kiosk_pickup' => (bool) ($settings['store_display']['show_kiosk_pickup'] ?? false),
+                'show_pos_orders' => (bool) ($settings['store_display']['show_pos_orders'] ?? false),
             ],
             'online_store_settings' => PlatformConfig::injectMaps(is_array($settings['online_store'] ?? null) ? $settings['online_store'] : null),
             'popular_items_settings' => $this->popularItemsSettingsFor($model),

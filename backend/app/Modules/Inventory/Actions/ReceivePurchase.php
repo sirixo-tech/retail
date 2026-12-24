@@ -104,16 +104,37 @@ class ReceivePurchase
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
-                DB::table('goods_receipt_lines')->insert([
+                $mfgDate = ! empty($line['manufacturing_date'])
+                    ? (string) $line['manufacturing_date']
+                    : (! empty($line['mfg_date']) ? (string) $line['mfg_date'] : null);
+                $expiresOn = ! empty($line['expires_on'])
+                    ? (string) $line['expires_on']
+                    : (! empty($line['expiry_date']) ? (string) $line['expiry_date'] : null);
+                if ($expiresOn === null && $mfgDate !== null) {
+                    $expiresOn = BatchManagementService::computeExpiryDate(
+                        $mfgDate,
+                        $item->shelf_life_value ?? null,
+                        $item->shelf_life_unit ?? null,
+                    );
+                }
+
+                $grnLineInsert = [
                     'id' => (string) Str::uuid7(),
                     'goods_receipt_id' => $receiptId,
                     'store_item_id' => $item->id,
                     'qty' => $qty,
                     'cost_paise' => $cost,
-                    'expires_on' => $line['expires_on'] ?? null,
+                    'expires_on' => $expiresOn,
                     'created_at' => now(),
                     'updated_at' => now(),
-                ]);
+                ];
+                if (Schema::hasColumn('goods_receipt_lines', 'manufacturing_date')) {
+                    $grnLineInsert['manufacturing_date'] = $mfgDate;
+                }
+                if (Schema::hasColumn('goods_receipt_lines', 'batch_number') && ! empty($line['batch_number'])) {
+                    $grnLineInsert['batch_number'] = trim((string) $line['batch_number']);
+                }
+                DB::table('goods_receipt_lines')->insert($grnLineInsert);
 
                 $prevOnHand = max(0.0, (float) (DB::table('stock_balances')->where('store_item_id', $item->id)->where('store_id', $store->id)->value('on_hand') ?? 0));
                 $this->stock->post($item, $qty, 'receipt', $cost, false, 'goods_receipt', $receiptId, $actorId);
@@ -131,8 +152,9 @@ class ReceivePurchase
                         $qty,
                         $cost,
                         trim((string) ($line['batch_number'] ?? '')),
-                        ! empty($line['expires_on']) ? (string) $line['expires_on'] : null,
+                        $expiresOn,
                         now(),
+                        $mfgDate,
                     );
                 }
             }
@@ -222,6 +244,9 @@ class ReceivePurchase
 
             $provisioner = app(OpeningStockService::class);
             $hasDispatchedQtyCol = Schema::hasColumn('stock_transfer_lines', 'dispatched_qty');
+            $hasBatchAllocsCol = Schema::hasColumn('stock_transfer_lines', 'batch_allocations_json');
+            $hasBatchesTable = Schema::hasTable('stock_batches');
+            $todayDate = now()->toDateString();
 
             foreach ($itemsToTransfer as $line) {
                 $transferQty = (float) $line['qty'];
@@ -236,6 +261,68 @@ class ReceivePurchase
                 // Provision full destination StoreItem (metadata + active prices + store-scoped barcodes) (TRF-06)
                 $destination = $provisioner->resolveOrProvisionItem($to, $source);
 
+                // Carry over unexpired FEFO stock_batches from source to destination (matching Quick Restock & Staged Transfers)
+                $batchAllocations = [];
+                if ($hasBatchesTable) {
+                    $sourceBatches = DB::table('stock_batches')
+                        ->where('tenant_id', $from->tenant_id)
+                        ->where('store_item_id', $source->id)
+                        ->where('status', 'active')
+                        ->where('qty_remaining', '>', 0)
+                        ->where(function ($q) use ($todayDate): void {
+                            $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $todayDate);
+                        })
+                        ->orderByRaw('expiry_date ASC NULLS LAST, created_at ASC')
+                        ->lockForUpdate()
+                        ->get();
+
+                    $remainingToMove = $transferQty;
+                    foreach ($sourceBatches as $srcBatch) {
+                        if ($remainingToMove <= 0.0001) {
+                            break;
+                        }
+                        $srcRem = (float) $srcBatch->qty_remaining;
+                        $take = min($srcRem, $remainingToMove);
+                        if ($take <= 0.0001) {
+                            continue;
+                        }
+
+                        $nextSrcRem = max(0.0, $srcRem - $take);
+                        $srcUpd = [
+                            'qty_remaining' => $nextSrcRem <= 0.0001 ? 0.0 : $nextSrcRem,
+                            'updated_at' => now(),
+                        ];
+                        if ($nextSrcRem <= 0.0001) {
+                            $srcUpd['status'] = 'depleted';
+                        }
+                        DB::table('stock_batches')->where('id', $srcBatch->id)->update($srcUpd);
+
+                        $bNum = (string) $srcBatch->batch_number;
+                        if ($autoReceive) {
+                            BatchManagementService::upsertBatch(
+                                tenantId: (string) $to->tenant_id,
+                                storeItemId: (string) $destination->id,
+                                batchNumber: $bNum,
+                                qty: $take,
+                                manufacturingDate: $srcBatch->manufacturing_date ?? null,
+                                expiryDate: $srcBatch->expiry_date ?? null,
+                                costPaise: (int) ($srcBatch->cost_paise ?? $source->cost_paise ?? 0),
+                                supplierId: $srcBatch->supplier_id ?? null,
+                            );
+                        }
+
+                        $batchAllocations[] = [
+                            'batch_id' => (string) $srcBatch->id,
+                            'batch_number' => $bNum,
+                            'qty' => $take,
+                            'expiry_date' => $srcBatch->expiry_date ?? null,
+                            'manufacturing_date' => $srcBatch->manufacturing_date ?? null,
+                            'cost_paise' => (int) ($srcBatch->cost_paise ?? $source->cost_paise ?? 0),
+                        ];
+                        $remainingToMove -= $take;
+                    }
+                }
+
                 $lineInsert = [
                     'id' => (string) Str::uuid7(),
                     'transfer_id' => $transferId,
@@ -248,6 +335,9 @@ class ReceivePurchase
                 ];
                 if ($hasDispatchedQtyCol) {
                     $lineInsert['dispatched_qty'] = $transferQty;
+                }
+                if ($hasBatchAllocsCol && $batchAllocations !== []) {
+                    $lineInsert['batch_allocations_json'] = json_encode($batchAllocations);
                 }
                 DB::table('stock_transfer_lines')->insert($lineInsert);
 
@@ -2152,7 +2242,21 @@ class ReceivePurchase
                     $receivedInThisGrnByPoLine[(string) $poLine->id] = ($receivedInThisGrnByPoLine[(string) $poLine->id] ?? 0.0) + $qty;
 
                     $batchNumber = trim((string) ($line['batch_number'] ?? ($poLine->batch_number ?? '')));
-                    $expiresOn = $line['expires_on'] ?? ($poLine->expires_on ?? null);
+                    $mfgDate = ! empty($line['manufacturing_date'])
+                        ? (string) $line['manufacturing_date']
+                        : (! empty($line['mfg_date']) ? (string) $line['mfg_date'] : null);
+                    $expiresOn = ! empty($line['expires_on'])
+                        ? (string) $line['expires_on']
+                        : (! empty($line['expiry_date'])
+                            ? (string) $line['expiry_date']
+                            : ($poLine->expires_on ?? null));
+                    if (($expiresOn === null || $expiresOn === '') && $mfgDate !== null) {
+                        $expiresOn = BatchManagementService::computeExpiryDate(
+                            $mfgDate,
+                            $item->shelf_life_value ?? ($sourceItem->shelf_life_value ?? null),
+                            $item->shelf_life_unit ?? ($sourceItem->shelf_life_unit ?? null),
+                        );
+                    }
                     $exceptionQty = isset($line['exception_qty']) ? (float) $line['exception_qty'] : null;
 
                     $grnLineRow = [
@@ -2169,6 +2273,9 @@ class ReceivePurchase
                     ];
                     if ($hasGrnBatch) {
                         $grnLineRow['batch_number'] = $batchNumber !== '' ? $batchNumber : null;
+                    }
+                    if (Schema::hasColumn('goods_receipt_lines', 'manufacturing_date')) {
+                        $grnLineRow['manufacturing_date'] = $mfgDate;
                     }
                     DB::table('goods_receipt_lines')->insert($grnLineRow);
 
@@ -2203,8 +2310,8 @@ class ReceivePurchase
                             $this->updateWeightedAverageCost($item, $prevOnHand, $qty, $effectiveUnitCostPaise);
                         }
 
-                        if ($hasBatchesTable && ($batchNumber !== '' || ! empty($expiresOn))) {
-                            $resolvedBatchNum = $batchNumber !== '' ? $batchNumber : ('GRN-'.substr($receiptId, 0, 6));
+                        if ($hasBatchesTable && ($batchNumber !== '' || ! empty($expiresOn) || $mfgDate !== null)) {
+                            $resolvedBatchNum = $batchNumber !== '' ? $batchNumber : BatchManagementService::generateBatchNumber($mfgDate);
                             $existingBatch = DB::table('stock_batches')
                                 ->where('tenant_id', $store->tenant_id)
                                 ->where('store_item_id', $item->id)
@@ -2215,6 +2322,7 @@ class ReceivePurchase
                                 DB::table('stock_batches')->where('id', $existingBatch->id)->update([
                                     'qty_purchased' => (float) $existingBatch->qty_purchased + $qty,
                                     'qty_remaining' => (float) $existingBatch->qty_remaining + $qty,
+                                    'manufacturing_date' => $existingBatch->manufacturing_date ?: $mfgDate,
                                     'expiry_date' => $existingBatch->expiry_date ?: ($expiresOn ?: null),
                                     'cost_paise' => $effectiveUnitCostPaise ?: (int) $existingBatch->cost_paise,
                                     'status' => $existingBatch->status === 'depleted' ? 'active' : $existingBatch->status,
@@ -2226,6 +2334,7 @@ class ReceivePurchase
                                     'tenant_id' => $store->tenant_id,
                                     'store_item_id' => $item->id,
                                     'batch_number' => $resolvedBatchNum,
+                                    'manufacturing_date' => $mfgDate,
                                     'expiry_date' => $expiresOn ?: null,
                                     'supplier_id' => $po->supplier_id,
                                     'purchase_id' => $po->id,
@@ -2454,11 +2563,12 @@ class ReceivePurchase
         string $batchNumber,
         ?string $expiresOn,
         mixed $timestamp,
+        ?string $manufacturingDate = null,
     ): void {
-        if ($qty <= 0.0001 || ($batchNumber === '' && ($expiresOn === null || $expiresOn === ''))) {
+        if ($qty <= 0.0001 || ($batchNumber === '' && ($expiresOn === null || $expiresOn === '') && ($manufacturingDate === null || $manufacturingDate === ''))) {
             return;
         }
-        $resolvedBatchNum = $batchNumber !== '' ? $batchNumber : ('GRN-'.substr($receiptId, 0, 6));
+        $resolvedBatchNum = $batchNumber !== '' ? $batchNumber : BatchManagementService::generateBatchNumber($manufacturingDate);
         $existingBatch = DB::table('stock_batches')
             ->where('tenant_id', $tenantId)
             ->where('store_item_id', $storeItemId)
@@ -2469,6 +2579,7 @@ class ReceivePurchase
             DB::table('stock_batches')->where('id', $existingBatch->id)->update([
                 'qty_purchased' => (float) $existingBatch->qty_purchased + $qty,
                 'qty_remaining' => (float) $existingBatch->qty_remaining + $qty,
+                'manufacturing_date' => $existingBatch->manufacturing_date ?: ($manufacturingDate ?: null),
                 'expiry_date' => $existingBatch->expiry_date ?: ($expiresOn ?: null),
                 'cost_paise' => $costPaise ?: (int) $existingBatch->cost_paise,
                 'status' => $existingBatch->status === 'depleted' ? 'active' : $existingBatch->status,
@@ -2480,6 +2591,7 @@ class ReceivePurchase
                 'tenant_id' => $tenantId,
                 'store_item_id' => $storeItemId,
                 'batch_number' => $resolvedBatchNum,
+                'manufacturing_date' => $manufacturingDate ?: null,
                 'expiry_date' => $expiresOn ?: null,
                 'supplier_id' => $supplierId,
                 'purchase_id' => $purchaseId,
