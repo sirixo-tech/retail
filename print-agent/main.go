@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	AgentVersion     = "2.2.0"
+	AgentVersion     = "2.3.0"
 	processedJobsTTL = 24 * time.Hour
 )
 
@@ -887,11 +887,17 @@ func (s *AgentState) getSpoolDir() string {
 	return s.spoolDir
 }
 
+func (s *AgentState) getCloudAPIURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cloudAPIURL
+}
+
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Token, X-Agent-Scope, X-Agent-Id, Accept")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Token, X-Agent-Token, X-Agent-Scope, X-Agent-Id, Accept")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 		if r.Header.Get("Access-Control-Request-Private-Network") != "" {
@@ -927,22 +933,23 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	state.mu.RUnlock()
 
 	res := map[string]interface{}{
-		"status":           "online",
-		"version":          AgentVersion,
-		"platform":         runtime.GOOS,
-		"arch":             runtime.GOARCH,
-		"uptime_seconds":   uptime,
-		"fingerprint":      fingerprint,
-		"authorized":       authorized,
-		"cloud_connected":  cloudConnected,
-		"poller_running":   pollerRunning,
-		"paused":           state.paused.Load(),
-		"jobs_printed":     state.jobsPrinted.Load(),
-		"jobs_failed":      state.jobsFailed.Load(),
-		"scope":            scope,
-		"spool_dir":        spoolDir,
-		"pending_acks":     state.acks.PendingCount(),
-		"managed_printers": managedCount,
+		"status":              "online",
+		"version":             AgentVersion,
+		"platform":            runtime.GOOS,
+		"arch":                runtime.GOARCH,
+		"uptime_seconds":      uptime,
+		"fingerprint":         fingerprint,
+		"authorized":          authorized,
+		"cloud_connected":     cloudConnected,
+		"poller_running":      pollerRunning,
+		"paused":              state.paused.Load(),
+		"jobs_printed":        state.jobsPrinted.Load(),
+		"jobs_failed":         state.jobsFailed.Load(),
+		"scope":               scope,
+		"spool_dir":           spoolDir,
+		"pending_acks":        state.acks.PendingCount(),
+		"managed_printers":    managedCount,
+		"cloud_api_url":       state.getCloudAPIURL(),
 	}
 
 	writeJSON(w, http.StatusOK, res)
@@ -1996,15 +2003,22 @@ func executeCloudHeartbeatRequest(
 	client *http.Client,
 	cloudURL, deviceToken, agentID, scope string,
 	printers []HeartbeatPrinterStatus,
+	discovered ...DiscoveredPrinter,
 ) (*cloudHeartbeatResponse, int, error) {
 	payload := map[string]interface{}{
-		"status":   "online",
-		"agent_id": agentID,
-		"scope":    scope,
-		"version":  AgentVersion,
+		"status":      "online",
+		"agent_id":    agentID,
+		"scope":       scope,
+		"version":     AgentVersion,
+		"platform":    runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"fingerprint": state.fingerprint,
 	}
 	if len(printers) > 0 {
 		payload["printers"] = printers
+	}
+	if len(discovered) > 0 {
+		payload["discovered_printers"] = discovered
 	}
 	body, _ := json.Marshal(payload)
 
@@ -2037,8 +2051,9 @@ func executeCloudHeartbeatRequest(
 func sendCloudHeartbeat(ctx context.Context, client *http.Client, s *AgentState, cloudURL, deviceToken, agentID, scope string) {
 	managed := s.getManagedPrinters()
 	probed := probeManagedPrinters(managed)
+	discovered := discoverPlatformPrinters()
 
-	parsed, statusCode, err := executeCloudHeartbeatRequest(ctx, client, cloudURL, deviceToken, agentID, scope, probed)
+	parsed, statusCode, err := executeCloudHeartbeatRequest(ctx, client, cloudURL, deviceToken, agentID, scope, probed, discovered...)
 	if err != nil || statusCode < 200 || statusCode >= 300 {
 		s.setCloudConnected(false)
 		return

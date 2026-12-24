@@ -1337,6 +1337,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     // W5.4 (D13): Cash Drawer Kick PrintJob + ZPL/TSPL Label Compiler
     Route::post('stores/{store}/cash-drawer/kick', [PrintAgentController::class, 'kickCashDrawer'])->middleware(['perm:pos.sell', 'module:pos']);
     Route::post('stores/{store}/labels/compile', [PrintAgentController::class, 'compileLabel'])->middleware(['perm:catalog.manage,catalog.view,settings.printer', 'module:products']);
+    Route::get('stores/{store}/print-agent/status', [PrintAgentController::class, 'storeAgentStatus'])->middleware('perm:settings.printer,pos.sell,orders.view,orders.manage');
     // W5.5 / Q0a: Read-only Cloud Global Catalogue GTIN-14 Lookup API
     Route::get('catalog/cloud-lookup/{gtin}', [CatalogController::class, 'cloudLookup'])->middleware(['perm:catalog.view,catalog.manage', 'module:products']);
     Route::get('api-keys', [ApiKeyController::class, 'index'])->middleware('perm:settings.manage');

@@ -365,4 +365,72 @@ class PrintingSystemTest extends TestCase
             'version_number' => 1,
         ]);
     }
+
+    public function test_cloud_agent_heartbeat_populates_store_status_discovery_and_test_print_job(): void
+    {
+        // 1. Pair an autonomous store Print Agent and obtain its device_token
+        $initRes = $this->postJson('/api/v1/printers/pair-code', [
+            'store_id' => $this->storeId,
+            'agent_fingerprint' => 'macbook-counter-01',
+        ])->assertCreated();
+
+        $pairRes = $this->postJson('/api/v1/printers/pair', [
+            'code' => (string) $initRes->json('data.code'),
+            'store_id' => $this->storeId,
+            'agent_fingerprint' => 'macbook-counter-01',
+        ])->assertOk();
+
+        $deviceToken = (string) $pairRes->json('data.device_token');
+        $printerId = (string) $pairRes->json('data.printer_id');
+        $this->assertNotEmpty($deviceToken);
+        $this->assertNotEmpty($printerId);
+
+        // 2. Agent posts heartbeat with v2.3.0 metadata + discovered physical/thermal printers
+        $this->withHeaders([
+            'X-Device-Token' => $deviceToken,
+            'X-Agent-Id' => 'agent-mac-01',
+            'X-Agent-Scope' => 'store',
+        ])->postJson('/api/v1/agent/heartbeat', [
+            'status' => 'online',
+            'version' => '2.3.0',
+            'platform' => 'darwin',
+            'arch' => 'arm64',
+            'fingerprint' => 'macbook-counter-01',
+            'discovered_printers' => [
+                [
+                    'name' => 'TVS_RP_3200_LITE',
+                    'transport' => 'spooler',
+                    'status' => 'online',
+                    'connection_params' => [
+                        'spooler_name' => 'TVS_RP_3200_LITE',
+                        'device_uri' => 'usb://TVS/RP%203200%20LITE?serial=111111151111',
+                        'is_default' => true,
+                        'virtual' => false,
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        // 3. Authenticated staff checks GET /api/v1/stores/{store}/print-agent/status
+        $statusRes = $this->getJson("/api/v1/stores/{$this->storeId}/print-agent/status")
+            ->assertOk();
+
+        $statusRes->assertJsonPath('data.online', true);
+        $statusRes->assertJsonPath('data.version', '2.3.0');
+        $statusRes->assertJsonPath('data.platform', 'darwin');
+        $statusRes->assertJsonPath('data.discovered_printers.0.name', 'TVS_RP_3200_LITE');
+
+        // 4. GET /api/v1/printers/discover returns live cloud-discovered printers (no longer empty stub)
+        $discoverRes = $this->getJson("/api/v1/printers/discover?store_id={$this->storeId}")
+            ->assertStatus(202);
+        $discoverRes->assertJsonPath('data.agent_online', true);
+        $discoverRes->assertJsonPath('data.discovered.0.name', 'TVS_RP_3200_LITE');
+
+        // 5. POST /api/v1/printers/{id}/test-print returns full compiled `job` for direct push
+        $testPrintRes = $this->postJson("/api/v1/printers/{$printerId}/test-print")
+            ->assertCreated();
+        $this->assertNotEmpty($testPrintRes->json('data.job_id'));
+        $this->assertSame($testPrintRes->json('data.job_id'), $testPrintRes->json('data.job.id'));
+        $this->assertNotEmpty($testPrintRes->json('data.job.command_plan.data'));
+    }
 }

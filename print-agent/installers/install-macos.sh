@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SelfX Retail Print Agent v2.2 — macOS LaunchAgent Installer
+# SelfX Retail Print Agent v2.3 — macOS LaunchAgent Installer
 # Usage:
 #   ./install-macos.sh [--binary /path/to/selfx-print-agent] [--cloud https://retail.sirixo.com --token <token> --scope store]
 
@@ -37,7 +37,7 @@ done
 
 mkdir -p "$AGENT_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 
-# 1. Locate or build binary
+# 1. Locate or build binary (prefer fresh source build when Go toolchain is present)
 TMP_BIN="$AGENT_DIR/selfx-print-agent.new.$$"
 if [[ -n "$BINARY_PATH" ]]; then
   if [[ ! -f "$BINARY_PATH" ]]; then
@@ -45,11 +45,11 @@ if [[ -n "$BINARY_PATH" ]]; then
     exit 1
   fi
   cp "$BINARY_PATH" "$TMP_BIN"
-elif [[ -f "$SCRIPT_DIR/../selfx-print-agent" ]]; then
-  cp "$SCRIPT_DIR/../selfx-print-agent" "$TMP_BIN"
 elif command -v go >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/../go.mod" ]]; then
   echo "Building selfx-print-agent from source..."
   (cd "$SCRIPT_DIR/.." && go build -o "$TMP_BIN" .)
+elif [[ -f "$SCRIPT_DIR/../selfx-print-agent" ]]; then
+  cp "$SCRIPT_DIR/../selfx-print-agent" "$TMP_BIN"
 else
   echo "Error: no binary provided (--binary) and Go toolchain/source not found." >&2
   exit 1
@@ -58,6 +58,15 @@ fi
 chmod 0755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$INSTALL_BIN"
 echo "Installed binary -> $INSTALL_BIN"
+
+# Expose `selfx-print-agent` on PATH when /usr/local/bin or /opt/homebrew/bin is writable
+for BIN_DIR in "/opt/homebrew/bin" "/usr/local/bin"; do
+  if [[ -d "$BIN_DIR" && -w "$BIN_DIR" ]]; then
+    ln -sf "$INSTALL_BIN" "$BIN_DIR/selfx-print-agent"
+    echo "Linked CLI -> $BIN_DIR/selfx-print-agent"
+    break
+  fi
+done
 
 # 2. Optional zero-browser CLI configuration
 if [[ -n "$CLOUD_URL" && -n "$DEVICE_TOKEN" ]]; then
@@ -87,12 +96,18 @@ fi
 echo "LaunchAgent installed & started: $PLIST_DEST"
 echo "Logs: $LOG_FILE"
 
-# 5. Verify local endpoint
-sleep 1
+# 5. Verify local endpoint (wait up to 5s for launchd startup)
 if command -v curl >/dev/null 2>&1; then
-  if STATUS="$(curl -fsS --max-time 3 http://127.0.0.1:27182/status 2>/dev/null)"; then
-    echo "Agent health OK: $STATUS"
-  else
+  READY=0
+  for _ in 1 2 3 4 5; do
+    if STATUS="$(curl -fsS --max-time 2 http://127.0.0.1:27182/status 2>/dev/null)"; then
+      echo "Agent health OK: $STATUS"
+      READY=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$READY" -ne 1 ]]; then
     echo "Warning: agent not yet responding on http://127.0.0.1:27182/status — inspect $LOG_FILE"
   fi
 fi

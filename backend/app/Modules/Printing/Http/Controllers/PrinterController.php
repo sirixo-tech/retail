@@ -14,6 +14,7 @@ use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -322,6 +323,18 @@ class PrinterController
         return ApiResponse::ok([
             'job_id' => $job->id,
             'status' => $job->status,
+            'job' => [
+                'id' => (string) $job->id,
+                'kind' => (string) $job->kind,
+                'purpose' => (string) ($job->purpose ?? 'test_print'),
+                'printer_id' => $job->printer_id ? (string) $job->printer_id : null,
+                'sequence' => (int) ($job->sequence ?? 1),
+                'cut' => (string) ($job->cut ?? 'partial'),
+                'drawer' => (bool) ($job->drawer ?? false),
+                'status' => (string) $job->status,
+                'command_plan' => $job->command_plan,
+                'created_at' => $job->created_at?->toIso8601String(),
+            ],
         ], 201);
     }
 
@@ -417,12 +430,18 @@ class PrinterController
         }
 
         $taskId = (string) Str::uuid();
+        $presence = Cache::get("print_agent_presence:{$storeId}");
+        $discovered = is_array($presence) && is_array($presence['discovered_printers'] ?? null)
+            ? array_values($presence['discovered_printers'])
+            : [];
 
         return ApiResponse::ok([
             'task_id' => $taskId,
             'store_id' => $storeId,
             'status' => 'completed',
-            'discovered' => [],
+            'agent_online' => is_array($presence) && ! empty($presence['last_seen_at']),
+            'last_seen_at' => is_array($presence) ? ($presence['last_seen_at'] ?? null) : null,
+            'discovered' => $discovered,
         ], 202);
     }
 

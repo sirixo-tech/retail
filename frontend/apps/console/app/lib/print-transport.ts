@@ -34,7 +34,9 @@ export interface AgentStatusDetails {
   fingerprint?: string;
   authorized?: boolean;
   cloud_connected?: boolean;
+  cloud_api_url?: string;
   scope?: string;
+  base_url?: string;
 }
 
 export interface DiscoveredLocalPrinter {
@@ -44,11 +46,71 @@ export interface DiscoveredLocalPrinter {
   connection_params?: Record<string, unknown>;
 }
 
+export interface CloudAgentStatusDetails {
+  online: boolean;
+  source?: string;
+  store_id?: string;
+  agent_id?: string | null;
+  version?: string | null;
+  platform?: string | null;
+  arch?: string | null;
+  fingerprint?: string | null;
+  scope?: string | null;
+  last_seen_at?: string | null;
+  seconds_ago?: number | null;
+  paired_printers_online?: number;
+  discovered_printers: DiscoveredLocalPrinter[];
+}
+
 export type TransportMode = "agent" | "browser_raw" | "browser_dialog";
 
 export const AGENT_URL = "http://127.0.0.1:27182";
+export const AGENT_BASE_URLS = ["http://127.0.0.1:27182", "http://localhost:27182"] as const;
 export const DEVICE_TOKEN_KEY = "selfx_device_token";
 const TAB_AGENT_ID_KEY = "selfx_print_tab_agent_id";
+
+let activeAgentBaseUrl: string = AGENT_URL;
+
+/**
+ * Fetch the local Print Agent trying both 127.0.0.1:27182 and localhost:27182.
+ * Some browsers (notably Safari and strict HTTPS policies) treat `http://localhost`
+ * as a secure loopback context while blocking `http://127.0.0.1` as mixed content.
+ */
+async function fetchLocalAgent(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<{ response: Response; baseUrl: string }> {
+  const candidates = [
+    activeAgentBaseUrl,
+    ...AGENT_BASE_URLS.filter((u) => u !== activeAgentBaseUrl),
+  ];
+
+  let lastError: unknown = null;
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const baseUrl = candidates[idx];
+    const perAttemptMs =
+      idx === 0 && candidates.length > 1
+        ? Math.max(600, Math.min(timeoutMs, Math.ceil(timeoutMs * 0.65)))
+        : Math.max(600, timeoutMs);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), perAttemptMs);
+    try {
+      const response = await fetch(`${baseUrl}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      activeAgentBaseUrl = baseUrl;
+      return { response, baseUrl };
+    } catch (err) {
+      clearTimeout(timeout);
+      lastError = err;
+    }
+  }
+
+  throw lastError ?? new Error("Local Print Agent unreachable");
+}
 
 function getTabAgentId(): string {
   if (typeof window === "undefined") return "web-tab-ssr";
@@ -78,18 +140,15 @@ function getStoredDeviceToken(): string {
 }
 
 /**
- * Fetch detailed status from the native local Print Agent on 127.0.0.1:27182.
+ * Fetch detailed status from the native local Print Agent on 127.0.0.1:27182 or localhost:27182.
  */
-export async function getAgentStatusDetails(timeoutMs = 1200): Promise<AgentStatusDetails> {
+export async function getAgentStatusDetails(timeoutMs = 1500): Promise<AgentStatusDetails> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-    const res = await fetch(`${AGENT_URL}/status`, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    const { response: res, baseUrl } = await fetchLocalAgent(
+      "/status",
+      { method: "GET" },
+      timeoutMs,
+    );
 
     if (!res.ok) return { online: false };
     const body = (await res.json()) as Record<string, unknown>;
@@ -102,10 +161,116 @@ export async function getAgentStatusDetails(timeoutMs = 1200): Promise<AgentStat
       fingerprint: typeof body.fingerprint === "string" ? body.fingerprint : undefined,
       authorized: typeof body.authorized === "boolean" ? body.authorized : undefined,
       cloud_connected: typeof body.cloud_connected === "boolean" ? body.cloud_connected : undefined,
+      cloud_api_url: typeof body.cloud_api_url === "string" ? body.cloud_api_url : undefined,
       scope: typeof body.scope === "string" ? body.scope : undefined,
+      base_url: baseUrl,
     };
   } catch {
     return { online: false };
+  }
+}
+
+/**
+ * Fetch live cloud heartbeat presence & discovered printers reported by the store's paired Print Agent.
+ * Works even when configuring from a different PC or when the browser blocks HTTPS -> localhost.
+ */
+export async function getCloudAgentStatus(storeId: string): Promise<CloudAgentStatusDetails> {
+  if (!storeId) {
+    return { online: false, discovered_printers: [] };
+  }
+  try {
+    const res = await fetch(
+      `/api/v1/stores/${encodeURIComponent(storeId)}/print-agent/status`,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!res.ok) {
+      return { online: false, discovered_printers: [] };
+    }
+    const body = (await res.json().catch(() => null)) as {
+      data?: Partial<CloudAgentStatusDetails>;
+    } | null;
+    const data = body?.data;
+    if (!data) {
+      return { online: false, discovered_printers: [] };
+    }
+    return {
+      online: Boolean(data.online),
+      source: typeof data.source === "string" ? data.source : undefined,
+      store_id: typeof data.store_id === "string" ? data.store_id : storeId,
+      agent_id: data.agent_id ?? null,
+      version: data.version ?? null,
+      platform: data.platform ?? null,
+      arch: data.arch ?? null,
+      fingerprint: data.fingerprint ?? null,
+      scope: data.scope ?? null,
+      last_seen_at: data.last_seen_at ?? null,
+      seconds_ago: typeof data.seconds_ago === "number" ? data.seconds_ago : null,
+      paired_printers_online:
+        typeof data.paired_printers_online === "number" ? data.paired_printers_online : 0,
+      discovered_printers: Array.isArray(data.discovered_printers)
+        ? data.discovered_printers
+        : [],
+    };
+  } catch {
+    return { online: false, discovered_printers: [] };
+  }
+}
+
+/**
+ * Push cloud credentials to the local Print Agent (127.0.0.1:27182 or localhost:27182).
+ */
+export async function authorizeLocalAgent(
+  payload: {
+    device_token: string;
+    cloud_api_url: string;
+    agent_scope?: string;
+  },
+  timeoutMs = 2500,
+): Promise<{
+  ok: boolean;
+  baseUrl?: string;
+  status?: number;
+  error?: string;
+  reason?: "unreachable" | "http_error";
+}> {
+  try {
+    const { response: res, baseUrl } = await fetchLocalAgent(
+      "/authorize",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_token: payload.device_token,
+          cloud_api_url: payload.cloud_api_url,
+          agent_scope: payload.agent_scope || "store",
+        }),
+      },
+      timeoutMs,
+    );
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      return {
+        ok: false,
+        baseUrl,
+        status: res.status,
+        reason: "http_error",
+        error: errBody?.error || `Local Print Agent responded with HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, baseUrl, status: res.status };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      reason: "unreachable",
+      error:
+        err instanceof Error && err.name === "AbortError"
+          ? "Local Print Agent timed out."
+          : "Local Print Agent is not reachable on this computer.",
+    };
   }
 }
 
@@ -123,22 +288,22 @@ export async function checkAgentStatus(): Promise<boolean> {
 export async function discoverLocalAgentPrinters(timeoutMs = 4000): Promise<{
   ok: boolean;
   printers: DiscoveredLocalPrinter[];
+  baseUrl?: string;
   error?: string;
 }> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(`${AGENT_URL}/discover`, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    const { response: res, baseUrl } = await fetchLocalAgent(
+      "/discover",
+      { method: "GET" },
+      timeoutMs,
+    );
     if (!res.ok) {
-      return { ok: false, printers: [], error: `Print Agent returned HTTP ${res.status}` };
+      return { ok: false, printers: [], baseUrl, error: `Print Agent returned HTTP ${res.status}` };
     }
     const body = (await res.json()) as { printers?: DiscoveredLocalPrinter[] };
     return {
       ok: true,
+      baseUrl,
       printers: Array.isArray(body.printers) ? body.printers : [],
     };
   } catch {
@@ -151,23 +316,56 @@ export async function discoverLocalAgentPrinters(timeoutMs = 4000): Promise<{
 }
 
 /**
+ * Fallback discovery via Laravel backend (returns printers last reported by the store's paired Print Agent).
+ */
+export async function discoverCloudAgentPrinters(storeId: string): Promise<{
+  ok: boolean;
+  printers: DiscoveredLocalPrinter[];
+  agentOnline: boolean;
+}> {
+  if (!storeId) return { ok: false, printers: [], agentOnline: false };
+  try {
+    const res = await fetch(
+      `/api/v1/printers/discover?store_id=${encodeURIComponent(storeId)}`,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!res.ok) return { ok: false, printers: [], agentOnline: false };
+    const body = (await res.json().catch(() => null)) as {
+      data?: { discovered?: DiscoveredLocalPrinter[]; agent_online?: boolean };
+    } | null;
+    const list = Array.isArray(body?.data?.discovered) ? body.data.discovered : [];
+    return {
+      ok: list.length > 0 || Boolean(body?.data?.agent_online),
+      printers: list,
+      agentOnline: Boolean(body?.data?.agent_online),
+    };
+  } catch {
+    return { ok: false, printers: [], agentOnline: false };
+  }
+}
+
+/**
  * Best-effort non-blocking nudge to wake the local Print Agent's cloud poller immediately.
  */
 export async function wakeLocalAgent(): Promise<boolean> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 800);
     const token = getStoredDeviceToken();
-    const res = await fetch(`${AGENT_URL}/wake`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+    const { response: res } = await fetchLocalAgent(
+      "/wake",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+        },
+        body: "{}",
       },
-      body: "{}",
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+      900,
+    );
     return res.ok;
   } catch {
     return false;
@@ -362,24 +560,24 @@ export async function pushPrintJobsDirect(
   let lastError: string | undefined;
 
   for (const job of sortedJobs) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${AGENT_URL}/print`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+      const { response: res } = await fetchLocalAgent(
+        "/print",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            job_id: job.id,
+            cut: job.cut,
+            drawer: job.drawer,
+            command_plan: job.command_plan,
+          }),
         },
-        body: JSON.stringify({
-          job_id: job.id,
-          cut: job.cut,
-          drawer: job.drawer,
-          command_plan: job.command_plan,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
+        8000,
+      );
 
       if (res.ok) {
         pushed += 1;
@@ -391,7 +589,6 @@ export async function pushPrintJobsDirect(
         break;
       }
     } catch (err: unknown) {
-      clearTimeout(timeout);
       offline = true;
       lastError =
         err instanceof Error && err.name === "AbortError"
@@ -432,8 +629,11 @@ export async function pushOfflineEscPosToLocalAgent(options: {
     if (!discovered.ok) {
       return { ok: false, offline: true, error: discovered.error };
     }
-    const candidate =
-      discovered.printers.find((p) => p.status !== "offline") ?? discovered.printers[0];
+    const physicalPrinters = discovered.printers.filter(
+      (p) => p.connection_params?.virtual !== true,
+    );
+    const pool = physicalPrinters.length > 0 ? physicalPrinters : discovered.printers;
+    const candidate = pool.find((p) => p.status !== "offline") ?? pool[0];
     if (candidate?.connection_params) {
       meta = { ...candidate.connection_params, ...meta };
     } else if (candidate?.name) {
@@ -449,35 +649,34 @@ export async function pushOfflineEscPosToLocalAgent(options: {
   }
   const base64Data = btoa(binary);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`${AGENT_URL}/print`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        job_id: options.jobId,
-        cut: options.cut ?? "partial",
-        drawer: Boolean(options.drawer),
-        command_plan: {
-          format: "escpos",
-          data: base64Data,
-          metadata: meta,
+    const { response: res } = await fetchLocalAgent(
+      "/print",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
         },
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+        body: JSON.stringify({
+          job_id: options.jobId,
+          cut: options.cut ?? "partial",
+          drawer: Boolean(options.drawer),
+          command_plan: {
+            format: "escpos",
+            data: base64Data,
+            metadata: meta,
+          },
+        }),
+      },
+      8000,
+    );
     if (res.ok) {
       return { ok: true, offline: false };
     }
     const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
     return { ok: false, offline: false, error: errBody?.error || `HTTP ${res.status}` };
   } catch (err: unknown) {
-    clearTimeout(timeout);
     return {
       ok: false,
       offline: true,
@@ -510,10 +709,8 @@ export async function executePrintJob(
   const token = options.deviceToken || getStoredDeviceToken();
   let agentFailed = false;
 
-  // Tier 1: Print Agent Transport (127.0.0.1:27182/print)
+  // Tier 1: Print Agent Transport (127.0.0.1:27182 or localhost:27182)
   if (options.preferredTransport !== "browser_dialog") {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const payload: Record<string, unknown> = {
         job_id: job.id,
@@ -522,23 +719,24 @@ export async function executePrintJob(
         command_plan: job.command_plan,
       };
 
-      const agentRes = await fetch(`${AGENT_URL}/print`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+      const { response: agentRes } = await fetchLocalAgent(
+        "/print",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { "X-Device-Token": token, Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
+        8000,
+      );
 
       if (agentRes.ok) {
         return { success: true, transport: "agent" };
       }
       agentFailed = true;
     } catch {
-      clearTimeout(timeout);
       agentFailed = true;
     }
   }

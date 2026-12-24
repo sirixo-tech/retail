@@ -113,6 +113,10 @@ func probeManagedPrinter(p ManagedPrinter) string {
 	}
 
 	if spoolerName != "" {
+		resolved := resolveSpoolerQueueName(spoolerName)
+		if resolved != "" && probeSpoolerPrinter(resolved) {
+			return "online"
+		}
 		if probeSpoolerPrinter(spoolerName) {
 			return "online"
 		}
@@ -123,7 +127,137 @@ func probeManagedPrinter(p ManagedPrinter) string {
 	if transport == "" || transport == "agent" || transport == "cloud" {
 		return "online"
 	}
+	if transport == "spooler" || transport == "usb" {
+		if best := pickBestPhysicalPrinter(discoverPlatformPrinters()); best != nil {
+			return "online"
+		}
+	}
 	return "offline"
+}
+
+func isVirtualPrinterName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return true
+	}
+	virtualTokens := []string{
+		"microsoft print to pdf",
+		"microsoft xps",
+		"onenote",
+		"fax",
+		"save as pdf",
+		"cups-pdf",
+		"pdfwriter",
+		"adobe pdf",
+		"foxit",
+		"nitro pdf",
+	}
+	for _, tok := range virtualTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isThermalPrinterHint(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	hints := []string{
+		"tvs", "rp3", "rp_", "rp-", "rp ", "lp46", "epson", "tm-", "tm_",
+		"pos", "thermal", "receipt", "xprinter", "xp-", "xp_", "rongta",
+		"star ", "tsp", "citizen", "bixolon", "tsc", "zebra", "zd2", "godex",
+		"ruggtek", "essae", "everycom", "hprt", "munbyn", "sewoo", "gprinter",
+	}
+	for _, h := range hints {
+		if strings.Contains(lower, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizePrinterQueueKey(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// resolveSpoolerQueueName resolves exact, case-insensitive, or space/underscore-normalized
+// OS queue names (e.g. "TVS RP 3200 LITE" -> "TVS_RP_3200_LITE").
+func resolveSpoolerQueueName(requested string) string {
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		return ""
+	}
+	if probeSpoolerPrinter(req) {
+		return req
+	}
+	wantKey := normalizePrinterQueueKey(req)
+	if wantKey == "" {
+		return ""
+	}
+	for _, p := range discoverPlatformPrinters() {
+		if p.Transport != "os_spooler" {
+			continue
+		}
+		candidate := metaString(p.ConnectionParams, "spooler_name", "printer_name")
+		if candidate == "" {
+			candidate = strings.TrimSpace(p.Name)
+		}
+		if candidate == "" {
+			continue
+		}
+		if strings.EqualFold(candidate, req) || normalizePrinterQueueKey(candidate) == wantKey {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// pickBestPhysicalPrinter chooses the best online physical thermal/USB/OS printer,
+// strictly skipping virtual PDF/XPS/Fax drivers.
+func pickBestPhysicalPrinter(printers []DiscoveredPrinter) *DiscoveredPrinter {
+	var thermalOnline *DiscoveredPrinter
+	var defaultOnline *DiscoveredPrinter
+	var anyPhysicalOnline *DiscoveredPrinter
+
+	for i := range printers {
+		p := &printers[i]
+		if strings.EqualFold(p.Status, "offline") {
+			continue
+		}
+		if isVirtualPrinterName(p.Name) {
+			continue
+		}
+		if metaBool(p.ConnectionParams, "virtual") {
+			continue
+		}
+		if isThermalPrinterHint(p.Name) || isThermalPrinterHint(metaString(p.ConnectionParams, "device_uri")) {
+			if thermalOnline == nil || metaBool(p.ConnectionParams, "is_default") {
+				thermalOnline = p
+			}
+		}
+		if metaBool(p.ConnectionParams, "is_default") && defaultOnline == nil {
+			defaultOnline = p
+		}
+		if anyPhysicalOnline == nil {
+			anyPhysicalOnline = p
+		}
+	}
+	if thermalOnline != nil {
+		return thermalOnline
+	}
+	if defaultOnline != nil {
+		return defaultOnline
+	}
+	return anyPhysicalOnline
 }
 
 // probeManagedPrinters probes all managed printers concurrently so offline LAN printers
@@ -223,11 +357,44 @@ func dispatchPayload(payload []byte, target PrintTarget) (string, error) {
 	if devicePath != "" || spoolerName != "" {
 		target.DevicePath = devicePath
 		target.SpoolerName = spoolerName
+		if spoolerName != "" && !strings.EqualFold(spoolerName, "Store Hub Printer") {
+			if resolved := resolveSpoolerQueueName(spoolerName); resolved != "" {
+				target.SpoolerName = resolved
+			}
+		}
+		if strings.EqualFold(spoolerName, "Store Hub Printer") && devicePath == "" {
+			if best := pickBestPhysicalPrinter(discoverPlatformPrinters()); best != nil {
+				if bestQueue := metaString(best.ConnectionParams, "spooler_name", "printer_name"); bestQueue != "" {
+					target.SpoolerName = bestQueue
+				} else if bestDev := metaString(best.ConnectionParams, "device_path"); bestDev != "" {
+					target.SpoolerName = ""
+					target.DevicePath = bestDev
+				}
+			}
+		}
 		transport, err := dispatchLocalPlatform(payload, target)
 		if err != nil {
 			return "", err
 		}
 		return transport, nil
+	}
+
+	// Zero-config fallback ONLY when explicitly routed to a local spooler/USB hub printer
+	// without a specific queue name yet (preserves explicit 502 error when no target/transport is sent).
+	normTransport := strings.ToLower(strings.TrimSpace(target.Transport))
+	if normTransport == "spooler" || normTransport == "usb" {
+		if best := pickBestPhysicalPrinter(discoverPlatformPrinters()); best != nil {
+			autoTarget := target
+			autoTarget.SpoolerName = metaString(best.ConnectionParams, "spooler_name", "printer_name")
+			autoTarget.DevicePath = metaString(best.ConnectionParams, "device_path")
+			if autoTarget.SpoolerName != "" || autoTarget.DevicePath != "" {
+				transport, err := dispatchLocalPlatform(payload, autoTarget)
+				if err != nil {
+					return "", err
+				}
+				return transport, nil
+			}
+		}
 	}
 
 	if target.DryRun {

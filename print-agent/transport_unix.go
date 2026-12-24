@@ -284,8 +284,14 @@ func dispatchCUPSIPP(payload []byte, spoolerName, jobID string) error {
 	}
 	statusCode := binary.BigEndian.Uint16(respBytes[2:4])
 	if statusCode > ippMaxSuccessfulStatus {
-		// Pre-acceptance IPP auth/permission rejections (0x0401 forbidden, 0x0402 not-authenticated, 0x0403 not-authorized)
-		preAcceptanceIPP := statusCode == 0x0401 || statusCode == 0x0402 || statusCode == 0x0403
+		// Pre-acceptance IPP rejections (auth, unsupported raw MIME on PPD thermal queues like TVS/Epson,
+		// or queue-not-found) are 100% safe to fall back to `lp -d <queue> -o raw` without duplicate print risk.
+		preAcceptanceIPP := statusCode == 0x0401 ||
+			statusCode == 0x0402 ||
+			statusCode == 0x0403 ||
+			statusCode == 0x0406 ||
+			statusCode == 0x040a ||
+			statusCode == 0x040b
 		return &ippDispatchError{
 			err:            fmt.Errorf("CUPS IPP error status 0x%04x", statusCode),
 			safeToFallback: preAcceptanceIPP,
@@ -361,6 +367,40 @@ func probeSpoolerPrinter(spoolerName string) bool {
 func discoverPlatformPrinters() []DiscoveredPrinter {
 	printers := make([]DiscoveredPrinter, 0)
 
+	// Collect CUPS device URIs (`lpstat -v`) and system default queue (`lpstat -d`)
+	deviceURIs := make(map[string]string)
+	if vCtx, vCancel := context.WithTimeout(context.Background(), 3*time.Second); true {
+		if vOut, vErr := exec.CommandContext(vCtx, "lpstat", "-v").Output(); vErr == nil {
+			for _, line := range strings.Split(string(vOut), "\n") {
+				// Format: "device for TVS_RP_3200_LITE: usb://TVS/RP%203200%20LITE?serial=..."
+				trimmed := strings.TrimSpace(line)
+				const prefix = "device for "
+				if strings.HasPrefix(trimmed, prefix) {
+					rest := trimmed[len(prefix):]
+					if idx := strings.Index(rest, ":"); idx > 0 {
+						qName := strings.TrimSpace(rest[:idx])
+						uri := strings.TrimSpace(rest[idx+1:])
+						if qName != "" && uri != "" {
+							deviceURIs[qName] = uri
+						}
+					}
+				}
+			}
+		}
+		vCancel()
+	}
+
+	defaultQueue := ""
+	if dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second); true {
+		if dOut, dErr := exec.CommandContext(dCtx, "lpstat", "-d").Output(); dErr == nil {
+			trimmed := strings.TrimSpace(string(dOut))
+			if idx := strings.LastIndex(trimmed, ":"); idx >= 0 {
+				defaultQueue = strings.TrimSpace(trimmed[idx+1:])
+			}
+		}
+		dCancel()
+	}
+
 	// 1. Discover CUPS queues via lpstat -a
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -374,29 +414,42 @@ func discoverPlatformPrinters() []DiscoveredPrinter {
 				if !probeSpoolerPrinter(queue) {
 					status = "offline"
 				}
+				cp := map[string]interface{}{
+					"spooler_name": queue,
+					"printer_name": queue,
+				}
+				if uri, ok := deviceURIs[queue]; ok && uri != "" {
+					cp["device_uri"] = uri
+				}
+				if defaultQueue != "" && strings.EqualFold(queue, defaultQueue) {
+					cp["is_default"] = true
+				}
+				if isVirtualPrinterName(queue) {
+					cp["virtual"] = true
+				}
 				printers = append(printers, DiscoveredPrinter{
-					Name:      queue,
-					Transport: "os_spooler",
-					ConnectionParams: map[string]interface{}{
-						"spooler_name": queue,
-						"printer_name": queue,
-					},
-					Status: status,
+					Name:             queue,
+					Transport:        "os_spooler",
+					ConnectionParams: cp,
+					Status:           status,
 				})
 			}
 		}
 	}
 
-	// 2. Discover raw USB/serial printer character devices
+	// 2. Discover raw USB/serial printer character devices (Linux + macOS)
 	candidates := []string{
 		"/dev/usb/lp0",
 		"/dev/usb/lp1",
 		"/dev/ttyUSB0",
 		"/dev/ttyUSB1",
+		"/dev/ttyACM0",
 		"/dev/cu.usbserial",
 	}
-	if matches, globErr := filepath.Glob("/dev/cu.usbserial*"); globErr == nil {
-		candidates = append(candidates, matches...)
+	for _, pattern := range []string{"/dev/usb/lp*", "/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.usbmodem*"} {
+		if matches, globErr := filepath.Glob(pattern); globErr == nil {
+			candidates = append(candidates, matches...)
+		}
 	}
 
 	seen := make(map[string]bool, len(candidates))

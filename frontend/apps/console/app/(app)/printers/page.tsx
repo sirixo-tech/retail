@@ -36,12 +36,18 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AGENT_URL,
   DEVICE_TOKEN_KEY,
+  authorizeLocalAgent,
+  discoverCloudAgentPrinters,
   discoverLocalAgentPrinters,
   getAgentStatusDetails,
+  getCloudAgentStatus,
+  pushPrintJobsDirect,
+  wakeLocalAgent,
   type AgentStatusDetails,
+  type CloudAgentStatusDetails,
   type DiscoveredLocalPrinter,
+  type PrintJobItem,
 } from "../../lib/print-transport";
 
 type AssignedDepartmentRef = {
@@ -216,6 +222,10 @@ export default function PrintersPage() {
   const [departments, setDepartments] = useState<WarehouseDepartmentRow[]>([]);
   const [printJobs, setPrintJobs] = useState<PrintQueueJob[]>([]);
   const [agentDetails, setAgentDetails] = useState<AgentStatusDetails>({ online: false });
+  const [cloudAgent, setCloudAgent] = useState<CloudAgentStatusDetails>({
+    online: false,
+    discovered_printers: [],
+  });
   const [checkingAgent, setCheckingAgent] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
   const [storedDeviceToken, setStoredDeviceToken] = useState("");
@@ -275,20 +285,32 @@ export default function PrintersPage() {
     }
   }, []);
 
-  const refreshAgent = useCallback(async () => {
-    setCheckingAgent(true);
-    try {
-      const details = await getAgentStatusDetails(1500);
-      setAgentDetails(details);
-      setLastCheckedAt(new Date());
-      if (typeof window !== "undefined") {
-        setStoredDeviceToken(window.localStorage.getItem(DEVICE_TOKEN_KEY) || "");
+  const refreshAgent = useCallback(
+    async (overrideStoreId?: string) => {
+      setCheckingAgent(true);
+      try {
+        const targetStore = overrideStoreId ?? storeId ?? "";
+        const [local, cloud] = await Promise.all([
+          getAgentStatusDetails(1500),
+          targetStore
+            ? getCloudAgentStatus(targetStore)
+            : Promise.resolve<CloudAgentStatusDetails>({ online: false, discovered_printers: [] }),
+        ]);
+        setAgentDetails(local);
+        if (targetStore) {
+          setCloudAgent(cloud);
+        }
+        setLastCheckedAt(new Date());
+        if (typeof window !== "undefined") {
+          setStoredDeviceToken(window.localStorage.getItem(DEVICE_TOKEN_KEY) || "");
+        }
+        return { local, cloud };
+      } finally {
+        setCheckingAgent(false);
       }
-      return details;
-    } finally {
-      setCheckingAgent(false);
-    }
-  }, []);
+    },
+    [storeId],
+  );
 
   const loadPrintQueue = useCallback(async (targetStoreId: string) => {
     try {
@@ -353,7 +375,7 @@ export default function PrintersPage() {
         store.location_role === "warehouse" || store.type === "warehouse" ? "warehouse" : "store",
       );
 
-      const [printerRes, deptRes, terminalRes, agent] = await Promise.all([
+      const [printerRes, deptRes, terminalRes, agent, cloudStatus] = await Promise.all([
         fetch(`/api/v1/printers?store_id=${encodeURIComponent(store.id)}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -368,6 +390,7 @@ export default function PrintersPage() {
           headers: { Accept: "application/json" },
         }),
         getAgentStatusDetails(1500),
+        getCloudAgentStatus(store.id),
       ]);
 
       if (printerRes.ok) {
@@ -386,6 +409,7 @@ export default function PrintersPage() {
         setTerminals(combined);
       }
       setAgentDetails(agent);
+      setCloudAgent(cloudStatus);
       setLastCheckedAt(new Date());
       void loadPrintQueue(store.id);
     } finally {
@@ -522,22 +546,41 @@ export default function PrintersPage() {
     setDiscovering(true);
     setDiscoverNotice(null);
     try {
-      const result = await discoverLocalAgentPrinters();
-      if (!result.ok) {
-        setDiscoveredPrinters([]);
+      const localResult = await discoverLocalAgentPrinters(3500);
+      if (localResult.ok && localResult.printers.length > 0) {
+        setDiscoveredPrinters(localResult.printers);
+        const physicalCount = localResult.printers.filter(
+          (p) => p.connection_params?.virtual !== true,
+        ).length;
         setDiscoverNotice(
-          result.error || "Could not reach local Print Agent on 127.0.0.1:27182.",
+          `Found ${localResult.printers.length} local printer(s)${physicalCount > 0 ? ` (${physicalCount} physical/thermal)` : ""}. Pick one below to auto-fill.`,
         );
         return;
       }
-      setDiscoveredPrinters(result.printers);
-      if (result.printers.length === 0) {
-        setDiscoverNotice(
-          "No local OS spooler queues or USB devices reported. Enter the queue name or device path manually below.",
-        );
-      } else {
-        setDiscoverNotice(`Found ${result.printers.length} local printer(s). Pick one below to auto-fill.`);
+
+      // Seamless Cloud Heartbeat fallback (works on remote PCs & browsers blocking localhost)
+      let cloudList = cloudAgent.discovered_printers;
+      if (storeId && cloudList.length === 0) {
+        const cloudResult = await discoverCloudAgentPrinters(storeId);
+        if (cloudResult.printers.length > 0) {
+          cloudList = cloudResult.printers;
+        }
       }
+      if (cloudList.length > 0) {
+        setDiscoveredPrinters(cloudList);
+        setDiscoverNotice(
+          `Loaded ${cloudList.length} printer(s) reported by your store's Print Agent over Cloud. Pick one below to auto-fill.`,
+        );
+        return;
+      }
+
+      setDiscoveredPrinters([]);
+      setDiscoverNotice(
+        localResult.ok
+          ? "No OS spooler queues or USB devices reported yet. Check that your printer is plugged in and turned on, or enter the queue name manually below."
+          : localResult.error ||
+              "Could not reach Print Agent locally or via Cloud heartbeat. Start & pair the Print Agent first, or type the queue name manually below.",
+      );
     } finally {
       setDiscovering(false);
     }
@@ -661,11 +704,43 @@ export default function PrintersPage() {
       credentials: "include",
       headers: { Accept: "application/json", "X-XSRF-TOKEN": csrf() },
     });
-    showToast(
-      res.ok ? `Test print queued for ${printer.name}.` : "Test print could not be queued.",
-      res.ok ? "ok" : "error",
-    );
-    if (res.ok && storeId) {
+    const body = (await res.json().catch(() => null)) as {
+      data?: { job_id?: string; job?: PrintJobItem };
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok) {
+      showToast(body?.error?.message || "Test print could not be queued.", "error");
+      return;
+    }
+
+    const compiledJob = body?.data?.job;
+    if (compiledJob && agentDetails.online) {
+      const pushRes = await pushPrintJobsDirect([compiledJob], csrf());
+      if (pushRes.pushed > 0) {
+        showToast(`Test print sent directly to ${printer.name}!`, "ok");
+      } else {
+        void wakeLocalAgent();
+        showToast(
+          pushRes.error
+            ? `Queued for ${printer.name} (direct push notice: ${pushRes.error}).`
+            : `Test print queued for ${printer.name}.`,
+          "ok",
+        );
+      }
+    } else {
+      if (agentDetails.online) {
+        void wakeLocalAgent();
+      }
+      showToast(
+        cloudAgent.online
+          ? `Test print queued — your store Print Agent will print to ${printer.name} momentarily.`
+          : `Test print queued for ${printer.name}. Start & pair Print Agent to flush the queue.`,
+        "ok",
+      );
+    }
+
+    if (storeId) {
       void loadPrintQueue(storeId);
     }
   }
@@ -699,8 +774,8 @@ export default function PrintersPage() {
   }
 
   /**
-   * One-Screen Pairing: checks local agent -> generates 4-digit code -> exchanges for device_token ->
-   * authorizes local 127.0.0.1:27182/authorize -> verifies live handshake.
+   * One-Screen Pairing: checks local agent (127.0.0.1 & localhost) -> generates 4-digit code ->
+   * exchanges for device_token -> authorizes local agent -> verifies live handshake.
    */
   async function pairThisComputer() {
     if (!storeId) {
@@ -710,7 +785,7 @@ export default function PrintersPage() {
     setPairingBusy(true);
     setPairingMessage(null);
     try {
-      const status = await refreshAgent();
+      const { local: status } = await refreshAgent(storeId);
       const fingerprint = status.fingerprint || `web-host-${storeCode || "store"}`;
 
       // Step 1: Request 4-digit pairing code from cloud backend
@@ -771,51 +846,67 @@ export default function PrintersPage() {
       }
       setStoredDeviceToken(tokenVal);
 
-      // Step 3: Push credentials to local Print Agent on 127.0.0.1:27182/authorize
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2500);
-        const authRes = await fetch(`${AGENT_URL}/authorize`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            device_token: tokenVal,
-            cloud_api_url: window.location.origin,
-            agent_scope: "store",
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
+      // Step 3: Push credentials to local Print Agent (automatically tries 127.0.0.1:27182 & localhost:27182)
+      const authResult = await authorizeLocalAgent({
+        device_token: tokenVal,
+        cloud_api_url: window.location.origin,
+        agent_scope: "store",
+      });
 
-        if (!authRes.ok) {
-          throw new Error(`Local Print Agent responded with HTTP ${authRes.status}`);
-        }
-
-        // Step 4: Verify live handshake
-        const verified = await refreshAgent();
+      if (authResult.ok) {
+        // Step 4: Verify live handshake (both local & cloud heartbeat)
+        const { local: verified } = await refreshAgent(storeId);
         if (verified.online && verified.authorized) {
           setPairingMessage({
             tone: "ok",
-            text: `Paired & verified live handshake with Print Agent v${verified.version || "2.1"} (scope: ${verified.scope || "store"}).`,
+            text: `Paired & verified live handshake with Print Agent v${verified.version || "2.3"} on ${authResult.baseUrl || "127.0.0.1:27182"} (scope: ${verified.scope || "store"}).`,
           });
           showToast("This computer is paired for silent thermal printing.", "ok");
+          void load();
         } else {
           setPairingMessage({
             tone: "warn",
-            text: "Device token pushed to local Print Agent, but handshake status did not confirm yet. Click Refresh to verify.",
+            text: "Device token pushed to local Print Agent, but handshake status did not confirm yet. Click Check status to verify.",
           });
         }
-      } catch {
+      } else {
         setHeadlessOpen(true);
         setPairingMessage({
           tone: "warn",
-          text: "Cloud token created, but your browser could not reach http://127.0.0.1:27182/authorize (Print Agent offline, Safari HTTPS block, or remote store PC). Copy the CLI command below to finish pairing.",
+          text:
+            authResult.reason === "http_error" && authResult.error
+              ? `Cloud token created, but local Print Agent rejected authorization (${authResult.error}). Run the Quick connect command below in Terminal.`
+              : "Cloud token created, but Print Agent is not running on this computer yet (or your browser blocked localhost access). Start Print Agent using the 1-line installer below, then paste the Quick connect command — status will turn green automatically.",
         });
       }
     } finally {
       setPairingBusy(false);
     }
   }
+
+  const normalizedOrigin = domainOrigin.replace(/\/+$/, "").toLowerCase();
+  const agentCloudOrigin = (agentDetails.cloud_api_url || "").replace(/\/+$/, "").toLowerCase();
+  const cloudDomainMismatch = Boolean(
+    agentDetails.online &&
+      agentDetails.authorized &&
+      agentCloudOrigin &&
+      normalizedOrigin &&
+      agentCloudOrigin !== normalizedOrigin,
+  );
+  const localPairedHere = Boolean(
+    agentDetails.online && agentDetails.authorized && !cloudDomainMismatch,
+  );
+  const cloudPaired = Boolean(cloudAgent.online);
+  const effectiveAgentPaired = localPairedHere || cloudPaired;
+
+  // Auto-poll every 5s while waiting for Print Agent to come online / finish CLI pairing
+  useEffect(() => {
+    if (!storeId || effectiveAgentPaired) return;
+    const timer = setInterval(() => {
+      void refreshAgent(storeId);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [storeId, effectiveAgentPaired, refreshAgent]);
 
   const originForCli = domainOrigin || "https://your-store.selfx.in";
   const tokenForCli = storedDeviceToken || "<device_token>";
@@ -861,12 +952,24 @@ export default function PrintersPage() {
             ? [{ label: `${expiredJobsCount} expired`, tone: "warn" as const }]
             : []),
           {
-            label: agentDetails.online
-              ? agentDetails.authorized
-                ? "Agent paired"
-                : "Agent online"
-              : "Agent offline",
-            tone: agentDetails.online ? "success" : "neutral",
+            label: localPairedHere && cloudPaired
+              ? "Agent paired · Local & Cloud"
+              : localPairedHere
+                ? "Agent paired · Local"
+                : cloudPaired
+                  ? "Agent online · Cloud"
+                  : cloudDomainMismatch
+                    ? "Agent paired to other domain"
+                    : agentDetails.online
+                      ? "Agent online · Unpaired"
+                      : "Agent offline",
+            tone: effectiveAgentPaired
+              ? "success"
+              : cloudDomainMismatch
+                ? "warn"
+                : agentDetails.online
+                  ? "info"
+                  : "neutral",
           },
         ]}
         actions={
@@ -1258,11 +1361,23 @@ export default function PrintersPage() {
       {/* =====================================================================
           SELFX PRINT AGENT CONNECTION CARD (IMAGE 15 REDESIGN)
          ===================================================================== */}
-      <section className="space-y-4 rounded-2xl border border-amber-300/70 bg-surface p-5 shadow-xs dark:border-amber-800/60">
+      <section
+        className={`space-y-4 rounded-2xl border bg-surface p-5 shadow-xs transition-colors ${
+          effectiveAgentPaired
+            ? "border-emerald-300/70 dark:border-emerald-800/60"
+            : "border-amber-300/70 dark:border-amber-800/60"
+        }`}
+      >
         {/* Top Row: Tinted printer-link icon badge + title/subtitle + live status pill */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-amber-300/60 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/45 dark:text-amber-300">
+            <span
+              className={`grid size-10 shrink-0 place-items-center rounded-xl border ${
+                effectiveAgentPaired
+                  ? "border-emerald-300/60 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/45 dark:text-emerald-300"
+                  : "border-amber-300/60 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/45 dark:text-amber-300"
+              }`}
+            >
               <Link2 size={18} />
             </span>
             <div>
@@ -1277,29 +1392,119 @@ export default function PrintersPage() {
 
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-semibold ${
-              agentDetails.online && agentDetails.authorized
+              effectiveAgentPaired
                 ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300"
-                : agentDetails.online
-                  ? "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-300"
-                  : "border-amber-300/80 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-200"
+                : cloudDomainMismatch
+                  ? "border-amber-300/80 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-200"
+                  : agentDetails.online
+                    ? "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-300"
+                    : "border-amber-300/80 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-200"
             }`}
           >
             <span
               className={`size-1.5 rounded-full ${
-                agentDetails.online && agentDetails.authorized
+                effectiveAgentPaired
                   ? "bg-emerald-500 animate-pulse"
-                  : agentDetails.online
-                    ? "bg-sky-500 animate-pulse"
-                    : "bg-amber-500"
+                  : cloudDomainMismatch
+                    ? "bg-amber-500"
+                    : agentDetails.online
+                      ? "bg-sky-500 animate-pulse"
+                      : "bg-amber-500"
               }`}
             />
-            {agentDetails.online
-              ? agentDetails.authorized
-                ? `Paired · v${agentDetails.version || "2.1"}`
-                : `Online · v${agentDetails.version || "2.1"}`
-              : "Print Agent offline"}
+            {localPairedHere && cloudPaired
+              ? `Paired · Local & Cloud · v${agentDetails.version || cloudAgent.version || "2.3"}`
+              : localPairedHere
+                ? `Paired · Local · v${agentDetails.version || "2.3"}`
+                : cloudPaired
+                  ? `Online · Cloud (${cloudAgent.platform || "Store PC"}${cloudAgent.version ? ` v${cloudAgent.version}` : ""})`
+                  : cloudDomainMismatch
+                    ? "Paired to another domain"
+                    : agentDetails.online
+                      ? `Running locally · v${agentDetails.version || "2.3"}`
+                      : "Print Agent offline"}
           </span>
         </div>
+
+        {/* Domain Mismatch Banner (e.g., local agent pointed at localhost while browsing live domain) */}
+        {cloudDomainMismatch ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/80 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="leading-relaxed">
+                <span className="font-semibold">Local Print Agent is currently paired to a different server:</span>{" "}
+                <code className="rounded bg-amber-100/80 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">
+                  {agentDetails.cloud_api_url}
+                </code>
+                . Switch it to{" "}
+                <code className="rounded bg-amber-100/80 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">
+                  {domainOrigin}
+                </code>{" "}
+                so live orders &amp; receipts route here.
+              </div>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={pairingBusy || !storeId}
+              onClick={() => void pairThisComputer()}
+            >
+              <Zap size={12} />
+              Switch &amp; Pair Here
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Cloud-only Connected Notice (when running on remote PC or Safari blocked localhost) */}
+        {!agentDetails.online && cloudPaired ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div className="leading-relaxed">
+                <span className="font-semibold">Store Print Agent is online via Cloud heartbeat</span>
+                {typeof cloudAgent.seconds_ago === "number"
+                  ? ` (seen ${cloudAgent.seconds_ago}s ago)`
+                  : ""}
+                {cloudAgent.discovered_printers.length > 0
+                  ? ` · ${cloudAgent.discovered_printers.filter((p) => p.connection_params?.virtual !== true).length || cloudAgent.discovered_printers.length} printer(s) detected on store PC.`
+                  : "."}{" "}
+                Silent printing &amp; remote printer discovery work automatically even without direct localhost browser access.
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Offline 2-Step Quick Start Helper (only when neither Local nor Cloud Agent is active) */}
+        {!effectiveAgentPaired && !agentDetails.online ? (
+          <div className="rounded-xl border border-line bg-bg/70 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">
+                How to connect a printer in 2 quick steps
+              </span>
+              <span className="text-[11px] text-muted">
+                Auto-checking every 5s…
+              </span>
+            </div>
+            <ol className="mt-2 space-y-1.5 text-[11.5px] leading-relaxed text-muted">
+              <li>
+                <span className="font-semibold text-ink">1. Start Print Agent on the printer PC:</span>{" "}
+                Run the background installer for macOS, Windows, or Linux (click{" "}
+                <button
+                  type="button"
+                  onClick={() => setHeadlessOpen(true)}
+                  className="cursor-pointer font-semibold text-accent underline-offset-2 hover:underline"
+                >
+                  Advanced &amp; OS Installers
+                </button>{" "}
+                below) so it auto-starts on boot.
+              </li>
+              <li>
+                <span className="font-semibold text-ink">2. Pair &amp; Discover:</span>{" "}
+                Click <strong className="text-ink">Pair This Computer</strong> below (or paste the Quick connect command on a remote store PC), then click <strong className="text-ink">Add printer → USB / OS Queue → Discover</strong> to select your thermal printer.
+              </li>
+            </ol>
+          </div>
+        ) : null}
 
         {/* Soft Tinted Info Box + Quick Links */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-info/20 bg-info-soft/50 p-3.5 text-xs">
@@ -1606,10 +1811,18 @@ export default function PrintersPage() {
             <span aria-hidden="true">·</span>
             <span>
               {agentDetails.online
-                ? agentDetails.authorized
-                  ? `Connected on 127.0.0.1:27182${agentDetails.scope ? ` (scope: ${agentDetails.scope})` : ""}`
-                  : "Reachable on 127.0.0.1:27182 · Awaiting pairing"
-                : "Not reachable on 127.0.0.1:27182"}
+                ? localPairedHere
+                  ? `Local bridge: ${agentDetails.base_url || "127.0.0.1:27182"}${agentDetails.scope ? ` (scope: ${agentDetails.scope})` : ""}`
+                  : cloudDomainMismatch
+                    ? `Local bridge pointed to ${agentDetails.cloud_api_url}`
+                    : `Local bridge reachable (${agentDetails.base_url || "127.0.0.1:27182"}) · Awaiting pairing`
+                : "Local bridge not reachable on this browser"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {cloudPaired
+                ? `Cloud heartbeat: active${typeof cloudAgent.seconds_ago === "number" ? ` (${cloudAgent.seconds_ago}s ago)` : ""}`
+                : "Cloud heartbeat: waiting for store PC"}
             </span>
           </div>
           <Link
@@ -1726,7 +1939,16 @@ export default function PrintersPage() {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setTransport(opt.id)}
+                        onClick={() => {
+                          setTransport(opt.id);
+                          if (
+                            (opt.id === "spooler" || opt.id === "usb") &&
+                            discoveredPrinters.length === 0 &&
+                            (agentDetails.online || cloudAgent.discovered_printers.length > 0)
+                          ) {
+                            void handleDiscoverLocal();
+                          }
+                        }}
                         className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2 text-xs font-semibold transition ${
                           selected
                             ? "border-accent bg-accent-soft text-accent-strong"
@@ -1797,9 +2019,16 @@ export default function PrintersPage() {
                                 dp.connection_params?.device_path ??
                                 dp.name,
                             );
+                            const isVirtual = dp.connection_params?.virtual === true;
+                            const isOsDefault = dp.connection_params?.is_default === true;
+                            const badge = isVirtual
+                              ? " [Virtual PDF — skip]"
+                              : isOsDefault
+                                ? " [OS Default]"
+                                : "";
                             return (
                               <option key={`${dp.name}-${idx}`} value={String(idx)}>
-                                {dp.name} ({dp.transport} · {q})
+                                {dp.name} ({dp.transport} · {q}){badge}
                               </option>
                             );
                           })}

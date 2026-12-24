@@ -223,23 +223,41 @@ func discoverPlatformPrinters() []DiscoveredPrinter {
 	}
 
 	infos := unsafe.Slice((*printerInfo4W)(unsafe.Pointer(&words[0])), returned)
+	thermal := make([]DiscoveredPrinter, 0)
+	regular := make([]DiscoveredPrinter, 0)
+	virtual := make([]DiscoveredPrinter, 0)
 	for _, info := range infos {
 		name := strings.TrimSpace(utf16PtrToString(info.pPrinterName))
 		if name == "" {
 			continue
 		}
-		printers = append(printers, DiscoveredPrinter{
-			Name:      name,
-			Transport: "os_spooler",
-			ConnectionParams: map[string]interface{}{
-				"spooler_name": name,
-				"printer_name": name,
-			},
-			Status: "online",
-		})
+		isVirt := isVirtualPrinterName(name)
+		cp := map[string]interface{}{
+			"spooler_name": name,
+			"printer_name": name,
+		}
+		if isVirt {
+			cp["virtual"] = true
+		}
+		item := DiscoveredPrinter{
+			Name:             name,
+			Transport:        "os_spooler",
+			ConnectionParams: cp,
+			Status:           "online",
+		}
+		if isVirt {
+			virtual = append(virtual, item)
+		} else if isThermalPrinterHint(name) {
+			thermal = append(thermal, item)
+		} else {
+			regular = append(regular, item)
+		}
 	}
 	runtime.KeepAlive(words)
 
+	printers = append(printers, thermal...)
+	printers = append(printers, regular...)
+	printers = append(printers, virtual...)
 	return printers
 }
 

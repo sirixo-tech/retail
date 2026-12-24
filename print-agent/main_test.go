@@ -575,7 +575,7 @@ func TestAuthorizePersistsConfigAndAutoStartsStoreCloudPoller(t *testing.T) {
 		t.Fatalf("failed to decode /status: %v", err)
 	}
 	if statusResp["status"] != "online" ||
-		statusResp["version"] != "2.2.0" ||
+		statusResp["version"] != AgentVersion ||
 		statusResp["authorized"] != true ||
 		statusResp["cloud_connected"] != true ||
 		statusResp["scope"] != "store" ||
@@ -1309,8 +1309,32 @@ func TestCLIConfigurePairAndStatus(t *testing.T) {
 		t.Fatalf("status CLI failed: %v", err)
 	}
 	statusOut := stdout.String()
-	if !strings.Contains(statusOut, "v2.2.0") || !strings.Contains(statusOut, cloudSrv.URL) || !strings.Contains(statusOut, "selfx_...4829") {
+	if !strings.Contains(statusOut, "v"+AgentVersion) || !strings.Contains(statusOut, cloudSrv.URL) || !strings.Contains(statusOut, "selfx_...4829") {
 		t.Fatalf("unexpected status CLI output:\n%s", statusOut)
+	}
+}
+
+func TestThermalPrinterSelectionAndNormalization(t *testing.T) {
+	if !isVirtualPrinterName("Microsoft Print to PDF") {
+		t.Fatalf("expected Microsoft Print to PDF to be detected as virtual")
+	}
+	if isVirtualPrinterName("TVS_RP_3200_LITE") {
+		t.Fatalf("expected TVS_RP_3200_LITE to be detected as physical")
+	}
+	if !isThermalPrinterHint("TVS_RP_3200_LITE") || !isThermalPrinterHint("Epson TM-T82") {
+		t.Fatalf("expected TVS and Epson thermal printers to match thermal hint")
+	}
+	if normalizePrinterQueueKey("TVS RP 3200 LITE") != normalizePrinterQueueKey("TVS_RP_3200_LITE") {
+		t.Fatalf("expected space and underscore queue names to normalize identically")
+	}
+
+	picked := pickBestPhysicalPrinter([]DiscoveredPrinter{
+		{Name: "Microsoft Print to PDF", Transport: "os_spooler", Status: "online", ConnectionParams: map[string]interface{}{"virtual": true}},
+		{Name: "Office HP LaserJet", Transport: "os_spooler", Status: "online", ConnectionParams: map[string]interface{}{"spooler_name": "Office HP LaserJet"}},
+		{Name: "TVS_RP_3200_LITE", Transport: "os_spooler", Status: "online", ConnectionParams: map[string]interface{}{"spooler_name": "TVS_RP_3200_LITE", "device_uri": "usb://TVS/RP%203200%20LITE"}},
+	})
+	if picked == nil || picked.Name != "TVS_RP_3200_LITE" {
+		t.Fatalf("expected TVS_RP_3200_LITE to be preferred over PDF and office printers, got %+v", picked)
 	}
 }
 

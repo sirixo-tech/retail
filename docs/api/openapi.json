@@ -4073,7 +4073,55 @@
                                             "error"
                                         ]
                                     },
+                                    "agent_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "scope": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "version": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "platform": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "arch": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "fingerprint": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
                                     "printers": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "discovered_printers": {
                                         "type": [
                                             "array",
                                             "null"
@@ -100239,6 +100287,88 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/stores/{store}/print-agent/status": {
+            "get": {
+                "operationId": "get_stores_by_store_print_agent_status",
+                "tags": [
+                    "Stores & Warehouses"
+                ],
+                "summary": "Store agent status (Print Agent)",
+                "description": "Retrieves `/api/v1/stores/{store}/print-agent/status` under Stores & Warehouses (`PrintAgentController@storeAgentStatus`). Requires authenticated Bearer token or session cookie. Required tenant permissions: settings.printer, pos.sell, orders.view, orders.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "store",
+                        "in": "path",
+                        "required": true,
+                        "description": "Store or branch UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "settings.printer",
+                    "pos.sell",
+                    "orders.view",
+                    "orders.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/stores/{store}/printer-preview-orders": {
             "get": {
                 "operationId": "get_stores_by_store_printer_preview_orders",
@@ -115097,7 +115227,7 @@
             }
         }
     },
-    "x-total-endpoints": 955,
-    "x-total-paths": 955,
-    "x-total-operations": 1188
+    "x-total-endpoints": 956,
+    "x-total-paths": 956,
+    "x-total-operations": 1189
 }

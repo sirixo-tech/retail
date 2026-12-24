@@ -3,6 +3,7 @@
 namespace App\Modules\Printing\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Printing\Drivers\TsplDriver;
 use App\Modules\Printing\Drivers\ZplDriver;
 use App\Modules\Printing\Enums\DocumentKind;
@@ -116,6 +117,12 @@ class PrintAgentController extends Controller
 
         $storeId = (string) $printer->store_id;
         $wakeKey = "print_jobs_wake:{$storeId}";
+
+        $this->touchStoreAgentPresence($storeId, [
+            'agent_id' => $agentId,
+            'scope' => $isHubMode ? 'store' : 'printer',
+            'printer_id' => (string) $printer->id,
+        ]);
 
         $claimed = $this->claimJobsForAgent($printer, $agentId, $isHubMode, touchHeartbeat: true);
 
@@ -424,9 +431,20 @@ class PrintAgentController extends Controller
 
         $data = $request->validate([
             'status' => ['nullable', 'string', 'in:online,offline,paper_out,error'],
+            'agent_id' => ['nullable', 'string', 'max:160'],
+            'scope' => ['nullable', 'string', 'max:32'],
+            'version' => ['nullable', 'string', 'max:32'],
+            'platform' => ['nullable', 'string', 'max:32'],
+            'arch' => ['nullable', 'string', 'max:32'],
+            'fingerprint' => ['nullable', 'string', 'max:160'],
             'printers' => ['nullable', 'array'],
             'printers.*.printer_id' => ['required_with:printers', 'uuid'],
             'printers.*.status' => ['required_with:printers', 'string', 'in:online,offline,paper_out,error'],
+            'discovered_printers' => ['nullable', 'array', 'max:50'],
+            'discovered_printers.*.name' => ['required_with:discovered_printers', 'string', 'max:160'],
+            'discovered_printers.*.transport' => ['nullable', 'string', 'max:40'],
+            'discovered_printers.*.status' => ['nullable', 'string', 'max:32'],
+            'discovered_printers.*.connection_params' => ['nullable', 'array'],
         ]);
 
         $now = now();
@@ -435,6 +453,19 @@ class PrintAgentController extends Controller
             'status' => $status,
             'last_heartbeat_at' => $now,
             'updated_at' => $now,
+        ]);
+
+        $this->touchStoreAgentPresence((string) $printer->store_id, [
+            'agent_id' => trim((string) ($data['agent_id'] ?? $request->header('X-Agent-Id') ?? 'agent-v2')),
+            'scope' => trim((string) ($data['scope'] ?? $request->header('X-Agent-Scope') ?? 'store')),
+            'version' => isset($data['version']) ? trim((string) $data['version']) : null,
+            'platform' => isset($data['platform']) ? trim((string) $data['platform']) : null,
+            'arch' => isset($data['arch']) ? trim((string) $data['arch']) : null,
+            'fingerprint' => isset($data['fingerprint']) ? trim((string) $data['fingerprint']) : null,
+            'printer_id' => (string) $printer->id,
+            'discovered_printers' => array_key_exists('discovered_printers', $data)
+                ? array_values(is_array($data['discovered_printers']) ? $data['discovered_printers'] : [])
+                : null,
         ]);
 
         $updatedPrinters = 0;
@@ -468,6 +499,107 @@ class PrintAgentController extends Controller
     }
 
     /**
+     * GET /api/v1/stores/{store}/print-agent/status
+     * Returns real-time cloud presence and USB/OS discovered printers reported by the store's paired Print Agent,
+     * enabling full visibility & 1-click printer discovery even when browser->localhost is blocked or on remote PCs.
+     */
+    public function storeAgentStatus(Request $request, string $storeId): JsonResponse
+    {
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
+        $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
+        if (! $store) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if ($request->user()) {
+            $resolver = app(PermissionResolver::class);
+            $allowed = method_exists($resolver, 'assignedStoreIds')
+                ? $resolver->assignedStoreIds((string) $request->user()->id, $tenantId)
+                : null;
+            if ($allowed !== null && ! in_array((string) $store->id, $allowed, true)) {
+                return ApiResponse::error('auth.forbidden', 'You are not authorized to access printing resources for this branch.', 403);
+            }
+        }
+
+        $cached = Cache::get("print_agent_presence:{$store->id}");
+        $now = now();
+        $freshCutoff = $now->copy()->subSeconds(90);
+
+        $lastDbHb = DB::table('printers')
+            ->where('store_id', $store->id)
+            ->whereNull('deleted_at')
+            ->where('is_active', true)
+            ->max('last_heartbeat_at');
+
+        $pairedOnlineCount = (int) DB::table('printers')
+            ->where('store_id', $store->id)
+            ->whereNull('deleted_at')
+            ->where('is_active', true)
+            ->where('status', 'online')
+            ->where('last_heartbeat_at', '>=', $freshCutoff)
+            ->count();
+
+        $cacheLastSeen = is_array($cached) && ! empty($cached['last_seen_at'])
+            ? Carbon::parse((string) $cached['last_seen_at'])
+            : null;
+        $dbLastSeen = $lastDbHb ? Carbon::parse((string) $lastDbHb) : null;
+
+        $effectiveLastSeen = $cacheLastSeen;
+        if ($dbLastSeen && (! $effectiveLastSeen || $dbLastSeen->gt($effectiveLastSeen))) {
+            $effectiveLastSeen = $dbLastSeen;
+        }
+
+        $online = ($cacheLastSeen !== null && $cacheLastSeen->gte($freshCutoff))
+            || $pairedOnlineCount > 0;
+        $secondsAgo = $effectiveLastSeen ? max(0, (int) $effectiveLastSeen->diffInSeconds($now)) : null;
+
+        return ApiResponse::ok([
+            'online' => $online,
+            'source' => $online ? 'cloud_heartbeat' : 'none',
+            'store_id' => (string) $store->id,
+            'agent_id' => is_array($cached) ? ($cached['agent_id'] ?? null) : null,
+            'version' => is_array($cached) ? ($cached['version'] ?? null) : null,
+            'platform' => is_array($cached) ? ($cached['platform'] ?? null) : null,
+            'arch' => is_array($cached) ? ($cached['arch'] ?? null) : null,
+            'fingerprint' => is_array($cached) ? ($cached['fingerprint'] ?? null) : null,
+            'scope' => is_array($cached) ? ($cached['scope'] ?? 'store') : 'store',
+            'last_seen_at' => $effectiveLastSeen?->toIso8601String(),
+            'seconds_ago' => $secondsAgo,
+            'paired_printers_online' => $pairedOnlineCount,
+            'discovered_printers' => is_array($cached) && is_array($cached['discovered_printers'] ?? null)
+                ? array_values($cached['discovered_printers'])
+                : [],
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $patch
+     */
+    private function touchStoreAgentPresence(string $storeId, array $patch): void
+    {
+        if ($storeId === '') {
+            return;
+        }
+        $key = "print_agent_presence:{$storeId}";
+        $existing = Cache::get($key);
+        $merged = is_array($existing) ? $existing : [];
+        foreach ($patch as $k => $v) {
+            if ($v !== null && $v !== '') {
+                $merged[$k] = $v;
+            } elseif ($k === 'discovered_printers' && is_array($v)) {
+                $merged[$k] = $v;
+            }
+        }
+        $merged['last_seen_at'] = now()->toIso8601String();
+        Cache::put($key, $merged, now()->addSeconds(90));
+    }
+
+    /**
      * Real Cash Drawer Kick: enqueues a single PrintJob(drawer: true, data: '') carrying full
      * target printer connection metadata so the agent/printer triggers exactly ONE pulse (no double-kick!).
      * Resolves explicit `printer_id` -> `terminal_id` (`counters.receipt_printer_id`) -> store default printer.
@@ -478,6 +610,16 @@ class PrintAgentController extends Controller
         $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if ($request->user()) {
+            $resolver = app(PermissionResolver::class);
+            $allowed = method_exists($resolver, 'assignedStoreIds')
+                ? $resolver->assignedStoreIds((string) $request->user()->id, $tenantId)
+                : null;
+            if ($allowed !== null && ! in_array((string) $store->id, $allowed, true)) {
+                return ApiResponse::error('auth.forbidden', 'You are not authorized to access printing resources for this branch.', 403);
+            }
         }
 
         $requestedPrinterId = $request->input('printer_id');
@@ -584,6 +726,16 @@ class PrintAgentController extends Controller
         $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if ($request->user()) {
+            $resolver = app(PermissionResolver::class);
+            $allowed = method_exists($resolver, 'assignedStoreIds')
+                ? $resolver->assignedStoreIds((string) $request->user()->id, $tenantId)
+                : null;
+            if ($allowed !== null && ! in_array((string) $store->id, $allowed, true)) {
+                return ApiResponse::error('auth.forbidden', 'You are not authorized to access printing resources for this branch.', 403);
+            }
         }
 
         $data = $request->validate([
