@@ -15,12 +15,26 @@ class Promotion extends Model
 
     /** @var list<string> */
     public const PROMO_TYPES = [
+        'discount',
         'bogo',
         'buy_x_get_y',
         'slab_discount',
         'bundle_price',
         'happy_hour',
         'cart_threshold_freebie',
+    ];
+
+    /** @var list<string> */
+    public const STATUSES = [
+        'active',
+        'draft',
+        'paused',
+    ];
+
+    /** @var list<string> */
+    public const DISCOUNT_TYPES = [
+        'percent',
+        'fixed',
     ];
 
     /** @var list<string> */
@@ -49,8 +63,12 @@ class Promotion extends Model
     protected $fillable = [
         'tenant_id',
         'name',
+        'description',
         'code',
         'promo_type',
+        'status',
+        'discount_type',
+        'discount_amount_paise',
         'channels',
         'store_ids',
         'buy_scope',
@@ -62,7 +80,10 @@ class Promotion extends Model
         'get_discount_bps',
         'slab_tiers_json',
         'min_cart_paise',
+        'min_item_count',
         'max_discount_paise',
+        'max_redemptions',
+        'per_customer_limit',
         'days_of_week',
         'start_time',
         'end_time',
@@ -77,6 +98,7 @@ class Promotion extends Model
     protected function casts(): array
     {
         return [
+            'discount_amount_paise' => 'integer',
             'channels' => 'array',
             'store_ids' => 'array',
             'buy_target_ids' => 'array',
@@ -86,7 +108,10 @@ class Promotion extends Model
             'get_discount_bps' => 'integer',
             'slab_tiers_json' => 'array',
             'min_cart_paise' => 'integer',
+            'min_item_count' => 'integer',
             'max_discount_paise' => 'integer',
+            'max_redemptions' => 'integer',
+            'per_customer_limit' => 'integer',
             'days_of_week' => 'array',
             'starts_at' => 'datetime',
             'ends_at' => 'datetime',

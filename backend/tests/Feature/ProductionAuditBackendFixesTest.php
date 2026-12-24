@@ -4,15 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Modules\Catalog\Models\Product;
-use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Identity\Models\User;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
 use App\Modules\Platform\Services\FcmHttpV1Service;
 use App\Modules\Pos\Services\PinPolicyService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Actions\CreateTenant;
 use App\Modules\Tenancy\Models\Store;
-use App\Support\PlatformConfig;
 use App\Support\Tenancy\RlsHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -202,7 +200,7 @@ class ProductionAuditBackendFixesTest extends TestCase
         ]);
 
         $staffId = (string) Str::uuid7();
-        app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $storeId, $user, $staffId, $roleName, $permissions): void {
+        app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $storeId, $user, $staffId, $roleName): void {
             DB::table('staff_profiles')->insert([
                 'id' => $staffId,
                 'tenant_id' => $tenantId,
@@ -731,9 +729,8 @@ class ProductionAuditBackendFixesTest extends TestCase
             'denominations' => [],
         ])->assertOk()->assertJsonPath('data.status', 'closed');
 
-        // Enable wallet tender + create coupon + verified global shopper with wallet balance
+        // Create coupon + verified global shopper + issued Gift Card covering full order
         app(TenantContext::class)->actingAsTenant($ctx['tenant_id'], function () use ($ctx): void {
-            \App\Support\TenantSettings::merge($ctx['tenant_id'], ['wallet_tender_enabled' => true]);
             DB::table('coupons')->insert([
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $ctx['tenant_id'],
@@ -752,7 +749,7 @@ class ProductionAuditBackendFixesTest extends TestCase
         $shopperVerify = $this->postJson('/api/v1/public/shopper/otp/verify', [
             'phone' => '9876501122',
             'otp' => (string) $otpReq->json('data.dev_otp'),
-            'name' => 'Kiran Wallet',
+            'name' => 'Kiran Buyer',
         ])->assertOk();
         $gssToken = (string) $shopperVerify->json('data.token');
 
@@ -761,23 +758,23 @@ class ProductionAuditBackendFixesTest extends TestCase
             ->assertOk()
             ->json('data.customer.id');
 
-        app(TenantContext::class)->actingAsTenant($ctx['tenant_id'], function () use ($ctx, $custId): void {
-            DB::table('customer_wallets')->insert([
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $ctx['tenant_id'],
+        $gc = app(TenantContext::class)->actingAsTenant($ctx['tenant_id'], fn () => app(GiftCardService::class)->issue(
+            $ctx['tenant_id'],
+            [
+                'issued_store_id' => $ctx['store_id'],
+                'initial_amount_paise' => 200000,
                 'customer_id' => $custId,
-                'balance_paise' => 200000,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        });
+            ],
+            (string) $ctx['owner']->id,
+        ));
 
         $orderRes = $this->withToken($gssToken)
             ->postJson("/api/v1/public/stores/{$ctx['slug']}/checkout", [
                 'fulfillment' => 'delivery',
-                'payment_method' => 'wallet',
+                'payment_method' => 'cod',
                 'coupon_code' => 'REJECT50',
-                'customer_name' => 'Kiran Wallet',
+                'gift_card_code' => $gc['code'],
+                'customer_name' => 'Kiran Buyer',
                 'customer_phone' => '9876501122',
                 'address' => '77 Koramangala',
                 'pincode' => '560038',
@@ -801,7 +798,7 @@ class ProductionAuditBackendFixesTest extends TestCase
         $pdf2 = $this->get($trackInvoiceUrl)->assertOk();
         $this->assertStringStartsWith('%PDF-', (string) $pdf2->getContent());
 
-        // F-11: Transitioning to 'rejected' delegates through CancelOrderOrSale -> refunds wallet + releases coupon!
+        // F-11: Transitioning to 'rejected' delegates through CancelOrderOrSale -> restores gift card + releases coupon!
         $this->withToken($ownerToken)
             ->postJson("/api/v1/orders/{$orderId}/transitions", [
                 'to' => 'rejected',
@@ -810,11 +807,11 @@ class ProductionAuditBackendFixesTest extends TestCase
             ->assertJsonPath('data.status', 'rejected')
             ->assertJsonPath('data.refund_status', 'refunded');
 
-        $walletAfterReject = (int) app(TenantContext::class)->actingAsTenant(
+        $gcAfterReject = (int) app(TenantContext::class)->actingAsTenant(
             $ctx['tenant_id'],
-            fn () => DB::table('customer_wallets')->where('customer_id', $custId)->value('balance_paise')
+            fn () => DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise')
         );
-        $this->assertSame(200000, $walletAfterReject);
+        $this->assertSame(200000, $gcAfterReject);
         $couponCount = (int) app(TenantContext::class)->actingAsTenant(
             $ctx['tenant_id'],
             fn () => DB::table('coupons')->where('code', 'REJECT50')->value('redeemed_count')
@@ -1084,7 +1081,6 @@ class ProductionAuditBackendFixesTest extends TestCase
             'enablePackagingFee' => true,
             'packagingFee' => 19.99, // 19.99 * 100 = 1998.999999... -> round() = 1999 (not truncated 1998!)
         ];
-        $settings['online_store']['taxSettings'] = ['inclusiveInMrp' => false];
         $ctx['store']->update(['gst_pricing_mode' => 'exclusive', 'settings' => $settings]);
 
         $exclOrderRes = $this->postJson("/api/v1/public/stores/{$ctx['slug']}/checkout", [
@@ -1120,7 +1116,7 @@ class ProductionAuditBackendFixesTest extends TestCase
             'reason_code' => 'Damaged or defective item',
             'customer_notes' => 'Leaking bottle',
             'request_type' => 'return_refund',
-            'refund_method' => 'store_wallet',
+            'refund_method' => 'upi',
             'lines' => [['store_item_id' => $cessItemId, 'qty' => 1]],
         ])->assertCreated();
         // Refund MUST include exclusive GST (3920) + Cess (1680): 14000 + 3920 + 1680 = 19600 paise!

@@ -70,9 +70,6 @@ export type Item = {
   storage_type?: string | null;
   preferred_supplier_id?: string | null;
   preferred_supplier_name?: string | null;
-  is_subscribable?: boolean;
-  subscription_discount_bps?: number | null;
-  subscription_frequencies?: string[] | null;
   batches?: ItemBatchSummary[];
   plu_code?: string | null;
   status?: string;
@@ -372,14 +369,6 @@ export const STORAGE_TYPE_OPTIONS = [
 ] as const;
 
 export const GST_STANDARD_SLABS = ["0", "0.25", "3", "5", "12", "18", "28"] as const;
-
-export const SUBSCRIPTION_FREQUENCY_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "daily", label: "Daily" },
-  { value: "alternate_days", label: "Alternate Days" },
-  { value: "weekdays", label: "Weekdays (Mon–Fri)" },
-  { value: "weekends", label: "Weekends (Sat–Sun)" },
-  { value: "weekly", label: "Weekly" },
-];
 
 export const SAMPLE_PRODUCTS_CSV = [
   "name,sku,barcode,inventory_classification,inventory_type,category,sub_category,brand,manufacturer,fssai_license_no,unit,pack_size,pack_config_units,packaging_type,product_form,selling_format,storage_type,shelf_life_value,shelf_life_unit,selling_price,mrp,cost,gst_rate,cgst_rate,sgst_rate,hsn,opening_stock,reorder_level,max_stock,reorder_qty,batch_number,manufacturing_date,expiry_date,supplier,description",

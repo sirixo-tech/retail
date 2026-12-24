@@ -201,7 +201,7 @@ class CustomerDeletionRequestController
         if (! empty($erasure['blocked'])) {
             return ApiResponse::error(
                 'conflict.deletion_blocked',
-                'Cannot erase customer account while wallet balance, open orders, or open returns exist.',
+                'Cannot erase customer account while open orders or open returns exist.',
                 409,
                 ['blockers' => $erasure['blockers']],
             );

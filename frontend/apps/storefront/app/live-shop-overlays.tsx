@@ -27,14 +27,19 @@ export type LiveShopDetailedBillModalProps = {
   netSubtotalPaise: number;
   couponDiscountPaise: number;
   appliedCouponCode?: string;
-  cgstPct: number;
+  taxPaise: number;
   cgstPaise: number;
-  sgstPct: number;
   sgstPaise: number;
+  igstPaise?: number;
+  cessPaise?: number;
+  isInterstate?: boolean;
+  taxInclusive?: boolean;
+  giftCardDiscountPaise?: number;
   deliveryChargePaise: number;
   packagingChargePaise: number;
   loyaltyPoints: number;
   grandTotalPaise: number;
+  payableTotalPaise?: number;
   formatStorePrice: (paise: number) => string;
 };
 
@@ -46,17 +51,26 @@ export function LiveShopDetailedBillModal({
   netSubtotalPaise,
   couponDiscountPaise,
   appliedCouponCode,
-  cgstPct,
+  taxPaise,
   cgstPaise,
-  sgstPct,
   sgstPaise,
+  igstPaise = 0,
+  cessPaise = 0,
+  isInterstate = false,
+  taxInclusive = true,
+  giftCardDiscountPaise = 0,
   deliveryChargePaise,
   packagingChargePaise,
   loyaltyPoints,
   grandTotalPaise,
+  payableTotalPaise,
   formatStorePrice,
 }: LiveShopDetailedBillModalProps) {
   if (!open) return null;
+  const resolvedPayablePaise =
+    typeof payableTotalPaise === "number"
+      ? payableTotalPaise
+      : Math.max(0, grandTotalPaise - giftCardDiscountPaise);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4 animate-in fade-in duration-200">
@@ -109,14 +123,37 @@ export function LiveShopDetailedBillModal({
               <span>-{formatStorePrice(couponDiscountPaise)}</span>
             </div>
           )}
-          <div className="flex justify-between text-slate-500 text-[11px]">
-            <span>CGST ({cgstPct}%)</span>
-            <span>{formatStorePrice(cgstPaise)}</span>
-          </div>
-          <div className="flex justify-between text-slate-500 text-[11px]">
-            <span>SGST ({sgstPct}%)</span>
-            <span>{formatStorePrice(sgstPaise)}</span>
-          </div>
+          {taxPaise > 0 && (
+            <>
+              <div className="flex justify-between text-slate-600 text-[11.5px] font-medium">
+                <span>{taxInclusive ? "Taxes & GST (incl. in MRP)" : "Taxes & GST"}</span>
+                <span>{formatStorePrice(taxPaise)}</span>
+              </div>
+              {isInterstate || (igstPaise > 0 && cgstPaise === 0) ? (
+                <div className="flex justify-between text-slate-500 text-[11px] pl-2">
+                  <span>IGST</span>
+                  <span>{formatStorePrice(igstPaise > 0 ? igstPaise : taxPaise)}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between text-slate-500 text-[11px] pl-2">
+                    <span>CGST</span>
+                    <span>{formatStorePrice(cgstPaise)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-500 text-[11px] pl-2">
+                    <span>SGST</span>
+                    <span>{formatStorePrice(sgstPaise)}</span>
+                  </div>
+                </>
+              )}
+              {cessPaise > 0 && (
+                <div className="flex justify-between text-slate-500 text-[11px] pl-2">
+                  <span>Cess</span>
+                  <span>{formatStorePrice(cessPaise)}</span>
+                </div>
+              )}
+            </>
+          )}
           {deliveryChargePaise > 0 ? (
             <div className="flex justify-between">
               <span>Delivery Fee</span>
@@ -142,12 +179,18 @@ export function LiveShopDetailedBillModal({
               <span>-{formatStorePrice(loyaltyPoints * 100)}</span>
             </div>
           )}
+          {giftCardDiscountPaise > 0 && (
+            <div className="flex justify-between text-emerald-700 font-semibold">
+              <span>Gift Card Applied</span>
+              <span>-{formatStorePrice(giftCardDiscountPaise)}</span>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-slate-200 pt-3 flex items-baseline justify-between">
           <span className="text-sm font-bold text-slate-900">Final Amount to Pay</span>
           <span className="text-xl font-black text-slate-900">
-            {formatStorePrice(grandTotalPaise)}
+            {formatStorePrice(resolvedPayablePaise)}
           </span>
         </div>
 

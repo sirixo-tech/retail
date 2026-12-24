@@ -11,6 +11,7 @@ import {
   Calendar,
   CreditCard,
   FileCheck2,
+  Gift,
   Landmark,
   Plus,
   QrCode,
@@ -162,9 +163,17 @@ function getPaymentMeta(method: string) {
       barColor: "#10b981",
     };
   }
-  if (m.includes("wallet") || m.includes("store_credit") || m.includes("voucher")) {
+  if (m.includes("gift_voucher") || m.includes("voucher") || m.includes("gift_card")) {
     return {
-      label: "Wallet / Credit",
+      label: "Gift Card",
+      icon: Gift,
+      iconBg: "#8b5cf6",
+      barColor: "#8b5cf6",
+    };
+  }
+  if (m.includes("store_credit") || m.includes("khata")) {
+    return {
+      label: "Store Credit",
       icon: Wallet,
       iconBg: "#8b5cf6",
       barColor: "#8b5cf6",

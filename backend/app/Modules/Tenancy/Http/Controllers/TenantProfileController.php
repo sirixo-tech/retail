@@ -46,7 +46,6 @@ class TenantProfileController
             'ecommerce_enabled' => ['sometimes', 'boolean'],
             'show_tracking_live_map' => ['sometimes', 'boolean'],
             'gift_voucher_enabled' => ['sometimes', 'boolean'],
-            'wallet_tender_enabled' => ['sometimes', 'boolean'],
             'online_fulfillment_source' => ['sometimes', 'string', Rule::in(['stores', 'warehouses', 'dark_stores', 'warehouse_then_store', 'dark_store_then_store', 'smart_auto'])],
             'online_smart_auto_preference' => ['sometimes', 'nullable', 'string', Rule::in(['nearest_wins', 'warehouse_first', 'prefer_warehouse_first'])],
             'default_fulfillment_warehouse_id' => ['sometimes', 'nullable', 'uuid'],

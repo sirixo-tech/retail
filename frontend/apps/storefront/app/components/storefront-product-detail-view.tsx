@@ -12,7 +12,6 @@ import {
   Moon,
   Package,
   Plus,
-  Repeat,
   RotateCcw,
   Ruler,
   Share2,
@@ -33,7 +32,6 @@ import {
 } from "../lib/storefront-client";
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
 import { ProductReviewsSection } from "./product-reviews-section";
-import { SubscriptionDrawerModal } from "./subscription-drawer-modal";
 
 export interface ProductDetailItem {
   id: string;
@@ -92,9 +90,6 @@ export interface ProductDetailItem {
   inventory_classification?: string | null;
   avg_rating?: number | null;
   review_count?: number | null;
-  is_subscribable?: boolean;
-  subscription_discount_bps?: number | null;
-  subscription_frequencies?: string[] | null;
 }
 
 export interface StorefrontProductDetailViewProps {
@@ -242,7 +237,6 @@ export function StorefrontProductDetailView({
   const [descExpanded, setDescExpanded] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
-  const [subscribeDrawerOpen, setSubscribeDrawerOpen] = useState(false);
   const [liveRating, setLiveRating] = useState<{ avg: number; count: number }>({
     avg: typeof product.avg_rating === "number" && Number.isFinite(product.avg_rating) ? product.avg_rating : 0,
     count: typeof product.review_count === "number" && Number.isFinite(product.review_count) ? product.review_count : 0,
@@ -258,7 +252,6 @@ export function StorefrontProductDetailView({
     setActiveImageIdx(0);
     setDescExpanded(false);
     setJustAdded(false);
-    setSubscribeDrawerOpen(false);
     setLiveRating({
       avg: typeof product.avg_rating === "number" && Number.isFinite(product.avg_rating) ? product.avg_rating : 0,
       count: typeof product.review_count === "number" && Number.isFinite(product.review_count) ? product.review_count : 0,
@@ -492,12 +485,6 @@ export function StorefrontProductDetailView({
     () => extractProductMasterSpecs(product, details),
     [product, details],
   );
-  const isSubscribable = product.is_subscribable === true;
-  const subDiscountBps = Math.max(0, Number(product.subscription_discount_bps ?? 0));
-  const subDiscountPct =
-    subDiscountBps > 0
-      ? +(subDiscountBps / 100).toFixed(subDiscountBps % 100 === 0 ? 0 : 1)
-      : 0;
 
   const handleReviewsSummaryUpdated = useCallback(
     (summary: { avg_rating: number; review_count: number }) => {
@@ -1226,27 +1213,6 @@ export function StorefrontProductDetailView({
               <span>{tStorefront(selectedLanguage, "buyNow")}</span>
             </button>
           ) : null}
-
-          {/* Subscribe & Save CTA (shown whenever product.is_subscribable === true) */}
-          {!outOfStock && isSubscribable ? (
-            <button
-              type="button"
-              onClick={() => setSubscribeDrawerOpen(true)}
-              className={`flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border-[1.5px] text-[13.5px] font-extrabold transition active:scale-[0.98] ${
-                darkMode
-                  ? "border-emerald-500/60 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/60"
-                  : "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/75"
-              }`}
-            >
-              <Repeat size={15.5} strokeWidth={2.3} />
-              <span>Subscribe &amp; Save</span>
-              {subDiscountPct > 0 ? (
-                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
-                  Save {subDiscountPct}%
-                </span>
-              ) : null}
-            </button>
-          ) : null}
         </div>
       </div>
 
@@ -1849,19 +1815,6 @@ export function StorefrontProductDetailView({
           </div>
         </section>
       ) : null}
-      {/* Daily Essentials / Milk Subscription Drawer */}
-      <SubscriptionDrawerModal
-        open={subscribeDrawerOpen}
-        storeSlug={resolvedSlug}
-        product={product}
-        brandPrimaryColor={primary}
-        darkMode={darkMode}
-        isSignedIn={isSignedIn}
-        addresses={customerAddresses}
-        formatPrice={formatPrice}
-        onRequestSignIn={onRequestSignIn}
-        onClose={() => setSubscribeDrawerOpen(false)}
-      />
     </div>
   );
 }

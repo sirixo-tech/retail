@@ -19,7 +19,6 @@ import {
   cancelUnpaidOrderPayment,
   fetchCartQuote,
   fetchCustomerMe,
-  fetchCustomerWallet,
   fetchPublicCoupons,
   fetchPublicPromotions,
   formatPaise,
@@ -169,8 +168,6 @@ export default function UnifiedStorefrontCartPage() {
   const [gstin, setGstin] = useState<string>("");
   const [useLoyaltyPoints, setUseLoyaltyPoints] = useState<boolean>(false);
   const [enabledGateways, setEnabledGateways] = useState<PaymentMethodKey[]>([]);
-  const [walletTenderEnabled, setWalletTenderEnabled] = useState<boolean>(false);
-  const [walletBalancePaise, setWalletBalancePaise] = useState<number>(0);
 
   const [addressSheetOpen, setAddressSheetOpen] = useState<boolean>(false);
   const [authGateOpen, setAuthGateOpen] = useState<boolean>(false);
@@ -212,6 +209,8 @@ export default function UnifiedStorefrontCartPage() {
     tokenNumber?: number | string | null;
     deliveryOtp?: string | null;
     totalPaise: number;
+    giftCardDiscountPaise?: number | null;
+    payableTotalPaise?: number | null;
     subtotalPaise?: number | null;
     deliveryFeePaise?: number | null;
     packagingFeePaise?: number | null;
@@ -372,37 +371,21 @@ export default function UnifiedStorefrontCartPage() {
         const allowed: PaymentMethodKey[] = ["razorpay", "phonepe", "paytm", "stripe", "cod"];
         const gwStatuses = d.payment_gateways_status || {};
         setEnabledGateways(allowed.filter((g) => gwStatuses[g] === "active" || rawActive.includes(g)));
-        setWalletTenderEnabled(
-          Boolean(
-            d.wallet_tender_enabled === true ||
-              d.tenant_settings?.wallet_tender_enabled === true ||
-              d.online_store_settings?.payments?.wallet?.enabled === true ||
-              rawActive.includes("wallet"),
-          ),
-        );
       }
 
-      const [meData, couponList, promoList, walletData] = await Promise.all([
+      const [meData, couponList, promoList] = await Promise.all([
         fetchCustomerMe(targetSlug),
         fetchPublicCoupons(targetSlug),
         fetchPublicPromotions(targetSlug),
-        fetchCustomerWallet(targetSlug).catch(() => null),
       ]);
       setCoupons(couponList);
       setPromotions(promoList);
-      if (walletData && typeof walletData.wallet_balance_paise === "number") {
-        setWalletBalancePaise(walletData.wallet_balance_paise);
-      }
       if (meData?.customer) {
         setCustomer(meData.customer);
         setAddresses(meData.addresses || []);
         const def = (meData.addresses || []).find((a) => a.is_default) || (meData.addresses || [])[0] || null;
         if (def) setSelectedAddressId(def.id);
         if (meData.customer.gstin) setGstin(meData.customer.gstin);
-        const meWallet = Number((meData as any)?.wallet_balance_paise ?? (meData as any)?.loyalty?.wallet_balance_paise ?? 0);
-        if (Number.isFinite(meWallet) && meWallet > 0 && !walletData) {
-          setWalletBalancePaise(meWallet);
-        }
       }
     } finally {
       setLoading(false);
@@ -553,10 +536,11 @@ export default function UnifiedStorefrontCartPage() {
       free_delivery_above_paise: quote?.free_delivery_above_paise ?? 0,
       free_delivery_gap_paise: quote?.free_delivery_gap_paise ?? 0,
       packaging_fee_paise: quote?.packaging_fee_paise ?? 0,
-      cgst_pct: quote?.cgst_pct ?? 0,
-      sgst_pct: quote?.sgst_pct ?? 0,
       cgst_paise: quote?.cgst_paise ?? 0,
       sgst_paise: quote?.sgst_paise ?? 0,
+      igst_paise: quote?.igst_paise ?? 0,
+      cess_paise: quote?.cess_paise ?? 0,
+      is_interstate: quote?.is_interstate ?? false,
       tax_paise: quote?.tax_paise ?? 0,
       tax_inclusive: quote?.tax_inclusive ?? true,
       coupon_discount_paise: 0,
@@ -646,6 +630,13 @@ export default function UnifiedStorefrontCartPage() {
               body?.data?.delivery_otp ||
               computeVerificationCode(body?.data?.number || pending?.orderNumber || "", orderId),
             totalPaise: body?.data?.total_paise ?? pending?.totalPaise ?? 0,
+            giftCardDiscountPaise: body?.data?.gift_card_discount_paise ?? null,
+            payableTotalPaise:
+              typeof body?.data?.payable_total_paise === "number"
+                ? body.data.payable_total_paise
+                : typeof body?.data?.gift_card_discount_paise === "number"
+                  ? Math.max(0, (body?.data?.total_paise ?? 0) - body.data.gift_card_discount_paise)
+                  : null,
             subtotalPaise: body?.data?.subtotal_paise ?? null,
             deliveryFeePaise: body?.data?.delivery_fee_paise ?? null,
             packagingFeePaise: body?.data?.packaging_fee_paise ?? null,
@@ -916,7 +907,7 @@ export default function UnifiedStorefrontCartPage() {
         }),
       });
       const body = await res.json().catch(() => ({}));
-      const isExternalGateway = method !== "cod" && method !== "wallet";
+      const isExternalGateway = method !== "cod";
       if (!res.ok) {
         const errText = body?.error?.message || body?.message || "Order could not be placed. Please try again.";
         setProcessingState(null);
@@ -936,16 +927,29 @@ export default function UnifiedStorefrontCartPage() {
       const canRedirect = typeof paymentUrl === "string" && /^https?:\/\//i.test(paymentUrl);
       const rawQr = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
       const isTrueUpiQr = rawQr.startsWith("upi://") || rawQr.startsWith("phonepe://");
-      const alreadyCapturedByGiftCard =
-        String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment;
+      const orderTotalPaise = orderData.total_paise ?? quote?.grand_total_paise ?? 0;
+      const orderGiftCardDiscountPaise =
+        typeof orderData.gift_card_discount_paise === "number"
+          ? orderData.gift_card_discount_paise
+          : quote?.gift_card_discount_paise ?? 0;
+      const orderPayableTotalPaise =
+        typeof orderData.payable_total_paise === "number"
+          ? orderData.payable_total_paise
+          : typeof quote?.payable_total_paise === "number"
+            ? quote.payable_total_paise
+            : Math.max(0, orderTotalPaise - orderGiftCardDiscountPaise);
+      const paidFullyViaGiftCard =
+        (orderPayableTotalPaise === 0 && (orderGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode))) ||
+        String(orderData.payment_method || "").toLowerCase() === "gift_voucher" ||
+        (String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment);
 
-      if (isExternalGateway && !alreadyCapturedByGiftCard) {
+      if (isExternalGateway && !paidFullyViaGiftCard) {
         writePendingPayment({
           orderId: orderData.id,
           orderNumber: orderData.number,
           storeSlug: slug,
           provider: method,
-          totalPaise: orderData.total_paise ?? quote?.grand_total_paise ?? 0,
+          totalPaise: orderPayableTotalPaise,
           trackingToken,
           qrString: isTrueUpiQr ? rawQr : null,
           createdAt: Date.now(),
@@ -997,12 +1001,7 @@ export default function UnifiedStorefrontCartPage() {
         return;
       }
 
-      // COD & Store Wallet: hold Payment Processing animation briefly for smooth confirmation transition
-      if (method === "wallet") {
-        void fetchCustomerWallet(slug).then((w) => {
-          if (w && typeof w.wallet_balance_paise === "number") setWalletBalancePaise(w.wallet_balance_paise);
-        });
-      }
+      // COD & 100% Gift Card: hold Payment Processing animation briefly for smooth confirmation transition
       const elapsed = Date.now() - startedAt;
       if (elapsed < 950) {
         await new Promise((resolve) => window.setTimeout(resolve, 950 - elapsed));
@@ -1023,7 +1022,9 @@ export default function UnifiedStorefrontCartPage() {
           orderData.delivery_otp_hint ||
           orderData.delivery_otp ||
           computeVerificationCode(orderData.number, orderData.id),
-        totalPaise: orderData.total_paise ?? quoteSnapshot?.grand_total_paise ?? 0,
+        totalPaise: orderTotalPaise,
+        giftCardDiscountPaise: orderGiftCardDiscountPaise,
+        payableTotalPaise: orderPayableTotalPaise,
         subtotalPaise: orderData.subtotal_paise ?? quoteSnapshot?.subtotal_paise ?? null,
         deliveryFeePaise: orderData.delivery_fee_paise ?? quoteSnapshot?.delivery_fee_paise ?? 0,
         packagingFeePaise: orderData.packaging_fee_paise ?? quoteSnapshot?.packaging_fee_paise ?? 0,
@@ -1031,14 +1032,14 @@ export default function UnifiedStorefrontCartPage() {
         taxPaise: orderData.tax_paise ?? quoteSnapshot?.tax_paise ?? 0,
         cgstPaise: orderData.cgst_paise ?? quoteSnapshot?.cgst_paise ?? 0,
         sgstPaise: orderData.sgst_paise ?? quoteSnapshot?.sgst_paise ?? 0,
-        igstPaise: orderData.igst_paise ?? 0,
+        igstPaise: orderData.igst_paise ?? quoteSnapshot?.igst_paise ?? 0,
         cgstPct: quoteSnapshot?.cgst_pct ?? null,
         sgstPct: quoteSnapshot?.sgst_pct ?? null,
         taxInclusive: quoteSnapshot?.tax_inclusive ?? true,
         couponCode: appliedCouponCode || null,
         deliverySlot: selectedSlotId ? selectedSlotLabel || null : null,
-        payment: method === "wallet" ? "wallet" : "cod",
-        paymentStatus: orderData.payment_status ?? (method === "wallet" ? "paid" : "unpaid"),
+        payment: paidFullyViaGiftCard ? "gift_card" : "cod",
+        paymentStatus: orderData.payment_status ?? (paidFullyViaGiftCard ? "paid" : "unpaid"),
         address: chosenAddress,
         customerName: chosenName || "Customer",
         customerPhone: chosenPhone || null,
@@ -1159,12 +1160,38 @@ export default function UnifiedStorefrontCartPage() {
             style={{ backgroundColor: palette.surface, borderColor: palette.border }}
           >
             <div className="flex items-center justify-between">
-              <span style={{ color: palette.muted }}>Total Paid / Payable</span>
+              <span style={{ color: palette.muted }}>Order Total</span>
               <span className="font-bold tabular-nums">{formatStorefrontMoney(confirmedOrder.totalPaise, currencyMeta)}</span>
             </div>
+            {(confirmedOrder.giftCardDiscountPaise ?? 0) > 0 && (
+              <>
+                <div className="flex items-center justify-between" style={{ color: palette.success }}>
+                  <span>Paid via Gift Card</span>
+                  <span className="font-bold tabular-nums">
+                    -{formatStorefrontMoney(confirmedOrder.giftCardDiscountPaise ?? 0, currencyMeta)}
+                  </span>
+                </div>
+                {typeof confirmedOrder.payableTotalPaise === "number" && confirmedOrder.payableTotalPaise > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: palette.muted }}>
+                      {confirmedOrder.payment === "cod" ? "Balance Payable on Delivery" : "Paid Online"}
+                    </span>
+                    <span className="font-bold tabular-nums">
+                      {formatStorefrontMoney(confirmedOrder.payableTotalPaise, currencyMeta)}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
             <div className="flex items-center justify-between">
               <span style={{ color: palette.muted }}>Payment Mode</span>
-              <span className="font-semibold uppercase">{confirmedOrder.payment}</span>
+              <span className="font-semibold">
+                {confirmedOrder.payment === "gift_card" || confirmedOrder.payment === "gift_voucher"
+                  ? "Paid via Gift Card"
+                  : confirmedOrder.payment === "cod"
+                    ? "Cash on Delivery"
+                    : confirmedOrder.payment.replace(/_/g, " ").toUpperCase()}
+              </span>
             </div>
             {confirmedOrder.estimatedDeliveryLabel && (
               <div className="flex items-start gap-2 border-t pt-3" style={{ borderColor: palette.border }}>
@@ -1225,9 +1252,6 @@ export default function UnifiedStorefrontCartPage() {
                   .join(", ")
           }
           enabledGateways={enabledGateways}
-          walletTenderEnabled={walletTenderEnabled}
-          walletBalancePaise={walletBalancePaise}
-          isCustomerAuthenticated={Boolean(customer)}
           submitting={submitting}
           errorMessage={paymentError}
           onBack={() => {

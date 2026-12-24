@@ -31,6 +31,11 @@ export interface LiveOrderMapProps {
   fulfillment?: string; // delivery, pickup
   deliveryStaffName?: string | null;
   deliveryStaffPhone?: string | null;
+  maskedCallingEnabled?: boolean;
+  canCallDriver?: boolean;
+  brandCallerId?: string | null;
+  callingDriver?: boolean;
+  onCallDriver?: () => void;
   deliveryVehicleType?: string | null;
   deliveryVehicleNumber?: string | null;
   googleMapsApiKey?: string | null;
@@ -72,6 +77,11 @@ export function LiveOrderMap({
   fulfillment = "delivery",
   deliveryStaffName,
   deliveryStaffPhone,
+  maskedCallingEnabled = false,
+  canCallDriver = false,
+  brandCallerId,
+  callingDriver = false,
+  onCallDriver,
   deliveryVehicleType,
   deliveryVehicleNumber,
   googleMapsApiKey,
@@ -80,7 +90,6 @@ export function LiveOrderMap({
   heightClass = "h-72 sm:h-80",
   showDetails = true,
   hideHeader = false,
-  allowWhatsapp = false,
 }: LiveOrderMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const [googleMapLoaded, setGoogleMapLoaded] = useState(false);
@@ -483,30 +492,51 @@ export function LiveOrderMap({
                   ) : null}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  {deliveryStaffPhone ? `Phone: ${deliveryStaffPhone}` : "Contactless sanitized delivery"}
+                  {statusMeta.isTerminal
+                    ? "Contactless sanitized delivery"
+                    : maskedCallingEnabled || (canCallDriver && !deliveryStaffPhone)
+                      ? brandCallerId?.trim() || "Company Delivery Line (Number Protected)"
+                      : deliveryStaffPhone
+                        ? `Phone: ${deliveryStaffPhone}`
+                        : "Contactless sanitized delivery"}
                 </p>
               </div>
             </div>
 
-            {deliveryStaffPhone && allowWhatsapp && (
-              <div className="flex items-center gap-2">
-                <a
-                  href={`tel:${deliveryStaffPhone}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 transition"
-                >
-                  <Phone size={12} />
-                  <span>Call Rider</span>
-                </a>
-                <a
-                  href={`https://wa.me/91${deliveryStaffPhone.replace(/\D/g, "").slice(-10)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
-                >
-                  <span>WhatsApp</span>
-                </a>
-              </div>
-            )}
+            {!statusMeta.isTerminal &&
+              (maskedCallingEnabled || (canCallDriver && !deliveryStaffPhone) ? (
+                onCallDriver ? (
+                  <button
+                    type="button"
+                    disabled={callingDriver}
+                    onClick={onCallDriver}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-60 transition cursor-pointer"
+                  >
+                    <Phone size={12} />
+                    <span>{callingDriver ? "Connecting…" : "Call Delivery Partner"}</span>
+                  </button>
+                ) : null
+              ) : deliveryStaffPhone ? (
+                onCallDriver ? (
+                  <button
+                    type="button"
+                    disabled={callingDriver}
+                    onClick={onCallDriver}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-60 transition cursor-pointer"
+                  >
+                    <Phone size={12} />
+                    <span>{callingDriver ? "Connecting…" : "Call Delivery Partner"}</span>
+                  </button>
+                ) : (
+                  <a
+                    href={`tel:${deliveryStaffPhone.replace(/\D/g, "")}`}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 transition"
+                  >
+                    <Phone size={12} />
+                    <span>Call Delivery Partner</span>
+                  </a>
+                )
+              ) : null)}
           </div>
 
           {/* 5-Step Status Progress Tracker */}

@@ -61,8 +61,6 @@ class TenantExportLicensedCommand extends Command
         'suppliers',
         'customers',
         'customer_addresses',
-        'customer_wallets',
-        'wallet_transactions',
         'khata_entries',
         'loyalty_entries',
         'coupons',

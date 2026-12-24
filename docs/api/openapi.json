@@ -1115,7 +1115,6 @@
                                         "cash",
                                         "upi",
                                         "card",
-                                        "wallet",
                                         "gift_voucher",
                                         "other"
                                     ]
@@ -1619,8 +1618,7 @@
                             "razorpay",
                             "phonepe",
                             "paytm",
-                            "stripe",
-                            "wallet"
+                            "stripe"
                         ]
                     },
                     "delivery_address": {
@@ -3708,9 +3706,6 @@
             "name": "Stores & Warehouses"
         },
         {
-            "name": "Subscriptions"
-        },
-        {
             "name": "Super Admin (Admins)"
         },
         {
@@ -3996,6 +3991,113 @@
                     "settings.manage"
                 ],
                 "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/agent/claim-handoff": {
+            "post": {
+                "operationId": "post_agent_claim_handoff",
+                "tags": [
+                    "Print Agent"
+                ],
+                "summary": "Claim handoff (Print Agent)",
+                "description": "Processes or creates `/api/v1/agent/claim-handoff` under Print Agent (`PrintAgentController@claimHandoff`). Requires device Bearer authentication.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Claim handoff (Print Agent).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "handoff_code": {
+                                        "type": "string",
+                                        "maxLength": 256
+                                    },
+                                    "fingerprint": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "version": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "platform": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "arch": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "handoff_code"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "x-rate-limit": "20,1"
             }
         },
         "/api/v1/agent/heartbeat": {
@@ -22395,6 +22497,9 @@
                                     "share_phone": {
                                         "type": "boolean"
                                     },
+                                    "masked_calling_enabled": {
+                                        "type": "boolean"
+                                    },
                                     "notify_new_order": {
                                         "type": "boolean"
                                     },
@@ -23165,6 +23270,90 @@
                         }
                     }
                 ]
+            }
+        },
+        "/api/v1/driver-pwa/orders/{order}/call-customer": {
+            "post": {
+                "operationId": "post_driver_pwa_orders_by_order_call_customer",
+                "tags": [
+                    "Delivery & Drivers"
+                ],
+                "summary": "Driver call customer (Masked Calling)",
+                "description": "Processes or creates `/api/v1/driver-pwa/orders/{order}/call-customer` under Delivery & Drivers (`MaskedCallingController@driverCallCustomer`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Driver call customer (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "order",
+                        "in": "path",
+                        "required": true,
+                        "description": "Order UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "x-rate-limit": "20,1"
             }
         },
         "/api/v1/driver-pwa/orders/{order}/messages": {
@@ -45105,6 +45294,89 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/orders/{order}/call-logs": {
+            "get": {
+                "operationId": "get_orders_by_order_call_logs",
+                "tags": [
+                    "Orders"
+                ],
+                "summary": "Order call logs (Masked Calling)",
+                "description": "Retrieves `/api/v1/orders/{order}/call-logs` under Orders (`MaskedCallingController@orderCallLogs`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.view, orders.manage, orders.delivery, delivery.dispatch, pos.sell.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "order",
+                        "in": "path",
+                        "required": true,
+                        "description": "Order UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "orders.view",
+                    "orders.manage",
+                    "orders.delivery",
+                    "delivery.dispatch",
+                    "pos.sell"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/orders/{order}/cancel": {
             "post": {
                 "operationId": "post_orders_by_order_cancel",
@@ -45112,7 +45384,7 @@
                     "Orders"
                 ],
                 "summary": "Cancel order and trigger refund",
-                "description": "Cancels an uncompleted order, releases reserved stock, and triggers configured prepaid/wallet refund workflow.",
+                "description": "Cancels an uncompleted order, releases reserved stock, and triggers configured prepaid/gift-card refund workflow.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -63155,6 +63427,413 @@
                 ]
             }
         },
+        "/api/v1/platform/settings/voice-calling": {
+            "get": {
+                "operationId": "get_platform_settings_voice_calling",
+                "tags": [
+                    "Super Admin (Settings)"
+                ],
+                "summary": "Show platform settings (Masked Calling)",
+                "description": "Retrieves `/api/v1/platform/settings/voice-calling` under Super Admin (Settings) (`MaskedCallingController@showPlatformSettings`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.view, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "settings.view",
+                    "settings.manage"
+                ]
+            },
+            "put": {
+                "operationId": "put_platform_settings_voice_calling",
+                "tags": [
+                    "Super Admin (Settings)"
+                ],
+                "summary": "Update platform settings (Masked Calling)",
+                "description": "Updates `/api/v1/platform/settings/voice-calling` under Super Admin (Settings) (`MaskedCallingController@updatePlatformSettings`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Update platform settings (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "enabled": {
+                                        "type": "boolean"
+                                    },
+                                    "provider": {
+                                        "type": "string"
+                                    },
+                                    "brand_caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "grace_window_minutes": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 240
+                                    },
+                                    "grace_minutes": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 240
+                                    },
+                                    "record_calls": {
+                                        "type": "boolean"
+                                    },
+                                    "recording_enabled": {
+                                        "type": "boolean"
+                                    },
+                                    "webhook_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "exotel.account_sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "exotel.api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel.api_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "exotel.subdomain": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "exotel.exophone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "exotel.caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "knowlarity": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "knowlarity.sr_api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "knowlarity.auth_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "knowlarity.sr_number": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "knowlarity.virtual_number": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "twilio": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "twilio.account_sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "twilio.auth_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "twilio.caller_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "providers": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "settings.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/settings/voice-calling/test": {
+            "post": {
+                "operationId": "post_platform_settings_voice_calling_test",
+                "tags": [
+                    "Super Admin (Settings)"
+                ],
+                "summary": "Test platform call (Masked Calling)",
+                "description": "Processes or creates `/api/v1/platform/settings/voice-calling/test` under Super Admin (Settings) (`MaskedCallingController@testPlatformCall`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Test platform call (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "provider": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "caller_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "callee_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "from_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    },
+                                    "to_phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "settings.manage"
+                ]
+            }
+        },
         "/api/v1/platform/sms/test": {
             "post": {
                 "operationId": "post_platform_sms_test",
@@ -70334,6 +71013,98 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/printers/pair-handoff": {
+            "post": {
+                "operationId": "post_printers_pair_handoff",
+                "tags": [
+                    "Printing & Hardware"
+                ],
+                "summary": "Pair handoff (Print Agent)",
+                "description": "Processes or creates `/api/v1/printers/pair-handoff` under Printing & Hardware (`PrintAgentController@pairHandoff`). Requires authenticated Bearer token or session cookie. Required tenant permissions: settings.printer, pos.sell, orders.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Pair handoff (Print Agent).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "store_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "store_id"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "settings.printer",
+                    "pos.sell",
+                    "orders.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/printers/{printer}": {
             "put": {
                 "operationId": "put_printers_by_printer",
@@ -72407,6 +73178,13 @@
                                         "type": "string",
                                         "maxLength": 160
                                     },
+                                    "description": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 2000
+                                    },
                                     "code": {
                                         "type": [
                                             "string",
@@ -72416,6 +73194,25 @@
                                     },
                                     "promo_type": {
                                         "type": "string"
+                                    },
+                                    "status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_amount_paise": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0
                                     },
                                     "channels": {
                                         "type": [
@@ -72486,12 +73283,33 @@
                                         ],
                                         "minimum": 0
                                     },
+                                    "min_item_count": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
                                     "max_discount_paise": {
                                         "type": [
                                             "integer",
                                             "null"
                                         ],
                                         "minimum": 0
+                                    },
+                                    "max_redemptions": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
+                                    "per_customer_limit": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
                                     },
                                     "days_of_week": {
                                         "type": [
@@ -72571,6 +73389,86 @@
             }
         },
         "/api/v1/promotions/{promotion}": {
+            "get": {
+                "operationId": "get_promotions_by_promotion",
+                "tags": [
+                    "Promotions"
+                ],
+                "summary": "Show (Promotion)",
+                "description": "Retrieves `/api/v1/promotions/{promotion}` under Promotions (`PromotionController@show`). Requires authenticated Bearer token or session cookie. Required tenant permissions: coupons.manage, pos.sell, storefront.manage, marketing.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "promotion",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`promotion`).",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "coupons.manage",
+                    "pos.sell",
+                    "storefront.manage",
+                    "marketing.manage"
+                ],
+                "x-rate-limit": "api"
+            },
             "put": {
                 "operationId": "put_promotions_by_promotion",
                 "tags": [
@@ -72640,6 +73538,13 @@
                                         "type": "string",
                                         "maxLength": 160
                                     },
+                                    "description": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 2000
+                                    },
                                     "code": {
                                         "type": [
                                             "string",
@@ -72649,6 +73554,25 @@
                                     },
                                     "promo_type": {
                                         "type": "string"
+                                    },
+                                    "status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_amount_paise": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0
                                     },
                                     "channels": {
                                         "type": [
@@ -72701,12 +73625,33 @@
                                         "type": "integer",
                                         "minimum": 0
                                     },
+                                    "min_item_count": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
                                     "max_discount_paise": {
                                         "type": [
                                             "integer",
                                             "null"
                                         ],
                                         "minimum": 0
+                                    },
+                                    "max_redemptions": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
+                                    "per_customer_limit": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
                                     },
                                     "days_of_week": {
                                         "type": [
@@ -72850,6 +73795,13 @@
                                         "type": "string",
                                         "maxLength": 160
                                     },
+                                    "description": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 2000
+                                    },
                                     "code": {
                                         "type": [
                                             "string",
@@ -72859,6 +73811,25 @@
                                     },
                                     "promo_type": {
                                         "type": "string"
+                                    },
+                                    "status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "discount_amount_paise": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0
                                     },
                                     "channels": {
                                         "type": [
@@ -72911,12 +73882,33 @@
                                         "type": "integer",
                                         "minimum": 0
                                     },
+                                    "min_item_count": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
                                     "max_discount_paise": {
                                         "type": [
                                             "integer",
                                             "null"
                                         ],
                                         "minimum": 0
+                                    },
+                                    "max_redemptions": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
+                                    },
+                                    "per_customer_limit": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1
                                     },
                                     "days_of_week": {
                                         "type": [
@@ -74932,6 +75924,87 @@
                     }
                 },
                 "x-rate-limit": "30,1"
+            }
+        },
+        "/api/v1/public/orders/{order}/call-driver": {
+            "post": {
+                "operationId": "post_public_orders_by_order_call_driver",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Customer call driver (Masked Calling)",
+                "description": "Processes or creates `/api/v1/public/orders/{order}/call-driver` under Public & Storefront (`MaskedCallingController@customerCallDriver`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Customer call driver (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "tracking_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "phone": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 32
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "order",
+                        "in": "path",
+                        "required": true,
+                        "description": "Order UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "x-rate-limit": "20,1"
             }
         },
         "/api/v1/public/orders/{order}/payment-status": {
@@ -77443,40 +78516,6 @@
                 "x-rate-limit": "60,1"
             }
         },
-        "/api/v1/public/shopper/subscriptions": {
-            "get": {
-                "operationId": "get_public_shopper_subscriptions",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Global shopper index (Subscription)",
-                "description": "Retrieves `/api/v1/public/shopper/subscriptions` under Public & Storefront (`SubscriptionController@globalShopperIndex`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "x-rate-limit": "60,1"
-            }
-        },
         "/api/v1/public/stores": {
             "get": {
                 "operationId": "get_public_stores",
@@ -78963,51 +80002,6 @@
                                             "type": "null"
                                         }
                                     }
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "x-rate-limit": "60,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/customer/wallet": {
-            "get": {
-                "operationId": "get_public_stores_by_slug_customer_wallet",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Wallet (Storefront Customer)",
-                "description": "Retrieves `/api/v1/public/stores/{slug}/customer/wallet` under Public & Storefront (`StorefrontCustomerController@wallet`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
                                 }
                             }
                         }
@@ -80727,581 +81721,6 @@
                 "x-rate-limit": "20,1"
             }
         },
-        "/api/v1/public/stores/{slug}/subscriptions": {
-            "get": {
-                "operationId": "get_public_stores_by_slug_subscriptions",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public index (Subscription)",
-                "description": "Retrieves `/api/v1/public/stores/{slug}/subscriptions` under Public & Storefront (`SubscriptionController@publicIndex`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "x-rate-limit": "60,1"
-            },
-            "post": {
-                "operationId": "post_public_stores_by_slug_subscriptions",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public store (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/subscriptions` under Public & Storefront (`SubscriptionController@publicStore`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": true,
-                    "description": "JSON request payload for Public store (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "store_item_id": {
-                                        "type": "string",
-                                        "format": "uuid"
-                                    },
-                                    "qty": {
-                                        "type": "number",
-                                        "maximum": 100
-                                    },
-                                    "frequency": {
-                                        "type": "string"
-                                    },
-                                    "custom_days": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "delivery_slot": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 64
-                                    },
-                                    "no_ring_doorstep_drop": {
-                                        "type": [
-                                            "boolean",
-                                            "null"
-                                        ]
-                                    },
-                                    "start_date": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "end_date": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "address_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "format": "uuid"
-                                    },
-                                    "address_snapshot": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "notes": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "store_item_id",
-                                    "qty",
-                                    "frequency"
-                                ]
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/subscriptions/{subscription}": {
-            "put": {
-                "operationId": "put_public_stores_by_slug_subscriptions_by_subscription",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public update (Subscription)",
-                "description": "Updates `/api/v1/public/stores/{slug}/subscriptions/{subscription}` under Public & Storefront (`SubscriptionController@publicUpdate`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": false,
-                    "description": "JSON request payload for Public update (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "qty": {
-                                        "type": "number",
-                                        "maximum": 100
-                                    },
-                                    "frequency": {
-                                        "type": "string"
-                                    },
-                                    "custom_days": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "delivery_slot": {
-                                        "type": "string",
-                                        "maxLength": 64
-                                    },
-                                    "no_ring_doorstep_drop": {
-                                        "type": "boolean"
-                                    },
-                                    "end_date": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "address_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "format": "uuid"
-                                    },
-                                    "address_snapshot": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "notes": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 255
-                                    }
-                                },
-                                "additionalProperties": true
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "name": "subscription",
-                        "in": "path",
-                        "required": true,
-                        "description": "Resource identifier (`subscription`).",
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            },
-            "delete": {
-                "operationId": "delete_public_stores_by_slug_subscriptions_by_subscription",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public destroy (Subscription)",
-                "description": "Removes or revokes `/api/v1/public/stores/{slug}/subscriptions/{subscription}` under Public & Storefront (`SubscriptionController@publicDestroy`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "name": "subscription",
-                        "in": "path",
-                        "required": true,
-                        "description": "Resource identifier (`subscription`).",
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/subscriptions/{subscription}/pause": {
-            "post": {
-                "operationId": "post_public_stores_by_slug_subscriptions_by_subscription_pause",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public pause (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/subscriptions/{subscription}/pause` under Public & Storefront (`SubscriptionController@publicPause`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": false,
-                    "description": "JSON request payload for Public pause (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "paused_from": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "paused_until": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    }
-                                },
-                                "additionalProperties": true
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "name": "subscription",
-                        "in": "path",
-                        "required": true,
-                        "description": "Resource identifier (`subscription`).",
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/subscriptions/{subscription}/resume": {
-            "post": {
-                "operationId": "post_public_stores_by_slug_subscriptions_by_subscription_resume",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public resume (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/subscriptions/{subscription}/resume` under Public & Storefront (`SubscriptionController@publicResume`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": false,
-                    "description": "JSON request payload for Public resume (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "start_date": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    }
-                                },
-                                "additionalProperties": true
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "name": "subscription",
-                        "in": "path",
-                        "required": true,
-                        "description": "Resource identifier (`subscription`).",
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/subscriptions/{subscription}/skip": {
-            "post": {
-                "operationId": "post_public_stores_by_slug_subscriptions_by_subscription_skip",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Public skip (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/subscriptions/{subscription}/skip` under Public & Storefront (`SubscriptionController@publicSkip`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": true,
-                    "description": "JSON request payload for Public skip (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "skip_date": {
-                                        "type": "string"
-                                    },
-                                    "reason": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 160
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "skip_date"
-                                ]
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "name": "subscription",
-                        "in": "path",
-                        "required": true,
-                        "description": "Resource identifier (`subscription`).",
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
         "/api/v1/public/stores/{slug}/support/ai": {
             "post": {
                 "operationId": "post_public_stores_by_slug_support_ai",
@@ -81960,157 +82379,6 @@
                                 "additionalProperties": true,
                                 "required": [
                                     "transcript"
-                                ]
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/wallet/topup/initiate": {
-            "post": {
-                "operationId": "post_public_stores_by_slug_wallet_topup_initiate",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Initiate wallet topup (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/wallet/topup/initiate` under Public & Storefront (`SubscriptionController@initiateWalletTopup`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": true,
-                    "description": "JSON request payload for Initiate wallet topup (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "amount_paise": {
-                                        "type": "integer",
-                                        "minimum": 1000,
-                                        "maximum": 5000000
-                                    },
-                                    "provider": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "amount_paise"
-                                ]
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "slug",
-                        "in": "path",
-                        "required": true,
-                        "description": "Public URL slug identifying the store or organization.",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "x-rate-limit": "20,1"
-            }
-        },
-        "/api/v1/public/stores/{slug}/wallet/topup/verify": {
-            "post": {
-                "operationId": "post_public_stores_by_slug_wallet_topup_verify",
-                "tags": [
-                    "Public & Storefront"
-                ],
-                "summary": "Verify wallet topup (Subscription)",
-                "description": "Processes or creates `/api/v1/public/stores/{slug}/wallet/topup/verify` under Public & Storefront (`SubscriptionController@verifyWalletTopup`). Public endpoint (no authentication required).",
-                "security": [],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": true,
-                    "description": "JSON request payload for Verify wallet topup (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "intent_id": {
-                                        "type": "string",
-                                        "format": "uuid"
-                                    },
-                                    "gateway_payment_id": {
-                                        "type": "string",
-                                        "maxLength": 120
-                                    },
-                                    "signature": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 256
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "intent_id",
-                                    "gateway_payment_id"
                                 ]
                             }
                         }
@@ -91003,7 +91271,7 @@
                     "Sales"
                 ],
                 "summary": "Create POS sale return or credit note",
-                "description": "Processes partial or full line-item returns against a completed sale, restocks inventory, and issues cash/wallet/original-mode refund.",
+                "description": "Processes partial or full line-item returns against a completed sale, restocks inventory, and issues cash/gift-card/original-mode refund.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -91091,8 +91359,7 @@
                                             "cash",
                                             "upi",
                                             "card",
-                                            "wallet",
-                                            "store_wallet",
+                                            "gift_voucher",
                                             "exchange"
                                         ]
                                     },
@@ -107725,266 +107992,6 @@
                 "x-rate-limit": "api"
             }
         },
-        "/api/v1/subscriptions": {
-            "get": {
-                "operationId": "get_subscriptions",
-                "tags": [
-                    "Subscriptions"
-                ],
-                "summary": "Index (Subscription)",
-                "description": "Retrieves `/api/v1/subscriptions` under Subscriptions (`SubscriptionController@index`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.view, orders.manage, storefront.manage, delivery.dispatch.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "$ref": "#/components/parameters/XStoreIdHeader"
-                    }
-                ],
-                "x-permissions": [
-                    "orders.view",
-                    "orders.manage",
-                    "storefront.manage",
-                    "delivery.dispatch"
-                ],
-                "x-rate-limit": "api"
-            }
-        },
-        "/api/v1/subscriptions/dispatch-morning-run": {
-            "post": {
-                "operationId": "post_subscriptions_dispatch_morning_run",
-                "tags": [
-                    "Subscriptions"
-                ],
-                "summary": "Dispatch morning run (Subscription)",
-                "description": "Processes or creates `/api/v1/subscriptions/dispatch-morning-run` under Subscriptions (`SubscriptionController@dispatchMorningRun`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.manage, delivery.dispatch, delivery.dashboard.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "requestBody": {
-                    "required": true,
-                    "description": "JSON request payload for Dispatch morning run (Subscription).",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "date": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ]
-                                    },
-                                    "store_id": {
-                                        "type": "string",
-                                        "format": "uuid"
-                                    },
-                                    "vehicle_id": {
-                                        "type": "string",
-                                        "format": "uuid"
-                                    },
-                                    "driver_id": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "format": "uuid"
-                                    },
-                                    "generate_missing_orders": {
-                                        "type": [
-                                            "boolean",
-                                            "null"
-                                        ]
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "store_id",
-                                    "vehicle_id"
-                                ]
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "$ref": "#/components/parameters/XStoreIdHeader"
-                    }
-                ],
-                "x-permissions": [
-                    "orders.manage",
-                    "delivery.dispatch",
-                    "delivery.dashboard"
-                ],
-                "x-rate-limit": "api"
-            }
-        },
-        "/api/v1/subscriptions/morning-forecast": {
-            "get": {
-                "operationId": "get_subscriptions_morning_forecast",
-                "tags": [
-                    "Subscriptions"
-                ],
-                "summary": "Morning forecast (Subscription)",
-                "description": "Retrieves `/api/v1/subscriptions/morning-forecast` under Subscriptions (`SubscriptionController@morningForecast`). Requires authenticated Bearer token or session cookie. Required tenant permissions: orders.view, orders.manage, storefront.manage, delivery.dispatch.",
-                "security": [
-                    {
-                        "bearerAuth": []
-                    },
-                    {
-                        "cookieAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Successful response envelope",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    },
-                    "422": {
-                        "description": "Validation or domain rule error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ErrorEnvelope"
-                                }
-                            }
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "$ref": "#/components/parameters/XStoreIdHeader"
-                    }
-                ],
-                "x-permissions": [
-                    "orders.view",
-                    "orders.manage",
-                    "storefront.manage",
-                    "delivery.dispatch"
-                ],
-                "x-rate-limit": "api"
-            }
-        },
         "/api/v1/supplier-workspace/dashboard": {
             "get": {
                 "operationId": "get_supplier_workspace_dashboard",
@@ -113403,9 +113410,6 @@
                                     "gift_voucher_enabled": {
                                         "type": "boolean"
                                     },
-                                    "wallet_tender_enabled": {
-                                        "type": "boolean"
-                                    },
                                     "online_fulfillment_source": {
                                         "type": "string"
                                     },
@@ -115225,9 +115229,197 @@
                 ],
                 "x-rate-limit": "api"
             }
+        },
+        "/api/v1/webhooks/telephony/{provider}": {
+            "post": {
+                "operationId": "post_webhooks_telephony_by_provider",
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Handle webhook (Masked Calling)",
+                "description": "Processes or creates `/api/v1/webhooks/telephony/{provider}` under Webhooks (`MaskedCallingController@handleWebhook`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Handle webhook (Masked Calling).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "CallSid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "call_sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "Sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "sid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "call_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 160
+                                    },
+                                    "Status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "CallStatus": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "status": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "Duration": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "CallDuration": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "duration": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "RecordingUrl": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 1000
+                                    },
+                                    "recording_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 1000
+                                    },
+                                    "From": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 64
+                                    },
+                                    "To": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 64
+                                    }
+                                },
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "provider",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`provider`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-rate-limit": "webhooks"
+            }
         }
     },
-    "x-total-endpoints": 956,
-    "x-total-paths": 956,
-    "x-total-operations": 1189
+    "x-total-endpoints": 952,
+    "x-total-paths": 952,
+    "x-total-operations": 1185
 }

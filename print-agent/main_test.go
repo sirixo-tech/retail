@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1635,4 +1636,377 @@ func TestUnixCUPSIPPFallbackSafety(t *testing.T) {
 			t.Fatalf("expected exactly 1 lp fallback call on HTTP 401, got %d", got)
 		}
 	})
+}
+
+func TestHandoffClaimsTokenPersistsConfigAndRejectsSSRF(t *testing.T) {
+	cfgPath := resetTestState(t)
+
+	var (
+		mu          sync.Mutex
+		claimBodies []map[string]string
+		hbReceived  = make(chan struct{}, 4)
+	)
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/claim-handoff":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			claimBodies = append(claimBodies, body)
+			mu.Unlock()
+
+			switch body["handoff_code"] {
+			case "nonce-123":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"data": map[string]interface{}{
+						"device_token": "selfx_dev_handoff_token_abc",
+						"scope":        "store",
+						"store_id":     "store-hyd-01",
+						"store_name":   "Hyderabad Flagship",
+					},
+				})
+			case "nonce-flat-456":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"device_token": "selfx_dev_handoff_flat_xyz",
+					"scope":        "printer",
+					"store_id":     "store-blr-02",
+					"store_name":   "Bangalore Darkstore",
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"Handoff code expired or already used"}`))
+			}
+		case "/api/v1/agent/heartbeat":
+			select {
+			case hbReceived <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"data":{"printer_id":"p-handoff","status":"online","managed_printers":[]}}`))
+		case "/api/v1/agent/print-jobs/poll":
+			_, _ = w.Write([]byte(`{"data":{"printer_id":"p-handoff","jobs":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	bridgeRouter := newRouter()
+	relayRouter := newLanRelayHandler(state)
+
+	// 1. GET /handoff on :27182 router from IPv4 loopback
+	targetURL := "/handoff?cloud=" + url.QueryEscape(cloudSrv.URL) + "&handoff=nonce-123"
+	req := httptest.NewRequest(http.MethodGet, targetURL, nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	bridgeRouter.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 on GET /handoff, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html response, got %q", ct)
+	}
+	htmlBody := rec.Body.String()
+	if !strings.Contains(htmlBody, "Connected to SelfX Cloud!") ||
+		!strings.Contains(htmlBody, "window.close()") ||
+		!strings.Contains(htmlBody, cloudSrv.URL) ||
+		!strings.Contains(htmlBody, "Hyderabad Flagship") {
+		t.Fatalf("unexpected handoff confirmation HTML:\n%s", htmlBody)
+	}
+
+	// Verify claim request fields sent to cloud
+	mu.Lock()
+	if len(claimBodies) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 claim-handoff call, got %d", len(claimBodies))
+	}
+	gotClaim := claimBodies[0]
+	mu.Unlock()
+	if gotClaim["handoff_code"] != "nonce-123" ||
+		gotClaim["fingerprint"] != state.fingerprint ||
+		gotClaim["version"] != AgentVersion ||
+		gotClaim["platform"] != runtime.GOOS ||
+		gotClaim["arch"] != runtime.GOARCH {
+		t.Fatalf("unexpected claim-handoff payload: %+v", gotClaim)
+	}
+
+	// Verify state and persisted config.json updated
+	state.mu.RLock()
+	gotToken := state.deviceToken
+	gotCloud := state.cloudAPIURL
+	gotScope := state.agentScope
+	state.mu.RUnlock()
+	if gotToken != "selfx_dev_handoff_token_abc" || gotCloud != cloudSrv.URL || gotScope != "store" {
+		t.Fatalf("state not updated after handoff: token=%q cloud=%q scope=%q", gotToken, gotCloud, gotScope)
+	}
+
+	saved := loadConfigFromDisk(cfgPath)
+	if saved.DeviceToken != "selfx_dev_handoff_token_abc" || saved.CloudAPIURL != cloudSrv.URL || saved.AgentScope != "store" {
+		t.Fatalf("config.json not persisted correctly after handoff: %+v", saved)
+	}
+
+	// Verify restarted cloud poller immediately fires heartbeat
+	select {
+	case <-hbReceived:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for immediate heartbeat after /handoff")
+	}
+
+	// 2. POST /handoff JSON on :19100 relay router from IPv6 loopback (flat response envelope)
+	postPayload, _ := json.Marshal(map[string]string{
+		"cloud":   cloudSrv.URL,
+		"handoff": "nonce-flat-456",
+	})
+	postReq := httptest.NewRequest(http.MethodPost, "/handoff", bytes.NewReader(postPayload))
+	postReq.RemoteAddr = "[::1]:54322"
+	postReq.Header.Set("Content-Type", "application/json")
+	postRec := httptest.NewRecorder()
+	relayRouter.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 on POST /handoff JSON, got %d: %s", postRec.Code, postRec.Body.String())
+	}
+	saved2 := loadConfigFromDisk(cfgPath)
+	if saved2.DeviceToken != "selfx_dev_handoff_flat_xyz" || saved2.AgentScope != "printer" {
+		t.Fatalf("expected flat-envelope handoff to persist new token & scope, got %+v", saved2)
+	}
+
+	// 3. Invalid/expired handoff code returns HTTP 400 error HTML
+	badCodeReq := httptest.NewRequest(http.MethodGet, "/handoff?cloud="+url.QueryEscape(cloudSrv.URL)+"&handoff=expired-code", nil)
+	badCodeReq.RemoteAddr = "127.0.0.1:54323"
+	badCodeRec := httptest.NewRecorder()
+	relayRouter.ServeHTTP(badCodeRec, badCodeReq)
+	if badCodeRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 on rejected handoff code, got %d: %s", badCodeRec.Code, badCodeRec.Body.String())
+	}
+
+	// 4. SSRF URLs must be rejected with HTTP 400 before any outbound call
+	ssrfTargets := []string{
+		"http://169.254.169.254",
+		"http://169.254.169.254/latest/meta-data",
+		"https://169.254.169.254",
+		"http://10.0.0.5",
+		"https://10.0.0.5:8443",
+		"http://192.168.1.10",
+		"https://192.168.1.10",
+		"http://172.16.0.1",
+		"https://172.16.0.1",
+		"http://evil.example.com",
+		"http://127.0.0.1.evil.com",
+		"file:///etc/passwd",
+		"https://metadata.google.internal",
+	}
+	for _, badCloud := range ssrfTargets {
+		u := "/handoff?cloud=" + url.QueryEscape(badCloud) + "&handoff=nonce-123"
+		for name, h := range map[string]http.Handler{"bridge": bridgeRouter, "relay": relayRouter} {
+			r := httptest.NewRequest(http.MethodGet, u, nil)
+			r.RemoteAddr = "127.0.0.1:54324"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s router: expected HTTP 400 for SSRF cloud=%q, got %d: %s", name, badCloud, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestLoopbackHandoffRejectsNonLoopbackRemoteAddr(t *testing.T) {
+	resetTestState(t)
+
+	bridgeRouter := newRouter()
+	relayRouter := newLanRelayHandler(state)
+
+	cases := []struct {
+		name    string
+		handler http.Handler
+		method  string
+		path    string
+		remote  string
+	}{
+		{"bridge GET /handoff LAN IP", bridgeRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=abc", "192.168.1.50:51234"},
+		{"bridge POST /handoff LAN IP", bridgeRouter, http.MethodPost, "/handoff", "10.0.0.15:51235"},
+		{"relay GET /handoff LAN IP", relayRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=abc", "192.168.1.50:51236"},
+		{"relay POST /handoff public IP", relayRouter, http.MethodPost, "/handoff", "203.0.113.9:51237"},
+		{"relay POST /connect-local LAN IP", relayRouter, http.MethodPost, "/connect-local", "192.168.1.99:51238"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"cloud":"https://retail.sirixo.com","handoff":"abc"}`))
+			req.RemoteAddr = tc.remote
+			if tc.method == http.MethodPost {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			tc.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected HTTP 403 for non-loopback %s, got %d: %s", tc.remote, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestConnectLocalDashboardEndpoint(t *testing.T) {
+	cfgPath := resetTestState(t)
+
+	hbDone := make(chan struct{}, 2)
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/claim-handoff":
+			_, _ = w.Write([]byte(`{"data":{"device_token":"selfx_dev_local_handoff_99","scope":"store","store_id":"s-1","store_name":"Local Store"}}`))
+		case "/api/v1/agent/heartbeat":
+			select {
+			case hbDone <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"data":{"status":"online","managed_printers":[]}}`))
+		case "/api/v1/agent/print-jobs/poll":
+			_, _ = w.Write([]byte(`{"data":{"jobs":[]}}`))
+		}
+	}))
+	defer cloudSrv.Close()
+
+	relayHandler := newLanRelayHandler(state)
+
+	// 1. Dashboard GET / renders Connect to SelfX Cloud card
+	dashReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	dashReq.RemoteAddr = "127.0.0.1:50001"
+	dashRec := httptest.NewRecorder()
+	relayHandler.ServeHTTP(dashRec, dashReq)
+	if dashRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /, got %d", dashRec.Code)
+	}
+	if !strings.Contains(dashRec.Body.String(), "Connect to SelfX Cloud") || !strings.Contains(dashRec.Body.String(), "/connect-local") {
+		t.Fatalf("expected dashboard HTML to contain Connect to SelfX Cloud card posting to /connect-local")
+	}
+
+	// 2. Direct device_token connect from loopback
+	body, _ := json.Marshal(map[string]string{
+		"cloud_api_url": cloudSrv.URL,
+		"device_token":  "selfx_dev_direct_connect_1",
+		"scope":         "store",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/connect-local", bytes.NewReader(body))
+	req.RemoteAddr = "[::1]:50002"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	relayHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /connect-local with token, got %d: %s", rec.Code, rec.Body.String())
+	}
+	saved := loadConfigFromDisk(cfgPath)
+	if saved.DeviceToken != "selfx_dev_direct_connect_1" || saved.CloudAPIURL != cloudSrv.URL {
+		t.Fatalf("expected persisted config from /connect-local, got %+v", saved)
+	}
+	select {
+	case <-hbDone:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for heartbeat after /connect-local")
+	}
+
+	// 3. Handoff code connect from loopback
+	handoffBody, _ := json.Marshal(map[string]string{
+		"cloud_api_url": cloudSrv.URL,
+		"handoff_code":  "nonce-local-77",
+	})
+	req2 := httptest.NewRequest(http.MethodPost, "/connect-local", bytes.NewReader(handoffBody))
+	req2.RemoteAddr = "127.0.0.1:50003"
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	relayHandler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /connect-local with handoff_code, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	saved2 := loadConfigFromDisk(cfgPath)
+	if saved2.DeviceToken != "selfx_dev_local_handoff_99" {
+		t.Fatalf("expected persisted handoff token from /connect-local, got %+v", saved2)
+	}
+
+	// 4. SSRF blocked on /connect-local
+	ssrfBody, _ := json.Marshal(map[string]string{
+		"cloud_api_url": "http://169.254.169.254",
+		"device_token":  "selfx_dev_tok",
+	})
+	req3 := httptest.NewRequest(http.MethodPost, "/connect-local", bytes.NewReader(ssrfBody))
+	req3.RemoteAddr = "127.0.0.1:50004"
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	relayHandler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on SSRF /connect-local, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+}
+
+func TestDiagnosticRateLimitedLogging(t *testing.T) {
+	limiter := newDiagLogLimiter()
+	if !limiter.Allow("heartbeat", 100*time.Millisecond) {
+		t.Fatal("first heartbeat diagnostic log should be allowed")
+	}
+	if limiter.Allow("heartbeat", 100*time.Millisecond) {
+		t.Fatal("immediate second heartbeat diagnostic log should be rate-limited")
+	}
+	if !limiter.Allow("poll", 100*time.Millisecond) {
+		t.Fatal("distinct endpoint key 'poll' should be allowed independently")
+	}
+	time.Sleep(110 * time.Millisecond)
+	if !limiter.Allow("heartbeat", 100*time.Millisecond) {
+		t.Fatal("heartbeat diagnostic log should be allowed again after interval elapses")
+	}
+}
+
+func TestDualStackLoopbackRunDaemon(t *testing.T) {
+	resetTestState(t)
+
+	_, bridgePort := getClosedTCPPort(t)
+	_, relayPort := getClosedTCPPort(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- runDaemon(ctx, bridgePort, "127.0.0.1:"+relayPort)
+	}()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	waitForOK := func(target string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		var lastErr error
+		for time.Now().Before(deadline) {
+			resp, err := client.Get(target)
+			if err == nil && resp != nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return
+				}
+				lastErr = nil
+			} else {
+				lastErr = err
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("endpoint %s did not become ready: lastErr=%v", target, lastErr)
+	}
+
+	waitForOK("http://127.0.0.1:" + bridgePort + "/status")
+	waitForOK("http://127.0.0.1:" + relayPort + "/status")
+
+	// If IPv6 loopback is supported on this host, verify both [::1] listeners serve identically
+	if probeLn, err := net.Listen("tcp6", "[::1]:0"); err == nil {
+		_ = probeLn.Close()
+		waitForOK("http://[::1]:" + bridgePort + "/status")
+		waitForOK("http://[::1]:" + relayPort + "/status")
+	}
+
+	cancel()
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("runDaemon returned unexpected error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for runDaemon clean shutdown")
+	}
 }

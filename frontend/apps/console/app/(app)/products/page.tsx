@@ -51,7 +51,6 @@ import {
   Plus,
   Printer,
   RefreshCw,
-  Repeat,
   RotateCcw,
   Scale,
   Search,
@@ -109,7 +108,6 @@ import {
   PRODUCT_FORM_OPTIONS,
   SELLING_FORMAT_OPTIONS,
   STORAGE_TYPE_OPTIONS,
-  SUBSCRIPTION_FREQUENCY_OPTIONS,
   TRANSLATION_LANGUAGES,
   viewMeta,
   type BrandRow,
@@ -225,7 +223,8 @@ export function ProductWorkspace({
   const [prodWholesale, setProdWholesale] = useState("");
   const [prodMinPrice, setProdMinPrice] = useState("");
   const [prodGst, setProdGst] = useState("0");
-  const [prodTaxType, setProdTaxType] = useState("Exclusive");
+  const [storeDefaultGstPct, setStoreDefaultGstPct] = useState("0");
+  const prodGstTouchedRef = useRef(false);
   const [prodDiscountType, setProdDiscountType] = useState("Fixed");
   const [prodDiscount, setProdDiscount] = useState("0");
   const [prodHsn, setProdHsn] = useState("");
@@ -298,12 +297,28 @@ export function ProductWorkspace({
           return a.name.localeCompare(b.name);
         });
         setStockLocations(merged);
+
+        const activeStoreRow =
+          (storeId ? storeRaw.find((s) => String(s?.id) === storeId) : undefined) ??
+          storeRaw.find((s) => Boolean(s?.is_default)) ??
+          storeRaw[0];
+        const rawStoreGstBps = activeStoreRow?.default_gst_bps;
+        if (typeof rawStoreGstBps === "number" && Number.isFinite(rawStoreGstBps) && rawStoreGstBps >= 0) {
+          const pctStr = String(Number((rawStoreGstBps / 100).toFixed(2)));
+          setStoreDefaultGstPct(pctStr);
+          if (!prodGstTouchedRef.current) {
+            setProdGst(pctStr);
+            setProdCustomGstMode(
+              !GST_STANDARD_SLABS.includes(pctStr as (typeof GST_STANDARD_SLABS)[number]),
+            );
+          }
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [view]);
+  }, [view, storeId]);
 
   const effectiveStockLocations = useMemo<OpeningStockLocation[]>(() => {
     if (stockLocations.length > 0) return stockLocations;
@@ -358,13 +373,6 @@ export function ProductWorkspace({
   const [prodShelfLifeUnit, setProdShelfLifeUnit] = useState<ShelfLifeUnit>("days");
   const [prodCustomGstMode, setProdCustomGstMode] = useState(false);
   const [prodBatchQty, setProdBatchQty] = useState("");
-  const [prodIsSubscribable, setProdIsSubscribable] = useState(false);
-  const [prodSubscriptionDiscountPct, setProdSubscriptionDiscountPct] = useState("5");
-  const [prodSubscriptionFrequencies, setProdSubscriptionFrequencies] = useState<string[]>([
-    "daily",
-    "alternate_days",
-    "weekly",
-  ]);
   const [showEditAddVariants, setShowEditAddVariants] = useState(false);
   const [prodPoints, setProdPoints] = useState("0");
   const [prodWeight, setProdWeight] = useState("");
@@ -718,7 +726,13 @@ export function ProductWorkspace({
     if (catalog && catalog.ok) setMasters(((await catalog.json()) as { data: { id: string; name: string }[] }).data);
     if (receiptRes && receiptRes.ok) {
       const rBody = (await receiptRes.json().catch(() => null)) as {
-        data?: { online_store_settings?: { returns?: { enabled?: boolean; returnWindowDays?: number } } };
+        data?: {
+          online_store_settings?: { returns?: { enabled?: boolean; returnWindowDays?: number } };
+          store_tax?: { default_gst_bps?: number | null };
+          store?: { default_gst_bps?: number | null };
+          store_profile?: { default_gst_bps?: number | null };
+          tenant_settings?: { defaultGstPercent?: string | number | null };
+        };
       } | null;
       const r = rBody?.data?.online_store_settings?.returns;
       const rawWindow = Number(r?.returnWindowDays ?? 7);
@@ -726,6 +740,32 @@ export function ProductWorkspace({
         enabled: r?.enabled === true,
         returnWindowDays: Number.isFinite(rawWindow) && rawWindow >= 1 ? Math.min(90, Math.round(rawWindow)) : 7,
       });
+
+      const rawBps =
+        rBody?.data?.store_tax?.default_gst_bps ??
+        rBody?.data?.store?.default_gst_bps ??
+        rBody?.data?.store_profile?.default_gst_bps;
+      let resolvedDefaultGst: string | null = null;
+      if (typeof rawBps === "number" && Number.isFinite(rawBps) && rawBps >= 0) {
+        resolvedDefaultGst = String(Number((rawBps / 100).toFixed(2)));
+      } else if (
+        rBody?.data?.tenant_settings?.defaultGstPercent != null &&
+        String(rBody.data.tenant_settings.defaultGstPercent).trim() !== ""
+      ) {
+        const parsedPct = Number(rBody.data.tenant_settings.defaultGstPercent);
+        if (Number.isFinite(parsedPct) && parsedPct >= 0) {
+          resolvedDefaultGst = String(Number(parsedPct.toFixed(2)));
+        }
+      }
+      if (resolvedDefaultGst !== null) {
+        setStoreDefaultGstPct(resolvedDefaultGst);
+        if (!prodGstTouchedRef.current) {
+          setProdGst(resolvedDefaultGst);
+          setProdCustomGstMode(
+            !GST_STANDARD_SLABS.includes(resolvedDefaultGst as (typeof GST_STANDARD_SLABS)[number]),
+          );
+        }
+      }
     }
     if (aiStatusRes && aiStatusRes.ok) {
       const aiBody = (await aiStatusRes.json().catch(() => null)) as {
@@ -814,7 +854,7 @@ export function ProductWorkspace({
 
     const meRes = (await me.json()) as {
       data?: {
-        store?: { id: string; name?: string };
+        store?: { id: string; name?: string; default_gst_bps?: number | null };
         tenant?: { name?: string };
         shared_catalog_enabled?: boolean;
       };
@@ -823,6 +863,20 @@ export function ProductWorkspace({
     sharedCatalogEnabledRef.current = catalogEnabled;
     setSharedCatalogEnabled(catalogEnabled);
     const id = meRes.data?.store?.id;
+    if (
+      typeof meRes.data?.store?.default_gst_bps === "number" &&
+      Number.isFinite(meRes.data.store.default_gst_bps) &&
+      meRes.data.store.default_gst_bps >= 0
+    ) {
+      const pctStr = String(Number((meRes.data.store.default_gst_bps / 100).toFixed(2)));
+      setStoreDefaultGstPct(pctStr);
+      if (!prodGstTouchedRef.current) {
+        setProdGst(pctStr);
+        setProdCustomGstMode(
+          !GST_STANDARD_SLABS.includes(pctStr as (typeof GST_STANDARD_SLABS)[number]),
+        );
+      }
+    }
     if (meRes.data?.store?.name) {
       setStoreName(meRes.data.store.name);
     } else if (meRes.data?.tenant?.name) {
@@ -1566,8 +1620,8 @@ export function ProductWorkspace({
       setProdSubCategoryId("");
       setProdBrandId("");
       setProdUnitId("");
-      setProdGst("0");
-      setProdTaxType("Exclusive");
+      prodGstTouchedRef.current = false;
+      setProdGst(storeDefaultGstPct || "0");
       setStatusActive(true);
       setHideFromOnline(false);
       setProdKioskVisible(true);
@@ -1595,7 +1649,9 @@ export function ProductWorkspace({
       setInventoryType("finished_goods");
       setProdSellingFormat("Pre-packed Unit");
       setProdStorageType("Ambient / Dry");
-      setProdCustomGstMode(false);
+      setProdCustomGstMode(
+        !GST_STANDARD_SLABS.includes((storeDefaultGstPct || "0") as (typeof GST_STANDARD_SLABS)[number]),
+      );
     }
     setProdName("");
     setProdSku(randomCode());
@@ -1624,9 +1680,6 @@ export function ProductWorkspace({
     setProdShelfLifeValue("");
     setProdShelfLifeUnit("days");
     setProdBatchQty("");
-    setProdIsSubscribable(false);
-    setProdSubscriptionDiscountPct("5");
-    setProdSubscriptionFrequencies(["daily", "alternate_days", "weekly"]);
     setShowEditAddVariants(false);
     setProdPoints("0");
     setProdWeight("");
@@ -1721,11 +1774,11 @@ export function ProductWorkspace({
     setProdWholesale(item.wholesale_paise ? (item.wholesale_paise / 100).toFixed(2) : "");
     setProdMinPrice(item.min_price_paise ? (item.min_price_paise / 100).toFixed(2) : "");
     const gstPctStr = item.gst_bps ? String(item.gst_bps / 100) : "0";
+    prodGstTouchedRef.current = true;
     setProdGst(gstPctStr);
     setProdCustomGstMode(
       !GST_STANDARD_SLABS.includes(gstPctStr as (typeof GST_STANDARD_SLABS)[number]),
     );
-    setProdTaxType(String(d.tax_type || "Exclusive"));
     setProdDiscountType(String(d.discount_type || "Fixed"));
     setProdDiscount(String(d.discount ?? "0"));
     setProdHsn(item.hsn_code && item.hsn_code !== "0000" ? item.hsn_code : "");
@@ -1765,15 +1818,6 @@ export function ProductWorkspace({
       slUnit === "months" || slUnit === "years" ? slUnit : "days",
     );
     setProdBatchQty("");
-    setProdIsSubscribable(Boolean(item.is_subscribable ?? d.is_subscribable ?? false));
-    const subBps = Number(item.subscription_discount_bps ?? d.subscription_discount_bps ?? 0);
-    setProdSubscriptionDiscountPct(subBps > 0 ? String(subBps / 100) : "5");
-    const subFreqs = Array.isArray(item.subscription_frequencies)
-      ? item.subscription_frequencies
-      : Array.isArray(d.subscription_frequencies)
-        ? (d.subscription_frequencies as string[])
-        : ["daily", "alternate_days", "weekly"];
-    setProdSubscriptionFrequencies(subFreqs.length > 0 ? subFreqs : ["daily", "alternate_days", "weekly"]);
     setShowEditAddVariants(false);
     setProdPoints(String(d.points ?? "0"));
     setProdWeight(String(d.weight || ""));
@@ -2210,11 +2254,6 @@ export function ProductWorkspace({
       Number(prodBatchQty) >= 0
         ? Number(prodBatchQty)
         : undefined;
-    const subDiscountBps = prodIsSubscribable
-      ? Math.max(0, Math.min(9000, Math.round(Number(prodSubscriptionDiscountPct || 0) * 100)))
-      : 0;
-    const subFrequenciesClean = prodIsSubscribable ? prodSubscriptionFrequencies : [];
-
     // Strip removed dead UI-only keys from existing details when editing
     const baseExistingDetails: Record<string, unknown> = { ...(editingItem?.details ?? {}) };
     delete baseExistingDetails.always_in_stock;
@@ -2223,6 +2262,10 @@ export function ProductWorkspace({
     delete baseExistingDetails.warranty;
     delete baseExistingDetails.sale_unit_id;
     delete baseExistingDetails.purchase_unit_id;
+    delete baseExistingDetails.tax_type;
+    delete baseExistingDetails.is_subscribable;
+    delete baseExistingDetails.subscription_discount_bps;
+    delete baseExistingDetails.subscription_frequencies;
 
     const payload = {
       name: prodName.trim(),
@@ -2269,9 +2312,6 @@ export function ProductWorkspace({
       reorder_point: prodType === "Service" || prodType === "Combo" ? 0 : Number(prodAlertQty || 0),
       max_stock: prodType === "Service" || prodType === "Combo" ? null : parsedMaxStock,
       reorder_qty: prodType === "Service" || prodType === "Combo" ? null : parsedReorderQty,
-      is_subscribable: prodIsSubscribable,
-      subscription_discount_bps: subDiscountBps,
-      subscription_frequencies: subFrequenciesClean,
       online_visible: !hideFromOnline,
       is_returnable: prodIsReturnable,
       return_window_days: parsedReturnWindow,
@@ -2301,15 +2341,11 @@ export function ProductWorkspace({
         shelf_life_unit: parsedShelfLifeVal !== null ? prodShelfLifeUnit : null,
         storage_type: prodStorageType || null,
         preferred_supplier_id: prodPreferredSupplierId || null,
-        is_subscribable: prodIsSubscribable,
-        subscription_discount_bps: subDiscountBps,
-        subscription_frequencies: subFrequenciesClean,
         barcode_symbology: prodSymbology,
         barcode: prodSymbology,
         predefined_barcode: isVariableCreate ? "" : prodBarcode.trim(),
         wholesale_paise: Math.round(Number(prodWholesale || 0) * 100),
         min_price_paise: Math.round(Number(prodMinPrice || 0) * 100),
-        tax_type: prodTaxType,
         discount_type: prodDiscountType,
         discount: Number(prodDiscount || 0),
         points: Number(prodPoints || 0),
@@ -3746,6 +3782,7 @@ export function ProductWorkspace({
                               key={slab}
                               type="button"
                               onClick={() => {
+                                prodGstTouchedRef.current = true;
                                 setProdCustomGstMode(false);
                                 setProdGst(slab);
                               }}
@@ -3777,14 +3814,17 @@ export function ProductWorkspace({
                             min="0"
                             max="40"
                             value={prodGst}
-                            onChange={(e) => setProdGst(e.target.value)}
+                            onChange={(e) => {
+                              prodGstTouchedRef.current = true;
+                              setProdGst(e.target.value);
+                            }}
                             placeholder="e.g. 1.5"
                             className="num h-8 w-24 rounded-lg border border-accent bg-surface px-2 text-xs font-semibold text-ink outline-none"
                           />
                         ) : null}
                       </div>
 
-                      <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
                         <label className="block text-[12px] font-semibold text-ink">
                           HSN / SAC Code (4–8 digits)
                           <input
@@ -3795,17 +3835,13 @@ export function ProductWorkspace({
                           />
                         </label>
 
-                        <label className="block text-[12px] font-semibold text-ink">
-                          Tax Method
-                          <select
-                            value={prodTaxType}
-                            onChange={(e) => setProdTaxType(e.target.value)}
-                            className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
-                          >
-                            <option value="Exclusive">Exclusive (GST added at checkout)</option>
-                            <option value="Inclusive">Inclusive (GST included in price)</option>
-                          </select>
-                        </label>
+                        <div className="rounded-xl border border-line bg-surface-muted/45 px-3 py-2 text-[11.5px] leading-snug text-muted">
+                          GST pricing mode (Inclusive vs Exclusive) is configured store-wide in{" "}
+                          <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
+                            Settings &rarr; Taxes &amp; GST
+                          </Link>
+                          .
+                        </div>
                       </div>
                     </div>
 
@@ -4211,86 +4247,6 @@ export function ProductWorkspace({
                         </div>
                       </div>
                     ) : null}
-
-                    {/* Pack 3: Subscription Eligibility (Recurring Daily/Weekly Essentials) */}
-                    <div className="rounded-xl border border-line bg-bg/45 p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <Repeat size={15} className="text-accent" />
-                          <div>
-                            <span className="block text-[12.5px] font-semibold text-ink">
-                              Subscription Eligibility (Recurring Delivery)
-                            </span>
-                            <span className="block text-[11px] text-ink-3">
-                              Allow shoppers to subscribe for automated daily, alternate-day, or weekly deliveries.
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={prodIsSubscribable}
-                          aria-label="Subscription Eligibility"
-                          onClick={() => setProdIsSubscribable((v) => !v)}
-                          className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                            prodIsSubscribable ? "bg-accent" : "bg-slate-300 dark:bg-slate-600"
-                          }`}
-                        >
-                          <span
-                            className={`inline-block size-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                              prodIsSubscribable ? "translate-x-5" : "translate-x-0.5"
-                            }`}
-                          />
-                        </button>
-                      </div>
-
-                      {prodIsSubscribable ? (
-                        <div className="grid gap-3 border-t border-line pt-3 sm:grid-cols-[180px_1fr]">
-                          <label className="block text-[12px] font-semibold text-ink">
-                            Subscription Discount (%)
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              max="50"
-                              value={prodSubscriptionDiscountPct}
-                              onChange={(e) => setProdSubscriptionDiscountPct(e.target.value)}
-                              placeholder="5"
-                              className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink outline-none focus:border-accent"
-                            />
-                          </label>
-
-                          <div className="text-[12px] font-semibold text-ink">
-                            <span>Allowed Delivery Frequencies</span>
-                            <div className="mt-1.5 flex flex-wrap gap-1.5">
-                              {SUBSCRIPTION_FREQUENCY_OPTIONS.map((freq) => {
-                                const active = prodSubscriptionFrequencies.includes(freq.value);
-                                return (
-                                  <button
-                                    key={freq.value}
-                                    type="button"
-                                    onClick={() =>
-                                      setProdSubscriptionFrequencies((prev) =>
-                                        prev.includes(freq.value)
-                                          ? prev.filter((f) => f !== freq.value)
-                                          : [...prev, freq.value],
-                                      )
-                                    }
-                                    className={`h-8 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-semibold transition ${
-                                      active
-                                        ? "border-accent bg-accent text-accent-ink"
-                                        : "border-line bg-surface text-ink-2 hover:border-accent/40"
-                                    }`}
-                                  >
-                                    {freq.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
 
                     {/* TYPE: STANDARD or WEIGHTED — Smart Opening Stock (Inline Primary Store + Expandable Multi-Location Drawer) */}
                     {!editingItem && (prodType === "Single" || prodType === "Weighted") ? (

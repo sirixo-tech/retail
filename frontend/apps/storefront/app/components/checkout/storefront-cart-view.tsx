@@ -1730,15 +1730,14 @@ export function StorefrontCartView({
               </div>
             ) : null}
 
-            {/* GST / Tax Row (only if > 0) */}
+            {/* GST / Tax Row (only if > 0 — driven strictly by server quote without hardcoded flat %) */}
             {(quote?.tax_paise ?? 0) > 0 ? (
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <FileText className="size-3.5 sm:size-4 shrink-0" style={{ color: palette.text }} />
                     <span className="font-medium" style={{ color: palette.text }}>
-                      Taxes &amp; GST ({(quote?.cgst_pct ?? 0) + (quote?.sgst_pct ?? 0)}%
-                      {quote?.tax_inclusive ? ", incl." : ""})
+                      {quote?.tax_inclusive ? "Taxes & GST (incl. in MRP)" : "Taxes & GST"}
                     </span>
                     <button
                       type="button"
@@ -1756,7 +1755,12 @@ export function StorefrontCartView({
                 </div>
                 {activeBillTip === "tax" ? (
                   <p className="pl-5 sm:pl-6 text-[10.5px] sm:text-[11.5px]" style={{ color: palette.muted }}>
-                    CGST ({quote?.cgst_pct ?? 0}%): {formatPaise(quote?.cgst_paise ?? 0, currencySymbol)} · SGST ({quote?.sgst_pct ?? 0}%): {formatPaise(quote?.sgst_paise ?? 0, currencySymbol)}
+                    {quote?.is_interstate === true || ((quote?.igst_paise ?? 0) > 0 && (quote?.cgst_paise ?? 0) === 0)
+                      ? `IGST: ${formatPaise(quote?.igst_paise ?? quote?.tax_paise ?? 0, currencySymbol)}`
+                      : `CGST: ${formatPaise(quote?.cgst_paise ?? 0, currencySymbol)} · SGST: ${formatPaise(quote?.sgst_paise ?? 0, currencySymbol)}`}
+                    {(quote?.cess_paise ?? 0) > 0
+                      ? ` · Cess: ${formatPaise(quote?.cess_paise ?? 0, currencySymbol)}`
+                      : ""}
                   </p>
                 ) : null}
               </div>
@@ -2181,6 +2185,8 @@ export function StorefrontCartView({
                       : isSplitStockFailure
                         ? "Split-Stock Cart"
                         : "Checkout Unavailable"
+                ) : payableTotalPaise === 0 && giftCardDiscountPaise > 0 ? (
+                  "Complete Order (Gift Card)"
                 ) : (
                   "Proceed to Pay"
                 )}

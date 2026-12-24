@@ -530,13 +530,6 @@ class StorefrontPublicCatalogController
                 $mrpPaise = $masterRefMrp;
             }
 
-            $subFreqs = null;
-            if (property_exists($item, 'subscription_frequencies') && $item->subscription_frequencies !== null) {
-                $subFreqs = is_string($item->subscription_frequencies)
-                    ? (json_decode($item->subscription_frequencies, true) ?: null)
-                    : (is_array($item->subscription_frequencies) ? $item->subscription_frequencies : null);
-            }
-
             return [
                 'id' => $item->id,
                 'name' => $name ?: $item->sku,
@@ -545,9 +538,6 @@ class StorefrontPublicCatalogController
                 'mrp_paise' => $mrpPaise,
                 'avg_rating' => property_exists($item, 'avg_rating') && $item->avg_rating !== null ? round((float) $item->avg_rating, 2) : 0.0,
                 'review_count' => property_exists($item, 'review_count') && $item->review_count !== null ? (int) $item->review_count : 0,
-                'is_subscribable' => property_exists($item, 'is_subscribable') ? (bool) ($item->is_subscribable ?? false) : false,
-                'subscription_discount_bps' => property_exists($item, 'subscription_discount_bps') ? (int) ($item->subscription_discount_bps ?? 0) : 0,
-                'subscription_frequencies' => $subFreqs,
                 'category' => $item->category_id ? ($categories[$item->category_id] ?? null) : null,
                 'sub_category' => ! empty($item->sub_category_id) ? ($categories[$item->sub_category_id] ?? null) : null,
                 'brand' => $item->brand_id ? ($brands[$item->brand_id] ?? null) : null,
@@ -790,13 +780,24 @@ class StorefrontPublicCatalogController
         return ApiResponse::ok($merged);
     }
 
-    public function publicStore(string $slug): JsonResponse
+    public function publicStore(Request $request, string $slug): JsonResponse
     {
         $store = Store::resolvePublic($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
-        $hours = app(FulfillmentRouter::class)->evaluatePoolAvailability($store);
+        $reqPincode = trim((string) $request->query('pincode', ''));
+        $reqLatRaw = $request->query('lat', $request->query('latitude'));
+        $reqLngRaw = $request->query('lng', $request->query('longitude'));
+        $reqLat = is_numeric($reqLatRaw) ? (float) $reqLatRaw : null;
+        $reqLng = is_numeric($reqLngRaw) ? (float) $reqLngRaw : null;
+        $hours = app(FulfillmentRouter::class)->evaluatePoolAvailability(
+            $store,
+            null,
+            $reqPincode !== '' ? $reqPincode : null,
+            $reqLat,
+            $reqLng,
+        );
         $categoryRows = DB::table('tenant_categories')
             ->where('tenant_id', $store->tenant_id)
             ->whereNull('parent_id')
@@ -919,7 +920,9 @@ class StorefrontPublicCatalogController
             $rawOnline['inviteCodes'],
             $rawOnline['payments'],
             $rawOnline['serviceableLocations'],
-            $rawOnline['shippingMethods']
+            $rawOnline['shippingMethods'],
+            $rawOnline['taxSettings'],
+            $rawOnline['taxRates']
         );
         $rawFaqsSource = array_key_exists('helpFaqs', $rawOnline)
             ? $rawOnline['helpFaqs']
@@ -1007,7 +1010,9 @@ class StorefrontPublicCatalogController
             'payment_gateways_status' => $gatewayStatuses,
             'gateway_configs' => $sanitizedConfigs,
             'online_store_module_enabled' => BusinessModules::isEnabledForTenant($store->tenant_id, 'online_store'),
-            'wallet_tender_enabled' => TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled'),
+            'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
+            'gst_pricing_mode' => $store->gst_pricing_mode === 'exclusive' ? 'exclusive' : 'inclusive',
+            'tax_inclusive' => $store->gst_pricing_mode !== 'exclusive',
             'show_tracking_live_map' => $showLiveMap,
             'has_active_coupons' => $hasActiveCoupons,
             'has_delivery_slots' => $hasDeliverySlots,

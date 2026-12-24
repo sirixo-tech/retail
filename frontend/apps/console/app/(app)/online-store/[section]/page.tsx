@@ -10,7 +10,6 @@ const VALID_SECTIONS = new Set<OnlineStoreSectionId>([
   "banners",
   "subscribers",
   "shipping",
-  "taxes",
 ]);
 
 export default function OnlineStoreSectionPage({ params }: { params: Promise<{ section: string }> }) {
@@ -20,6 +19,8 @@ export default function OnlineStoreSectionPage({ params }: { params: Promise<{ s
   useEffect(() => {
     if (section === "payments") {
       router.replace("/settings/gateways");
+    } else if (section === "taxes") {
+      router.replace("/settings/taxes");
     } else if (section === "loyalty") {
       router.replace("/loyalty");
     } else if (section === "orders") {
@@ -35,6 +36,7 @@ export default function OnlineStoreSectionPage({ params }: { params: Promise<{ s
 
   if (
     section === "payments" ||
+    section === "taxes" ||
     section === "loyalty" ||
     section === "orders" ||
     section === "invite-codes" ||

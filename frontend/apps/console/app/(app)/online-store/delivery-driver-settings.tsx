@@ -16,6 +16,7 @@ import {
   Phone,
   RefreshCw,
   Save,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Truck,
@@ -28,6 +29,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 type DeliverySettings = {
   share_phone: boolean;
+  masked_calling_enabled: boolean;
   notify_new_order: boolean;
   notify_chat: boolean;
   vehicle: string;
@@ -53,6 +55,7 @@ type ManagedDriver = {
 
 const DEFAULT_SETTINGS: DeliverySettings = {
   share_phone: true,
+  masked_calling_enabled: false,
   notify_new_order: true,
   notify_chat: true,
   vehicle: "",
@@ -136,6 +139,10 @@ export function DeliveryDriversSettingsPanel() {
         if (body?.data) {
           const loaded: DeliverySettings = {
             share_phone: body.data.share_phone ?? DEFAULT_SETTINGS.share_phone,
+            masked_calling_enabled:
+              body.data.masked_calling_enabled ??
+              body.data.delivery_preferences?.masked_calling_enabled ??
+              DEFAULT_SETTINGS.masked_calling_enabled,
             notify_new_order: body.data.notify_new_order ?? DEFAULT_SETTINGS.notify_new_order,
             notify_chat: body.data.notify_chat ?? DEFAULT_SETTINGS.notify_chat,
             vehicle: body.data.vehicle ?? DEFAULT_SETTINGS.vehicle,
@@ -480,6 +487,13 @@ export function DeliveryDriversSettingsPanel() {
               iconClass: "bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-300",
               title: "Share driver phone number on live tracking",
               desc: "Displays a click-to-call button for customers when an order is Out for Delivery.",
+            },
+            {
+              key: "masked_calling_enabled" as const,
+              icon: ShieldCheck,
+              iconClass: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300",
+              title: "Enable Masked Branded Calling (Hide Customer & Driver Personal Numbers)",
+              desc: "Routes calls through your platform's company delivery line (Exotel / Knowlarity / Twilio) so neither customer nor rider sees personal mobile numbers.",
             },
             {
               key: "notify_new_order" as const,

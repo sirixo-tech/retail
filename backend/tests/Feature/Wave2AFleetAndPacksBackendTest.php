@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Fleet\Models\FleetGpsDevice;
 use App\Modules\Fleet\Models\FleetTrip;
 use App\Modules\Fleet\Models\FleetTripStop;
@@ -26,11 +25,9 @@ use App\Modules\Tenancy\Models\Tenant;
 use App\Services\EInvoiceService;
 use App\Support\ActiveItemPrice;
 use App\Support\Tenancy\RlsHelper;
-use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -246,13 +243,18 @@ class Wave2AFleetAndPacksBackendTest extends TestCase
         $tenantId = (string) $ws['tenant']->id;
         $storeId = (string) $ws['store']->id;
 
-        // Verify all new tenant tables are registered in RlsHelper::TENANT_TABLES
+        // Verify active tenant tables are registered in RlsHelper::TENANT_TABLES and retired M1 tables are removed
         foreach ([
             'fleet_gps_devices', 'fleet_geofences', 'fleet_alerts',
             'promotions', 'product_reviews', 'gift_cards', 'gift_card_transactions',
-            'customer_subscriptions', 'subscription_skips', 'subscription_runs', 'wallet_topup_intents',
         ] as $tbl) {
             $this->assertContains($tbl, RlsHelper::TENANT_TABLES);
+        }
+        foreach ([
+            'customer_subscriptions', 'subscription_skips', 'subscription_runs',
+            'customer_wallets', 'wallet_transactions', 'wallet_topup_intents',
+        ] as $removedTbl) {
+            $this->assertNotContains($removedTbl, RlsHelper::TENANT_TABLES);
         }
 
         // Create driver staff profile
@@ -1031,16 +1033,8 @@ class Wave2AFleetAndPacksBackendTest extends TestCase
         $slug = (string) $ws['store']->public_slug;
         $this->openPosShift($ws);
 
-        $milk = $this->createItem($ws, 'MILK-1L', 'A2 Farm Milk 1L', 8000, 100.0, [
-            'is_subscribable' => true,
-            'subscription_discount_bps' => 500, // 5% off -> ₹76
-            'subscription_frequencies' => json_encode(['daily', 'alternate_days', 'weekdays']),
-        ]);
-        $bread = $this->createItem($ws, 'BREAD-WW', 'Whole Wheat Bread', 5000, 100.0, [
-            'is_subscribable' => true,
-            'subscription_discount_bps' => 0,
-            'subscription_frequencies' => json_encode(['daily', 'alternate_days']),
-        ]);
+        $milk = $this->createItem($ws, 'MILK-1L', 'A2 Farm Milk 1L', 8000, 100.0);
+        $bread = $this->createItem($ws, 'BREAD-WW', 'Whole Wheat Bread', 5000, 100.0);
 
         // --- A. Multi-Branch Gift Cards (Issue, Top-Up, Lookup, POS Redeem + Void Restore, Checkout Redeem + Cancel Restore) ---
         $gcRes = $this->actAsOwner($ws)->postJson('/api/v1/gift-cards', [
@@ -1210,135 +1204,21 @@ class Wave2AFleetAndPacksBackendTest extends TestCase
             ->assertJsonPath('schema_version', '1.03')
             ->assertJsonPath('billLists.0.docType', 'INV');
 
-        // --- C. Daily Essentials / Milk Subscriptions + Wallet Top-Up + Nightly Run + Morning Fleet Dispatch ---
-        $subCustomer = $this->createAuthenticatedStorefrontCustomer($ws, '+919988776655', 'Kavita Subscriber');
+        // --- C. Retired Product Subscriptions & Customer Wallet routes return 404 (Batch M1) ---
+        $subCustomer = $this->createAuthenticatedStorefrontCustomer($ws, '+919988776655', 'Kavita Shopper');
         $custHeaders = ['Authorization' => 'Bearer '.$subCustomer['token']];
 
-        // 1. Public Wallet Top-Up initiate + verify (and verify idempotency = no double credit!)
-        $topupInit = $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/wallet/topup/initiate", [
-                'amount_paise' => 50000, // ₹500
-                'provider' => 'razorpay',
-            ])->assertCreated();
-        $intentId = (string) $topupInit->json('data.intent_id');
-
         $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/wallet/topup/verify", [
-                'intent_id' => $intentId,
-                'gateway_payment_id' => 'pay_test_999',
-            ])->assertOk()
-            ->assertJsonPath('data.balance_paise', 50000);
-
-        // Second verify call must NOT double-credit
+            ->postJson("/api/v1/public/stores/{$slug}/wallet/topup/initiate", ['amount_paise' => 50000, 'provider' => 'razorpay'])
+            ->assertNotFound();
         $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/wallet/topup/verify", [
-                'intent_id' => $intentId,
-                'gateway_payment_id' => 'pay_test_999',
-            ])->assertOk()
-            ->assertJsonPath('data.already_verified', true)
-            ->assertJsonPath('data.balance_paise', 50000);
-
-        // 2. Create 2 daily subscriptions for SAME customer + address (milk + bread) -> must combine into 1 morning order!
-        $tomorrow = Carbon::now('Asia/Kolkata')->addDay()->toDateString();
-        $addrSnap = ['address' => 'Flat 4B, Palm Grove, HSR Layout', 'pincode' => '560034', 'latitude' => 12.912, 'longitude' => 77.644];
-
-        $milkSubRes = $this->withHeaders(['Authorization' => 'Bearer '.$subCustomer['global_token']])
-            ->postJson("/api/v1/public/stores/{$slug}/subscriptions", [
-                'store_item_id' => $milk->id,
-                'qty' => 2,
-                'frequency' => 'daily',
-                'delivery_slot' => '06:00-08:00',
-                'no_ring_doorstep_drop' => true,
-                'start_date' => $tomorrow,
-                'address_snapshot' => $addrSnap,
-            ])->assertCreated();
-        $milkSubId = (string) $milkSubRes->json('data.id');
-
-        $breadSubRes = $this->withHeaders(['Authorization' => 'Bearer '.$subCustomer['global_token']])
-            ->postJson("/api/v1/public/stores/{$slug}/subscriptions", [
-                'store_item_id' => $bread->id,
-                'qty' => 1,
-                'frequency' => 'daily',
-                'delivery_slot' => '06:00-08:00',
-                'no_ring_doorstep_drop' => true,
-                'start_date' => $tomorrow,
-                'address_snapshot' => $addrSnap,
-            ])->assertCreated();
-        $breadSubId = (string) $breadSubRes->json('data.id');
-
-        // Global Shopper cross-store view returns both subscriptions
+            ->getJson("/api/v1/public/stores/{$slug}/customer/wallet")
+            ->assertNotFound();
         $this->withHeaders(['Authorization' => 'Bearer '.$subCustomer['global_token']])
             ->getJson('/api/v1/public/shopper/subscriptions')
-            ->assertOk()
-            ->assertJsonCount(2, 'data.subscriptions');
-
-        // Pause & Resume + Skip future date
-        $dayAfter = Carbon::now('Asia/Kolkata')->addDays(2)->toDateString();
-        $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/subscriptions/{$milkSubId}/pause")
-            ->assertOk()->assertJsonPath('data.status', 'paused');
-        $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/subscriptions/{$milkSubId}/resume")
-            ->assertOk()->assertJsonPath('data.status', 'active');
-        $this->withHeaders($custHeaders)
-            ->postJson("/api/v1/public/stores/{$slug}/subscriptions/{$milkSubId}/skip", [
-                'skip_date' => $dayAfter,
-                'reason' => 'Travelling',
-            ])->assertCreated();
-
-        // 3. Console Morning Forecast shows exact tomorrow SKU demand (2 milk + 1 bread)
-        $forecastRes = $this->actAsOwner($ws)
-            ->getJson("/api/v1/subscriptions/morning-forecast?date={$tomorrow}&store_id={$storeId}")
-            ->assertOk();
-        $forecastRes
-            ->assertJsonPath('data.due_subscriptions_count', 2)
-            ->assertJsonPath('data.unique_customers_count', 1);
-
-        // 4. Nightly artisan command `subscriptions:generate-orders` creates 1 combined order, debits wallet (2*₹76 + 1*₹50 = ₹202 = 20200 paise), sets otp_required = false!
-        Artisan::call('subscriptions:generate-orders', ['--date' => $tomorrow, '--tenant' => $tenantId]);
-
-        $runs = DB::table('subscription_runs')
-            ->where('tenant_id', $tenantId)
-            ->where('run_date', $tomorrow)
-            ->where('status', 'generated')
-            ->get();
-        $this->assertCount(2, $runs);
-        $combinedOrderIds = $runs->pluck('order_id')->unique()->values()->all();
-        $this->assertCount(1, $combinedOrderIds, 'Same customer+address subscriptions must combine into 1 morning order');
-
-        $morningOrder = DB::table('orders')->where('id', $combinedOrderIds[0])->first();
-        $this->assertSame(20200, (int) $morningOrder->total_paise); // 2 * 7600 + 5000
-        $this->assertFalse((bool) $morningOrder->otp_required);
-        $this->assertSame('captured', (string) $morningOrder->payment_status);
-
-        // Wallet debited atomically: 50000 - 20200 = 29800 paise
-        $remainingWallet = app(CustomerWalletService::class)->balancePaise($tenantId, (string) $subCustomer['customer']->id);
-        $this->assertSame(29800, $remainingWallet);
-
-        // 5. Console Dispatch Morning Run creates `morning_subscription` FleetTrip with `subscription_drop` stop!
-        $vanId = (string) $this->actAsOwner($ws)->postJson('/api/v1/fleet/vehicles', [
-            'code' => 'MILK-VAN-1',
-            'name' => 'Morning Milk Van',
-            'vehicle_type' => 'ev_three_wheeler',
-            'home_store_id' => $storeId,
-        ])->assertCreated()->json('data.id');
-
-        $dispatchRes = $this->actAsOwner($ws)->postJson('/api/v1/subscriptions/dispatch-morning-run', [
-            'date' => $tomorrow,
-            'store_id' => $storeId,
-            'vehicle_id' => $vanId,
-        ])->assertCreated();
-        $dispatchRes
-            ->assertJsonPath('data.trip.trip_kind', 'morning_subscription')
-            ->assertJsonPath('data.trip.stops_count', 1)
-            ->assertJsonPath('data.trip.stops.0.stop_type', 'subscription_drop');
-        $this->assertStringContainsString('NO-RING DOORSTEP DROP', (string) $dispatchRes->json('data.trip.stops.0.label'));
-
-        // 6. Test low-wallet notification on day+3 when wallet is drained
-        $dayThree = Carbon::now('Asia/Kolkata')->addDays(3)->toDateString();
-        app(CustomerWalletService::class)->debit($tenantId, (string) $subCustomer['customer']->id, 29000, ['source' => 'test_drain']);
-        Artisan::call('subscriptions:generate-orders', ['--date' => $dayThree, '--tenant' => $tenantId]);
-        $this->assertSame(2, DB::table('subscription_runs')->where('tenant_id', $tenantId)->where('run_date', $dayThree)->where('status', 'insufficient_wallet')->count());
-        $this->assertTrue(DB::table('notification_logs')->where('tenant_id', $tenantId)->where('template', 'subscription.low_wallet_balance')->exists());
+            ->assertNotFound();
+        $this->actAsOwner($ws)
+            ->getJson('/api/v1/subscriptions/morning-forecast')
+            ->assertNotFound();
     }
 }

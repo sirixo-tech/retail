@@ -130,7 +130,7 @@ type KioskSettings = {
   default_language: string;
   supported_languages: string[];
   allow_language_switcher: boolean;
-  tax_display_mode: "inclusive" | "exclusive" | "breakdown";
+  tax_display_mode: "summary" | "breakdown";
   carry_bag_fee_paise: number;
   idle_timeout_seconds: number;
   sound_effects: boolean;
@@ -226,7 +226,7 @@ const DEFAULT_KIOSK_SETTINGS: KioskSettings = {
   default_language: "en",
   supported_languages: ["en", "hi", "te"],
   allow_language_switcher: true,
-  tax_display_mode: "inclusive",
+  tax_display_mode: "summary",
   carry_bag_fee_paise: 0,
   idle_timeout_seconds: 90,
   sound_effects: true,
@@ -359,11 +359,9 @@ export default function KiosksPage() {
             ks.secondary_color,
             DEFAULT_SECONDARY_COLOR,
           );
-          const rawTaxMode = String(ks.tax_display_mode ?? "inclusive").toLowerCase();
+          const rawTaxMode = String(ks.tax_display_mode ?? "summary").toLowerCase();
           const taxDisplayMode: KioskSettings["tax_display_mode"] =
-            rawTaxMode === "exclusive" || rawTaxMode === "breakdown"
-              ? rawTaxMode
-              : "inclusive";
+            rawTaxMode === "breakdown" ? "breakdown" : "summary";
           const rawCols = String(ks.layout_columns ?? "3");
           const layoutColumns: KioskSettings["layout_columns"] =
             rawCols === "2" || rawCols === "4" ? rawCols : "3";
@@ -1389,17 +1387,16 @@ export default function KiosksPage() {
                   </div>
                 </div>
 
-                {/* Tax Display Mode Selector (inclusive / exclusive / breakdown) */}
+                {/* Tax Display Format Selector (summary / breakdown — pricing mode is controlled in Settings -> Taxes & GST) */}
                 <div>
                   <label className="block text-[11px] font-semibold text-ink">
-                    Tax Display Mode
+                    Tax Display Format
                   </label>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                     {(
                       [
-                        ["inclusive", "Inclusive"],
-                        ["exclusive", "Exclusive"],
-                        ["breakdown", "Breakdown"],
+                        ["summary", "Single GST summary line"],
+                        ["breakdown", "Line-by-line GST breakdown"],
                       ] as const
                     ).map(([mode, label]) => {
                       const active = settings.tax_display_mode === mode;
@@ -1408,7 +1405,7 @@ export default function KiosksPage() {
                           key={mode}
                           type="button"
                           onClick={() => setSettings((s) => ({ ...s, tax_display_mode: mode }))}
-                          className={`h-9 cursor-pointer rounded-xl border text-xs font-semibold transition ${
+                          className={`h-9 cursor-pointer rounded-xl border px-2.5 text-xs font-semibold transition ${
                             active
                               ? "border-accent bg-accent-soft text-accent-strong"
                               : "border-line bg-bg/60 text-muted hover:text-ink"
@@ -1420,11 +1417,9 @@ export default function KiosksPage() {
                     })}
                   </div>
                   <p className="mt-1 text-[10.5px] text-muted">
-                    {settings.tax_display_mode === "inclusive"
-                      ? "Prices include GST; shoppers see final payable prices on every product card."
-                      : settings.tax_display_mode === "exclusive"
-                        ? "Base prices shown on catalog; tax is added in the cart summary."
-                        : "Shows full CGST / SGST line-by-line tax breakdown inside the cart summary."}
+                    {settings.tax_display_mode === "breakdown"
+                      ? "Displays itemized CGST / SGST / IGST breakdown inside the cart summary. Inclusive/Exclusive pricing mode is controlled in Settings → Taxes & GST."
+                      : "Displays a compact single GST summary line inside the cart summary. Inclusive/Exclusive pricing mode is controlled in Settings → Taxes & GST."}
                   </p>
                 </div>
 
@@ -1760,11 +1755,9 @@ export default function KiosksPage() {
                               ₹72.00
                             </div>
                             <div className="text-[10px] text-muted">
-                              {settings.tax_display_mode === "exclusive"
-                                ? "+ GST at checkout"
-                                : settings.tax_display_mode === "breakdown"
-                                  ? "Incl. 5% GST split"
-                                  : "Incl. all taxes"}
+                              {settings.tax_display_mode === "breakdown"
+                                ? "Line-by-line GST split"
+                                : "GST summary at checkout"}
                             </div>
                           </div>
 

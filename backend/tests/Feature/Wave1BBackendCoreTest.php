@@ -8,6 +8,7 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Orders\Support\OnlineReturnPolicyService;
 use App\Modules\Pos\Actions\CompleteCashSale;
 use App\Modules\Tenancy\Actions\CreateTenant;
 use App\Modules\Tenancy\Models\Store;
@@ -17,6 +18,7 @@ use App\Support\TenantSettings;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -204,7 +206,7 @@ class Wave1BBackendCoreTest extends TestCase
         ]);
 
         // Historical khata_entries table preserved for GST/audit & RLS safety
-        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasTable('khata_entries'));
+        $this->assertTrue(Schema::hasTable('khata_entries'));
 
         // module.khata hidden from pricing & absent from plan_features / tenant_feature_overrides
         $khataFeature = DB::table('features')->where('key', 'module.khata')->first();
@@ -232,18 +234,19 @@ class Wave1BBackendCoreTest extends TestCase
             ]);
         $saleRes->assertStatus(422);
 
-        // Online return policy normalizes legacy store_credit_khata -> store_wallet
+        // Online return policy strips retired store_credit_khata & store_wallet cleanly
         $fakeStore = (object) [
             'settings' => [
                 'online_store' => [
                     'returns' => [
-                        'allowedRefundMethods' => ['store_credit_khata', 'original_gateway'],
+                        'allowedRefundMethods' => ['store_credit_khata', 'store_wallet', 'original_gateway'],
                     ],
                 ],
             ],
         ];
-        $policy = app(\App\Modules\Orders\Support\OnlineReturnPolicyService::class)->forStore($fakeStore);
-        $this->assertContains('store_wallet', $policy['allowedRefundMethods']);
+        $policy = app(OnlineReturnPolicyService::class)->forStore($fakeStore);
+        $this->assertContains('original_gateway', $policy['allowedRefundMethods']);
+        $this->assertNotContains('store_wallet', $policy['allowedRefundMethods']);
         $this->assertNotContains('store_credit_khata', $policy['allowedRefundMethods']);
     }
 

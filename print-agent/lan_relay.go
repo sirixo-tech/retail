@@ -180,6 +180,12 @@ func newLanRelayHandler(s *AgentState) http.Handler {
 	mux.HandleFunc("/resume", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		handleRelayPauseResume(w, r, s, false)
 	}))
+	mux.HandleFunc("/handoff", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		handleHandoff(w, r, s)
+	}))
+	mux.HandleFunc("/connect-local", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		handleRelayConnectLocal(w, r, s)
+	}))
 	mux.HandleFunc("/print", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		handleRelayPrint(w, r, s)
 	}))
@@ -201,6 +207,7 @@ func handleRelayStatus(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	s.mu.RLock()
 	uptimeSec := int(time.Since(s.startTime).Seconds())
 	cloudConnected := s.cloudConnected
+	cloudAPIURL := s.cloudAPIURL
 	scope := firstNonEmpty(s.agentScope, "store")
 	managed := make([]ManagedPrinter, len(s.managedPrinters))
 	copy(managed, s.managedPrinters)
@@ -244,6 +251,7 @@ func handleRelayStatus(w http.ResponseWriter, r *http.Request, s *AgentState) {
 		"jobs_failed":     s.jobsFailed.Load(),
 		"last_poll_at":    lastPollAt,
 		"cloud_connected": cloudConnected,
+		"cloud_api_url":   cloudAPIURL,
 		"scope":           scope,
 		"recent_jobs":     recent,
 	})
@@ -388,6 +396,127 @@ func handleRelayPrint(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	})
 }
 
+func handleRelayConnectLocal(w http.ResponseWriter, r *http.Request, s *AgentState) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})
+		return
+	}
+
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: localhost access required"})
+		return
+	}
+
+	var rawCloud, deviceToken, handoffCode, scope string
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.Contains(ct, "application/json") || ct == "" {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to read request body"})
+			return
+		}
+		var req struct {
+			Cloud       string `json:"cloud"`
+			CloudAPIURL string `json:"cloud_api_url"`
+			DeviceToken string `json:"device_token"`
+			Token       string `json:"token"`
+			Handoff     string `json:"handoff"`
+			HandoffCode string `json:"handoff_code"`
+			Scope       string `json:"scope"`
+			AgentScope  string `json:"agent_scope"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+			return
+		}
+		rawCloud = firstNonEmpty(req.CloudAPIURL, req.Cloud)
+		deviceToken = firstNonEmpty(req.DeviceToken, req.Token)
+		handoffCode = firstNonEmpty(req.HandoffCode, req.Handoff)
+		scope = firstNonEmpty(req.AgentScope, req.Scope, "store")
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid form submission"})
+			return
+		}
+		rawCloud = firstNonEmpty(r.FormValue("cloud_api_url"), r.FormValue("cloud"))
+		deviceToken = firstNonEmpty(r.FormValue("device_token"), r.FormValue("token"))
+		handoffCode = firstNonEmpty(r.FormValue("handoff_code"), r.FormValue("handoff"))
+		scope = firstNonEmpty(r.FormValue("agent_scope"), r.FormValue("scope"), "store")
+	}
+
+	cloudURL, err := validateHandoffCloudURL(rawCloud)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	deviceToken = strings.TrimSpace(deviceToken)
+	handoffCode = strings.TrimSpace(handoffCode)
+	if deviceToken == "" && handoffCode == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Provide either device_token or handoff_code"})
+		return
+	}
+
+	if deviceToken == "" && handoffCode != "" {
+		if len(handoffCode) > 512 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid handoff_code"})
+			return
+		}
+		s.mu.RLock()
+		fingerprint := s.fingerprint
+		s.mu.RUnlock()
+
+		claim, statusCode, claimErr := claimHandoffFromCloud(r.Context(), cloudURL, handoffCode, fingerprint)
+		if claimErr != nil {
+			log.Printf("[PrintAgent] Local connect handoff failed -> cloud=%s status=%d err=%v", cloudURL, statusCode, claimErr)
+			writeJSON(w, statusCode, map[string]string{"error": claimErr.Error()})
+			return
+		}
+
+		cfg, pollerStarted, persistErr := applyCloudCredentialsAndRestartPoller(s, cloudURL, claim.DeviceToken, claim.Scope, claim.AgentID)
+		if persistErr != nil {
+			log.Printf("[PrintAgent] Failed to persist config on /connect-local: %v", persistErr)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save agent config"})
+			return
+		}
+		log.Printf("[PrintAgent] Connected via /connect-local (handoff) -> cloud=%s scope=%s store_id=%s poller_started=%v",
+			cfg.CloudAPIURL, cfg.AgentScope, claim.StoreID, pollerStarted)
+
+		printerCount, _ := countDetectedPhysicalPrinters()
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":         "connected",
+			"mode":           "handoff",
+			"cloud_api_url":  cfg.CloudAPIURL,
+			"scope":          cfg.AgentScope,
+			"store_id":       claim.StoreID,
+			"store_name":     claim.StoreName,
+			"printers_count": printerCount,
+			"poller_started": pollerStarted,
+		})
+		return
+	}
+
+	cfg, pollerStarted, persistErr := applyCloudCredentialsAndRestartPoller(s, cloudURL, deviceToken, scope, "")
+	if persistErr != nil {
+		log.Printf("[PrintAgent] Failed to persist config on /connect-local: %v", persistErr)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save agent config"})
+		return
+	}
+	log.Printf("[PrintAgent] Connected via /connect-local -> cloud=%s scope=%s poller_started=%v",
+		cfg.CloudAPIURL, cfg.AgentScope, pollerStarted)
+
+	printerCount, _ := countDetectedPhysicalPrinters()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":         "connected",
+		"mode":           "token",
+		"cloud_api_url":  cfg.CloudAPIURL,
+		"scope":          cfg.AgentScope,
+		"printers_count": printerCount,
+		"poller_started": pollerStarted,
+	})
+}
+
 func handleRelayDashboard(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -465,8 +594,10 @@ const lanRelayDashboardHTML = `<!doctype html>
   th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
   .row-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  input { background: var(--bg); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
+  input, select { background: var(--bg); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
   .msg { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .msg.ok { color: #86efac; }
+  .msg.err { color: #fca5a5; }
   .badge-ok { color: #86efac; font-weight: 600; }
   .badge-err { color: #fca5a5; font-weight: 600; }
 </style>
@@ -493,6 +624,21 @@ const lanRelayDashboardHTML = `<!doctype html>
     <div class="kpi"><div class="lbl">Jobs Printed</div><div id="kpi-printed" class="val">0</div></div>
     <div class="kpi"><div class="lbl">Jobs Failed</div><div id="kpi-failed" class="val">0</div></div>
     <div class="kpi"><div class="lbl">Last Cloud Poll</div><div id="kpi-poll" class="val" style="font-size:13px;margin-top:9px;">—</div></div>
+  </div>
+
+  <div class="panel">
+    <h2>Connect to SelfX Cloud</h2>
+    <form class="row-form" onsubmit="event.preventDefault(); connectLocalCloud();">
+      <input id="cc-cloud" placeholder="Cloud URL (e.g. https://retail.sirixo.com)" style="flex:1.2;min-width:220px;" />
+      <input id="cc-token" type="password" placeholder="Device Token (selfx_dev_...)" style="flex:1;min-width:180px;" />
+      <input id="cc-handoff" placeholder="Or Handoff Code" style="width:165px;" />
+      <select id="cc-scope" aria-label="Agent Scope">
+        <option value="store">Store Hub</option>
+        <option value="printer">Single Printer</option>
+      </select>
+      <button id="cc-btn" type="submit" class="primary">Connect</button>
+    </form>
+    <div id="cc-msg" class="msg">Paste your Cloud URL and either a Device Token or 1-Click Handoff Code from Console <code>/printers</code> (localhost only).</div>
   </div>
 
   <div class="panel">
@@ -525,6 +671,7 @@ const lanRelayDashboardHTML = `<!doctype html>
 </div>
 <script>
 let currentPaused = false;
+let cloudInputPrefilled = false;
 function fmtUptime(s){
   if (s < 60) return s + "s";
   const m = Math.floor(s/60), h = Math.floor(m/60);
@@ -537,13 +684,20 @@ async function refreshStatus(){
     const res = await fetch("/status");
     const d = await res.json();
     currentPaused = Boolean(d.paused);
-    document.getElementById("version-tag").textContent = "v" + (d.version || "2.2.0") + " · scope=" + (d.scope || "store");
+    document.getElementById("version-tag").textContent = "v" + (d.version || "2.4.0") + " · scope=" + (d.scope || "store");
     const pill = document.getElementById("status-pill");
     pill.className = "pill " + (currentPaused ? "paused" : "online");
     document.getElementById("status-text").textContent = currentPaused ? "Paused" : (d.cloud_connected ? "Online · Cloud Connected" : "Online");
     const btn = document.getElementById("toggle-pause-btn");
     btn.textContent = currentPaused ? "Resume Polling" : "Pause Polling";
     btn.className = currentPaused ? "primary" : "warn";
+    if (!cloudInputPrefilled && d.cloud_api_url) {
+      const cloudEl = document.getElementById("cc-cloud");
+      if (cloudEl && !cloudEl.value) {
+        cloudEl.value = d.cloud_api_url;
+        cloudInputPrefilled = true;
+      }
+    }
     document.getElementById("kpi-uptime").textContent = fmtUptime(d.uptime_sec || 0);
     document.getElementById("kpi-printers").textContent = String((d.active_printers || []).length);
     document.getElementById("kpi-printed").textContent = String(d.jobs_printed || 0);
@@ -567,6 +721,51 @@ async function refreshStatus(){
     }
   } catch (e) {
     document.getElementById("status-text").textContent = "Disconnected";
+  }
+}
+async function connectLocalCloud(){
+  const cloud = document.getElementById("cc-cloud").value.trim();
+  const token = document.getElementById("cc-token").value.trim();
+  const handoff = document.getElementById("cc-handoff").value.trim();
+  const scope = document.getElementById("cc-scope").value || "store";
+  const msg = document.getElementById("cc-msg");
+  const btn = document.getElementById("cc-btn");
+  msg.className = "msg";
+  if (!cloud) {
+    msg.className = "msg err";
+    msg.textContent = "Enter your Cloud URL (e.g. https://retail.sirixo.com).";
+    return;
+  }
+  if (!token && !handoff) {
+    msg.className = "msg err";
+    msg.textContent = "Enter either a Device Token or a 1-Click Handoff Code.";
+    return;
+  }
+  btn.disabled = true;
+  msg.textContent = "Connecting to SelfX Cloud...";
+  try {
+    const res = await fetch("/connect-local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ cloud_api_url: cloud, device_token: token, handoff_code: handoff, scope })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) {
+      msg.className = "msg ok";
+      msg.textContent = "Connected to " + (body.cloud_api_url || cloud) + " (scope=" + (body.scope || scope) + ", physical printers detected: " + (body.printers_count ?? 0) + ").";
+      document.getElementById("cc-token").value = "";
+      document.getElementById("cc-handoff").value = "";
+      cloudInputPrefilled = true;
+    } else {
+      msg.className = "msg err";
+      msg.textContent = "Error HTTP " + res.status + ": " + (body.error || "connection failed");
+    }
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Request failed: " + String(e);
+  } finally {
+    btn.disabled = false;
+    await refreshStatus();
   }
 }
 async function togglePause(){

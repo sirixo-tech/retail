@@ -43,8 +43,6 @@ import { checkAgentStatus } from "../../lib/print-transport";
 type ReturnRequestType = "return_refund" | "refund_only" | "replacement";
 type RefundMethodValue =
   | "original_gateway"
-  | "store_wallet"
-  | "store_credit_khata"
   | "upi"
   | "bank_transfer"
   | "cash";
@@ -212,10 +210,9 @@ function formatRefundMethod(method?: string | null): string {
   switch (key) {
     case "original_gateway":
       return "Original Payment Gateway";
-    case "store_wallet":
     case "store_credit_khata":
     case "store_credit":
-      return "Store Credit / Wallet";
+      return "Store Credit";
     case "upi":
       return "Manual UPI";
     case "bank_transfer":
@@ -386,8 +383,6 @@ function isCodPayment(paymentMethod?: string | null): boolean {
 function normalizeRefundSelectValue(method?: string | null, isCod?: boolean): RefundMethodValue {
   const key = (method || "").toLowerCase();
   if (key === "original_gateway" && !isCod) return "original_gateway";
-  if (key === "store_wallet") return "store_wallet";
-  if (key === "store_credit_khata" || key === "store_credit") return "store_wallet";
   if (key === "upi") return "upi";
   if (key === "bank_transfer") return "bank_transfer";
   if (key === "cash") return "cash";
@@ -753,9 +748,7 @@ export default function ReturnsManagerPage() {
 
       if (refundMethodFilter !== "all") {
         const rm = (r.refund_method || "").toLowerCase();
-        if (refundMethodFilter === "store_wallet") {
-          if (rm !== "store_wallet" && rm !== "store_credit_khata" && rm !== "store_credit") return false;
-        } else if (rm !== refundMethodFilter) {
+        if (rm !== refundMethodFilter) {
           return false;
         }
       }
@@ -1244,7 +1237,6 @@ export default function ReturnsManagerPage() {
           >
             <option value="all">All Refund Methods</option>
             <option value="original_gateway">Original Gateway</option>
-            <option value="store_wallet">Store Credit / Wallet</option>
             <option value="upi">Manual UPI</option>
             <option value="bank_transfer">Bank Transfer</option>
             <option value="cash">Cash</option>
@@ -2020,7 +2012,6 @@ export default function ReturnsManagerPage() {
                         <option value="original_gateway" disabled={activeIsCod}>
                           Original Payment Gateway {activeIsCod ? "(Unavailable for COD orders)" : ""}
                         </option>
-                        <option value="store_wallet">Store Credit / Wallet</option>
                         <option value="upi">Manual UPI</option>
                         <option value="bank_transfer">Bank Transfer</option>
                         <option value="cash">Cash</option>
@@ -2173,7 +2164,6 @@ export default function ReturnsManagerPage() {
                           <option value="original_gateway" disabled={activeIsCod}>
                             Original Payment Gateway {activeIsCod ? "(Disabled for COD)" : ""}
                           </option>
-                          <option value="store_wallet">Store Credit / Wallet</option>
                           <option value="upi">Manual UPI</option>
                           <option value="bank_transfer">Bank Transfer</option>
                           <option value="cash">Cash</option>

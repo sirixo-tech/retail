@@ -54,6 +54,8 @@ interface GiftCardDto {
 interface GiftCardSummary {
   total_cards: number;
   active_cards: number;
+  total_issued_paise?: number;
+  total_redeemed_paise?: number;
   outstanding_liability_paise: number;
 }
 
@@ -209,6 +211,13 @@ export default function OnlineStoreGiftCardsPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<GiftCardDto | null>(null);
+  const [lookupValid, setLookupValid] = useState<boolean>(true);
+  const [lookupReason, setLookupReason] = useState<string | null>(null);
+
+  // Tenant Operating Profile toggle: gift_voucher_enabled (defaults ON)
+  const [giftVoucherEnabled, setGiftVoucherEnabled] = useState<boolean>(true);
+  const [togglingGiftVoucher, setTogglingGiftVoucher] = useState<boolean>(false);
+  const [canManageProfile, setCanManageProfile] = useState<boolean>(true);
 
   // Top Up Modal state
   const [topupCard, setTopupCard] = useState<GiftCardDto | null>(null);
@@ -247,6 +256,54 @@ export default function OnlineStoreGiftCardsPage() {
     }, 180);
     return () => window.clearTimeout(timer);
   }, [fetchCards]);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/v1/tenant/operating-profile", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (res) => {
+        if (!active) return;
+        if (res.status === 403) {
+          setCanManageProfile(false);
+          return;
+        }
+        if (!res.ok) return;
+        const body = (await res.json().catch(() => null)) as {
+          data?: { gift_voucher_enabled?: boolean };
+        } | null;
+        if (active && body?.data) {
+          setGiftVoucherEnabled(body.data.gift_voucher_enabled !== false);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleToggleGiftVoucher() {
+    if (togglingGiftVoucher || !canManageProfile) return;
+    const nextValue = !giftVoucherEnabled;
+    setTogglingGiftVoucher(true);
+    try {
+      await apiJson("/api/v1/tenant/operating-profile", {
+        method: "PATCH",
+        body: { gift_voucher_enabled: nextValue },
+      });
+      setGiftVoucherEnabled(nextValue);
+      notify.success(
+        nextValue
+          ? "Gift Cards enabled for POS & Online Checkout."
+          : "Gift Cards disabled in POS & Online Checkout.",
+      );
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Could not update gift card checkout setting.");
+    } finally {
+      setTogglingGiftVoucher(false);
+    }
+  }
 
   // Generate QR Data URL whenever slipCard changes
   useEffect(() => {
@@ -327,8 +384,15 @@ export default function OnlineStoreGiftCardsPage() {
     setLookupLoading(true);
     setLookupError(null);
     setLookupResult(null);
+    setLookupValid(true);
+    setLookupReason(null);
     try {
-      const res = await apiJson<{ valid: boolean; card?: GiftCardDto }>("/api/v1/gift-cards/lookup", {
+      const res = await apiJson<{
+        valid?: boolean;
+        reason?: string | null;
+        message?: string | null;
+        card?: GiftCardDto;
+      }>("/api/v1/gift-cards/lookup", {
         method: "POST",
         body: {
           code: lookupCode.trim().toUpperCase(),
@@ -337,14 +401,25 @@ export default function OnlineStoreGiftCardsPage() {
       });
       if (res?.card) {
         setLookupResult(res.card);
+        setLookupValid(res.valid !== false && res.card.status === "active" && res.card.balance_paise > 0);
+        setLookupReason(res.message || res.reason || null);
         setLookupRequiresPin(false);
+      } else {
+        setLookupError(res?.message || "Gift card not found.");
       }
     } catch (err) {
       const typed = err as Error & { details?: Record<string, unknown> };
       if (typed.details?.requires_pin) {
         setLookupRequiresPin(true);
       }
-      setLookupError(typed.message || "Gift card not found.");
+      const detailCard = typed.details?.card as GiftCardDto | undefined;
+      if (detailCard && detailCard.code) {
+        setLookupResult(detailCard);
+        setLookupValid(false);
+        setLookupReason(typed.message || null);
+      } else {
+        setLookupError(typed.message || "Gift card not found.");
+      }
     } finally {
       setLookupLoading(false);
     }
@@ -422,22 +497,31 @@ export default function OnlineStoreGiftCardsPage() {
   }
 
   const liabilityKpis = useMemo(() => {
-    const totalIssuedPaise = cards.reduce((s, c) => s + (c.initial_amount_paise || 0), 0);
-    const totalRedeemedPaise = cards.reduce((s, c) => {
-      if (c.status === "cancelled") return s;
-      return s + Math.max(0, (c.initial_amount_paise || 0) - (c.balance_paise || 0));
-    }, 0);
+    const totalIssuedPaise =
+      typeof summary?.total_issued_paise === "number"
+        ? summary.total_issued_paise
+        : cards.reduce((s, c) => s + (c.initial_amount_paise || 0), 0);
+    const totalRedeemedPaise =
+      typeof summary?.total_redeemed_paise === "number"
+        ? summary.total_redeemed_paise
+        : cards.reduce((s, c) => {
+            if (c.status === "cancelled") return s;
+            return s + Math.max(0, (c.initial_amount_paise || 0) - (c.balance_paise || 0));
+          }, 0);
     const outstandingPaise =
-      summary?.outstanding_liability_paise ??
-      cards.reduce((s, c) => s + (c.status === "active" ? c.balance_paise : 0), 0);
+      typeof summary?.outstanding_liability_paise === "number"
+        ? summary.outstanding_liability_paise
+        : cards.reduce((s, c) => s + (c.status === "active" ? c.balance_paise : 0), 0);
     const activeCards =
-      summary?.active_cards ?? cards.filter((c) => c.status === "active").length;
+      typeof summary?.active_cards === "number"
+        ? summary.active_cards
+        : cards.filter((c) => c.status === "active").length;
     return {
       totalIssuedPaise,
       totalRedeemedPaise,
       outstandingPaise,
       activeCards,
-      totalCards: summary?.total_cards ?? cards.length,
+      totalCards: typeof summary?.total_cards === "number" ? summary.total_cards : cards.length,
     };
   }, [cards, summary]);
 
@@ -469,6 +553,8 @@ export default function OnlineStoreGiftCardsPage() {
                 setLookupRequiresPin(false);
                 setLookupError(null);
                 setLookupResult(null);
+                setLookupValid(true);
+                setLookupReason(null);
                 setLookupOpen(true);
               }}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-xs font-semibold text-ink transition hover:bg-surface-muted cursor-pointer"
@@ -497,11 +583,62 @@ export default function OnlineStoreGiftCardsPage() {
         />
       ) : null}
 
+      {/* Checkout Availability Control (Tenant Operating Profile) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3.5 shadow-2xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
+              giftVoucherEnabled
+                ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300"
+                : "bg-surface-muted text-muted"
+            }`}
+          >
+            <Gift className="size-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13.5px] font-semibold text-ink">
+                Enable Gift Cards in POS &amp; Online Checkout
+              </span>
+              <span
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                  giftVoucherEnabled
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    : "border-line bg-surface-muted text-muted"
+                }`}
+              >
+                {giftVoucherEnabled ? "Enabled" : "Disabled"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[12px] text-muted">
+              Allow cashiers and online shoppers to redeem active gift card vouchers (full or split tender).
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={giftVoucherEnabled}
+          aria-label="Enable Gift Cards in POS & Online Checkout"
+          disabled={togglingGiftVoucher || !canManageProfile}
+          onClick={() => void handleToggleGiftVoucher()}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+            canManageProfile ? "cursor-pointer" : "cursor-not-allowed"
+          } ${giftVoucherEnabled ? "bg-accent" : "bg-slate-300 dark:bg-slate-700"}`}
+        >
+          <span
+            className={`inline-block size-5 transform rounded-full bg-white shadow-xs transition-transform ${
+              giftVoucherEnabled ? "translate-x-5" : "translate-x-0.5"
+            }`}
+          />
+        </button>
+      </div>
+
       {/* Liability KPI Strip */}
       <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted">Total Issued</span>
+            <span className="text-xs font-medium text-muted">Total Issued &amp; Top-Ups</span>
             <div className="flex size-8 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-300">
               <CreditCard className="size-4" />
             </div>
@@ -509,7 +646,7 @@ export default function OnlineStoreGiftCardsPage() {
           <p className="num mt-2 text-2xl font-bold tracking-tight text-ink">
             {formatInr(liabilityKpis.totalIssuedPaise)}
           </p>
-          <p className="mt-1 text-[11px] text-muted">Across {liabilityKpis.totalCards} issued vouchers</p>
+          <p className="mt-1 text-[11px] text-muted">Issues + top-ups across {liabilityKpis.totalCards} vouchers</p>
         </div>
 
         <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
@@ -522,7 +659,7 @@ export default function OnlineStoreGiftCardsPage() {
           <p className="num mt-2 text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
             {formatInr(liabilityKpis.totalRedeemedPaise)}
           </p>
-          <p className="mt-1 text-[11px] text-muted">Recognized sales revenue</p>
+          <p className="mt-1 text-[11px] text-muted">Net redemptions less cancel restores</p>
         </div>
 
         <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
@@ -535,7 +672,7 @@ export default function OnlineStoreGiftCardsPage() {
           <p className="num mt-2 text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
             {formatInr(liabilityKpis.outstandingPaise)}
           </p>
-          <p className="mt-1 text-[11px] text-muted">Unredeemed active balances</p>
+          <p className="mt-1 text-[11px] text-muted">Active non-expired unredeemed balances</p>
         </div>
 
         <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
@@ -1091,18 +1228,70 @@ export default function OnlineStoreGiftCardsPage() {
           ) : null}
 
           {lookupResult ? (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-center dark:border-emerald-900/60 dark:bg-emerald-950/35">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                Available Balance
-              </p>
-              <p className="num mt-1 text-3xl font-extrabold text-emerald-700 dark:text-emerald-300">
+            <div
+              className={`rounded-2xl border p-4 text-center ${
+                lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
+                  ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/35"
+                  : lookupResult.status === "cancelled" || lookupResult.status === "expired"
+                    ? "border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/35"
+                    : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/35"
+              }`}
+            >
+              <div className="flex items-center justify-center gap-2">
+                <p
+                  className={`text-[11px] font-bold uppercase tracking-wider ${
+                    lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : lookupResult.status === "cancelled" || lookupResult.status === "expired"
+                        ? "text-rose-700 dark:text-rose-300"
+                        : "text-amber-700 dark:text-amber-300"
+                  }`}
+                >
+                  {lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
+                    ? "Available Balance"
+                    : "Remaining Balance"}
+                </p>
+                <StatusBadge
+                  status={
+                    lookupResult.status === "active"
+                      ? "active"
+                      : lookupResult.status === "depleted"
+                        ? "inactive"
+                        : lookupResult.status === "expired"
+                          ? "expired"
+                          : "cancelled"
+                  }
+                  label={lookupResult.status}
+                  className="text-[10px] py-0"
+                />
+              </div>
+              <p
+                className={`num mt-1 text-3xl font-extrabold ${
+                  lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
+                    ? "text-emerald-700 dark:text-emerald-300"
+                    : "text-ink"
+                }`}
+              >
                 {formatInr(lookupResult.balance_paise)}
               </p>
               <p className="mt-1 font-mono text-xs font-semibold text-ink">{lookupResult.code}</p>
               <p className="mt-1 text-[11px] text-muted">
                 {lookupResult.recipient_name ? `${lookupResult.recipient_name} · ` : ""}
+                Initial {formatInr(lookupResult.initial_amount_paise)} ·{" "}
                 {lookupResult.expires_at ? `Expires ${lookupResult.expires_at.slice(0, 10)}` : "No expiry"}
               </p>
+              {!lookupValid ? (
+                <p className="mt-2 text-[11.5px] font-semibold text-amber-800 dark:text-amber-300">
+                  {lookupReason ||
+                    (lookupResult.status === "depleted"
+                      ? "Card balance is ₹0.00 (depleted). Top up this card to reactivate."
+                      : lookupResult.status === "expired"
+                        ? "This gift card has expired and cannot be redeemed."
+                        : lookupResult.status === "cancelled"
+                          ? "This gift card has been cancelled."
+                          : "This gift card is currently not redeemable.")}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </form>

@@ -45,7 +45,6 @@ interface ShopifyStoreEntry {
     warehouse?: string;
     default_category?: string;
     price_mapping?: string;
-    tax_mode?: string;
   };
   what_to_sync?: {
     products?: boolean;
@@ -142,7 +141,6 @@ export function ShopifyIntegrationView({
   const [targetWarehouse, setTargetWarehouse] = useState(data.store?.name ?? "Main Store Warehouse");
   const [defaultCategory, setDefaultCategory] = useState("Shopify Imported");
   const [priceMapping, setPriceMapping] = useState("selling_and_mrp");
-  const [taxMode, setTaxMode] = useState("inclusive");
 
   // Modal Tab 3: What to sync
   const [syncProducts, setSyncProducts] = useState(true);
@@ -180,7 +178,6 @@ export function ShopifyIntegrationView({
         setTargetWarehouse(shop.where_data_lands.warehouse || data.store?.name || "Main Store");
         setDefaultCategory(shop.where_data_lands.default_category || "Shopify Imported");
         setPriceMapping(shop.where_data_lands.price_mapping || "selling_and_mrp");
-        setTaxMode(shop.where_data_lands.tax_mode || "inclusive");
       }
       if (shop.what_to_sync) {
         setSyncProducts(shop.what_to_sync.products !== false);
@@ -222,7 +219,6 @@ export function ShopifyIntegrationView({
         warehouse: targetWarehouse,
         default_category: defaultCategory,
         price_mapping: priceMapping,
-        tax_mode: taxMode,
       },
       what_to_sync: {
         products: syncProducts,
@@ -1691,20 +1687,6 @@ export function ShopifyIntegrationView({
                     >
                       <option value="selling_and_mrp">Price as Selling Price &amp; Compare-at as MRP</option>
                       <option value="mrp_only">Map Price to both MRP &amp; Selling Price</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      GST / Tax Handling
-                    </label>
-                    <select
-                      value={taxMode}
-                      onChange={(e) => setTaxMode(e.target.value)}
-                      className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 outline-none focus:border-[#7c3aed]"
-                    >
-                      <option value="inclusive">Tax Inclusive in Price</option>
-                      <option value="exclusive">Tax Exclusive</option>
                     </select>
                   </div>
                 </div>

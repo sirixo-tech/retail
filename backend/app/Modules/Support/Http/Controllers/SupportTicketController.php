@@ -83,7 +83,7 @@ class SupportTicketController
             'sub_issues' => [
                 'OTP verification not working',
                 'Store invite code / access issue',
-                'Loyalty / wallet balance question',
+                'Loyalty / gift card balance question',
             ],
         ],
         'product_enquiry' => [

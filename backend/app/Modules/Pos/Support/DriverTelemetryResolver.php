@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Pos\Support;
 
+use App\Modules\Pos\Services\MaskedCallingService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -110,13 +111,18 @@ class DriverTelemetryResolver
      *     delivery_vehicle_number: ?string,
      *     driver_lat: ?float,
      *     driver_lng: ?float,
-     *     share_phone: bool
+     *     gps_source: ?string,
+     *     share_phone: bool,
+     *     masked_calling_enabled: bool,
+     *     can_call_driver: bool,
+     *     brand_caller_id: string
      * }>
      */
     public static function forOrders(iterable $orders): array
     {
         $orderList = [];
         $staffIds = [];
+        $storeIds = [];
         foreach ($orders as $order) {
             if (! is_object($order) || empty($order->id)) {
                 continue;
@@ -125,11 +131,31 @@ class DriverTelemetryResolver
             if (! empty($order->delivery_staff_id)) {
                 $staffIds[(string) $order->delivery_staff_id] = true;
             }
+            if (! empty($order->store_id)) {
+                $storeIds[(string) $order->store_id] = true;
+            }
         }
 
         if ($orderList === []) {
             return [];
         }
+
+        $storeSettingsById = [];
+        if ($storeIds !== [] && Schema::hasTable('stores')) {
+            $storeRows = DB::table('stores')
+                ->whereIn('id', array_keys($storeIds))
+                ->get(['id', 'settings']);
+            foreach ($storeRows as $sRow) {
+                $decoded = is_string($sRow->settings)
+                    ? (json_decode($sRow->settings, true) ?: [])
+                    : (is_array($sRow->settings) ? $sRow->settings : []);
+                $storeSettingsById[(string) $sRow->id] = $decoded;
+            }
+        }
+
+        $maskedService = app(MaskedCallingService::class);
+        $voiceCfg = $maskedService->getConfig();
+        $brandCallerId = $maskedService->brandCallerId($voiceCfg);
 
         $uniqueStaffIds = array_keys($staffIds);
         $profilesById = collect();
@@ -237,7 +263,19 @@ class DriverTelemetryResolver
             $user = $profile ? $usersById->get($profile->user_id) : null;
             $partner = $profile ? $settingsByUserId->get($profile->user_id) : null;
 
-            $sharePhone = $partner === null || $partner->share_phone === null ? true : (bool) $partner->share_phone;
+            $storeSettings = ! empty($order->store_id)
+                ? ($storeSettingsById[(string) $order->store_id] ?? [])
+                : [];
+            $storePrefs = is_array($storeSettings['delivery_preferences'] ?? null)
+                ? $storeSettings['delivery_preferences']
+                : [];
+            $storeSharePhone = array_key_exists('share_phone', $storePrefs)
+                ? (bool) $storePrefs['share_phone']
+                : true;
+            $driverSharePhone = $partner === null || $partner->share_phone === null ? true : (bool) $partner->share_phone;
+            $sharePhone = $storeSharePhone && $driverSharePhone;
+            $maskedCallingEnabled = $maskedService->isEnabledForStoreSettings($storeSettings, $voiceCfg);
+            $isTerminal = $maskedService->isTerminalOrder($order);
 
             $staffName = ! empty($order->delivery_staff_name)
                 ? (string) $order->delivery_staff_name
@@ -247,7 +285,19 @@ class DriverTelemetryResolver
                 ? (string) $order->delivery_staff_phone
                 : ($user?->phone_e164 ? (string) $user->phone_e164 : null);
 
-            $staffPhone = $sharePhone ? $rawPhone : null;
+            // Redact raw personal phone whenever masked calling is ON, store/driver share_phone is OFF,
+            // or the order has reached a terminal state (delivered, cancelled, returned, refunded, etc.).
+            $staffPhone = ($isTerminal || $maskedCallingEnabled || ! $sharePhone) ? null : $rawPhone;
+
+            $hasDriverPhone = $staffId !== null && $rawPhone !== null && trim($rawPhone) !== '';
+            $canCallDriver = false;
+            if ($hasDriverPhone) {
+                if (! $isTerminal) {
+                    $canCallDriver = $maskedCallingEnabled || $sharePhone;
+                } elseif ($maskedCallingEnabled && $maskedService->isWithinPostDeliveryGraceWindow($order, $voiceCfg)) {
+                    $canCallDriver = true;
+                }
+            }
 
             $vehicleType = null;
             if ($profile && isset($profile->driver_vehicle_type) && trim((string) $profile->driver_vehicle_type) !== '') {
@@ -289,6 +339,9 @@ class DriverTelemetryResolver
                 'driver_lng' => $gps ? $gps['lng'] : null,
                 'gps_source' => $gpsSource,
                 'share_phone' => $sharePhone,
+                'masked_calling_enabled' => $maskedCallingEnabled,
+                'can_call_driver' => $canCallDriver,
+                'brand_caller_id' => $brandCallerId,
             ];
         }
 
@@ -306,7 +359,11 @@ class DriverTelemetryResolver
      *     delivery_vehicle_number: ?string,
      *     driver_lat: ?float,
      *     driver_lng: ?float,
-     *     share_phone: bool
+     *     gps_source: ?string,
+     *     share_phone: bool,
+     *     masked_calling_enabled: bool,
+     *     can_call_driver: bool,
+     *     brand_caller_id: string
      * }
      */
     public static function forOrder(object $order): array
@@ -316,12 +373,16 @@ class DriverTelemetryResolver
         return $map[(string) $order->id] ?? [
             'delivery_status' => (string) ($order->delivery_status ?? 'unassigned'),
             'delivery_staff_name' => $order->delivery_staff_name ?? null,
-            'delivery_staff_phone' => $order->delivery_staff_phone ?? null,
+            'delivery_staff_phone' => null,
             'delivery_vehicle_type' => null,
             'delivery_vehicle_number' => null,
             'driver_lat' => null,
             'driver_lng' => null,
+            'gps_source' => null,
             'share_phone' => true,
+            'masked_calling_enabled' => false,
+            'can_call_driver' => false,
+            'brand_caller_id' => app(MaskedCallingService::class)->brandCallerId(),
         ];
     }
 }

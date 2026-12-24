@@ -385,7 +385,7 @@ class PaymentGatewayService
     {
         $paymentId = (string) Str::uuid7();
         $token = Str::random(40);
-        $amountPaise = (int) $order['total_paise'];
+        $amountPaise = $this->orderPayablePaise($order);
         $creds = $this->resolveCredentials($store->id, $provider);
 
         $mode = is_array($creds) ? (string) ($creds['mode'] ?? 'test') : 'test';
@@ -997,10 +997,13 @@ class PaymentGatewayService
             return ['paid' => false, 'status' => 'not_found'];
         }
 
+        $expectedPaise = $this->orderPayablePaise($order);
         $baseMeta = [
             'method' => (string) $order->payment_method,
             'number' => (string) $order->number,
             'total_paise' => (int) $order->total_paise,
+            'gift_card_discount_paise' => max(0, (int) ($order->gift_card_discount_paise ?? 0)),
+            'payable_total_paise' => $expectedPaise,
             'fulfillment' => (string) $order->fulfillment,
             'estimated_delivery_label' => $order->estimated_delivery_label ?? null,
             'estimated_delivery_date' => $order->estimated_delivery_date ?? null,
@@ -1102,7 +1105,7 @@ class PaymentGatewayService
                         $mRes = Http::withHeaders($mercuryHeaders)->timeout(6)->get("{$mercuryBase}{$mercuryEndpoint}");
                         if ($mRes->successful()) {
                             $mBody = $mRes->json();
-                            if (is_array($mBody) && $this->phonePeLooksPaid($mBody, (int) $order->total_paise)) {
+                            if (is_array($mBody) && $this->phonePeLooksPaid($mBody, $expectedPaise)) {
                                 $this->capture->captureFromProvider($payment->id);
                                 $fresh = DB::table('orders')->where('id', $orderId)->first();
 
@@ -1150,7 +1153,7 @@ class PaymentGatewayService
 
                     if ($response->successful()) {
                         $resData = $response->json();
-                        if (is_array($resData) && $this->phonePeLooksPaid($resData, (int) $order->total_paise)) {
+                        if (is_array($resData) && $this->phonePeLooksPaid($resData, $expectedPaise)) {
                             $this->capture->captureFromProvider($payment->id);
                             $fresh = DB::table('orders')->where('id', $orderId)->first();
 
@@ -1510,17 +1513,33 @@ class PaymentGatewayService
             return false;
         }
         $paymentId = isset($payment->id) ? (string) $payment->id : null;
+        $expectedPaise = $this->orderPayablePaise($order);
         if ($payment->provider === 'razorpay') {
-            return $this->razorpayLinkPaid((string) $payment->store_id, $reference, (int) $order->total_paise, $paymentId);
+            return $this->razorpayLinkPaid((string) $payment->store_id, $reference, $expectedPaise, $paymentId);
         }
         if ($payment->provider === 'stripe') {
-            return $this->stripeSessionPaid((string) $payment->store_id, $reference, (int) $order->total_paise, $paymentId);
+            return $this->stripeSessionPaid((string) $payment->store_id, $reference, $expectedPaise, $paymentId);
         }
         if ($payment->provider === 'paytm') {
-            return $this->paytmOrderPaid((string) $payment->store_id, $reference, (int) $order->total_paise);
+            return $this->paytmOrderPaid((string) $payment->store_id, $reference, $expectedPaise);
         }
 
         return false;
+    }
+
+    /**
+     * Online gateway payable amount after subtracting any Gift Card balance redeemed on the order.
+     *
+     * @param  object|array<string, mixed>  $order
+     */
+    private function orderPayablePaise(object|array $order): int
+    {
+        $total = is_array($order) ? (int) ($order['total_paise'] ?? 0) : (int) ($order->total_paise ?? 0);
+        $gcDiscount = is_array($order)
+            ? (int) ($order['gift_card_discount_paise'] ?? 0)
+            : (int) ($order->gift_card_discount_paise ?? 0);
+
+        return max(0, $total - max(0, $gcDiscount));
     }
 
     private function razorpayLinkPaid(string $storeId, string $linkId, ?int $amountPaise = null, ?string $paymentId = null): bool
@@ -1710,7 +1729,7 @@ class PaymentGatewayService
         $order = DB::table('orders')->where('id', $orderId)->first();
         $paidAmount = (int) ($payEntity['amount'] ?? $linkEntity['amount_paid'] ?? $linkEntity['amount'] ?? 0);
         $currency = strtoupper((string) ($payEntity['currency'] ?? $linkEntity['currency'] ?? 'INR'));
-        if (! $order || $paidAmount <= 0 || $paidAmount !== (int) $order->total_paise || $currency !== 'INR') {
+        if (! $order || $paidAmount <= 0 || $paidAmount !== $this->orderPayablePaise($order) || $currency !== 'INR') {
             return false;
         }
         if (! empty($payEntity['id']) && Schema::hasColumn('payments', 'provider_payment_id')) {
@@ -1755,7 +1774,7 @@ class PaymentGatewayService
             $order = DB::table('orders')->where('id', $orderId)->first();
             $amountTotal = (int) ($session['amount_total'] ?? 0);
             $currency = strtolower((string) ($session['currency'] ?? 'inr'));
-            if (! $order || $amountTotal <= 0 || $amountTotal !== (int) $order->total_paise || $currency !== 'inr') {
+            if (! $order || $amountTotal <= 0 || $amountTotal !== $this->orderPayablePaise($order) || $currency !== 'inr') {
                 return false;
             }
             if (! empty($session['payment_intent']) && Schema::hasColumn('payments', 'provider_payment_id')) {
@@ -1825,7 +1844,7 @@ class PaymentGatewayService
         if ($code === 'PAYMENT_SUCCESS' || $this->phonePeLooksPaid($decoded)) {
             $order = DB::table('orders')->where('id', $payment->order_id)->first();
             $amt = isset($decoded['data']['amount']) ? (int) $decoded['data']['amount'] : 0;
-            if (! $order || $amt <= 0 || $amt !== (int) $order->total_paise) {
+            if (! $order || $amt <= 0 || $amt !== $this->orderPayablePaise($order)) {
                 return false;
             }
             if (! $this->recordNativeWebhookReceipt('phonepe', $txnId.':'.$code, $decoded)) {
@@ -1867,7 +1886,7 @@ class PaymentGatewayService
             $order = DB::table('orders')->where('id', $payment->order_id)->first();
             $txnAmountPaise = isset($form['TXNAMOUNT']) ? (int) round(((float) $form['TXNAMOUNT']) * 100) : 0;
             $currency = strtoupper((string) ($form['CURRENCY'] ?? 'INR'));
-            if (! $order || $txnAmountPaise <= 0 || abs($txnAmountPaise - (int) $order->total_paise) > 1 || $currency !== 'INR') {
+            if (! $order || $txnAmountPaise <= 0 || abs($txnAmountPaise - $this->orderPayablePaise($order)) > 1 || $currency !== 'INR') {
                 return false;
             }
             $eventId = (string) ($form['TXNID'] ?? $orderId.':TXN_SUCCESS');

@@ -405,9 +405,8 @@ function PosScreen() {
   }[]>([]);
   const [todayPaise, setTodayPaise] = useState(0);
   const [tenderRupees, setTenderRupees] = useState("");
-  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "wallet" | "other" | "upi_qr" | "gift_voucher">("cash");
-  const [giftVoucherEnabled, setGiftVoucherEnabled] = useState(false);
-  const [walletTenderEnabled, setWalletTenderEnabled] = useState(false);
+  const [payMethod, setPayMethod] = useState<"cash" | "upi" | "card" | "other" | "upi_qr" | "gift_voucher">("cash");
+  const [giftVoucherEnabled, setGiftVoucherEnabled] = useState(true);
   // Gift Card single-tender lookup state
   const [giftCardCode, setGiftCardCode] = useState("");
   const [giftCardPin, setGiftCardPin] = useState("");
@@ -423,7 +422,7 @@ function PosScreen() {
   const [isSplitTender, setIsSplitTender] = useState(false);
   const [splitPayments, setSplitPayments] = useState<
     {
-      method: "cash" | "upi" | "card" | "gift_voucher" | "wallet" | "other";
+      method: "cash" | "upi" | "card" | "gift_voucher" | "other";
       amountRupees: string;
       giftCardCode?: string;
       giftCardPin?: string;
@@ -453,10 +452,14 @@ function PosScreen() {
 
   useEffect(() => {
     void fetch("/api/v1/tenant/operating-profile", { credentials: "include", headers: { Accept: "application/json" } })
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((body) => {
-        setGiftVoucherEnabled(body?.data?.gift_voucher_enabled === true);
-        setWalletTenderEnabled(body?.data?.wallet_tender_enabled === true);
+        if (!body?.data) return;
+        const enabled = body.data.gift_voucher_enabled !== false;
+        setGiftVoucherEnabled(enabled);
+        if (!enabled) {
+          setPayMethod((cur) => (cur === "gift_voucher" ? "cash" : cur));
+        }
       })
       .catch(() => undefined);
   }, []);
@@ -3436,7 +3439,17 @@ function PosScreen() {
     0,
     total - manualDiscountPaise - promoDiscountPaise - loyaltyDiscountPaise - couponDiscountPaise + shippingPaise,
   );
-  const totalDuePaise = netPayablePaise;
+  const isExclusiveGst = liveQuote?.gst_pricing_mode === "exclusive";
+  const quoteCgstPaise = Math.max(0, liveQuote?.cgst_paise ?? 0);
+  const quoteSgstPaise = Math.max(0, liveQuote?.sgst_paise ?? 0);
+  const quoteIgstPaise = Math.max(0, liveQuote?.igst_paise ?? 0);
+  const quoteCessPaise = Math.max(0, liveQuote?.cess_paise ?? 0);
+  const quoteTaxTotalPaise = quoteCgstPaise + quoteSgstPaise + quoteIgstPaise + quoteCessPaise;
+  const quoteRoundOffPaise = liveQuote?.round_off_paise ?? 0;
+  const totalDuePaise =
+    entries.length > 0 && liveQuote && typeof liveQuote.total_paise === "number"
+      ? Math.max(0, liveQuote.total_paise)
+      : netPayablePaise;
 
   // Auto-Applied BOGO / Slab / Happy-Hour Promotions Quote (POST /api/v1/stores/{storeId}/pos/quote)
   const quoteLinesFingerprint = useMemo(
@@ -4188,7 +4201,7 @@ function PosScreen() {
             <div className="flex items-center gap-3">
               <div className="text-right">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total</p>
-                <p className="num text-[16px] font-semibold text-slate-900">{formatInr(netPayablePaise)}</p>
+                <p className="num text-[16px] font-semibold text-slate-900">{formatInr(totalDuePaise)}</p>
               </div>
               <button
                 type="button"
@@ -4669,11 +4682,11 @@ function PosScreen() {
               </div>
             ) : null}
 
-            {/* Subtotal, Discounts, Coupon & Shipping Lines (Item prices include GST) */}
+            {/* Subtotal, Discounts, GST Breakdown, Coupon & Shipping Lines */}
             <div className="space-y-1 text-[12.5px]">
               <div className="flex items-center justify-between text-slate-500">
                 <span className="inline-flex items-center gap-1.5">
-                  Subtotal (incl. GST)
+                  {isExclusiveGst ? "Subtotal (excl. GST)" : "Subtotal (incl. GST)"}
                   {quoteLoading ? <Loader2 size={11} className="animate-spin text-indigo-500" /> : null}
                 </span>
                 <span className="num font-semibold text-slate-800">{formatInr(total)}</span>
@@ -4696,10 +4709,64 @@ function PosScreen() {
                   <span className="num font-semibold">-{formatInr(couponDiscountPaise)}</span>
                 </div>
               ) : null}
+              {loyaltyDiscountPaise > 0 ? (
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span>Loyalty Points</span>
+                  <span className="num font-semibold">-{formatInr(loyaltyDiscountPaise)}</span>
+                </div>
+              ) : null}
+              {isExclusiveGst && quoteTaxTotalPaise > 0 ? (
+                <>
+                  {quoteIgstPaise > 0 ? (
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>IGST</span>
+                      <span className="num font-semibold text-slate-800">+{formatInr(quoteIgstPaise)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      {quoteCgstPaise > 0 ? (
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>CGST</span>
+                          <span className="num font-semibold text-slate-800">+{formatInr(quoteCgstPaise)}</span>
+                        </div>
+                      ) : null}
+                      {quoteSgstPaise > 0 ? (
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>SGST</span>
+                          <span className="num font-semibold text-slate-800">+{formatInr(quoteSgstPaise)}</span>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                  {quoteCessPaise > 0 ? (
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Cess</span>
+                      <span className="num font-semibold text-slate-800">+{formatInr(quoteCessPaise)}</span>
+                    </div>
+                  ) : null}
+                </>
+              ) : !isExclusiveGst && quoteTaxTotalPaise > 0 ? (
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    Includes {quoteIgstPaise > 0 ? "IGST" : "CGST + SGST"}
+                    {quoteCessPaise > 0 ? " + Cess" : ""}
+                  </span>
+                  <span className="num font-medium">{formatInr(quoteTaxTotalPaise)}</span>
+                </div>
+              ) : null}
               {shippingPaise > 0 ? (
                 <div className="flex items-center justify-between text-slate-500">
                   <span>Shipping / Delivery Fee</span>
                   <span className="num font-semibold text-slate-800">+{formatInr(shippingPaise)}</span>
+                </div>
+              ) : null}
+              {quoteRoundOffPaise !== 0 ? (
+                <div className="flex items-center justify-between text-[11.5px] text-slate-500">
+                  <span>Round Off</span>
+                  <span className="num font-medium text-slate-700">
+                    {quoteRoundOffPaise > 0 ? "+" : "-"}
+                    {formatInr(Math.abs(quoteRoundOffPaise))}
+                  </span>
                 </div>
               ) : null}
             </div>
@@ -4965,7 +5032,7 @@ function PosScreen() {
           <div className="text-right">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total Payable</p>
             <p className="num text-[20px] font-semibold leading-tight text-slate-900">
-              {formatInr(netPayablePaise)}
+              {formatInr(totalDuePaise)}
             </p>
           </div>
 
@@ -4986,7 +5053,7 @@ function PosScreen() {
             onClick={() => {
               if (settings.tapSound) playPosSound(settings.soundTone, settings.soundVolume);
               setReceipt(null);
-              setTenderRupees((netPayablePaise / 100).toFixed(2));
+              setTenderRupees((totalDuePaise / 100).toFixed(2));
               setPanel("pay");
             }}
             className="inline-flex h-11 items-center gap-2 rounded-[12px] bg-gradient-to-r from-[#6366f1] to-[#8b5cf6] px-7 text-[15px] font-semibold text-white shadow-md transition hover:opacity-95 disabled:opacity-45 cursor-pointer"
@@ -5997,6 +6064,7 @@ function PosScreen() {
                           </button>
 
                           {/* Gift Card / Voucher Tender (with live Balance Lookup) */}
+                          {giftVoucherEnabled ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -6017,6 +6085,7 @@ function PosScreen() {
                               <div className="text-[11px] text-slate-500">Lookup &amp; redeem</div>
                             </div>
                           </button>
+                          ) : null}
 
                           {/* 2. Card */}
                           <button
@@ -6064,31 +6133,7 @@ function PosScreen() {
                           </button>
                           )}
 
-                          {/* 4. Wallet — posts only when wallet tender is on */}
-                          {walletTenderEnabled ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (settings.tapSound) playPosSound("click", settings.soundVolume);
-                              setPayMethod("wallet");
-                            }}
-                            className={`p-3.5 rounded-2xl border text-left transition flex flex-col justify-between cursor-pointer min-h-[92px] ${
-                              payMethod === "wallet"
-                                ? "border-indigo-600 ring-2 ring-indigo-500/20 bg-indigo-50/40"
-                                : "border-slate-200 bg-white hover:bg-slate-50"
-                            }`}
-                          >
-                            <div className="h-8 w-8 rounded-lg bg-amber-100/60 text-amber-600 flex items-center justify-center">
-                              <Wallet className="h-5 w-5" />
-                            </div>
-                            <div className="mt-2">
-                              <div className="text-sm font-bold text-slate-900">Wallet</div>
-                              <div className="text-[11px] text-slate-500">Digital pay</div>
-                            </div>
-                          </button>
-                          ) : null}
-
-                          {/* 5. Other */}
+                          {/* 4. Other */}
                           <button
                             type="button"
                             onClick={() => {
@@ -6357,7 +6402,6 @@ function PosScreen() {
                                       | "upi"
                                       | "card"
                                       | "gift_voucher"
-                                      | "wallet"
                                       | "other";
                                     setSplitPayments((prev) =>
                                       prev.map((item, i) => (i === idx ? { ...item, method: m } : item)),
@@ -6368,8 +6412,7 @@ function PosScreen() {
                                   <option value="cash">Cash</option>
                                   <option value="upi">UPI</option>
                                   <option value="card">Card</option>
-                                  <option value="gift_voucher">Gift Card</option>
-                                  {walletTenderEnabled ? <option value="wallet">Wallet</option> : null}
+                                  {giftVoucherEnabled ? <option value="gift_voucher">Gift Card</option> : null}
                                   <option value="other">Other</option>
                                 </select>
 

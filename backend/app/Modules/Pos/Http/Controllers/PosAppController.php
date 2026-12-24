@@ -15,6 +15,7 @@ use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Support\TerminalHealthService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Actions\CreateTenant;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
@@ -1269,7 +1270,7 @@ class PosAppController
                 'id' => (string) $openShift->id,
                 'counter_id' => (string) $openShift->counter_id,
                 'opened_at' => ! empty($openShift->opened_at)
-                    ? \Illuminate\Support\Carbon::parse((string) $openShift->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
+                    ? Carbon::parse((string) $openShift->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()
                     : null,
                 'opening_cash_paise' => (int) $openShift->opening_cash_paise,
                 'cash_sales_paise' => $cashSales,
@@ -1306,7 +1307,6 @@ class PosAppController
 
         $tenderFlags = [
             'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
-            'wallet_tender_enabled' => TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled'),
             'has_dynamic_qr' => count(array_intersect(array_map('strtolower', $gateways), ['phonepe', 'paytm', 'razorpay', 'stripe'])) > 0,
             'has_manual_upi' => in_array('upi_qr', array_map('strtolower', $gateways), true),
         ];
@@ -1454,7 +1454,7 @@ class PosAppController
         if (! $coupon) {
             // Also check Promotions Engine code-triggered promotions (BOGO / Buy X Get Y / Slab / Happy Hour)
             if ($inputLines !== []) {
-                $promoEngine = app(\App\Modules\Promotions\Services\PromotionEngineService::class);
+                $promoEngine = app(PromotionEngineService::class);
                 $promoEval = $promoEngine->evaluate(
                     (string) $store->tenant_id,
                     (string) $store->id,
@@ -1534,7 +1534,7 @@ class PosAppController
         }
 
         // coupons.value stays in whole RUPEES for fixed coupons (User Q5); supports line-aware BOGO coupons
-        $off = app(\App\Modules\Promotions\Services\PromotionEngineService::class)
+        $off = app(PromotionEngineService::class)
             ->evaluateLineAwareCouponDiscount($coupon, $subtotalPaise, $inputLines);
 
         return ApiResponse::ok([

@@ -5,7 +5,7 @@ import {
   type StorefrontCurrencyMeta,
 } from "./storefront-i18n";
 
-export type PaymentMethodKey = "cod" | "razorpay" | "phonepe" | "paytm" | "stripe" | "wallet";
+export type PaymentMethodKey = "cod" | "razorpay" | "phonepe" | "paytm" | "stripe";
 export type StorefrontThemeVariant = "default" | "technova" | "littlejoy" | "freshmart";
 
 export interface StorefrontCustomer {
@@ -151,10 +151,13 @@ export interface CartQuote {
   free_delivery_above_paise: number;
   free_delivery_gap_paise: number;
   packaging_fee_paise: number;
-  cgst_pct: number;
-  sgst_pct: number;
+  cgst_pct?: number;
+  sgst_pct?: number;
   cgst_paise: number;
   sgst_paise: number;
+  igst_paise?: number;
+  cess_paise?: number;
+  is_interstate?: boolean;
   tax_paise: number;
   tax_inclusive: boolean;
   promo_discount_paise?: number;
@@ -239,7 +242,6 @@ export interface StorefrontLoyaltyProfile {
   next_tier: StorefrontLoyaltyTier | null;
   program: StorefrontLoyaltyProgram;
   history: StorefrontLoyaltyEntry[];
-  wallet_balance_paise: number;
 }
 
 export interface StorefrontReturnReasonOption {
@@ -293,17 +295,6 @@ export interface StorefrontReturnRecord {
   lines?: StorefrontReturnLine[];
 }
 
-export interface StorefrontWalletTransaction {
-  id: string;
-  direction: string;
-  amount_paise: number;
-  balance_after_paise: number;
-  source?: string | null;
-  reference?: string | null;
-  note?: string | null;
-  created_at: string;
-}
-
 export interface StorefrontOrderRecord {
   id: string;
   number: string;
@@ -318,10 +309,14 @@ export interface StorefrontOrderRecord {
   delivery_fee_paise: number;
   packaging_fee_paise?: number | null;
   discount_paise: number;
+  gift_card_discount_paise?: number | null;
+  payable_total_paise?: number | null;
   tax_paise?: number | null;
   cgst_paise?: number | null;
   sgst_paise?: number | null;
   igst_paise?: number | null;
+  cess_paise?: number | null;
+  is_interstate?: boolean | null;
   cgst_pct?: number | null;
   sgst_pct?: number | null;
   igst_pct?: number | null;
@@ -349,6 +344,9 @@ export interface StorefrontOrderRecord {
   tracking_token?: string;
   delivery_staff_name?: string | null;
   delivery_staff_phone?: string | null;
+  masked_calling_enabled?: boolean | null;
+  can_call_driver?: boolean | null;
+  brand_caller_id?: string | null;
   delivery_vehicle_type?: string | null;
   delivery_vehicle_number?: string | null;
   driver_lat?: number | null;
@@ -731,7 +729,6 @@ export async function fetchCustomerMe(slug: string): Promise<{
     max_redeem_percent?: number;
   };
   returns_policy?: StorefrontReturnPolicy | null;
-  wallet_balance_paise?: number;
 } | null> {
   const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/customer/me`, {
     credentials: "include",
@@ -886,10 +883,7 @@ export const RETURN_REQUEST_TYPE_LABELS: Record<string, string> = {
 };
 
 export const RETURN_REFUND_METHOD_LABELS: Record<string, string> = {
-  original_gateway: "Original Payment Gateway",
-  store_credit_khata: "Store Wallet Credit",
-  store_wallet: "Store Wallet Credit",
-  wallet: "Store Wallet Credit",
+  original_gateway: "Original Payment Method",
   upi: "UPI Refund",
   bank_transfer: "Bank Transfer",
   cash: "Cash Refund",
@@ -999,7 +993,6 @@ export function normalizeLoyaltyProfile(
       kioskEnabled: p.kioskEnabled ?? true,
     },
     history,
-    wallet_balance_paise: Math.max(0, Number(raw?.wallet_balance_paise ?? 0)),
   };
 }
 
@@ -1013,14 +1006,17 @@ export function normalizeReturnPolicy(raw: any): StorefrontReturnPolicy {
     ? Array.from(
         new Set<string>(
           (src.allowedRefundMethods ?? src.allowed_refund_methods)
-            .map((m: unknown) => {
-              const s = String(m || "").trim();
-              return s === "store_credit_khata" ? "store_wallet" : s;
-            })
-            .filter((s: string) => Boolean(s)),
+            .map((m: unknown) => String(m || "").trim())
+            .filter(
+              (s: string) =>
+                Boolean(s) &&
+                s !== "store_wallet" &&
+                s !== "store_credit_khata" &&
+                s !== "wallet",
+            ),
         ),
       )
-    : ["original_gateway", "store_wallet", "upi"];
+    : ["original_gateway", "upi", "bank_transfer"];
   const rawStatuses = Array.isArray(src.eligibleOrderStatuses ?? src.eligible_order_statuses)
     ? (src.eligibleOrderStatuses ?? src.eligible_order_statuses)
         .map((s: any) => String(s || "").toLowerCase())
@@ -1031,7 +1027,7 @@ export function normalizeReturnPolicy(raw: any): StorefrontReturnPolicy {
     enabled,
     returnWindowDays: Math.max(1, Number(src.returnWindowDays ?? src.return_window_days ?? 7)),
     allowedRequestTypes: rawTypes.length > 0 ? rawTypes : ["return_refund"],
-    allowedRefundMethods: rawMethods.length > 0 ? rawMethods : ["store_wallet", "upi"],
+    allowedRefundMethods: rawMethods.length > 0 ? rawMethods : ["upi", "bank_transfer"],
     eligibleOrderStatuses: rawStatuses.length > 0 ? rawStatuses : ["delivered", "picked_up", "completed"],
     requirePhotoEvidence: Boolean(src.requirePhotoEvidence ?? src.require_photo_evidence ?? false),
     requireCustomerNote: Boolean(src.requireCustomerNote ?? src.require_customer_note ?? false),
@@ -1462,44 +1458,6 @@ export async function joinCustomerLoyalty(
   return { profile, bonus_awarded: bonusAwarded, message };
 }
 
-export async function fetchCustomerWallet(slug: string): Promise<{
-  wallet_balance_paise: number;
-  transactions: StorefrontWalletTransaction[];
-} | null> {
-  try {
-    const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/customer/wallet`, {
-      credentials: "include",
-      headers: authHeaders(),
-    });
-    if (!res.ok) return null;
-    const body = await res.json().catch(() => null);
-    const data = body?.data ?? {};
-    const rawTxns = Array.isArray(data.transactions)
-      ? data.transactions
-      : Array.isArray(data.wallet_transactions)
-        ? data.wallet_transactions
-        : Array.isArray(data.entries)
-          ? data.entries
-          : [];
-    const transactions: StorefrontWalletTransaction[] = rawTxns.map((t: any, idx: number) => ({
-      id: String(t?.id || `wt-${idx}`),
-      direction: String(t?.direction || "credit"),
-      amount_paise: Math.abs(Number(t?.amount_paise ?? 0)),
-      balance_after_paise: Number(t?.balance_after_paise ?? 0),
-      source: t?.source ?? null,
-      reference: t?.reference ?? null,
-      note: t?.note ?? null,
-      created_at: String(t?.created_at || new Date().toISOString()),
-    }));
-    return {
-      wallet_balance_paise: Math.max(0, Number(data.wallet_balance_paise ?? data.balance_paise ?? 0)),
-      transactions,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export async function fetchCustomerReturns(
   slug: string,
   phone?: string,
@@ -1586,7 +1544,7 @@ export async function submitOrderReturnRequest(
 
 
 // ============================================================================
-// Wave 3-B: Product Master Specs, Promotions, Gift Cards, Reviews, Subscriptions & Wallet Top-Up
+// Product Master Specs, Promotions, Gift Cards & Verified Product Reviews
 // ============================================================================
 
 export interface ProductMasterSpecRow {
@@ -1839,296 +1797,69 @@ export async function submitProductReview(
   return { ok: true, review: body?.data };
 }
 
-export type SubscriptionFrequency =
-  | "daily"
-  | "alternate_days"
-  | "weekdays"
-  | "weekends"
-  | "custom_days"
-  | "weekly";
-
-export const SUBSCRIPTION_FREQUENCY_LABELS: Record<SubscriptionFrequency, string> = {
-  daily: "Daily",
-  alternate_days: "Alternate Days",
-  weekdays: "Weekdays (Mon–Fri)",
-  weekends: "Weekends (Sat–Sun)",
-  custom_days: "Custom Days",
-  weekly: "Weekly",
-};
-
-export const SUBSCRIPTION_MORNING_SLOTS: string[] = [
-  "05:30-07:00",
-  "06:00-08:00",
-  "07:00-09:00",
-  "08:00-10:00",
-];
-
-export interface StorefrontSubscriptionSkip {
-  subscription_id?: string;
-  skip_date: string;
-  reason?: string | null;
+export interface MaskedDriverCallResult {
+  mode: "masked_bridge" | "virtual_number" | "direct";
+  brand_caller_id?: string | null;
+  virtual_number?: string | null;
+  fallback_phone?: string | null;
+  message?: string | null;
 }
 
-export interface StorefrontSubscription {
-  id: string;
-  store_id: string;
-  store_name?: string | null;
-  store_slug?: string | null;
-  customer_id: string;
-  store_item_id: string;
-  item_sku?: string | null;
-  item_name?: string | null;
-  qty: number;
-  frequency: SubscriptionFrequency | string;
-  custom_days?: number[] | null;
-  delivery_slot: string;
-  no_ring_doorstep_drop: boolean;
-  status: "active" | "paused" | "cancelled" | string;
-  start_date: string;
-  end_date?: string | null;
-  paused_from?: string | null;
-  paused_until?: string | null;
-  next_delivery_date?: string | null;
-  unit_price_snapshot_paise?: number | null;
-  discount_bps: number;
-  upcoming_skips?: StorefrontSubscriptionSkip[];
-  created_at: string;
-}
-
-export async function fetchStoreSubscriptions(slug: string): Promise<{
-  wallet_balance_paise: number;
-  subscriptions: StorefrontSubscription[];
-} | null> {
-  if (!slug.trim()) return null;
+export async function initiateMaskedDriverCall(
+  orderId: string,
+  payload: { tracking_token?: string | null; phone?: string | null } = {},
+): Promise<{ ok: true; data: MaskedDriverCallResult } | { ok: false; message: string }> {
+  const cleanOrderId = String(orderId || "").trim();
+  if (!cleanOrderId) {
+    return { ok: false, message: "Order reference is missing." };
+  }
+  const cleanToken = payload.tracking_token?.trim() || undefined;
+  const cleanPhone = payload.phone?.trim() || undefined;
   try {
-    const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions`, {
+    const res = await fetch(`/api/v1/public/orders/${encodeURIComponent(cleanOrderId)}/call-driver`, {
+      method: "POST",
       credentials: "include",
-      headers: authHeaders(),
-      cache: "no-store",
+      headers: authHeaders({
+        "Content-Type": "application/json",
+        ...(cleanToken ? { "X-Order-Tracking-Token": cleanToken } : {}),
+      }),
+      body: JSON.stringify({
+        ...(cleanToken ? { tracking_token: cleanToken } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+      }),
     });
-    if (!res.ok) return null;
-    const body = await res.json().catch(() => null);
-    const d = body?.data;
-    if (!d) return null;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        message:
+          body?.error?.message ||
+          body?.message ||
+          "Could not connect your call right now. Please try again shortly.",
+      };
+    }
+    const d = (body?.data ?? {}) as Partial<MaskedDriverCallResult>;
+    const rawMode = String(d.mode || "masked_bridge").toLowerCase();
+    const mode: MaskedDriverCallResult["mode"] =
+      rawMode === "virtual_number"
+        ? "virtual_number"
+        : rawMode === "direct"
+          ? "direct"
+          : "masked_bridge";
     return {
-      wallet_balance_paise: Math.max(0, Number(d.wallet_balance_paise ?? 0)),
-      subscriptions: Array.isArray(d.subscriptions) ? d.subscriptions : [],
+      ok: true,
+      data: {
+        mode,
+        brand_caller_id: d.brand_caller_id ?? null,
+        virtual_number: d.virtual_number ?? null,
+        fallback_phone: d.fallback_phone ?? null,
+        message: d.message ?? null,
+      },
     };
   } catch {
-    return null;
+    return {
+      ok: false,
+      message: "Network error while connecting to the delivery line. Please try again.",
+    };
   }
-}
-
-export async function fetchGlobalShopperSubscriptions(): Promise<StorefrontSubscription[]> {
-  try {
-    const res = await fetch("/api/v1/public/shopper/subscriptions", {
-      credentials: "include",
-      headers: authHeaders(),
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const body = await res.json().catch(() => null);
-    return Array.isArray(body?.data?.subscriptions) ? body.data.subscriptions : [];
-  } catch {
-    return [];
-  }
-}
-
-export interface CreateStoreSubscriptionPayload {
-  store_item_id: string;
-  qty: number;
-  frequency: SubscriptionFrequency;
-  custom_days?: number[];
-  delivery_slot?: string;
-  no_ring_doorstep_drop?: boolean;
-  start_date?: string;
-  end_date?: string | null;
-  address_id?: string | null;
-  address_snapshot?: Record<string, unknown> | null;
-  notes?: string | null;
-}
-
-export async function createStoreSubscription(
-  slug: string,
-  payload: CreateStoreSubscriptionPayload,
-): Promise<StorefrontSubscription> {
-  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions`, {
-    method: "POST",
-    credentials: "include",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not create subscription.");
-  }
-  return body.data as StorefrontSubscription;
-}
-
-export async function updateStoreSubscription(
-  slug: string,
-  subscriptionId: string,
-  payload: Partial<{
-    qty: number;
-    frequency: SubscriptionFrequency;
-    custom_days: number[] | null;
-    delivery_slot: string;
-    no_ring_doorstep_drop: boolean;
-    end_date: string | null;
-    address_id: string | null;
-    notes: string | null;
-  }>,
-): Promise<StorefrontSubscription> {
-  const res = await fetch(
-    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}`,
-    {
-      method: "PUT",
-      credentials: "include",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-    },
-  );
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not update subscription.");
-  }
-  return body.data as StorefrontSubscription;
-}
-
-export async function cancelStoreSubscription(
-  slug: string,
-  subscriptionId: string,
-): Promise<{ id: string; status: string }> {
-  const res = await fetch(
-    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}`,
-    {
-      method: "DELETE",
-      credentials: "include",
-      headers: authHeaders(),
-    },
-  );
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not cancel subscription.");
-  }
-  return body.data as { id: string; status: string };
-}
-
-export async function skipStoreSubscriptionDate(
-  slug: string,
-  subscriptionId: string,
-  skipDate: string,
-  reason?: string,
-): Promise<{ subscription_id: string; skip_date: string; skipped: boolean }> {
-  const res = await fetch(
-    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/skip`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ skip_date: skipDate, ...(reason ? { reason } : {}) }),
-    },
-  );
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not skip delivery date.");
-  }
-  return body.data as { subscription_id: string; skip_date: string; skipped: boolean };
-}
-
-export async function pauseStoreSubscription(
-  slug: string,
-  subscriptionId: string,
-  payload: { paused_from?: string; paused_until?: string } = {},
-): Promise<StorefrontSubscription> {
-  const res = await fetch(
-    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/pause`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-    },
-  );
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not pause subscription.");
-  }
-  return body.data as StorefrontSubscription;
-}
-
-export async function resumeStoreSubscription(
-  slug: string,
-  subscriptionId: string,
-  startDate?: string,
-): Promise<StorefrontSubscription> {
-  const res = await fetch(
-    `/api/v1/public/stores/${encodeURIComponent(slug)}/subscriptions/${encodeURIComponent(subscriptionId)}/resume`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(startDate ? { start_date: startDate } : {}),
-    },
-  );
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not resume subscription.");
-  }
-  return body.data as StorefrontSubscription;
-}
-
-export interface WalletTopupIntent {
-  intent_id: string;
-  gateway_order_id: string;
-  provider: string;
-  amount_paise: number;
-  status: string;
-}
-
-export async function initiateWalletTopup(
-  slug: string,
-  amountPaise: number,
-  provider: "razorpay" | "phonepe" | "paytm" | "stripe" | "upi" = "upi",
-): Promise<WalletTopupIntent> {
-  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/wallet/topup/initiate`, {
-    method: "POST",
-    credentials: "include",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ amount_paise: Math.round(amountPaise), provider }),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not initiate wallet top-up.");
-  }
-  return body.data as WalletTopupIntent;
-}
-
-export async function verifyWalletTopup(
-  slug: string,
-  payload: { intent_id: string; gateway_payment_id: string; signature?: string },
-): Promise<{
-  ok: boolean;
-  already_verified: boolean;
-  intent_id: string;
-  credited_paise?: number;
-  balance_paise: number;
-}> {
-  const res = await fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/wallet/topup/verify`, {
-    method: "POST",
-    credentials: "include",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error?.message || body?.message || "Could not verify wallet top-up.");
-  }
-  return body.data as {
-    ok: boolean;
-    already_verified: boolean;
-    intent_id: string;
-    credited_paise?: number;
-    balance_paise: number;
-  };
 }

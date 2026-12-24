@@ -75,7 +75,15 @@ class PublicShopController
                 ->whereNotNull('stores.public_slug')
                 ->where(function ($qb): void {
                     $qb->whereNull('stores.location_role')
-                        ->orWhereNotIn('stores.location_role', ['warehouse', 'dark_store']);
+                        ->orWhereNotIn('stores.location_role', ['warehouse', 'dark_store'])
+                        ->orWhere(function ($w): void {
+                            $w->whereIn('stores.location_role', ['warehouse', 'dark_store'])
+                                ->where('stores.accepts_online_orders', true)
+                                ->where(function ($wt): void {
+                                    $wt->whereNull('stores.warehouse_type')
+                                        ->orWhere('stores.warehouse_type', '!=', 'in_store_hub');
+                                });
+                        });
                 });
 
             if ($city !== '') {
@@ -108,6 +116,8 @@ class PublicShopController
                 'stores.lng',
                 'stores.timezone',
                 'stores.settings',
+                'stores.location_role',
+                'stores.warehouse_type',
                 'stores.service_radius_km',
                 'stores.serviceable_pincodes',
                 'stores.accepts_online_orders',
@@ -178,7 +188,14 @@ class PublicShopController
                     ? (is_string($rawTs) ? (json_decode($rawTs, true) ?: []) : (array) $rawTs)
                     : [];
             }
-            $poolAvailabilityByStoreId = $fulfillmentRouter->evaluatePoolAvailabilityBatch($stores, $tenantSettingsByTid);
+            $poolAvailabilityByStoreId = $fulfillmentRouter->evaluatePoolAvailabilityBatch(
+                $stores,
+                $tenantSettingsByTid,
+                null,
+                $pincode !== '' ? $pincode : null,
+                $hasCoords ? $userLat : null,
+                $hasCoords ? $userLng : null,
+            );
 
             $enriched = [];
             foreach ($stores as $store) {
@@ -199,10 +216,37 @@ class PublicShopController
                         : (array) $rawTenantSettings;
                 }
 
+                $isWarehouseNode = in_array(strtolower(trim((string) ($store->location_role ?? 'store'))), ['warehouse', 'dark_store'], true);
+                if ($isWarehouseNode) {
+                    $tProfile = is_array($tenantSettings['profile'] ?? null) ? $tenantSettings['profile'] : [];
+                    $rawFulfillSource = strtolower(trim((string) ($tProfile['online_fulfillment_source'] ?? ($tenantSettings['online_fulfillment_source'] ?? 'stores'))));
+                    if (! in_array($rawFulfillSource, ['warehouses', 'dark_stores', 'smart_auto', 'warehouse_then_store', 'dark_store_then_store'], true)) {
+                        continue;
+                    }
+                }
+
                 if ($pincode !== '') {
-                    $serviceablePins = is_array($store->serviceable_pincodes) ? $store->serviceable_pincodes : [];
+                    $allPins = [];
+                    $whCfg = is_array($settings['warehouse'] ?? null) ? $settings['warehouse'] : [];
+                    foreach ([$store->serviceable_pincodes ?? null, $whCfg['serviceable_pincodes'] ?? null, $settings['serviceable_pincodes'] ?? null] as $rawPins) {
+                        if (is_array($rawPins)) {
+                            foreach ($rawPins as $p) {
+                                $cp = trim((string) $p);
+                                if ($cp !== '') {
+                                    $allPins[] = $cp;
+                                }
+                            }
+                        } elseif (is_string($rawPins) && trim($rawPins) !== '') {
+                            foreach (preg_split('/[\s,;]+/', trim($rawPins)) ?: [] as $p) {
+                                $cp = trim($p);
+                                if ($cp !== '') {
+                                    $allPins[] = $cp;
+                                }
+                            }
+                        }
+                    }
                     $pinMatched = trim((string) ($store->pincode ?? '')) === $pincode
-                        || in_array($pincode, array_map('strval', $serviceablePins), true)
+                        || in_array($pincode, $allPins, true)
                         || isset($zoneMatchStoreIds[(string) $store->id]);
                     if (! $pinMatched) {
                         continue;
@@ -225,7 +269,23 @@ class PublicShopController
                     }
                 }
 
-                $avail = $poolAvailabilityByStoreId[(string) $store->id] ?? $fulfillmentRouter->evaluatePoolAvailability($store);
+                $whCfgForRad = is_array($settings['warehouse'] ?? null) ? $settings['warehouse'] : [];
+                $storeServiceRadiusRaw = $store->service_radius_km
+                    ?? ($whCfgForRad['delivery_radius_km'] ?? ($settings['delivery_radius_km'] ?? null));
+                $storeServiceRadius = is_numeric($storeServiceRadiusRaw) && (float) $storeServiceRadiusRaw > 0
+                    ? (float) $storeServiceRadiusRaw
+                    : null;
+                if ($hasCoords && $storeServiceRadius !== null && $distanceKm !== null && $distanceKm > $storeServiceRadius + 0.0001) {
+                    continue;
+                }
+
+                $avail = $poolAvailabilityByStoreId[(string) $store->id] ?? $fulfillmentRouter->evaluatePoolAvailability(
+                    $store,
+                    null,
+                    $pincode !== '' ? $pincode : null,
+                    $hasCoords ? $userLat : null,
+                    $hasCoords ? $userLng : null,
+                );
                 $isOpenNow = (bool) ($avail['open_now'] ?? true);
                 if ($openNowOnly && ! $isOpenNow) {
                     continue;
@@ -284,9 +344,11 @@ class PublicShopController
 
                 $enriched[] = [
                     '_total_count' => $totalCount,
+                    '_is_warehouse' => $isWarehouseNode,
                     'id' => (string) $store->id,
                     'tenant_id' => (string) $store->tenant_id,
                     'name' => is_string($displayName) && trim($displayName) !== '' ? trim($displayName) : (string) $store->name,
+                    'location_role' => $isWarehouseNode ? 'warehouse' : 'store',
                     'public_slug' => (string) $resolvedSlug,
                     'raw_public_slug' => (string) $store->public_slug,
                     'address_line' => $store->address_line ?: ($settings['tenant']['registeredAddress'] ?? null),
@@ -318,6 +380,45 @@ class PublicShopController
                 ];
             }
 
+            // Deduplicate standalone darkstores: suppress a darkstore when the same tenant already has a matched
+            // retail store in the same city / within 60 km, while surfacing darkstore-only cities cleanly!
+            $retailByTenant = [];
+            foreach ($enriched as $entry) {
+                if (empty($entry['_is_warehouse'])) {
+                    $retailByTenant[$entry['tenant_id']][] = $entry;
+                }
+            }
+            $enriched = array_values(array_filter($enriched, function (array $entry) use ($retailByTenant): bool {
+                if (empty($entry['_is_warehouse'])) {
+                    return true;
+                }
+                $peerRetail = $retailByTenant[$entry['tenant_id']] ?? [];
+                if ($peerRetail === []) {
+                    return true;
+                }
+                $wCity = strtolower(trim((string) ($entry['city'] ?? '')));
+                $wLat = is_numeric($entry['lat'] ?? null) ? (float) $entry['lat'] : null;
+                $wLng = is_numeric($entry['lng'] ?? null) ? (float) $entry['lng'] : null;
+
+                foreach ($peerRetail as $r) {
+                    $rLat = is_numeric($r['lat'] ?? null) ? (float) $r['lat'] : null;
+                    $rLng = is_numeric($r['lng'] ?? null) ? (float) $r['lng'] : null;
+                    if ($wLat !== null && $wLng !== null && $rLat !== null && $rLng !== null) {
+                        if ($this->haversineKm($wLat, $wLng, $rLat, $rLng) <= FulfillmentRouter::MULTI_CITY_DISTANCE_KM) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+                    $rCity = strtolower(trim((string) ($r['city'] ?? '')));
+                    if ($wCity === '' || $rCity === '' || $wCity === $rCity) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }));
+
             usort($enriched, static function (array $a, array $b) use ($sortParam, $hasCoords): int {
                 if ($sortParam === 'distance' && $hasCoords) {
                     $da = $a['distance_km'] ?? INF;
@@ -340,7 +441,7 @@ class PublicShopController
             });
 
             $rows = array_map(static function (array $row): array {
-                unset($row['_total_count']);
+                unset($row['_total_count'], $row['_is_warehouse']);
 
                 return $row;
             }, $enriched);

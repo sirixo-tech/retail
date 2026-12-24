@@ -60,7 +60,6 @@ use App\Modules\Orders\Http\Controllers\DeliveryTimeSlotController;
 use App\Modules\Orders\Http\Controllers\OrderReturnController;
 use App\Modules\Orders\Http\Controllers\ProjectFlowController;
 use App\Modules\Orders\Http\Controllers\ProjectOpsController;
-use App\Modules\Orders\Http\Controllers\SubscriptionController;
 use App\Modules\Organizations\Http\Controllers\OrganizationCentralSupplyController;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Payments\Http\Controllers\WebhookController;
@@ -83,6 +82,7 @@ use App\Modules\Pos\Http\Controllers\EInvoiceController;
 use App\Modules\Pos\Http\Controllers\EWayBillController;
 use App\Modules\Pos\Http\Controllers\KioskAppController;
 use App\Modules\Pos\Http\Controllers\KioskPublicController;
+use App\Modules\Pos\Http\Controllers\MaskedCallingController;
 use App\Modules\Pos\Http\Controllers\OfflineSalesController;
 use App\Modules\Pos\Http\Controllers\PosAppController;
 use App\Modules\Pos\Http\Controllers\PosHoldController;
@@ -154,7 +154,6 @@ Route::prefix('public/shopper')->group(function (): void {
     Route::get('deletion-request', [GlobalShopperController::class, 'getDeletionRequest'])->middleware('throttle:60,1');
     Route::post('deletion-request', [GlobalShopperController::class, 'submitDeletionRequest'])->middleware('throttle:20,1');
     Route::delete('deletion-request', [GlobalShopperController::class, 'cancelDeletionRequest'])->middleware('throttle:20,1');
-    Route::get('subscriptions', [SubscriptionController::class, 'globalShopperIndex'])->middleware('throttle:60,1');
 });
 
 // Hardware Vehicle GPS Telematics Ingestion (HMAC-SHA256 ±5m replay guard OR per-device Bearer token)
@@ -206,22 +205,12 @@ Route::get('public/stores/{slug}/promotions', [PromotionController::class, 'publ
 Route::post('public/stores/{slug}/gift-cards/lookup', [GiftCardController::class, 'publicLookup'])->middleware('throttle:30,1');
 Route::get('public/stores/{slug}/products/{item}/reviews', [ProductReviewController::class, 'publicIndex'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/products/{item}/reviews', [ProductReviewController::class, 'publicStore'])->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/wallet/topup/initiate', [SubscriptionController::class, 'initiateWalletTopup'])->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/wallet/topup/verify', [SubscriptionController::class, 'verifyWalletTopup'])->middleware('throttle:20,1');
-Route::get('public/stores/{slug}/subscriptions', [SubscriptionController::class, 'publicIndex'])->middleware('throttle:60,1');
-Route::post('public/stores/{slug}/subscriptions', [SubscriptionController::class, 'publicStore'])->middleware('throttle:20,1');
-Route::put('public/stores/{slug}/subscriptions/{subscription}', [SubscriptionController::class, 'publicUpdate'])->whereUuid('subscription')->middleware('throttle:20,1');
-Route::delete('public/stores/{slug}/subscriptions/{subscription}', [SubscriptionController::class, 'publicDestroy'])->whereUuid('subscription')->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/subscriptions/{subscription}/skip', [SubscriptionController::class, 'publicSkip'])->whereUuid('subscription')->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/subscriptions/{subscription}/pause', [SubscriptionController::class, 'publicPause'])->whereUuid('subscription')->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/subscriptions/{subscription}/resume', [SubscriptionController::class, 'publicResume'])->whereUuid('subscription')->middleware('throttle:20,1');
 Route::get('public/stores/{slug}/serviceability', [PublicShopController::class, 'serviceability'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/cart/quote', [StorefrontCustomerController::class, 'quoteCart'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/recommendations', [RecommendationRuleController::class, 'publicResolve'])->middleware('throttle:60,1');
 Route::get('public/stores/{slug}/customer/me', [StorefrontCustomerController::class, 'me'])->middleware('throttle:60,1');
 Route::get('public/stores/{slug}/customer/loyalty', [StorefrontCustomerController::class, 'loyaltyDetails'])->middleware('throttle:60,1');
 Route::post('public/stores/{slug}/customer/loyalty/join', [StorefrontCustomerController::class, 'joinLoyalty'])->middleware('throttle:20,1');
-Route::get('public/stores/{slug}/customer/wallet', [StorefrontCustomerController::class, 'wallet'])->middleware('throttle:60,1');
 Route::put('public/stores/{slug}/customer/profile', [StorefrontCustomerController::class, 'updateProfile'])->middleware('throttle:30,1');
 Route::post('public/stores/{slug}/customer/logout', [StorefrontCustomerController::class, 'logout'])->middleware('throttle:30,1');
 Route::get('public/stores/{slug}/customer/addresses', [StorefrontCustomerController::class, 'listAddresses'])->middleware('throttle:60,1');
@@ -254,6 +243,8 @@ Route::post('public/orders/track', [SaleController::class, 'track'])->middleware
 Route::post('public/orders/{order}/substitution', [ProjectFlowController::class, 'substitute'])->middleware('throttle:20,1');
 Route::get('public/orders/messages', [DeliveryDeskController::class, 'publicMessages'])->middleware('throttle:30,1');
 Route::post('public/orders/messages', [DeliveryDeskController::class, 'publicSend'])->middleware('throttle:20,1');
+Route::post('public/orders/{order}/call-driver', [MaskedCallingController::class, 'customerCallDriver'])->middleware('throttle:20,1');
+Route::post('webhooks/telephony/{provider}', [MaskedCallingController::class, 'handleWebhook'])->middleware('throttle:webhooks');
 
 // Driver PWA Mobile App Endpoints (Strict Email + Password + Delivery Permission Token Auth)
 Route::post('driver-pwa/auth', [DeliveryDeskController::class, 'driverPwaAuth'])->middleware('throttle:login');
@@ -273,6 +264,7 @@ Route::post('driver-pwa/orders/{order}/proof-photo', [DeliveryDeskController::cl
 Route::put('driver-pwa/settings', [DeliveryDeskController::class, 'driverPwaUpdateSettings']);
 Route::get('driver-pwa/orders/{order}/messages', [DeliveryDeskController::class, 'driverPwaMessages']);
 Route::post('driver-pwa/orders/{order}/messages', [DeliveryDeskController::class, 'driverPwaReply']);
+Route::post('driver-pwa/orders/{order}/call-customer', [MaskedCallingController::class, 'driverCallCustomer'])->middleware('throttle:20,1');
 Route::post('driver-pwa/push-tokens', [DeliveryDeskController::class, 'driverPwaRegisterPushToken']);
 Route::delete('driver-pwa/push-tokens', [DeliveryDeskController::class, 'driverPwaUnregisterPushToken']);
 Route::get('public/orders/{order}/payment-status', [SaleController::class, 'paymentStatus'])->middleware('throttle:40,1');
@@ -364,6 +356,7 @@ Route::prefix('kiosk')->middleware(['auth', 'entitlement:module.kiosk'])->group(
 });
 // W5.4 (D13): Autonomous Print Agent v2 endpoints (authenticated by hashed printers.device_token_hash)
 Route::prefix('agent')->group(function (): void {
+    Route::post('claim-handoff', [PrintAgentController::class, 'claimHandoff'])->middleware('throttle:20,1');
     Route::post('print-jobs/poll', [PrintAgentController::class, 'poll']);
     Route::post('print-jobs/{job}/ack', [PrintAgentController::class, 'ack']);
     Route::post('heartbeat', [PrintAgentController::class, 'heartbeat']);
@@ -535,6 +528,9 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::get('platform/logs', [BillingController::class, 'platformLogs'])->middleware('platform.perm:logs.view,support.view');
     Route::get('platform/settings', [BillingController::class, 'platformSettings'])->middleware('platform.perm:settings.view,settings.manage,gateways.manage');
     Route::put('platform/settings', [BillingController::class, 'updatePlatformSettings'])->middleware('platform.perm:settings.manage,gateways.manage');
+    Route::get('platform/settings/voice-calling', [MaskedCallingController::class, 'showPlatformSettings'])->middleware('platform.perm:settings.view,settings.manage');
+    Route::put('platform/settings/voice-calling', [MaskedCallingController::class, 'updatePlatformSettings'])->middleware('platform.perm:settings.manage');
+    Route::post('platform/settings/voice-calling/test', [MaskedCallingController::class, 'testPlatformCall'])->middleware('platform.perm:settings.manage');
     Route::put('platform/landing-cms', [BillingController::class, 'updateLandingCms'])->middleware('platform.perm:settings.manage');
     Route::post('platform/mail/test', [BillingController::class, 'testMail'])->middleware('platform.perm:settings.manage');
     Route::post('platform/email-templates/test', [BillingController::class, 'testEmailTemplate'])->middleware('platform.perm:settings.manage');
@@ -1091,6 +1087,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('printers/discover', [PrinterController::class, 'discover'])->middleware('perm:settings.printer');
         Route::post('printers/pair', [PrinterController::class, 'pairSubmit'])->middleware('perm:settings.printer');
         Route::post('printers/pair-code', [PrinterController::class, 'pairInitiate'])->middleware('perm:settings.printer');
+        Route::post('printers/pair-handoff', [PrintAgentController::class, 'pairHandoff'])->middleware('perm:settings.printer,pos.sell,orders.manage');
         Route::put('printers/{printer}', [PrinterController::class, 'update'])->middleware('perm:settings.printer');
         Route::delete('printers/{printer}', [PrinterController::class, 'destroy'])->middleware('perm:settings.printer');
         Route::post('printers/{printer}/test-print', [PrinterController::class, 'testPrint'])->middleware('perm:settings.printer');
@@ -1106,6 +1103,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
 
     Route::middleware('module:orders')->group(function () {
         Route::get('orders/{order}', [SaleController::class, 'show'])->middleware('perm:orders.view,orders.manage,orders.delivery,delivery.dispatch,pos.sell');
+        Route::get('orders/{order}/call-logs', [MaskedCallingController::class, 'orderCallLogs'])->middleware('perm:orders.view,orders.manage,orders.delivery,delivery.dispatch,pos.sell');
         Route::post('orders/{order}/transitions', [SaleController::class, 'transition'])->middleware('perm:orders.manage,pos.sell');
         Route::patch('orders/{order}/estimated-delivery', [SaleController::class, 'updateEstimatedDelivery'])->middleware('perm:orders.manage,pos.sell');
         Route::post('orders/{order}/cancel', [SaleController::class, 'cancelOrder'])->middleware('perm:orders.manage,pos.sell');
@@ -1516,6 +1514,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
 
         // Pack 2: Promotions Engine (BOGO / Buy X Get Y / Slab / Bundle / Happy Hour / Freebies)
         Route::get('promotions', [PromotionController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
+        Route::get('promotions/{promotion}', [PromotionController::class, 'show'])->whereUuid('promotion')->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
         Route::post('promotions', [PromotionController::class, 'store'])->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
         Route::match(['put', 'patch'], 'promotions/{promotion}', [PromotionController::class, 'update'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
         Route::post('promotions/{promotion}/toggle', [PromotionController::class, 'toggle'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
@@ -1550,12 +1549,6 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::delete('reviews/{review}', [ProductReviewController::class, 'destroy'])->whereUuid('review')->middleware('perm:storefront.manage,catalog.manage');
     });
 
-    // Pack 3: Daily Essentials / Milk Subscriptions Console & Morning Run Dispatch
-    Route::middleware('module:online_store,orders,delivery')->group(function () {
-        Route::get('subscriptions', [SubscriptionController::class, 'index'])->middleware('perm:orders.view,orders.manage,storefront.manage,delivery.dispatch');
-        Route::get('subscriptions/morning-forecast', [SubscriptionController::class, 'morningForecast'])->middleware('perm:orders.view,orders.manage,storefront.manage,delivery.dispatch');
-        Route::post('subscriptions/dispatch-morning-run', [SubscriptionController::class, 'dispatchMorningRun'])->middleware('perm:orders.manage,delivery.dispatch,delivery.dashboard');
-    });
     Route::get('gateways', [GatewayController::class, 'index'])->middleware('perm:settings.gateways,pos.sell,storefront.manage');
     Route::match(['patch', 'put'], 'gateways/{provider}', [GatewayController::class, 'update'])->middleware('perm:settings.gateways');
     Route::put('gateways/{provider}/credentials', [GatewayController::class, 'credentials'])->middleware('perm:settings.gateways');

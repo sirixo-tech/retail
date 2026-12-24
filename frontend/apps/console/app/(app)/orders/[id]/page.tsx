@@ -127,6 +127,19 @@ type OrderReturnSummary = {
   lines?: OrderReturnLine[];
 };
 
+type MaskedCallLog = {
+  id: string;
+  provider?: string | null;
+  direction?: string | null;
+  caller_role?: string | null;
+  callee_role?: string | null;
+  status?: string | null;
+  duration_seconds?: number | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  created_at?: string | null;
+};
+
 type OrderDetail = {
   id: string;
   number: string;
@@ -156,6 +169,7 @@ type OrderDetail = {
   sale_id?: string | null;
   eway_bill_no?: string | null;
   eway_bill_valid_until?: string | null;
+  eway_bill_threshold_paise?: number | null;
   transporter_id?: string | null;
   transporter_name?: string | null;
   transport_mode?: string | null;
@@ -213,6 +227,7 @@ type OrderDetail = {
     phone?: string | null;
     email?: string | null;
     gstin?: string | null;
+    eway_bill_threshold_paise?: number | null;
   } | null;
 };
 
@@ -408,13 +423,59 @@ function returnRequestTypeLabel(type?: string | null): string {
 function formatReturnMethodLabel(method?: string | null): string {
   const key = (method || "").toLowerCase();
   if (key === "original_gateway") return "Original Payment Gateway";
-  if (key === "store_wallet" || key === "store_credit_khata" || key === "store_credit") {
-    return "Store Credit / Wallet";
+  if (key === "store_credit_khata" || key === "store_credit") {
+    return "Store Credit";
   }
   if (key === "upi") return "Manual UPI";
   if (key === "bank_transfer") return "Bank Transfer";
   if (key === "cash") return "Cash";
   return key ? key.replaceAll("_", " ") : "—";
+}
+
+function formatCallDirectionLabel(log: MaskedCallLog): string {
+  const caller = String(log.caller_role || "").toLowerCase();
+  const callee = String(log.callee_role || "").toLowerCase();
+  if (caller === "driver" || callee === "customer") return "Driver → Customer";
+  if (caller === "customer" || callee === "driver") return "Customer → Driver";
+  const dir = String(log.direction || "").toLowerCase();
+  if (dir.includes("driver_to_customer") || dir === "outbound_driver") return "Driver → Customer";
+  if (dir.includes("customer_to_driver") || dir === "inbound_customer" || dir === "inbound") return "Customer → Driver";
+  return "Masked Call";
+}
+
+function formatCallDuration(seconds?: number | null): string {
+  const sec = Number(seconds ?? 0);
+  if (!Number.isFinite(sec) || sec <= 0) return "—";
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+function callStatusPill(status?: string | null): { label: string; cls: string } {
+  const key = String(status || "initiated").toLowerCase();
+  if (key === "completed" || key === "answered") {
+    return {
+      label: key === "answered" ? "Answered" : "Completed",
+      cls: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300",
+    };
+  }
+  if (key === "in_progress" || key === "ringing" || key === "bridging" || key === "initiated" || key === "queued") {
+    return {
+      label: key.replaceAll("_", " "),
+      cls: "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300",
+    };
+  }
+  if (key === "failed" || key === "busy" || key === "no_answer" || key === "canceled" || key === "cancelled") {
+    return {
+      label: key.replaceAll("_", " "),
+      cls: "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300",
+    };
+  }
+  return {
+    label: key.replaceAll("_", " "),
+    cls: "border-line bg-bg text-muted",
+  };
 }
 
 function isCodOrderPayment(method?: string | null): boolean {
@@ -446,13 +507,14 @@ export default function OrderDetailPage() {
 
   // Order Returns & Refunds state
   const [fallbackReturns, setFallbackReturns] = useState<OrderReturnSummary[]>([]);
+  const [callLogs, setCallLogs] = useState<MaskedCallLog[]>([]);
   const [returnBusyId, setReturnBusyId] = useState<string | null>(null);
   const [rejectModalTarget, setRejectModalTarget] = useState<OrderReturnSummary | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState("");
   const [inspectModalTarget, setInspectModalTarget] = useState<OrderReturnSummary | null>(null);
   const [inspectLineQtys, setInspectLineQtys] = useState<Record<string, { restock: string; damaged: string }>>({});
   const [inspectRefundMethod, setInspectRefundMethod] = useState<
-    "original_gateway" | "store_wallet" | "upi" | "bank_transfer" | "cash"
+    "original_gateway" | "upi" | "bank_transfer" | "cash"
   >("original_gateway");
   const [inspectRefundRef, setInspectRefundRef] = useState("");
   const [inspectNotes, setInspectNotes] = useState("");
@@ -473,7 +535,7 @@ export default function OrderDetailPage() {
     if (!orderId) return;
     if (!silent) setLoading(true);
     try {
-      const [orderRes, ridersRes, driversRes, returnsRes] = await Promise.all([
+      const [orderRes, ridersRes, driversRes, returnsRes, callLogsRes] = await Promise.all([
         fetch(`/api/v1/orders/${encodeURIComponent(orderId)}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -490,6 +552,11 @@ export default function OrderDetailPage() {
           signal,
         }).catch(() => null),
         fetch(`/api/v1/order-returns?order_id=${encodeURIComponent(orderId)}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+          signal,
+        }).catch(() => null),
+        fetch(`/api/v1/orders/${encodeURIComponent(orderId)}/call-logs`, {
           credentials: "include",
           headers: { Accept: "application/json" },
           signal,
@@ -534,6 +601,24 @@ export default function OrderDetailPage() {
           data?: { drivers?: DriverDirectoryRow[] };
         };
         setDriverDirectory(dBody.data?.drivers ?? []);
+      }
+
+      if (callLogsRes && callLogsRes.ok) {
+        const cBody = (await callLogsRes.json().catch(() => null)) as {
+          data?: MaskedCallLog[] | { logs?: MaskedCallLog[]; call_logs?: MaskedCallLog[]; items?: MaskedCallLog[] };
+        } | null;
+        const rows = Array.isArray(cBody?.data)
+          ? cBody.data
+          : Array.isArray(cBody?.data?.logs)
+            ? cBody.data.logs
+            : Array.isArray(cBody?.data?.call_logs)
+              ? cBody.data.call_logs
+              : Array.isArray(cBody?.data?.items)
+                ? cBody.data.items
+                : [];
+        setCallLogs(rows);
+      } else if (callLogsRes && callLogsRes.status === 404) {
+        setCallLogs([]);
       }
     } finally {
       if (!silent) setLoading(false);
@@ -649,8 +734,6 @@ export default function OrderDetailPage() {
     const rawMethod = (rma.refund_method || "").toLowerCase();
     if (rawMethod === "original_gateway" && !cod) {
       setInspectRefundMethod("original_gateway");
-    } else if (rawMethod === "store_wallet" || rawMethod === "store_credit_khata") {
-      setInspectRefundMethod("store_wallet");
     } else if (rawMethod === "upi" || rawMethod === "bank_transfer" || rawMethod === "cash") {
       setInspectRefundMethod(rawMethod);
     } else {
@@ -1158,7 +1241,10 @@ export default function OrderDetailPage() {
                   <span>Tax Invoice PDF</span>
                 </a>
               ) : null}
-              {order.sale_id && (order.total_paise >= 5000000 || order.eway_bill_no) ? (
+              {order.sale_id &&
+              (order.total_paise >=
+                (order.store?.eway_bill_threshold_paise ?? order.eway_bill_threshold_paise ?? 5000000) ||
+                order.eway_bill_no) ? (
                 <>
                   <a
                     href={`/api/v1/sales/${encodeURIComponent(order.sale_id)}/eway-bill.json`}
@@ -2132,6 +2218,52 @@ export default function OrderDetailPage() {
                 {payMeta.label}
               </div>
             </div>
+
+            {/* Compact Masked Delivery Call Logs Card (Hidden when empty/404) */}
+            {callLogs.length > 0 ? (
+              <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Phone size={15} className="text-accent" />
+                    <h2 className="text-[14.5px] font-semibold text-ink">Delivery Call Logs</h2>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <ShieldCheck size={11} />
+                    Masked
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-muted">
+                  Routed via company delivery line — personal mobile numbers are protected.
+                </p>
+                <div className="divide-y divide-line/70 rounded-xl border border-line bg-bg/50">
+                  {callLogs.map((log) => {
+                    const pill = callStatusPill(log.status);
+                    return (
+                      <div key={log.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-[12px]">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-ink">
+                            {formatCallDirectionLabel(log)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-muted">
+                            {formatDateTime(log.started_at || log.created_at)}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-col items-end gap-1">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-semibold capitalize ${pill.cls}`}
+                          >
+                            {pill.label}
+                          </span>
+                          <span className="num text-[11px] font-medium text-muted">
+                            {formatCallDuration(log.duration_seconds)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
@@ -2309,7 +2441,6 @@ export default function OrderDetailPage() {
                     <option value="original_gateway" disabled={isCodOrderPayment(order.payment_method)}>
                       Original Payment Gateway {isCodOrderPayment(order.payment_method) ? "(Disabled for COD)" : ""}
                     </option>
-                    <option value="store_wallet">Store Credit / Wallet</option>
                     <option value="upi">Manual UPI</option>
                     <option value="bank_transfer">Bank Transfer</option>
                     <option value="cash">Cash</option>

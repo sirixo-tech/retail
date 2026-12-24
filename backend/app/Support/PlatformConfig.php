@@ -17,6 +17,8 @@ class PlatformConfig
         'auth_token',
         'auth_key',
         'api_key',
+        'api_token',
+        'sr_api_key',
         'server_api_key',
         'access_key',
         'app_secret',

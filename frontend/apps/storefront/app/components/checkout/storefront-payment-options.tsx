@@ -30,11 +30,8 @@ interface StorefrontPaymentOptionsProps {
   addressLabel: string;
   addressFull: string;
   enabledGateways: PaymentMethodKey[];
-  walletTenderEnabled?: boolean;
-  walletBalancePaise?: number;
   giftCardCode?: string | null;
   giftCardDiscountPaise?: number;
-  isCustomerAuthenticated?: boolean;
   submitting: boolean;
   errorMessage?: string | null;
   onBack: () => void;
@@ -43,7 +40,7 @@ interface StorefrontPaymentOptionsProps {
 }
 
 const PREPAID_META: Record<
-  Exclude<PaymentMethodKey, "cod" | "wallet">,
+  Exclude<PaymentMethodKey, "cod">,
   {
     title: string;
     subtitle: string;
@@ -92,11 +89,8 @@ export function StorefrontPaymentOptions({
   addressLabel,
   addressFull,
   enabledGateways,
-  walletTenderEnabled = false,
-  walletBalancePaise = 0,
   giftCardCode = null,
   giftCardDiscountPaise = 0,
-  isCustomerAuthenticated = false,
   submitting,
   errorMessage,
   onBack,
@@ -106,28 +100,22 @@ export function StorefrontPaymentOptions({
   const prepaidGateways = useMemo(
     () =>
       enabledGateways.filter(
-        (g): g is Exclude<PaymentMethodKey, "cod" | "wallet"> =>
+        (g): g is Exclude<PaymentMethodKey, "cod"> =>
           g === "razorpay" || g === "phonepe" || g === "paytm" || g === "stripe",
       ),
     [enabledGateways],
   );
   const hasCod = enabledGateways.includes("cod");
-  const safeWalletBalance = Math.max(0, Math.round(Number(walletBalancePaise) || 0));
-  const showWalletOption = Boolean(
-    walletTenderEnabled && isCustomerAuthenticated && safeWalletBalance > 0,
-  );
-  const canPayWithWallet = showWalletOption && safeWalletBalance >= totalPaise;
-  const walletShortfallPaise = Math.max(0, totalPaise - safeWalletBalance);
+  const coveredFullyByGiftCard = giftCardDiscountPaise > 0 && totalPaise === 0;
 
   const selectableGateways = useMemo<PaymentMethodKey[]>(() => {
     const list: PaymentMethodKey[] = [...prepaidGateways];
-    if (canPayWithWallet) list.push("wallet");
     if (hasCod) list.push("cod");
     return list;
-  }, [prepaidGateways, canPayWithWallet, hasCod]);
+  }, [prepaidGateways, hasCod]);
 
   const defaultMethod: PaymentMethodKey | null =
-    prepaidGateways[0] ?? (canPayWithWallet ? "wallet" : hasCod ? "cod" : null);
+    prepaidGateways[0] ?? (hasCod ? "cod" : null);
 
   const [selected, setSelected] = useState<PaymentMethodKey | null>(defaultMethod);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
@@ -289,7 +277,7 @@ export function StorefrontPaymentOptions({
                 -{formatPaise(giftCardDiscountPaise, currencySymbol)}
               </span>
             </div>
-            {totalPaise === 0 ? (
+            {coveredFullyByGiftCard ? (
               <div className="space-y-2.5">
                 <p className="text-[12px] font-medium opacity-90">
                   Your gift card covers 100% of this order! No additional payment is needed.
@@ -301,15 +289,19 @@ export function StorefrontPaymentOptions({
                   className="flex h-11 w-full items-center justify-center gap-2 rounded-xl text-[14px] font-extrabold text-white shadow-xs transition hover:opacity-95 disabled:opacity-60 cursor-pointer"
                   style={{ backgroundColor: palette.success }}
                 >
-                  {submitting ? "Completing order..." : `Complete Order (${formattedTotal} Payable)`}
+                  {submitting ? "Completing order..." : `Complete Order via Gift Card (${formattedTotal} Payable)`}
                 </button>
               </div>
-            ) : null}
+            ) : (
+              <p className="text-[12px] font-medium opacity-90">
+                Remaining payable balance after Gift Card: <strong>{formattedTotal}</strong>
+              </p>
+            )}
           </div>
         ) : null}
 
         {/* Empty state if store has ZERO enabled gateways */}
-        {enabledGateways.length === 0 && !showWalletOption ? (
+        {!coveredFullyByGiftCard && enabledGateways.length === 0 ? (
           <div
             className="rounded-2xl border p-8 text-center"
             style={{ backgroundColor: palette.surface, borderColor: palette.border }}
@@ -324,97 +316,8 @@ export function StorefrontPaymentOptions({
           </div>
         ) : null}
 
-        {/* Store Wallet Section (Shown when store enables wallet_tender_enabled and authenticated customer has balance) */}
-        {showWalletOption ? (
-          <section className="space-y-2.5">
-            <h2 className="text-[13.5px] font-bold" style={{ color: palette.text }}>
-              Store Wallet
-            </h2>
-            <div
-              className={`rounded-2xl border p-4 shadow-2xs transition ${
-                canPayWithWallet ? "" : "opacity-65"
-              }`}
-              style={{
-                backgroundColor: palette.surface,
-                borderColor: selected === "wallet" ? palette.primary : palette.border,
-              }}
-            >
-              <button
-                type="button"
-                disabled={!canPayWithWallet}
-                onClick={() => {
-                  if (canPayWithWallet) setSelected("wallet");
-                }}
-                className={`flex w-full items-center justify-between gap-3 text-left ${
-                  canPayWithWallet ? "cursor-pointer" : "cursor-not-allowed"
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className="flex size-10 shrink-0 items-center justify-center rounded-xl border"
-                    style={{
-                      borderColor: palette.border,
-                      backgroundColor: palette.primarySoft,
-                    }}
-                  >
-                    <Wallet className="size-5" style={{ color: palette.primary }} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[14px] font-bold" style={{ color: palette.text }}>
-                        Store Wallet
-                      </span>
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums"
-                        style={{
-                          backgroundColor: canPayWithWallet ? palette.successSoft : palette.primarySoft,
-                          color: canPayWithWallet ? palette.success : palette.muted,
-                        }}
-                      >
-                        Available: {formatPaise(safeWalletBalance, currencySymbol)}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[12px]" style={{ color: palette.muted }}>
-                      {canPayWithWallet
-                        ? "Pay instantly from your store wallet balance with zero extra fees."
-                        : `Insufficient balance — need ${formatPaise(walletShortfallPaise, currencySymbol)} more to cover ${formattedTotal}.`}
-                    </div>
-                  </div>
-                </div>
-
-                <span
-                  className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition"
-                  style={{
-                    borderColor: selected === "wallet" ? palette.primary : palette.border,
-                    backgroundColor: selected === "wallet" ? palette.primary : "transparent",
-                  }}
-                >
-                  {selected === "wallet" ? <Check className="size-3 text-white stroke-[3]" /> : null}
-                </span>
-              </button>
-
-              {selected === "wallet" && canPayWithWallet ? (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => onPay("wallet")}
-                  className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-[14px] font-bold shadow-xs transition hover:opacity-95 disabled:opacity-60 cursor-pointer tabular-nums"
-                  style={{
-                    backgroundColor: palette.primary,
-                    color: palette.primaryInk,
-                  }}
-                >
-                  {submitting
-                    ? "Debiting Store Wallet..."
-                    : `Pay ${formattedTotal} via Store Wallet`}
-                </button>
-              ) : null}
-            </div>
-          </section>
-        ) : null}
-
         {/* Online Prepaid Gateways Section */}
-        {prepaidGateways.length > 0 ? (
+        {!coveredFullyByGiftCard && prepaidGateways.length > 0 ? (
           <section className="space-y-2.5">
             <h2 className="text-[13.5px] font-bold" style={{ color: palette.text }}>
               Instant Online Payment
@@ -491,8 +394,8 @@ export function StorefrontPaymentOptions({
           </section>
         ) : null}
 
-        {/* Cash on Delivery Section (Only rendered if COD is enabled for this store) */}
-        {hasCod ? (
+        {/* Cash on Delivery Section (Only rendered if COD is enabled for this store and balance remains) */}
+        {!coveredFullyByGiftCard && hasCod ? (
           <section className="space-y-2.5">
             <h2 className="text-[13.5px] font-bold" style={{ color: palette.text }}>
               {prepaidGateways.length > 0 ? "Pay on Delivery" : "Preferred Payment"}

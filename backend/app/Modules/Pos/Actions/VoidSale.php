@@ -3,7 +3,6 @@
 namespace App\Modules\Pos\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
@@ -115,31 +114,6 @@ class VoidSale
 
             $this->loyalty->reverseSale($sale->id);
 
-            // R2-C05: Atomically credit back any wallet tender paid on this sale.
-            $walletRefundedPaise = 0;
-            if (! empty($sale->customer_id) && Schema::hasTable('customer_wallets')) {
-                $walletPaidPaise = (int) DB::table('sale_payments')
-                    ->where('sale_id', $sale->id)
-                    ->where('method', 'wallet')
-                    ->get(['amount_paise', 'change_paise'])
-                    ->sum(static fn ($p): int => max(0, (int) $p->amount_paise - (int) ($p->change_paise ?? 0)));
-                if ($walletPaidPaise > 0) {
-                    app(CustomerWalletService::class)->credit(
-                        $tenantId,
-                        (string) $sale->customer_id,
-                        $walletPaidPaise,
-                        [
-                            'store_id' => $sale->store_id ? (string) $sale->store_id : null,
-                            'source' => 'sale_void',
-                            'reference' => (string) ($sale->number ?? $sale->id),
-                            'note' => 'Voided sale refund: '.$reason,
-                            'actor_user_id' => auth()->id() ? (string) auth()->id() : null,
-                        ],
-                    );
-                    $walletRefundedPaise = $walletPaidPaise;
-                }
-            }
-
             // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
             $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(
                 $tenantId,
@@ -163,7 +137,7 @@ class VoidSale
                     'number' => $sale->number,
                     'reason' => $reason,
                     'total_paise' => (int) ($sale->total_paise ?? 0),
-                    'wallet_refunded_paise' => $walletRefundedPaise,
+                    'gift_card_restored_paise' => $giftCardRestoredPaise,
                 ]
             );
 
@@ -172,7 +146,7 @@ class VoidSale
                 'number' => $sale->number,
                 'status' => 'voided',
                 'reason' => $reason,
-                'wallet_refunded_paise' => $walletRefundedPaise,
+                'gift_card_restored_paise' => $giftCardRestoredPaise,
             ];
         });
     }

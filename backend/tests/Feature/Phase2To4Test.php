@@ -116,13 +116,33 @@ class Phase2To4Test extends TestCase
     public function test_gift_voucher_is_rejected_until_the_toggle_is_on(): void
     {
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 0])->assertCreated();
-        $body = [
+
+        // Issue a real gift card (gift_voucher_enabled defaults to true in M4)
+        $gc = $this->postJson('/api/v1/gift-cards', [
+            'initial_amount_paise' => 20000,
+        ])->assertCreated();
+        $cardCode = (string) $gc->json('data.code');
+
+        // 1. Bare gift_voucher payment without gift_card_code is rejected with 422 (M4 Bug 5)
+        $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'cash_tender_paise' => 0,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
             'payments' => [['method' => 'gift_voucher', 'amount_paise' => 10500]],
+        ])->assertStatus(422)
+            ->assertJsonPath('error.code', 'gift_card.code_required');
+
+        // 2. When gift_voucher_enabled is toggled OFF, even a valid gift_card_code is rejected with 422
+        $this->patchJson('/api/v1/tenant/operating-profile', ['gift_voucher_enabled' => false])->assertOk();
+        $body = [
+            'client_uuid' => (string) Str::uuid7(),
+            'cash_tender_paise' => 0,
+            'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
+            'payments' => [['method' => 'gift_voucher', 'amount_paise' => 10500, 'gift_card_code' => $cardCode]],
         ];
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", $body)->assertStatus(422);
+
+        // 3. Re-enabling gift_voucher_enabled allows redemption with a valid gift_card_code
         $this->patchJson('/api/v1/tenant/operating-profile', ['gift_voucher_enabled' => true])->assertOk();
         $body['client_uuid'] = (string) Str::uuid7();
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", $body)->assertCreated();

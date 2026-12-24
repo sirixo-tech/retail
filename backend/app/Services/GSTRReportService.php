@@ -158,6 +158,11 @@ class GSTRReportService
             }
         }
 
+        $storeIds = $sales->pluck('store_id')->filter()->unique()->values()->all();
+        $storesById = $storeIds !== []
+            ? DB::table('stores')->whereIn('id', $storeIds)->get(['id', 'reverse_charge_default', 'settings'])->keyBy('id')
+            : collect();
+
         $grouped = [];
 
         foreach ($sales as $sale) {
@@ -193,12 +198,19 @@ class GSTRReportService
                 ];
             }
 
+            $storeRow = $storesById->get($sale->store_id);
+            $storeSettings = $storeRow && is_string($storeRow->settings ?? null)
+                ? (json_decode((string) $storeRow->settings, true) ?: [])
+                : ($storeRow && is_array($storeRow->settings ?? null) ? $storeRow->settings : []);
+            $isReverseCharge = ($storeRow && (bool) ($storeRow->reverse_charge_default ?? false))
+                || (bool) ($storeSettings['tenant']['reverseChargeDefault'] ?? false);
+
             $grouped[$ctin]['inv'][] = [
                 'inum' => $sale->number,
                 'idt' => Carbon::parse($sale->created_at)->format('d-m-Y'),
                 'val' => round($sale->total_paise / 100, 2),
                 'pos' => substr($ctin, 0, 2),
-                'rchrg' => 'N',
+                'rchrg' => $isReverseCharge ? 'Y' : 'N',
                 'inv_typ' => 'R',
                 'itms' => $items,
             ];

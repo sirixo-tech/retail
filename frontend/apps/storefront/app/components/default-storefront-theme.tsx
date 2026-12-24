@@ -130,9 +130,6 @@ export interface DefaultThemeProduct {
   inventory_classification?: string | null;
   avg_rating?: number | null;
   review_count?: number | null;
-  is_subscribable?: boolean;
-  subscription_discount_bps?: number | null;
-  subscription_frequencies?: string[] | null;
 }
 
 export interface DefaultThemeCategory {

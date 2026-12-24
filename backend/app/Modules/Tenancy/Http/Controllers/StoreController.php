@@ -3,6 +3,7 @@
 namespace App\Modules\Tenancy\Http\Controllers;
 
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
@@ -503,6 +504,18 @@ class StoreController
                 $warehouseSettings['close_time'] = trim($explicitClose);
             }
 
+            $gstin = isset($data['gstin']) && trim((string) $data['gstin']) !== ''
+                ? strtoupper(trim((string) $data['gstin']))
+                : ($tenant->gstin ? strtoupper(trim((string) $tenant->gstin)) : null);
+            $normalizedStateCode = app(OrderTaxCalculator::class)->normalizeStateCode(
+                (string) ($data['state_code'] ?? ''),
+                (string) ($gstin ?? '')
+            );
+            $stateCode = $normalizedStateCode !== '' ? $normalizedStateCode : '29';
+            $gstPricingMode = strtolower((string) ($data['gst_pricing_mode'] ?? 'inclusive')) === 'exclusive'
+                ? 'exclusive'
+                : 'inclusive';
+
             $baseSettings = [
                 'contact_phone' => $data['contact_phone'] ?? null,
                 'contact_email' => $data['contact_email'] ?? null,
@@ -521,13 +534,20 @@ class StoreController
             if (is_array($data['settings'] ?? null)) {
                 $baseSettings = $this->mergeSettingsSafely($baseSettings, $data['settings']);
             }
+            $tenantCfg = is_array($baseSettings['tenant'] ?? null) ? $baseSettings['tenant'] : [];
+            if ($gstin !== null && $gstin !== '') {
+                $tenantCfg['gstin'] = $gstin;
+            }
+            $tenantCfg['stateCode'] = $stateCode;
+            $tenantCfg['taxCalculationMethod'] = $gstPricingMode;
+            $baseSettings['tenant'] = $tenantCfg;
 
             $store = Store::query()->create([
                 'tenant_id' => $tenantId,
                 'name' => $data['name'],
                 'code' => $code,
                 'public_slug' => $slug,
-                'gstin' => $data['gstin'] ?? $tenant->gstin,
+                'gstin' => $gstin,
                 'address_line' => $data['address_line'] ?? null,
                 'city' => $data['city'] ?? ($role === 'store' ? config('brand.default_city') : null),
                 'location_role' => $role,
@@ -536,7 +556,7 @@ class StoreController
                 'auto_approve_transfers' => $role === 'warehouse' ? $autoApproveTransfers : false,
                 'service_area_notes' => $data['service_area_notes'] ?? null,
                 'legal_entity_id' => $data['legal_entity_id'] ?? null,
-                'state_code' => $data['state_code'] ?? 'KA',
+                'state_code' => $stateCode,
                 'pincode' => $data['pincode'] ?? null,
                 'lat' => isset($data['lat']) ? (float) $data['lat'] : null,
                 'lng' => isset($data['lng']) ? (float) $data['lng'] : null,
@@ -545,7 +565,7 @@ class StoreController
                 'max_concurrent_orders' => $maxConcurrent,
                 'online_routing_priority' => $routingPriority,
                 'timezone' => $data['timezone'] ?? 'Asia/Kolkata',
-                'gst_pricing_mode' => $data['gst_pricing_mode'] ?? 'inclusive',
+                'gst_pricing_mode' => $gstPricingMode,
                 'round_to_rupee' => true,
                 'status' => 'active',
                 'is_default' => $isDefault,
@@ -810,8 +830,8 @@ class StoreController
         if (isset($data['public_slug'])) {
             $store->public_slug = strtolower($data['public_slug']);
         }
-        if (isset($data['gstin'])) {
-            $store->gstin = $data['gstin'];
+        if (array_key_exists('gstin', $data)) {
+            $store->gstin = trim((string) ($data['gstin'] ?? '')) !== '' ? strtoupper(trim((string) $data['gstin'])) : null;
         }
         if (isset($data['address_line'])) {
             $store->address_line = $data['address_line'];
@@ -820,7 +840,11 @@ class StoreController
             $store->city = $data['city'];
         }
         if (isset($data['state_code'])) {
-            $store->state_code = $data['state_code'];
+            $normState = app(OrderTaxCalculator::class)->normalizeStateCode(
+                (string) $data['state_code'],
+                (string) ($store->gstin ?? '')
+            );
+            $store->state_code = $normState !== '' ? $normState : trim((string) $data['state_code']);
         }
         if (isset($data['pincode'])) {
             $store->pincode = $data['pincode'];
@@ -847,7 +871,7 @@ class StoreController
             $store->timezone = $data['timezone'];
         }
         if (isset($data['gst_pricing_mode'])) {
-            $store->gst_pricing_mode = $data['gst_pricing_mode'];
+            $store->gst_pricing_mode = strtolower((string) $data['gst_pricing_mode']) === 'exclusive' ? 'exclusive' : 'inclusive';
         }
         if (isset($data['status'])) {
             $store->status = $data['status'];
@@ -862,6 +886,34 @@ class StoreController
         $settings = is_array($store->settings) ? $store->settings : [];
         if (array_key_exists('settings', $data) && is_array($data['settings'])) {
             $settings = $this->mergeSettingsSafely($settings, $data['settings']);
+        }
+        if (array_key_exists('gstin', $data) || array_key_exists('state_code', $data) || array_key_exists('gst_pricing_mode', $data)) {
+            $tenantCfg = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            if (array_key_exists('gstin', $data)) {
+                $tenantCfg['gstin'] = (string) ($store->gstin ?? '');
+            }
+            if (array_key_exists('state_code', $data) || array_key_exists('gstin', $data)) {
+                $normCode = app(OrderTaxCalculator::class)->normalizeStateCode(
+                    (string) ($store->state_code ?? ''),
+                    (string) ($store->gstin ?? '')
+                );
+                if ($normCode !== '') {
+                    $store->state_code = $normCode;
+                    $tenantCfg['stateCode'] = $normCode;
+                }
+            }
+            if (array_key_exists('gst_pricing_mode', $data)) {
+                $tenantCfg['taxCalculationMethod'] = $store->gst_pricing_mode === 'exclusive' ? 'exclusive' : 'inclusive';
+            }
+            $settings['tenant'] = $tenantCfg;
+        } elseif (is_array($settings['tenant'] ?? null) && isset($settings['tenant']['stateCode'])) {
+            $normFromSettings = app(OrderTaxCalculator::class)->normalizeStateCode(
+                (string) $settings['tenant']['stateCode'],
+                (string) ($settings['tenant']['gstin'] ?? $store->gstin ?? '')
+            );
+            if ($normFromSettings !== '') {
+                $settings['tenant']['stateCode'] = $normFromSettings;
+            }
         }
         if (isset($data['contact_phone'])) {
             $settings['contact_phone'] = $data['contact_phone'];

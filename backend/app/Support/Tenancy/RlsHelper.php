@@ -156,8 +156,6 @@ class RlsHelper
         'organization_kiosks',
         'organization_kiosk_slides',
         'terminal_connection_events',
-        'customer_wallets',
-        'wallet_transactions',
         'roles',
         'model_has_roles',
         'billing_payment_links',
@@ -182,13 +180,12 @@ class RlsHelper
         'recommendation_rules',
         'customer_deletion_requests',
         'promotions',
+        'promotion_redemptions',
+        'masked_call_sessions',
+        'masked_call_logs',
         'product_reviews',
         'gift_cards',
         'gift_card_transactions',
-        'customer_subscriptions',
-        'subscription_skips',
-        'subscription_runs',
-        'wallet_topup_intents',
     ];
 
     /**

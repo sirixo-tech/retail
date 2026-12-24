@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Identity\Models\User;
 use App\Modules\Orders\Actions\CancelOrderOrSale;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Orders\Actions\PlaceOrder;
 use App\Modules\Orders\Actions\StorefrontCartQuoteAction;
 use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\TenantSettings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -113,79 +113,75 @@ class Batch1FinancialDeliveryAndStockTest extends TestCase
     {
         $this->bootMerchant();
 
-        // Enable wallet tender in tenant settings
-        TenantSettings::merge($this->tenantId, ['wallet_tender_enabled' => true]);
-
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 0])->assertCreated();
 
         $customerId = (string) $this->postJson('/api/v1/customers', [
-            'name' => 'Aarav Wallet',
+            'name' => 'Aarav Buyer',
             'phone' => '9876540001',
         ])->assertCreated()->json('data.id');
 
-        // 1. Wallet tender without customer_id -> 422 validation.customer_required_for_wallet
-        $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
-            'client_uuid' => (string) Str::uuid7(),
-            'cash_tender_paise' => 0,
-            'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
-            'payments' => [['method' => 'wallet', 'amount_paise' => 50000]],
-        ])->assertStatus(422)
-            ->assertJsonPath('error.code', 'validation.customer_required_for_wallet');
-
-        // 2. Wallet tender with insufficient balance -> 422 conflict.insufficient_wallet_balance & stock unchanged
-        $wallets = app(CustomerWalletService::class);
-        $wallets->credit($this->tenantId, $customerId, 20000, ['source' => 'manual_topup']);
+        // 1. Retired wallet tender is rejected cleanly with 422 (Batch M1)
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'cash_tender_paise' => 0,
             'customer_id' => $customerId,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
             'payments' => [['method' => 'wallet', 'amount_paise' => 50000]],
-        ])->assertStatus(422)
-            ->assertJsonPath('error.code', 'conflict.insufficient_wallet_balance');
-        $this->assertSame(20000, $wallets->balancePaise($this->tenantId, $customerId));
+        ])->assertStatus(422);
         $this->assertEqualsWithDelta(20.0, (float) DB::table('stock_balances')->where('store_item_id', $this->itemId)->value('on_hand'), 0.001);
 
-        // 3. Top up wallet and complete POS sale with shipping_paise = 5000 (₹50) + wallet tender
-        $wallets->credit($this->tenantId, $customerId, 50000, ['source' => 'manual_topup']); // total 70000
+        // 2. Complete POS sale with shipping_paise = 5000 (₹50) + gift_voucher tender (₹700 card)
+        $gc = app(GiftCardService::class)->issue($this->tenantId, [
+            'issued_store_id' => $this->storeId,
+            'initial_amount_paise' => 70000,
+            'customer_id' => $customerId,
+        ], $this->ownerUserId);
         $saleRes = $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'cash_tender_paise' => 0,
             'customer_id' => $customerId,
             'shipping_paise' => 5000,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
-            'payments' => [['method' => 'wallet', 'amount_paise' => 55000]],
+            'payments' => [[
+                'method' => 'gift_voucher',
+                'amount_paise' => 55000,
+                'gift_card_code' => $gc['code'],
+            ]],
         ])->assertCreated();
 
         $saleId = (string) $saleRes->json('data.id');
         $this->assertSame(55000, (int) $saleRes->json('data.total_paise'));
         $this->assertSame(5000, (int) $saleRes->json('data.shipping_paise'));
         $this->assertSame(5000, (int) DB::table('sales')->where('id', $saleId)->value('shipping_paise'));
-        $this->assertSame(15000, $wallets->balancePaise($this->tenantId, $customerId));
+        $this->assertSame(15000, (int) DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise'));
 
-        // 4. Voiding the wallet-paid POS sale atomically credits back 55000 to customer wallet
+        // 3. Voiding the gift-voucher-paid POS sale atomically restores 55000 to gift card
         $this->postJson("/api/v1/sales/{$saleId}/void", ['reason' => 'Customer changed mind'])
             ->assertOk()
             ->assertJsonPath('data.status', 'voided')
-            ->assertJsonPath('data.wallet_refunded_paise', 55000);
-        $this->assertSame(70000, $wallets->balancePaise($this->tenantId, $customerId));
+            ->assertJsonPath('data.gift_card_restored_paise', 55000);
+        $this->assertSame(70000, (int) DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise'));
 
-        // 5. Return of a wallet-paid sale credits back wallet cleanly; explicit refund_method='wallet' on cash sale also credits wallet
-        $walletSale2 = $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
+        // 4. Return of a gift-voucher-paid sale restores gift card balance cleanly
+        $gcSale2 = $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => (string) Str::uuid7(),
             'cash_tender_paise' => 0,
             'customer_id' => $customerId,
             'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
-            'payments' => [['method' => 'wallet', 'amount_paise' => 50000]],
+            'payments' => [[
+                'method' => 'gift_voucher',
+                'amount_paise' => 50000,
+                'gift_card_code' => $gc['code'],
+            ]],
         ])->assertCreated();
-        $this->assertSame(20000, $wallets->balancePaise($this->tenantId, $customerId));
-        $ws2LineId = (string) DB::table('sale_lines')->where('sale_id', $walletSale2->json('data.id'))->value('id');
-        $this->postJson('/api/v1/sales/'.$walletSale2->json('data.id').'/returns', [
+        $this->assertSame(20000, (int) DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise'));
+        $ws2LineId = (string) DB::table('sale_lines')->where('sale_id', $gcSale2->json('data.id'))->value('id');
+        $this->postJson('/api/v1/sales/'.$gcSale2->json('data.id').'/returns', [
             'reason' => 'Damaged pack',
             'lines' => [['sale_line_id' => $ws2LineId, 'qty' => 1]],
         ])->assertCreated()
-            ->assertJsonPath('data.wallet_credited_paise', 50000);
-        $this->assertSame(70000, $wallets->balancePaise($this->tenantId, $customerId));
+            ->assertJsonPath('data.gift_card_restored_paise', 50000);
+        $this->assertSame(70000, (int) DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise'));
 
         // 6. R2-M03: Allow voiding a shiftless sale when store requireOpenShift is false
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/close", ['actual_cash_paise' => 0])->assertOk();
@@ -357,7 +353,7 @@ class Batch1FinancialDeliveryAndStockTest extends TestCase
             'enabled' => true,
             'returnWindowDays' => 7,
             'allowedRequestTypes' => ['return_refund', 'refund_only'],
-            'allowedRefundMethods' => ['store_wallet', 'cash', 'upi'],
+            'allowedRefundMethods' => ['upi', 'cash'],
         ];
         $store->settings = $settings;
         $store->save();
@@ -367,7 +363,7 @@ class Batch1FinancialDeliveryAndStockTest extends TestCase
             'tracking_token' => $trackingToken,
             'reason_code' => 'damaged',
             'customer_notes' => 'Duplicate line attempt',
-            'refund_method' => 'store_wallet',
+            'refund_method' => 'upi',
             'lines' => [
                 ['order_line_id' => $orderLineId, 'qty' => 1],
                 ['order_line_id' => $orderLineId, 'qty' => 1],
@@ -379,7 +375,7 @@ class Batch1FinancialDeliveryAndStockTest extends TestCase
             'tracking_token' => $trackingToken,
             'reason_code' => 'damaged',
             'customer_notes' => 'Pack arrived torn',
-            'refund_method' => 'store_wallet',
+            'refund_method' => 'upi',
             'lines' => [
                 ['order_line_id' => $orderLineId, 'qty' => 1],
             ],
@@ -535,38 +531,40 @@ class Batch1FinancialDeliveryAndStockTest extends TestCase
         $this->assertSame(50000, (int) $okRes['refunded_paise']);
         $this->assertSame('rfnd_rzp_confirmed_999', $okRes['refund_reference']);
 
-        // Order C: Wallet-paid order cancelled with refund=true credits customer_wallets atomically
+        // Order C: 100%-Gift-Card-paid order cancelled with refund=true restores Gift Card atomically
         $custId = (string) $this->postJson('/api/v1/customers', [
-            'name' => 'Wallet Buyer',
+            'name' => 'Gift Card Buyer',
             'phone' => '9876542224',
         ])->assertCreated()->json('data.id');
+        $gcC = app(GiftCardService::class)->issue($this->tenantId, [
+            'issued_store_id' => $this->storeId,
+            'initial_amount_paise' => 60000,
+            'customer_id' => $custId,
+        ], $this->ownerUserId);
 
         $orderC = app(PlaceOrder::class)->place(
             Store::query()->findOrFail($this->storeId),
-            'Wallet Buyer',
+            'Gift Card Buyer',
             '9876542224',
             'delivery',
             [['store_item_id' => $this->itemId, 'qty' => 1]],
             null,
-            'cod',
+            'razorpay',
             null,
-            ['address' => '24 Brigade Rd', 'authenticated_customer_id' => $custId]
+            ['address' => '24 Brigade Rd', 'authenticated_customer_id' => $custId, 'gift_card_code' => $gcC['code']]
         );
         $orderCId = (string) $orderC['id'];
-        DB::table('orders')->where('id', $orderCId)->update([
-            'status' => 'accepted',
-            'payment_method' => 'wallet',
-            'payment_status' => 'captured',
-        ]);
+        $this->assertSame(10000, (int) DB::table('gift_cards')->where('id', $gcC['id'])->value('balance_paise'));
 
-        $walletCancel = app(CancelOrderOrSale::class)->handle($this->tenantId, $orderCId, $this->ownerUserId, [
-            'reason' => 'Cancelled wallet order',
+        $gcCancel = app(CancelOrderOrSale::class)->handle($this->tenantId, $orderCId, $this->ownerUserId, [
+            'reason' => 'Cancelled gift card order',
             'refund' => true,
         ]);
 
-        $this->assertSame('refunded', $walletCancel['refund_status']);
-        $this->assertSame('refunded', $walletCancel['payment_status']);
-        $this->assertSame(50000, app(CustomerWalletService::class)->balancePaise($this->tenantId, $custId));
+        $this->assertSame('refunded', $gcCancel['refund_status']);
+        $this->assertSame('refunded', $gcCancel['payment_status']);
+        $this->assertSame(50000, (int) ($gcCancel['gift_card_restored_paise'] ?? 0));
+        $this->assertSame(60000, (int) DB::table('gift_cards')->where('id', $gcC['id'])->value('balance_paise'));
     }
 
     public function test_r2_h08_and_r2_h09_delivery_security_terminal_guards_and_csprng_otp(): void

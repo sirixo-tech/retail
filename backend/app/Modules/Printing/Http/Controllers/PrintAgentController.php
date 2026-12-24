@@ -10,6 +10,7 @@ use App\Modules\Printing\Enums\DocumentKind;
 use App\Modules\Printing\Enums\PrintJobStatus;
 use App\Modules\Printing\Models\Printer;
 use App\Modules\Printing\Models\PrintJob;
+use App\Modules\Printing\Services\PairingService;
 use App\Modules\Printing\Services\PrintJobFailureHandler;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
@@ -19,6 +20,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -759,6 +761,137 @@ class PrintAgentController extends Controller
             'symbology' => strtoupper((string) ($data['symbology'] ?? (preg_match('/^\d{13}$/', $data['barcode']) ? 'EAN13' : 'CODE128'))),
             'zpl' => in_array($driver, ['zpl', 'both'], true) ? $zpl->compileProductLabel($payload) : null,
             'tspl' => in_array($driver, ['tspl', 'both'], true) ? $tspl->compileProductLabel($payload) : null,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/printers/pair-handoff
+     * Zero-browser 1-click Print Agent handoff: mints a fresh store-hub device_token via PairingService,
+     * encrypts it behind a single-use 60s handoff_code in Cache, and returns loopback handoff URLs.
+     */
+    public function pairHandoff(Request $request, PairingService $pairingService): JsonResponse
+    {
+        $data = $request->validate([
+            'store_id' => ['required', 'uuid'],
+        ]);
+
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
+
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $store = Store::query()
+            ->where('id', $data['store_id'])
+            ->where('tenant_id', $tenantId)
+            ->first();
+
+        if (! $store) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if ($request->user()) {
+            $resolver = app(PermissionResolver::class);
+            $allowed = method_exists($resolver, 'assignedStoreIds')
+                ? $resolver->assignedStoreIds((string) $request->user()->id, $tenantId)
+                : null;
+            if ($allowed !== null && ! in_array((string) $store->id, $allowed, true)) {
+                return ApiResponse::error('auth.forbidden', 'You are not authorized to pair a Print Agent for this branch.', 403);
+            }
+        }
+
+        $agentFingerprint = 'handoff-'.Str::random(16);
+        $session = $pairingService->initiatePairing((string) $store->id, $agentFingerprint);
+        $paired = $pairingService->submitPairingCode(
+            (string) $session->code,
+            (string) $store->id,
+            $request->ip(),
+        );
+
+        $handoffCode = Str::random(40);
+        $payload = [
+            'device_token' => (string) $paired['device_token'],
+            'scope' => 'store',
+            'store_id' => (string) $store->id,
+            'store_name' => (string) $store->name,
+            'printer_id' => (string) $paired['printer_id'],
+            'tenant_id' => (string) $store->tenant_id,
+        ];
+
+        Cache::put(
+            "print_agent_handoff:{$handoffCode}",
+            Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            now()->addSeconds(60),
+        );
+
+        $cloudUrl = rtrim($request->getSchemeAndHttpHost(), '/');
+        $query = http_build_query([
+            'cloud' => $cloudUrl,
+            'handoff' => $handoffCode,
+        ]);
+
+        return ApiResponse::ok([
+            'handoff_code' => $handoffCode,
+            'expires_in_seconds' => 60,
+            'cloud_url' => $cloudUrl,
+            'handoff_url_19100' => "http://127.0.0.1:19100/handoff?{$query}",
+            'handoff_url_27182' => "http://127.0.0.1:27182/handoff?{$query}",
+        ], 201);
+    }
+
+    /**
+     * POST /api/v1/agent/claim-handoff
+     * Public throttled single-use handoff claim endpoint consumed by the local Go Print Agent.
+     */
+    public function claimHandoff(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'handoff_code' => ['required', 'string', 'max:256'],
+            'fingerprint' => ['nullable', 'string', 'max:160'],
+            'version' => ['nullable', 'string', 'max:32'],
+            'platform' => ['nullable', 'string', 'max:32'],
+            'arch' => ['nullable', 'string', 'max:32'],
+        ]);
+
+        $handoffCode = trim((string) $data['handoff_code']);
+        $encrypted = Cache::pull("print_agent_handoff:{$handoffCode}");
+        if (! is_string($encrypted) || $encrypted === '') {
+            return ApiResponse::error('handoff.invalid_or_expired', 'Handoff code is invalid, expired, or has already been claimed.', 404);
+        }
+
+        try {
+            $decoded = json_decode(Crypt::decryptString($encrypted), true, 512, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return ApiResponse::error('handoff.invalid_or_expired', 'Handoff code payload could not be decrypted.', 404);
+        }
+
+        if (! is_array($decoded) || empty($decoded['device_token']) || empty($decoded['store_id'])) {
+            return ApiResponse::error('handoff.invalid_or_expired', 'Handoff code payload is incomplete.', 404);
+        }
+
+        $fingerprint = isset($data['fingerprint']) ? trim((string) $data['fingerprint']) : '';
+        $this->touchStoreAgentPresence((string) $decoded['store_id'], [
+            'agent_id' => $fingerprint !== '' ? $fingerprint : 'agent-v2',
+            'scope' => (string) ($decoded['scope'] ?? 'store'),
+            'version' => isset($data['version']) ? trim((string) $data['version']) : null,
+            'platform' => isset($data['platform']) ? trim((string) $data['platform']) : null,
+            'arch' => isset($data['arch']) ? trim((string) $data['arch']) : null,
+            'fingerprint' => $fingerprint !== '' ? $fingerprint : null,
+            'printer_id' => (string) ($decoded['printer_id'] ?? ''),
+        ]);
+
+        return ApiResponse::ok([
+            'device_token' => (string) $decoded['device_token'],
+            'scope' => (string) ($decoded['scope'] ?? 'store'),
+            'store_id' => (string) $decoded['store_id'],
+            'store_name' => (string) ($decoded['store_name'] ?? ''),
+            'printer_id' => (string) ($decoded['printer_id'] ?? ''),
+            'agent_id' => $fingerprint !== '' ? $fingerprint : null,
         ]);
     }
 }

@@ -53,6 +53,7 @@ import {
   type StoreBranch,
 } from "./franchise-types";
 import { PinMap } from "../../../components/pin-map";
+import { INDIAN_GST_STATES, normalizeGstStateCode } from "../../lib/indian-gst-states";
 
 const TIMEZONE_OPTIONS = [
   "Asia/Kolkata",
@@ -395,7 +396,7 @@ export function BranchesWorkspace({
     setGstin(store.gstin || "");
     setAddressLine(store.address_line || "");
     setCity(store.city || "");
-    setStateCode(store.state_code || "");
+    setStateCode(normalizeGstStateCode(store.state_code));
     setPincode(store.pincode || "");
     setTimezone(store.timezone || "Asia/Kolkata");
     setBranchLat(typeof store.lat === "number" && Number.isFinite(store.lat) ? store.lat : 12.9716);
@@ -544,7 +545,7 @@ export function BranchesWorkspace({
           gstin: (frGstin || gstin) ? (frGstin || gstin).toUpperCase().trim() : null,
           address_line: addressLine || null,
           city: city || null,
-          state_code: stateCode || null,
+          state_code: normalizeGstStateCode(stateCode) || null,
           pincode: pincode || null,
           lat: frLatitude ? Number(frLatitude) : Number.isFinite(branchLat) ? branchLat : null,
           lng: frLongitude ? Number(frLongitude) : Number.isFinite(branchLng) ? branchLng : null,
@@ -624,7 +625,7 @@ export function BranchesWorkspace({
           gstin: gstin ? gstin.toUpperCase().trim() : null,
           address_line: addressLine || null,
           city: city || null,
-          state_code: stateCode || null,
+          state_code: normalizeGstStateCode(stateCode) || null,
           pincode: pincode || null,
           timezone,
           owner_name: frOwnerName.trim(),
@@ -683,7 +684,7 @@ export function BranchesWorkspace({
         gstin: gstin ? gstin.toUpperCase().trim() : null,
         address_line: addressLine || null,
         city: city || null,
-        state_code: stateCode || null,
+        state_code: normalizeGstStateCode(stateCode) || null,
         pincode: pincode || null,
         lat: Number.isFinite(branchLat) ? branchLat : null,
         lng: Number.isFinite(branchLng) ? branchLng : null,
@@ -898,7 +899,9 @@ export function BranchesWorkspace({
 
   // Inline full-page Edit / Create view (supports Standard Branch Mode & Franchise Mode)
   if (formViewOpen) {
-    const formattedAddress = [addressLine, city, stateCode, pincode].filter(Boolean).join(", ");
+    const resolvedStateName =
+      INDIAN_GST_STATES.find((s) => s.code === stateCode)?.name ?? stateCode;
+    const formattedAddress = [addressLine, city, resolvedStateName, pincode].filter(Boolean).join(", ");
     const mapPreviewUrl = buildOsmEmbedUrl(
       frLatitude ? Number(frLatitude) : null,
       frLongitude ? Number(frLongitude) : null,
@@ -1051,13 +1054,19 @@ export function BranchesWorkspace({
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-[13px] font-medium text-ink">State</label>
-                    <input
+                    <label className="mb-1.5 block text-[13px] font-medium text-ink">GST State Code</label>
+                    <select
                       value={stateCode}
                       onChange={(e) => setStateCode(e.target.value)}
-                      placeholder="KA"
-                      className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] uppercase text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                    />
+                      className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
+                    >
+                      <option value="">Select state...</option>
+                      {INDIAN_GST_STATES.map((st) => (
+                        <option key={st.code} value={st.code}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div>
                     <label className="mb-1.5 block text-[13px] font-medium text-ink">Pincode</label>
@@ -1614,7 +1623,7 @@ export function BranchesWorkspace({
                           setFrLatitude(String(preset.lat));
                           setFrLongitude(String(preset.lng));
                           if (!city) setCity(preset.city);
-                          if (!stateCode) setStateCode(preset.state);
+                          if (!stateCode) setStateCode(normalizeGstStateCode(preset.state));
                           if (!frTerritoryName) setFrTerritoryName(preset.label);
                         }}
                         className="rounded-lg border border-line bg-surface-muted/50 px-2.5 py-1 text-[11.5px] font-medium text-ink hover:border-[#ea580c] cursor-pointer"

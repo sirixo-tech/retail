@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Sun,
@@ -39,7 +40,7 @@ import {
   resolveOrderTaxBreakdown,
 } from "../../lib/invoice-actions";
 import { useSmartPoll } from "../lib/use-smart-poll";
-import { authHeaders } from "../lib/storefront-client";
+import { authHeaders, initiateMaskedDriverCall } from "../lib/storefront-client";
 import {
   DEFAULT_STOREFRONT_CURRENCY,
   formatStorefrontCardPrice,
@@ -88,6 +89,9 @@ type OrderData = {
   live_location_url?: string | null;
   delivery_staff_name?: string | null;
   delivery_staff_phone?: string | null;
+  masked_calling_enabled?: boolean | null;
+  can_call_driver?: boolean | null;
+  brand_caller_id?: string | null;
   delivery_vehicle_type?: string | null;
   delivery_vehicle_number?: string | null;
   driver_lat?: number | null;
@@ -259,6 +263,13 @@ export default function TrackPage() {
   const [returnLineQtys, setReturnLineQtys] = useState<Record<string, number>>({});
   const [submittingReturn, setSubmittingReturn] = useState(false);
   const [returnNotice, setReturnNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [callingDriver, setCallingDriver] = useState(false);
+  const [maskedCallModal, setMaskedCallModal] = useState<{
+    mode: "masked_bridge" | "virtual_number" | "error";
+    brandCallerId: string;
+    virtualNumber?: string | null;
+    message: string;
+  } | null>(null);
 
   const didInitialTrackRef = useRef(false);
   const trackCooldownUntilRef = useRef(0);
@@ -638,9 +649,71 @@ export default function TrackPage() {
     order?.delivery_vehicle_type,
     order?.delivery_vehicle_number,
   );
-  const assignedDriverPhone = order?.delivery_staff_phone?.trim() || "";
-  const driverPhone = assignedDriverPhone || order?.store?.phone || "";
+  const orderFinished = Boolean(order && isOrderFinished(order.status));
+  const maskedCallingEnabled = Boolean(order?.masked_calling_enabled);
+  const canCallDriver = Boolean(order?.can_call_driver) && !orderFinished;
+  const brandCallerId = order?.brand_caller_id?.trim() || "Company Delivery Line";
+  const assignedDriverPhone = orderFinished ? "" : order?.delivery_staff_phone?.trim() || "";
+  const useMaskedCallFlow =
+    !orderFinished && (maskedCallingEnabled || (canCallDriver && !assignedDriverPhone));
+  const driverPhone = useMaskedCallFlow ? "" : assignedDriverPhone || order?.store?.phone || "";
   const cleanPhone = driverPhone.replace(/\D/g, "");
+
+  const handleCallDriver = async () => {
+    if (!order?.id || callingDriver) return;
+    setCallingDriver(true);
+    try {
+      const cleanCustomerPhone =
+        phone.trim() ||
+        (order.customer_phone && !order.customer_phone.includes("*")
+          ? order.customer_phone.trim()
+          : "");
+      const res = await initiateMaskedDriverCall(order.id, {
+        tracking_token: trackingToken.trim() || order.tracking_token || undefined,
+        phone: cleanCustomerPhone || undefined,
+      });
+      if (!res.ok) {
+        setMaskedCallModal({
+          mode: "error",
+          brandCallerId,
+          message: res.message,
+        });
+        return;
+      }
+      const resolvedBrand = res.data.brand_caller_id?.trim() || brandCallerId;
+      if (res.data.mode === "virtual_number" && res.data.virtual_number) {
+        const dialNum = res.data.virtual_number.replace(/[^\d+]/g, "");
+        setMaskedCallModal({
+          mode: "virtual_number",
+          brandCallerId: resolvedBrand,
+          virtualNumber: res.data.virtual_number,
+          message:
+            res.data.message ||
+            `Dial the protected ${resolvedBrand} number below to speak with your delivery partner.`,
+        });
+        if (dialNum && typeof window !== "undefined") {
+          window.location.href = `tel:${dialNum}`;
+        }
+        return;
+      }
+      if (res.data.mode === "direct") {
+        const directTarget = (res.data.fallback_phone || assignedDriverPhone || "").replace(/[^\d+]/g, "");
+        if (directTarget && typeof window !== "undefined") {
+          window.location.href = `tel:${directTarget}`;
+          return;
+        }
+      }
+      setMaskedCallModal({
+        mode: "masked_bridge",
+        brandCallerId: resolvedBrand,
+        message:
+          res.data.message ||
+          `Connecting via Company Delivery Line — answer the incoming call from ${resolvedBrand} to speak with your delivery partner.`,
+      });
+    } finally {
+      setCallingDriver(false);
+    }
+  };
 
   const handleGoBack = () => {
     if (typeof window !== "undefined") {
@@ -956,7 +1029,12 @@ export default function TrackPage() {
                 orderStatus={order.status}
                 fulfillment={order.fulfillment}
                 deliveryStaffName={order.delivery_staff_name}
-                deliveryStaffPhone={order.delivery_staff_phone}
+                deliveryStaffPhone={useMaskedCallFlow || orderFinished ? null : order.delivery_staff_phone}
+                maskedCallingEnabled={maskedCallingEnabled}
+                canCallDriver={canCallDriver}
+                brandCallerId={brandCallerId}
+                callingDriver={callingDriver}
+                onCallDriver={useMaskedCallFlow || canCallDriver ? () => void handleCallDriver() : undefined}
                 deliveryVehicleType={order.delivery_vehicle_type}
                 deliveryVehicleNumber={order.delivery_vehicle_number}
                 googleMapsApiKey={order.store.google_maps_api_key}
@@ -1237,7 +1315,17 @@ export default function TrackPage() {
                       <span>{driverVehicleBadge}</span>
                     </span>
                   ) : null}
-                  {assignedDriverPhone ? (
+                  {useMaskedCallFlow ? (
+                    <button
+                      type="button"
+                      disabled={callingDriver}
+                      onClick={() => void handleCallDriver()}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 transition cursor-pointer"
+                    >
+                      <ShieldCheck size={11} className="shrink-0" />
+                      <span>{callingDriver ? "Connecting…" : brandCallerId}</span>
+                    </button>
+                  ) : assignedDriverPhone ? (
                     <a
                       href={`tel:${assignedDriverPhone.replace(/\D/g, "")}`}
                       className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-emerald-800 hover:bg-emerald-100 transition"
@@ -1263,15 +1351,32 @@ export default function TrackPage() {
                 <MessageSquare size={17} className="stroke-[2.2]" />
               </button>
 
-              {/* Phone Call */}
-              <a
-                href={`tel:${cleanPhone || order?.store?.phone || ""}`}
-                aria-label={hasAssignedDriver ? "Call assigned rider" : "Call store support"}
-                title={hasAssignedDriver ? `Call ${driverName}` : "Call store support"}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#ecfdf5] hover:opacity-90 border border-emerald-200/80 text-[#16a34a] shadow-2xs transition active:scale-95 cursor-pointer"
-              >
-                <Phone size={17} className="stroke-[2.2]" />
-              </a>
+              {/* Phone Call (Masked Bridge / Virtual Number when protected; fallback to direct/store only when unmasked) */}
+              {useMaskedCallFlow || canCallDriver ? (
+                <button
+                  type="button"
+                  disabled={callingDriver}
+                  onClick={() => void handleCallDriver()}
+                  aria-label="Call Delivery Partner"
+                  title={`Call Delivery Partner via ${brandCallerId}`}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[#ecfdf5] hover:opacity-90 border border-emerald-200/80 text-[#16a34a] shadow-2xs transition active:scale-95 disabled:opacity-60 cursor-pointer"
+                >
+                  {callingDriver ? (
+                    <Loader2 size={17} className="animate-spin" />
+                  ) : (
+                    <Phone size={17} className="stroke-[2.2]" />
+                  )}
+                </button>
+              ) : cleanPhone || order?.store?.phone ? (
+                <a
+                  href={`tel:${cleanPhone || order?.store?.phone || ""}`}
+                  aria-label={hasAssignedDriver && assignedDriverPhone ? "Call assigned rider" : "Call store support"}
+                  title={hasAssignedDriver && assignedDriverPhone ? `Call ${driverName}` : "Call store support"}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[#ecfdf5] hover:opacity-90 border border-emerald-200/80 text-[#16a34a] shadow-2xs transition active:scale-95 cursor-pointer"
+                >
+                  <Phone size={17} className="stroke-[2.2]" />
+                </a>
+              ) : null}
             </div>
           </div>
 
@@ -1849,7 +1954,6 @@ export default function TrackPage() {
                       className="mt-1 h-9.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900"
                     >
                       <option value="original_gateway">Original Payment Mode</option>
-                      <option value="store_wallet">Store Wallet Credit</option>
                       <option value="upi">UPI Refund</option>
                       <option value="bank_transfer">Bank Transfer</option>
                       <option value="cash">Cash Refund</option>
@@ -1898,11 +2002,102 @@ export default function TrackPage() {
           isOpen={chatModalOpen}
           onClose={() => setChatModalOpen(false)}
           driverName={driverName}
-          driverPhone={cleanPhone}
+          driverPhone={useMaskedCallFlow || orderFinished ? "" : cleanPhone}
+          maskedCallingEnabled={maskedCallingEnabled}
+          canCallDriver={canCallDriver}
+          brandCallerId={brandCallerId}
+          callingDriver={callingDriver}
+          onCallDriver={useMaskedCallFlow || canCallDriver ? () => void handleCallDriver() : undefined}
           storeName={order?.store?.name || "Store"}
           destinationAddress={addressLine || ""}
           orderNumber={order?.number || ""}
         />
+
+        {/* Masked / Branded Delivery Calling Connecting Sheet */}
+        {maskedCallModal ? (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-3 sm:items-center sm:p-4"
+            onClick={() => setMaskedCallModal(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Company Delivery Line"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
+                      maskedCallModal.mode === "error"
+                        ? "bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-300"
+                        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    }`}
+                  >
+                    {maskedCallModal.mode === "error" ? (
+                      <Phone size={20} />
+                    ) : (
+                      <ShieldCheck size={20} />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      {maskedCallModal.mode === "error"
+                        ? "Unable to Connect Call"
+                        : maskedCallModal.mode === "virtual_number"
+                          ? "Protected Delivery Line Ready"
+                          : "Connecting via Company Delivery Line"}
+                    </h3>
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                      {maskedCallModal.brandCallerId} · Numbers stay private
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMaskedCallModal(null)}
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                {maskedCallModal.mode === "masked_bridge"
+                  ? `Connecting via Company Delivery Line — answer the incoming call from ${maskedCallModal.brandCallerId} to speak with your delivery partner.`
+                  : maskedCallModal.message}
+              </p>
+
+              {maskedCallModal.mode === "masked_bridge" &&
+              maskedCallModal.message &&
+              !maskedCallModal.message.includes("Connecting via Company Delivery Line") ? (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                  {maskedCallModal.message}
+                </div>
+              ) : null}
+
+              {maskedCallModal.mode === "virtual_number" && maskedCallModal.virtualNumber ? (
+                <a
+                  href={`tel:${maskedCallModal.virtualNumber.replace(/[^\d+]/g, "")}`}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 transition"
+                >
+                  <Phone size={15} />
+                  <span>Dial {maskedCallModal.virtualNumber}</span>
+                </a>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => setMaskedCallModal(null)}
+                className="flex h-10 w-full items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

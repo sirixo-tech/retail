@@ -14,7 +14,6 @@ import {
   Minus,
   Package,
   Plus,
-  Repeat,
   RotateCcw,
   Ruler,
   Share2,
@@ -46,7 +45,6 @@ import {
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
 import { ProductReviewsSection } from "./product-reviews-section";
 import type { ProductDetailItem } from "./storefront-product-detail-view";
-import { SubscriptionDrawerModal } from "./subscription-drawer-modal";
 
 export function isMobileViewport(): boolean {
   if (typeof window === "undefined") return false;
@@ -217,7 +215,6 @@ export function InstamartProductPeekModal({
   const [stageDragX, setStageDragX] = useState(0);
   const [cartPulseSeq, setCartPulseSeq] = useState(0);
   const [maxStockToast, setMaxStockToast] = useState(false);
-  const [subscribeDrawerOpen, setSubscribeDrawerOpen] = useState(false);
   const [liveRatingByItemId, setLiveRatingByItemId] = useState<
     Record<string, { avg: number; count: number }>
   >({});
@@ -995,12 +992,6 @@ export function InstamartProductPeekModal({
         ? activeProduct.review_count
         : 0),
   };
-  const isSubscribable = activeProduct.is_subscribable === true;
-  const subDiscountBps = Math.max(0, Number(activeProduct.subscription_discount_bps ?? 0));
-  const subDiscountPct =
-    subDiscountBps > 0
-      ? +(subDiscountBps / 100).toFixed(subDiscountBps % 100 === 0 ? 0 : 1)
-      : 0;
   const handlePeekReviewsUpdated = useCallback(
     (summary: { avg_rating: number; review_count: number }) => {
       setLiveRatingByItemId((prev) => ({
@@ -2306,27 +2297,6 @@ export function InstamartProductPeekModal({
                 </div>
               ) : null}
 
-              {/* Subscribe & Save CTA (shown whenever activeProduct.is_subscribable === true) */}
-              {!outOfStock && isSubscribable ? (
-                <button
-                  type="button"
-                  onClick={() => setSubscribeDrawerOpen(true)}
-                  className={`flex h-10.5 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-[1.5px] text-[12.5px] font-extrabold transition active:scale-[0.98] ${
-                    darkMode
-                      ? "border-emerald-500/60 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/60"
-                      : "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/75"
-                  }`}
-                >
-                  <Repeat size={14.5} strokeWidth={2.3} />
-                  <span>Subscribe &amp; Save</span>
-                  {subDiscountPct > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                      Save {subDiscountPct}%
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
-
               {/* Persistent Verified Product Reviews Section */}
               {resolvedSlug ? (
                 <ProductReviewsSection
@@ -2726,25 +2696,6 @@ export function InstamartProductPeekModal({
           </div>
         </div>
       ) : null}
-      {/* Daily Essentials / Milk Subscription Drawer */}
-      <SubscriptionDrawerModal
-        open={subscribeDrawerOpen}
-        storeSlug={resolvedSlug}
-        product={activeProduct}
-        brandPrimaryColor={primary}
-        darkMode={darkMode}
-        isSignedIn={isSignedIn}
-        addresses={customerAddresses}
-        formatPrice={formatPrice}
-        onRequestSignIn={() => {
-          setSubscribeDrawerOpen(false);
-          if (onRequestSignIn) {
-            onClose();
-            onRequestSignIn();
-          }
-        }}
-        onClose={() => setSubscribeDrawerOpen(false)}
-      />
     </div>
   );
 }

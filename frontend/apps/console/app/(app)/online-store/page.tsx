@@ -36,7 +36,6 @@ import {
   Package,
   Palette,
   Pencil,
-  Percent,
   Phone,
   Pin,
   Play,
@@ -61,7 +60,6 @@ import {
   UserCheck,
   UserMinus,
   Users,
-  Wallet,
   Wrench,
   X,
   Zap,
@@ -103,8 +101,7 @@ export type OnlineStoreSectionId =
   | "collections"
   | "banners"
   | "subscribers"
-  | "shipping"
-  | "taxes";
+  | "shipping";
 
 type SettingsSubTab =
   | "basics"
@@ -119,7 +116,7 @@ type SettingsSubTab =
   | "returns";
 
 export type OnlineReturnRequestType = "return_refund" | "refund_only" | "replacement";
-export type OnlineReturnRefundMethod = "original_gateway" | "store_wallet" | "upi" | "bank_transfer";
+export type OnlineReturnRefundMethod = "original_gateway" | "upi" | "bank_transfer";
 
 export interface OnlineReturnsPolicyConfig {
   enabled: boolean;
@@ -148,7 +145,7 @@ const DEFAULT_RETURNS_POLICY: OnlineReturnsPolicyConfig = {
   enabled: false,
   returnWindowDays: 7,
   allowedRequestTypes: ["return_refund", "refund_only"],
-  allowedRefundMethods: ["original_gateway", "store_wallet"],
+  allowedRefundMethods: ["original_gateway", "upi"],
   eligibleOrderStatuses: ["delivered", "completed"],
   requirePhotoEvidence: false,
   requireCustomerNote: true,
@@ -510,23 +507,6 @@ export interface OnlineStoreConfig {
     codAvailable: boolean;
     enabled: boolean;
   }[];
-  taxSettings: {
-    defaultCgstPct: number;
-    defaultSgstPct: number;
-    defaultIgstPct: number;
-    inclusiveInMrp: boolean;
-  };
-  taxRates: {
-    id: string;
-    name: string;
-    hsnPrefix: string;
-    cgstPct: number;
-    sgstPct: number;
-    igstPct: number;
-    cessPct: number;
-    inclusiveInMrp: boolean;
-    enabled: boolean;
-  }[];
   payments: {
     cod: {
       enabled: boolean;
@@ -828,13 +808,6 @@ const DEFAULT_ONLINE_STORE_CONFIG: OnlineStoreConfig = {
     minOrderAmount: 0,
   },
   shippingMethods: [],
-  taxSettings: {
-    defaultCgstPct: 2.5,
-    defaultSgstPct: 2.5,
-    defaultIgstPct: 5,
-    inclusiveInMrp: true,
-  },
-  taxRates: [],
   payments: {
     cod: {
       enabled: true,
@@ -1239,11 +1212,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
   const [newShippingFee, setNewShippingFee] = useState("35");
   const [newShippingFreeAbove, setNewShippingFreeAbove] = useState("499");
   const [newShippingEta, setNewShippingEta] = useState("45–60 mins");
-  const [newTaxName, setNewTaxName] = useState("");
-  const [newTaxHsn, setNewTaxHsn] = useState("");
-  const [newTaxCgst, setNewTaxCgst] = useState("2.5");
-  const [newTaxSgst, setNewTaxSgst] = useState("2.5");
-  const [newTaxInclusive, setNewTaxInclusive] = useState(true);
   const [newReturnReason, setNewReturnReason] = useState("");
   const editedDuringLoad = useRef(false);
 
@@ -1502,11 +1470,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               minOrderAmount: resolvedMinOrder,
             },
             shippingMethods: [],
-            taxSettings: { ...prev.taxSettings, ...(remoteSettings?.taxSettings ?? {}) },
-            taxRates:
-              remoteSettings?.taxRates && remoteSettings.taxRates.length > 0
-                ? remoteSettings.taxRates
-                : prev.taxRates,
             payments: prev.payments,
             notifications: mergeNotificationsConfig(remoteSettings?.notifications),
             returns: (() => {
@@ -1515,6 +1478,12 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               const clampedWindow = Number.isFinite(rawWindow)
                 ? Math.min(90, Math.max(1, Math.round(rawWindow)))
                 : DEFAULT_RETURNS_POLICY.returnWindowDays;
+              const filteredRefundMethods = Array.isArray(r?.allowedRefundMethods)
+                ? r.allowedRefundMethods.filter(
+                    (m): m is OnlineReturnRefundMethod =>
+                      m === "original_gateway" || m === "upi" || m === "bank_transfer",
+                  )
+                : [];
               return {
                 enabled: r?.enabled === true,
                 returnWindowDays: clampedWindow,
@@ -1523,8 +1492,8 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                     ? r.allowedRequestTypes
                     : DEFAULT_RETURNS_POLICY.allowedRequestTypes,
                 allowedRefundMethods:
-                  Array.isArray(r?.allowedRefundMethods) && r.allowedRefundMethods.length > 0
-                    ? r.allowedRefundMethods
+                  filteredRefundMethods.length > 0
+                    ? filteredRefundMethods
                     : DEFAULT_RETURNS_POLICY.allowedRefundMethods,
                 eligibleOrderStatuses:
                   Array.isArray(r?.eligibleOrderStatuses) && r.eligibleOrderStatuses.length > 0
@@ -1674,7 +1643,16 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
         },
         body: JSON.stringify({
           online_store_settings: (() => {
-            const { inviteCodes: _ic, serviceableLocations: _sl, deliverySlots: _ds, shippingMethods: _sm, payments: _pm, ...cleanOnline } = nextConfig;
+            const {
+              inviteCodes: _ic,
+              serviceableLocations: _sl,
+              deliverySlots: _ds,
+              shippingMethods: _sm,
+              payments: _pm,
+              taxSettings: _ts,
+              taxRates: _tr,
+              ...cleanOnline
+            } = nextConfig as OnlineStoreConfig & { taxSettings?: unknown; taxRates?: unknown };
             const {
               currency: _currency,
               defaultLanguage: _defaultLanguage,
@@ -1745,7 +1723,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
     { id: "banners", label: "Banners", icon: ImageIcon },
     { id: "subscribers", label: "Subscribers", icon: Users },
     { id: "shipping", label: "Shipping & Fees", icon: Truck },
-    { id: "taxes", label: "Tax Rates", icon: Percent },
   ];
 
   const settingsMenu: { id: SettingsSubTab; label: string; icon: typeof Store; iconClass: string; activeBg: string }[] = [
@@ -1785,8 +1762,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               <Mail className="size-5" />
             ) : activeSection === "shipping" ? (
               <Truck className="size-5" />
-            ) : activeSection === "taxes" ? (
-              <Percent className="size-5" />
             ) : (
               <Settings className="size-5" />
             )}
@@ -4604,14 +4579,8 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                               {
                                 id: "original_gateway",
                                 title: "Original Payment Gateway",
-                                desc: "Automatic refund back to the original card/UPI/wallet used on prepaid online orders.",
+                                desc: "Automatic refund back to the original card/UPI used on prepaid online orders.",
                                 icon: CreditCard,
-                              },
-                              {
-                                id: "store_wallet",
-                                title: "Store Credit / Wallet",
-                                desc: "Instant credit to the customer's store wallet balance for future purchases.",
-                                icon: Wallet,
                               },
                               {
                                 id: "upi",
@@ -6633,343 +6602,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
             saving={saving}
             cleanLabel="Synced to live storefront checkout"
             saveLabel="Save Delivery Settings"
-            onSave={() => void saveAllSettings()}
-          />
-        </div>
-      ) : null}
-
-      {/* SECTION 13: STOREFRONT GST & TAX RATES */}
-      {activeSection === "taxes" ? (
-        <div className="space-y-5">
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
-            <div className="flex flex-col gap-4 border-b border-line p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                  <Percent className="size-5" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[15px] font-semibold text-ink">Storefront GST &amp; Tax Configuration</h2>
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-muted">
-                      {config.taxSettings.defaultCgstPct + config.taxSettings.defaultSgstPct}% default GST
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
-                      {config.taxSettings.inclusiveInMrp ? "Inclusive pricing" : "Exclusive pricing"}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[12.5px] text-muted">
-                    Configure CGST &amp; SGST rates, pricing mode (inclusive vs exclusive), and category HSN slabs applied when customers place orders on your storefront.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Default GST Calculation Card */}
-            <div className="space-y-5 border-b border-line p-5">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                Default Storefront GST Rates (Applied to Online Orders)
-              </h3>
-
-              {/* Quick Slab Presets */}
-              <div>
-                <span className="text-[12px] font-medium text-muted">Quick Standard GST Presets</span>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {[
-                    { label: "0% GST (Exempt)", cgst: 0, sgst: 0 },
-                    { label: "5% GST (2.5% CGST + 2.5% SGST)", cgst: 2.5, sgst: 2.5 },
-                    { label: "12% GST (6% CGST + 6% SGST)", cgst: 6, sgst: 6 },
-                    { label: "18% GST (9% CGST + 9% SGST)", cgst: 9, sgst: 9 },
-                    { label: "28% GST (14% CGST + 14% SGST)", cgst: 14, sgst: 14 },
-                  ].map((preset, idx) => {
-                    const isSelected =
-                      config.taxSettings.defaultCgstPct === preset.cgst &&
-                      config.taxSettings.defaultSgstPct === preset.sgst;
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() =>
-                          setConfig((p) => ({
-                            ...p,
-                            taxSettings: {
-                              ...p.taxSettings,
-                              defaultCgstPct: preset.cgst,
-                              defaultSgstPct: preset.sgst,
-                              defaultIgstPct: preset.cgst + preset.sgst,
-                            },
-                          }))
-                        }
-                        className={`rounded-xl border px-3.5 py-2 text-[12.5px] font-medium transition cursor-pointer ${
-                          isSelected
-                            ? "border-accent bg-accent-soft text-accent font-semibold"
-                            : "border-line bg-surface text-ink hover:bg-surface-muted"
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Custom CGST & SGST Inputs */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
-                  <label className="block text-[12.5px] font-semibold text-ink">CGST Rate (%)</label>
-                  <div className="mt-2 flex items-center gap-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="50"
-                      value={config.taxSettings.defaultCgstPct}
-                      onChange={(e) =>
-                        setConfig((p) => ({
-                          ...p,
-                          taxSettings: {
-                            ...p.taxSettings,
-                            defaultCgstPct: Number(e.target.value) || 0,
-                            defaultIgstPct: (Number(e.target.value) || 0) + p.taxSettings.defaultSgstPct,
-                          },
-                        }))
-                      }
-                      className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                    />
-                    <span className="text-[12.5px] font-semibold text-muted">%</span>
-                  </div>
-                  <p className="mt-1.5 text-[11.5px] text-muted">Central Goods &amp; Services Tax</p>
-                </div>
-
-                <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
-                  <label className="block text-[12.5px] font-semibold text-ink">SGST Rate (%)</label>
-                  <div className="mt-2 flex items-center gap-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="50"
-                      value={config.taxSettings.defaultSgstPct}
-                      onChange={(e) =>
-                        setConfig((p) => ({
-                          ...p,
-                          taxSettings: {
-                            ...p.taxSettings,
-                            defaultSgstPct: Number(e.target.value) || 0,
-                            defaultIgstPct: p.taxSettings.defaultCgstPct + (Number(e.target.value) || 0),
-                          },
-                        }))
-                      }
-                      className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                    />
-                    <span className="text-[12.5px] font-semibold text-muted">%</span>
-                  </div>
-                  <p className="mt-1.5 text-[11.5px] text-muted">State Goods &amp; Services Tax</p>
-                </div>
-
-                <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
-                  <label className="block text-[12.5px] font-semibold text-ink">Total Tax Slab</label>
-                  <div className="mt-2 flex h-10 items-center rounded-xl border border-line bg-accent-soft px-3.5 text-[13.5px] font-semibold text-accent tabular-nums">
-                    {config.taxSettings.defaultCgstPct + config.taxSettings.defaultSgstPct}% Total GST
-                  </div>
-                  <p className="mt-1.5 text-[11.5px] text-muted">Combined CGST + SGST applied on online cart</p>
-                </div>
-              </div>
-
-              {/* Pricing Mode: Inclusive vs Exclusive */}
-              <div className="space-y-3">
-                <span className="block text-[12.5px] font-semibold text-ink">Tax Pricing Mode on Storefront</span>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label
-                    className={`flex items-start gap-3 rounded-2xl border p-4 transition cursor-pointer ${
-                      config.taxSettings.inclusiveInMrp
-                        ? "border-accent bg-accent-soft/60"
-                        : "border-line bg-surface-muted/35 hover:bg-surface-muted/60"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="inclusiveInMrp"
-                      checked={config.taxSettings.inclusiveInMrp}
-                      onChange={() =>
-                        setConfig((p) => ({
-                          ...p,
-                          taxSettings: { ...p.taxSettings, inclusiveInMrp: true },
-                        }))
-                      }
-                      className="mt-0.5 size-4 accent-[var(--accent)]"
-                    />
-                    <div>
-                      <div className="text-[13px] font-semibold text-ink">Inclusive of Tax (MRP includes GST)</div>
-                      <p className="mt-0.5 text-[12px] text-muted leading-relaxed">
-                        Recommended for retail grocery &amp; supermarket stores. Item prices already include CGST &amp; SGST. Tax breakdown is displayed transparently on invoice &amp; receipt.
-                      </p>
-                    </div>
-                  </label>
-
-                  <label
-                    className={`flex items-start gap-3 rounded-2xl border p-4 transition cursor-pointer ${
-                      !config.taxSettings.inclusiveInMrp
-                        ? "border-accent bg-accent-soft/60"
-                        : "border-line bg-surface-muted/35 hover:bg-surface-muted/60"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="inclusiveInMrp"
-                      checked={!config.taxSettings.inclusiveInMrp}
-                      onChange={() =>
-                        setConfig((p) => ({
-                          ...p,
-                          taxSettings: { ...p.taxSettings, inclusiveInMrp: false },
-                        }))
-                      }
-                      className="mt-0.5 size-4 accent-[var(--accent)]"
-                    />
-                    <div>
-                      <div className="text-[13px] font-semibold text-ink">Exclusive of Tax (+GST added at checkout)</div>
-                      <p className="mt-0.5 text-[12px] text-muted leading-relaxed">
-                        Item prices are net. CGST &amp; SGST are calculated and added as an additional line item to the customer bill during cart checkout.
-                      </p>
-                    </div>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Category Tax Slabs */}
-            <div className="space-y-4 p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Tax Slabs by HSN Category
-                </h3>
-                <span className="text-[12px] text-muted">{config.taxRates.length} slab(s) configured</span>
-              </div>
-
-              {/* Add Slab Row */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6 rounded-xl border border-line bg-surface-muted/35 p-3.5">
-                <input
-                  type="text"
-                  placeholder="Slab Name (e.g. Dairy 5%)"
-                  value={newTaxName}
-                  onChange={(e) => setNewTaxName(e.target.value)}
-                  className="h-10 rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15 sm:col-span-2"
-                />
-                <input
-                  type="text"
-                  placeholder="HSN (e.g. 0401)"
-                  value={newTaxHsn}
-                  onChange={(e) => setNewTaxHsn(e.target.value)}
-                  className="h-10 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-mono text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                />
-                <input
-                  type="number"
-                  placeholder="CGST %"
-                  value={newTaxCgst}
-                  onChange={(e) => setNewTaxCgst(e.target.value)}
-                  className="h-10 rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                />
-                <input
-                  type="number"
-                  placeholder="SGST %"
-                  value={newTaxSgst}
-                  onChange={(e) => setNewTaxSgst(e.target.value)}
-                  className="h-10 rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!newTaxName.trim()) return;
-                    const cgst = Number(newTaxCgst) || 0;
-                    const sgst = Number(newTaxSgst) || 0;
-                    const next: OnlineStoreConfig = {
-                      ...config,
-                      taxRates: [
-                        ...config.taxRates,
-                        {
-                          id: `tax-${Date.now()}`,
-                          name: newTaxName.trim(),
-                          hsnPrefix: newTaxHsn.trim() || "0000",
-                          cgstPct: cgst,
-                          sgstPct: sgst,
-                          igstPct: cgst + sgst,
-                          cessPct: 0,
-                          inclusiveInMrp: newTaxInclusive,
-                          enabled: true,
-                        },
-                      ],
-                    };
-                    setNewTaxName("");
-                    setNewTaxHsn("");
-                    void persistConfigImmediately(next, "Tax slab added & saved.");
-                  }}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
-                >
-                  <Plus className="size-4" /> Add Slab
-                </button>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-line">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-line bg-surface-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      <th className="px-5 py-3">Tax Slab Name</th>
-                      <th className="px-4 py-3">HSN Prefix</th>
-                      <th className="px-4 py-3">CGST %</th>
-                      <th className="px-4 py-3">SGST %</th>
-                      <th className="px-4 py-3">Total GST</th>
-                      <th className="px-4 py-3">Mode</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line text-[13px]">
-                    {config.taxRates.map((tax) => (
-                      <tr key={tax.id} className="transition-colors hover:bg-surface-muted/35">
-                        <td className="px-5 py-3.5 font-semibold text-ink">{tax.name}</td>
-                        <td className="px-4 py-3.5 font-mono text-muted">{tax.hsnPrefix}</td>
-                        <td className="px-4 py-3.5 text-ink tabular-nums">{tax.cgstPct}%</td>
-                        <td className="px-4 py-3.5 text-ink tabular-nums">{tax.sgstPct}%</td>
-                        <td className="px-4 py-3.5 font-semibold text-accent tabular-nums">{tax.cgstPct + tax.sgstPct}%</td>
-                        <td className="px-4 py-3.5">
-                          <span
-                            className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 text-[11px] font-medium ${
-                              tax.inclusiveInMrp
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300"
-                                : "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/60 dark:bg-sky-950/35 dark:text-sky-300"
-                            }`}
-                          >
-                            {tax.inclusiveInMrp ? "Inclusive" : "Exclusive"}
-                          </span>
-                        </td>
-                        <td className="px-5 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next: OnlineStoreConfig = {
-                                ...config,
-                                taxRates: config.taxRates.filter((t) => t.id !== tax.id),
-                              };
-                              void persistConfigImmediately(next, "Tax slab removed.");
-                            }}
-                            className="inline-flex size-8 items-center justify-center rounded-lg bg-rose-50 text-rose-500 transition hover:bg-rose-100 hover:text-rose-700 cursor-pointer dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/70"
-                            title="Delete tax slab"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          <StickySettingsSaveBar
-            title="Storefront GST & Tax Rates"
-            icon={<Percent className="size-4" />}
-            saving={saving}
-            cleanLabel="Applied to online storefront orders"
-            saveLabel="Save GST Settings"
             onSave={() => void saveAllSettings()}
           />
         </div>

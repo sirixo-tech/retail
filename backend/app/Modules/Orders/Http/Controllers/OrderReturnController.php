@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace App\Modules\Orders\Http\Controllers;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
 use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -31,7 +31,6 @@ class OrderReturnController
         private readonly PostStock $stock,
         private readonly PaymentGatewayService $gateways,
         private readonly OnlineReturnPolicyService $returnPolicy,
-        private readonly CustomerWalletService $wallets,
         private readonly StorefrontCustomerAuthService $customerAuth,
     ) {}
 
@@ -73,19 +72,21 @@ class OrderReturnController
 
         $allowedRefundMethods = array_map(
             static fn ($m): string => strtolower(trim((string) $m)),
-            (array) ($policy['allowedRefundMethods'] ?? ['original_gateway', 'store_wallet'])
+            (array) ($policy['allowedRefundMethods'] ?? ['original_gateway', 'upi', 'bank_transfer'])
         );
         $isOfflinePay = in_array((string) ($order->payment_method ?? 'cod'), ['cod', 'pay_at_store', 'cash'], true);
+        $offlinePreferred = in_array('upi', $allowedRefundMethods, true)
+            ? 'upi'
+            : (in_array('bank_transfer', $allowedRefundMethods, true)
+                ? 'bank_transfer'
+                : (in_array('cash', $allowedRefundMethods, true) ? 'cash' : $allowedRefundMethods[0]));
         $defaultRefundMethod = $requestType === 'replacement'
-            ? 'store_wallet'
+            ? 'none'
             : ($isOfflinePay
-                ? (in_array('store_wallet', $allowedRefundMethods, true) ? 'store_wallet' : $allowedRefundMethods[0])
+                ? $offlinePreferred
                 : (in_array('original_gateway', $allowedRefundMethods, true) ? 'original_gateway' : $allowedRefundMethods[0]));
 
         $refundMethod = strtolower(trim((string) ($data['refund_method'] ?? $defaultRefundMethod)));
-        if ($refundMethod === 'store_credit_khata') {
-            $refundMethod = 'store_wallet';
-        }
         if ($requestType !== 'replacement') {
             $methodAllowed = in_array($refundMethod, $allowedRefundMethods, true);
             if (! $methodAllowed) {
@@ -414,7 +415,7 @@ class OrderReturnController
             'reason_code' => ['required', 'string', 'max:120'],
             'request_type' => ['nullable', Rule::in(['return_refund', 'refund_only', 'replacement'])],
             'customer_notes' => ['nullable', 'string', 'max:1000'],
-            'refund_method' => ['nullable', Rule::in(['original_gateway', 'store_wallet', 'store_credit_khata', 'upi', 'cash', 'bank_transfer'])],
+            'refund_method' => ['nullable', Rule::in(['original_gateway', 'upi', 'cash', 'bank_transfer'])],
             'evidence_urls' => ['nullable', 'array', 'max:5'],
             'evidence_urls.*' => ['string', 'max:500'],
             'lines' => ['required', 'array', 'min:1'],
@@ -829,7 +830,7 @@ class OrderReturnController
             'decision' => ['required_without:action', 'nullable', Rule::in(['approve', 'reject'])],
             'action' => ['required_without:decision', 'nullable', Rule::in(['approve', 'reject'])],
             'review_notes' => ['nullable', 'string', 'max:500'],
-            'refund_method' => ['nullable', Rule::in(['original_gateway', 'store_wallet', 'store_credit_khata', 'upi', 'cash', 'bank_transfer'])],
+            'refund_method' => ['nullable', Rule::in(['original_gateway', 'upi', 'cash', 'bank_transfer'])],
             'approved_quantities' => ['nullable', 'array'],
         ]);
 
@@ -923,7 +924,7 @@ class OrderReturnController
         }
 
         $data = $request->validate([
-            'refund_method' => ['nullable', Rule::in(['original_gateway', 'store_wallet', 'store_credit_khata', 'upi', 'cash', 'bank_transfer', 'none'])],
+            'refund_method' => ['nullable', Rule::in(['original_gateway', 'upi', 'cash', 'bank_transfer', 'none'])],
             'refund_reference' => ['nullable', 'string', 'max:120'],
             'refund_amount_paise' => ['nullable', 'integer', 'min:0'],
             'notes' => ['nullable', 'string', 'max:500'],
@@ -935,11 +936,21 @@ class OrderReturnController
         ]);
 
         $requestType = (string) ($initialRow->request_type ?? 'return_refund');
-        $refundMethod = (string) ($data['refund_method'] ?? ($requestType === 'replacement' ? 'none' : ($initialRow->refund_method ?: 'store_wallet')));
-        if ($refundMethod === 'store_credit_khata') {
-            $refundMethod = 'store_wallet';
+        $initialRefundMethod = (string) ($initialRow->refund_method ?? '');
+        if (in_array($initialRefundMethod, ['', 'store_wallet', 'store_credit_khata'], true)) {
+            $initialRefundMethod = 'upi';
         }
+        $refundMethod = (string) ($data['refund_method'] ?? ($requestType === 'replacement' ? 'none' : $initialRefundMethod));
         $store = Store::query()->where('id', $initialRow->store_id)->where('tenant_id', $tenantId)->firstOrFail();
+
+        $preGcInfo = app(GiftCardService::class)->remainingRestorableForSaleOrOrder(
+            $tenantId,
+            $initialRow->sale_id ? (string) $initialRow->sale_id : null,
+            (string) $initialRow->order_id,
+        );
+        $expectedRefundPreview = isset($data['refund_amount_paise'])
+            ? (int) $data['refund_amount_paise']
+            : (int) ($initialRow->refund_amount_paise ?? 0);
 
         $capturedGatewayPayment = null;
         if ($requestType !== 'replacement' && $refundMethod === 'original_gateway') {
@@ -950,10 +961,11 @@ class OrderReturnController
                 ->orderByDesc('created_at')
                 ->first();
 
-            if (! $capturedGatewayPayment) {
+            $fullyCoveredByGiftCard = $preGcInfo['remaining_paise'] > 0 && $preGcInfo['remaining_paise'] >= $expectedRefundPreview;
+            if (! $capturedGatewayPayment && ! $fullyCoveredByGiftCard) {
                 return ApiResponse::error(
                     'refund.no_online_payment',
-                    'No captured online gateway payment exists for this order. Choose Store Wallet, UPI, Cash, or Bank Transfer instead.',
+                    'No captured online gateway payment exists for this order. Choose UPI, Cash, or Bank Transfer instead.',
                     422,
                 );
             }
@@ -1143,8 +1155,41 @@ class OrderReturnController
 
                 $refundRef = trim((string) ($data['refund_reference'] ?? ''));
 
-                // DB-13: Two-phase commit for external payment gateway refunds
-                if ($requestType !== 'replacement' && $refundMethod === 'original_gateway' && $refundAmountPaise > 0 && $capturedGatewayPayment) {
+                // M4 #8: Restore proportional/applicable Gift Card balance on returns of Gift-Card-paid orders.
+                $giftCardRestoredPaise = 0;
+                if ($requestType !== 'replacement' && $order && $refundAmountPaise > 0) {
+                    $gcSvc = app(GiftCardService::class);
+                    $gcInfo = $gcSvc->remainingRestorableForSaleOrOrder(
+                        $tenantId,
+                        $row->sale_id ? (string) $row->sale_id : null,
+                        (string) $order->id,
+                    );
+                    if ($gcInfo['remaining_paise'] > 0) {
+                        $orderTotalPaise = max(1, (int) ($order->total_paise ?? 1));
+                        $orderNonGcPaidPaise = max(0, (int) ($order->total_paise ?? 0) - $gcInfo['redeemed_paise']);
+                        $priorNonGcRefunded = max(0, $alreadyRefundedPaise - $gcInfo['restored_paise']);
+                        $remainingNonGcRefundable = max(0, $orderNonGcPaidPaise - $priorNonGcRefunded);
+                        $proportionalGc = (int) round($refundAmountPaise * ($gcInfo['redeemed_paise'] / $orderTotalPaise));
+                        $minGcNeeded = max(0, $refundAmountPaise - $remainingNonGcRefundable);
+                        $gcRestoreTarget = min($gcInfo['remaining_paise'], $refundAmountPaise, max($proportionalGc, $minGcNeeded));
+
+                        if ($gcRestoreTarget > 0) {
+                            $giftCardRestoredPaise = $gcSvc->restorePartialForSaleOrOrder(
+                                tenantId: $tenantId,
+                                saleId: $row->sale_id ? (string) $row->sale_id : null,
+                                orderId: (string) $order->id,
+                                amountPaise: $gcRestoreTarget,
+                                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                                note: "Order return {$row->rma_number}",
+                                idempotencyRef: (string) $row->rma_number,
+                            );
+                        }
+                    }
+                }
+                $remainingGatewayOrManualPaise = max(0, $refundAmountPaise - $giftCardRestoredPaise);
+
+                // DB-13: Two-phase commit for external payment gateway refunds (only for non-Gift-Card remainder!)
+                if ($requestType !== 'replacement' && $refundMethod === 'original_gateway' && $remainingGatewayOrManualPaise > 0 && $capturedGatewayPayment) {
                     $processingUpdates = [
                         'status' => 'inspected',
                         'refund_method' => $refundMethod,
@@ -1168,61 +1213,22 @@ class OrderReturnController
                         'order_id' => (string) $row->order_id,
                         'sale_id' => $row->sale_id ? (string) $row->sale_id : null,
                         'refund_amount_paise' => $refundAmountPaise,
+                        'gateway_refund_amount_paise' => $remainingGatewayOrManualPaise,
+                        'gift_card_restored_paise' => $giftCardRestoredPaise,
                         'refund_ref' => $refundRef,
                     ];
                 }
 
                 $refundStatus = 'refunded';
                 $nextStatus = 'refunded';
-                $walletBalanceAfter = null;
 
                 if ($requestType === 'replacement') {
                     $refundStatus = 'none';
                     $nextStatus = 'closed';
                     $refundAmountPaise = 0;
-                } elseif ($refundMethod === 'store_wallet' && $refundAmountPaise > 0) {
-                    $targetCustomerId = $row->customer_id ? (string) $row->customer_id : null;
-                    if (! $targetCustomerId && ! empty($row->requester_phone)) {
-                        $custObj = $this->customerAuth->findOrCreateByPhone(
-                            $tenantId,
-                            (string) $row->requester_phone,
-                            (string) ($row->requester_name ?: 'Customer'),
-                        );
-                        $targetCustomerId = (string) $custObj->id;
-                        DB::table('order_returns')->where('id', $row->id)->update(['customer_id' => $targetCustomerId]);
-                    }
-
-                    if (! $targetCustomerId) {
-                        throw new RuntimeException('Cannot credit Store Wallet without a valid customer profile.');
-                    }
-
-                    $existingWalletTx = Schema::hasTable('wallet_transactions')
-                        ? DB::table('wallet_transactions')
-                            ->where('tenant_id', $tenantId)
-                            ->where('order_return_id', $row->id)
-                            ->where('direction', 'credit')
-                            ->first()
-                        : null;
-
-                    if ($existingWalletTx) {
-                        $walletBalanceAfter = $this->wallets->balancePaise($tenantId, $targetCustomerId);
-                        if ($refundRef === '') {
-                            $refundRef = 'WALLET-'.strtoupper(substr((string) $existingWalletTx->id, 0, 8));
-                        }
-                    } else {
-                        $credited = $this->wallets->credit($tenantId, $targetCustomerId, $refundAmountPaise, [
-                            'store_id' => $store->id,
-                            'order_id' => $row->order_id,
-                            'order_return_id' => $row->id,
-                            'source' => 'order_return',
-                            'reference' => $row->rma_number,
-                            'note' => "Store credit refund for {$row->rma_number}",
-                            'actor_user_id' => $request->user()?->id,
-                        ]);
-                        $walletBalanceAfter = (int) $credited['balance_paise'];
-                        if ($refundRef === '') {
-                            $refundRef = 'WALLET-'.strtoupper(substr((string) $credited['transaction']->id, 0, 8));
-                        }
+                } elseif ($refundAmountPaise > 0 && $remainingGatewayOrManualPaise === 0 && $giftCardRestoredPaise > 0) {
+                    if ($refundRef === '') {
+                        $refundRef = 'GC-'.strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', (string) $row->rma_number) ?: Str::random(8), 0, 12));
                     }
                 } elseif ($refundAmountPaise > 0) {
                     // Offline manual methods: upi, cash, bank_transfer
@@ -1277,7 +1283,7 @@ class OrderReturnController
                     'result' => [
                         'return' => $freshReturn,
                         'lines' => DB::table('order_return_lines')->where('order_return_id', $row->id)->get(),
-                        'wallet_balance_paise' => $walletBalanceAfter,
+                        'gift_card_restored_paise' => $giftCardRestoredPaise,
                         'gateway_error' => null,
                     ],
                 ];
@@ -1290,7 +1296,7 @@ class OrderReturnController
                     $gwRes = $this->gateways->refundPayment(
                         $store,
                         $capturedGatewayPayment,
-                        (int) $phase1['refund_amount_paise'],
+                        (int) ($phase1['gateway_refund_amount_paise'] ?? $phase1['refund_amount_paise']),
                         "Return {$phase1['rma_number']}",
                     );
                 } catch (\Throwable $gwEx) {
@@ -1352,7 +1358,7 @@ class OrderReturnController
                     return [
                         'return' => $freshReturn,
                         'lines' => DB::table('order_return_lines')->where('order_return_id', $phase1['row_id'])->get(),
-                        'wallet_balance_paise' => null,
+                        'gift_card_restored_paise' => (int) ($phase1['gift_card_restored_paise'] ?? 0),
                         'gateway_error' => $gatewayError,
                     ];
                 });

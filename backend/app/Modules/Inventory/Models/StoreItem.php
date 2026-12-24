@@ -23,7 +23,7 @@ class StoreItem extends Model
         'inventory_classification', 'inventory_type', 'manufacturer', 'fssai_license_no',
         'pack_size', 'pack_config_units', 'packaging_type', 'product_form', 'selling_format',
         'shelf_life_value', 'shelf_life_unit', 'storage_type', 'preferred_supplier_id',
-        'avg_rating', 'review_count', 'is_subscribable', 'subscription_discount_bps', 'subscription_frequencies',
+        'avg_rating', 'review_count',
         'image', 'image_url', 'details', 'translations',
     ];
 
@@ -39,9 +39,6 @@ class StoreItem extends Model
             'shelf_life_value' => 'integer',
             'avg_rating' => 'float',
             'review_count' => 'integer',
-            'is_subscribable' => 'boolean',
-            'subscription_discount_bps' => 'integer',
-            'subscription_frequencies' => 'array',
             'food_meta' => 'array',
             'details' => 'array',
             'translations' => 'array',

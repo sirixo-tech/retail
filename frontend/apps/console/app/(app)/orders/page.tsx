@@ -301,7 +301,7 @@ export default function OrdersPage() {
   const [inspectTarget, setInspectTarget] = useState<OrderReturnRow | null>(null);
   const [inspectQtys, setInspectQtys] = useState<Record<string, { restock: string; damaged: string }>>({});
   const [inspectRefundMethod, setInspectRefundMethod] = useState<
-    "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer"
+    "original_gateway" | "upi" | "cash" | "bank_transfer"
   >("original_gateway");
   const [inspectRefundRef, setInspectRefundRef] = useState("");
   const [inspectRefundAmountRupees, setInspectRefundAmountRupees] = useState("");
@@ -437,12 +437,10 @@ export default function OrdersPage() {
     }
     setInspectQtys(map);
     const rawMethod = (ret.refund_method || "original_gateway").toLowerCase();
-    const method: "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer" =
+    const method: "original_gateway" | "upi" | "cash" | "bank_transfer" =
       rawMethod === "upi" || rawMethod === "cash" || rawMethod === "bank_transfer" || rawMethod === "original_gateway"
         ? rawMethod
-        : rawMethod === "store_wallet" || rawMethod === "store_credit" || rawMethod.includes("credit")
-          ? "store_wallet"
-          : "original_gateway";
+        : "original_gateway";
     setInspectRefundMethod(method);
     setInspectRefundAmountRupees((ret.refund_amount_paise / 100).toFixed(2));
     setInspectRefundRef("");
@@ -1968,13 +1966,12 @@ export default function OrdersPage() {
                   value={inspectRefundMethod}
                   onChange={(e) =>
                     setInspectRefundMethod(
-                      e.target.value as "original_gateway" | "upi" | "cash" | "store_wallet" | "bank_transfer",
+                      e.target.value as "original_gateway" | "upi" | "cash" | "bank_transfer",
                     )
                   }
                   className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
                 >
                   <option value="original_gateway">Original Online Gateway (Auto Refund)</option>
-                  <option value="store_wallet">Store Credit / Wallet</option>
                   <option value="upi">Manual UPI Payout</option>
                   <option value="bank_transfer">Bank Transfer / NEFT</option>
                   <option value="cash">Cash Counter Refund</option>

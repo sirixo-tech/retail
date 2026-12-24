@@ -146,6 +146,7 @@ export type PosQuoteData = {
   cess_paise: number;
   round_off_paise: number;
   total_paise: number;
+  gst_pricing_mode?: "inclusive" | "exclusive";
   applied_promotions: PosQuoteAppliedPromo[];
   free_items: PosQuoteFreeItem[];
 };

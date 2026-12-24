@@ -7,7 +7,6 @@ use App\Jobs\GenerateEInvoiceJob;
 use App\Jobs\PushExternalStockJob;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Actions\PostLoyalty;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Models\TimeSlot;
@@ -18,10 +17,9 @@ use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Models\Sale;
-use App\Modules\Pos\Support\Gst;
+use App\Modules\Printing\Events\SaleCompleted;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
-use App\Modules\Printing\Events\SaleCompleted;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\BatchManagementService;
 use App\Services\EInvoiceService;
@@ -103,14 +101,17 @@ class CompleteCashSale
             $igst = 0;
             $cessTotal = 0;
             $taxCalculator = app(OrderTaxCalculator::class);
-            $storeState = substr(preg_replace('/\D+/', '', (string) ($store->state_code ?? ($store->settings['tenant']['stateCode'] ?? ''))) ?? '', 0, 2);
+            $storeState = $taxCalculator->normalizeStateCode(
+                (string) ($store->state_code ?? ($store->settings['tenant']['stateCode'] ?? '')),
+                (string) ($store->gstin ?? ($store->settings['tenant']['gstin'] ?? '')),
+            );
             $buyerState = '';
             $customerPhone = null;
             if (! empty($customerId)) {
                 $customerRow = DB::table('customers')->where('id', $customerId)->first(['gstin', 'phone_e164']);
                 $buyerGstin = (string) ($customerRow->gstin ?? '');
-                if (strlen($buyerGstin) >= 2 && ctype_digit(substr($buyerGstin, 0, 2))) {
-                    $buyerState = substr($buyerGstin, 0, 2);
+                if ($buyerGstin !== '') {
+                    $buyerState = $taxCalculator->normalizeStateCode('', $buyerGstin);
                 }
                 $customerPhone = $customerRow?->phone_e164 ? (string) $customerRow->phone_e164 : null;
             }
@@ -336,7 +337,13 @@ class CompleteCashSale
                 }
             }
             if ($appliedPromotions !== []) {
-                $promoEngine->recordRedemptions($appliedPromotions);
+                $promoEngine->recordRedemptions(
+                    $appliedPromotions,
+                    (string) $store->tenant_id,
+                    $customerId,
+                    null,
+                    (string) $saleId,
+                );
             }
 
             // Section 15(3) CGST Act: distribute commercial discounts (bill + promo + coupon) proportionally across lines
@@ -582,13 +589,11 @@ class CompleteCashSale
                 $cash = 0;
                 $nonExchangeOther = 0;
                 $exchangeCredit = 0;
-                $wallet = 0;
-                $hasWalletMethod = false;
                 foreach ($payments as $payment) {
                     $pMethod = (string) ($payment['method'] ?? '');
                     $pAmount = (int) ($payment['amount_paise'] ?? 0);
-                    if (strtolower($pMethod) === 'khata') {
-                        throw new RuntimeException('Khata payment method is no longer supported.');
+                    if (in_array(strtolower($pMethod), ['khata', 'wallet', 'store_wallet'], true)) {
+                        throw new RuntimeException('That payment method is no longer supported.');
                     }
                     if ($pMethod === 'cash') {
                         $cash += $pAmount;
@@ -597,13 +602,6 @@ class CompleteCashSale
                     } else {
                         $nonExchangeOther += $pAmount;
                     }
-                    if ($pMethod === 'wallet') {
-                        $hasWalletMethod = true;
-                        $wallet += $pAmount;
-                    }
-                }
-                if ($hasWalletMethod && empty($customerId)) {
-                    throw new RuntimeException('validation.customer_required_for_wallet');
                 }
                 // R2-H05: Cap exchange_credit applied to this sale at remaining bill total so even & downgrade exchanges succeed cleanly.
                 $appliedExchangeCredit = min($exchangeCredit, max(0, $total - $nonExchangeOther));
@@ -643,7 +641,7 @@ class CompleteCashSale
                     }
                     DB::table('sale_payments')->insert($paymentRow);
 
-                    // Pack 3: Atomically validate & debit Gift Card when gift_voucher carries a card code
+                    // Pack 3 + M4 #5: Require a valid gift card code and atomically validate & debit Gift Card on gift_voucher tender.
                     if ($pMethod === 'gift_voucher' && $amount > 0 && Schema::hasTable('gift_cards')) {
                         $gcCode = trim((string) ($payment['gift_card_code'] ?? ''));
                         if ($gcCode === '' && ! empty($payment['reference'])) {
@@ -652,44 +650,23 @@ class CompleteCashSale
                                 $gcCode = $refCandidate;
                             }
                         }
-                        if ($gcCode !== '') {
-                            $gcPin = isset($payment['gift_card_pin']) ? trim((string) $payment['gift_card_pin']) : null;
-                            app(GiftCardService::class)->redeem(
-                                (string) $store->tenant_id,
-                                $gcCode,
-                                $amount,
-                                [
-                                    'sale_id' => $saleId,
-                                    'store_id' => (string) $store->id,
-                                    'actor_user_id' => $userId !== '' ? $userId : null,
-                                    'note' => "POS sale {$number}",
-                                ],
-                                $gcPin,
-                                allowPartial: false,
-                            );
+                        if ($gcCode === '') {
+                            throw new RuntimeException('gift_card.code_required');
                         }
-                    }
-                }
-                // R2-C05: Atomically lock and debit customer_wallets for POS wallet tender inside the sale transaction.
-                if ($wallet > 0) {
-                    try {
-                        app(CustomerWalletService::class)->debit(
+                        $gcPin = isset($payment['gift_card_pin']) ? trim((string) $payment['gift_card_pin']) : null;
+                        app(GiftCardService::class)->redeem(
                             (string) $store->tenant_id,
-                            (string) $customerId,
-                            $wallet,
+                            $gcCode,
+                            $amount,
                             [
+                                'sale_id' => $saleId,
                                 'store_id' => (string) $store->id,
-                                'source' => 'pos_sale',
-                                'reference' => (string) $number,
-                                'note' => "POS sale {$number}",
                                 'actor_user_id' => $userId !== '' ? $userId : null,
+                                'note' => "POS sale {$number}",
                             ],
+                            $gcPin,
+                            allowPartial: false,
                         );
-                    } catch (RuntimeException $e) {
-                        if ($e->getMessage() === 'wallet.insufficient_balance') {
-                            throw new RuntimeException('conflict.insufficient_wallet_balance', 0, $e);
-                        }
-                        throw $e;
                     }
                 }
             } else {
@@ -840,6 +817,7 @@ class CompleteCashSale
             'total_paise' => (int) $sale->total_paise,
             'cgst_paise' => (int) $sale->cgst_paise,
             'sgst_paise' => (int) $sale->sgst_paise,
+            'igst_paise' => (int) ($sale->igst_paise ?? 0),
             'round_off_paise' => (int) $sale->round_off_paise,
             'discount_paise' => (int) $sale->discount_paise,
             'shipping_paise' => (int) ($sale->shipping_paise ?? 0),

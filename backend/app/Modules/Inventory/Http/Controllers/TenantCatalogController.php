@@ -4602,6 +4602,8 @@ class TenantCatalogController
         $mrpPaise = (int) ($latestPrice->mrp_paise ?? $master?->reference_mrp_paise ?? $sellingPaise);
         $costPaise = (int) ($row->cost_paise ?? 0);
         $details = is_string($row->details ?? null) ? (json_decode((string) $row->details, true) ?: []) : (is_array($row->details ?? null) ? $row->details : []);
+        $storeGstMode = DB::table('stores')->where('id', $row->store_id)->value('gst_pricing_mode');
+        $canonicalTaxMode = strtolower((string) $storeGstMode) === 'exclusive' ? 'Exclusive' : 'Inclusive';
 
         return ApiResponse::ok([
             'product' => [
@@ -4630,7 +4632,7 @@ class TenantCatalogController
                 'cess_bps' => property_exists($row, 'cess_bps') ? (int) ($row->cess_bps ?? 0) : 0,
                 'hsn_code' => (property_exists($row, 'hsn_code') && $row->hsn_code) ? $row->hsn_code : ($details['hsn_code'] ?? ($details['hsn'] ?? null)),
                 'plu_code' => property_exists($row, 'plu_code') ? ($row->plu_code ?: null) : ($details['plu'] ?? null),
-                'tax_mode' => $details['tax_mode'] ?? 'Inclusive',
+                'tax_mode' => $canonicalTaxMode,
                 'reorder_point' => (float) ($row->reorder_point ?? 0),
                 'reorder_qty' => (property_exists($row, 'reorder_qty') && $row->reorder_qty !== null) ? (float) $row->reorder_qty : null,
                 'max_stock' => (property_exists($row, 'max_stock') && $row->max_stock !== null) ? (float) $row->max_stock : null,

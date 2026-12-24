@@ -792,7 +792,7 @@ final class OpenApiGenerator
             ],
             'POST /api/v1/sales/{sale}/returns' => [
                 'summary' => 'Create POS sale return or credit note',
-                'description' => 'Processes partial or full line-item returns against a completed sale, restocks inventory, and issues cash/wallet/original-mode refund.',
+                'description' => 'Processes partial or full line-item returns against a completed sale, restocks inventory, and issues cash/gift-card/original-mode refund.',
                 'responseSchema' => 'SaleDto',
             ],
             'GET /api/v1/orders' => [
@@ -813,7 +813,7 @@ final class OpenApiGenerator
             ],
             'POST /api/v1/orders/{order}/cancel' => [
                 'summary' => 'Cancel order and trigger refund',
-                'description' => 'Cancels an uncompleted order, releases reserved stock, and triggers configured prepaid/wallet refund workflow.',
+                'description' => 'Cancels an uncompleted order, releases reserved stock, and triggers configured prepaid/gift-card refund workflow.',
                 'responseSchema' => 'OrderDto',
             ],
 
@@ -1400,7 +1400,7 @@ final class OpenApiGenerator
                             'type' => 'object',
                             'required' => ['method', 'amount_paise'],
                             'properties' => [
-                                'method' => ['type' => 'string', 'enum' => ['cash', 'upi', 'card', 'wallet', 'gift_voucher', 'other']],
+                                'method' => ['type' => 'string', 'enum' => ['cash', 'upi', 'card', 'gift_voucher', 'other']],
                                 'amount_paise' => ['type' => 'integer', 'minimum' => 0],
                                 'reference' => ['type' => ['string', 'null']],
                             ],
@@ -1547,7 +1547,7 @@ final class OpenApiGenerator
                     'customer_phone' => ['type' => 'string', 'maxLength' => 24],
                     'customer_email' => ['type' => ['string', 'null'], 'format' => 'email'],
                     'fulfillment_type' => ['type' => 'string', 'enum' => ['delivery', 'pickup', 'dine_in']],
-                    'payment_method' => ['type' => 'string', 'enum' => ['cod', 'online', 'upi', 'razorpay', 'phonepe', 'paytm', 'stripe', 'wallet']],
+                    'payment_method' => ['type' => 'string', 'enum' => ['cod', 'online', 'upi', 'razorpay', 'phonepe', 'paytm', 'stripe']],
                     'delivery_address' => ['type' => ['string', 'null'], 'maxLength' => 500],
                     'pincode' => ['type' => ['string', 'null'], 'maxLength' => 12],
                     'lat' => ['type' => ['number', 'null']],

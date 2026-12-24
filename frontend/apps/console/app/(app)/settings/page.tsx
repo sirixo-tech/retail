@@ -79,6 +79,7 @@ import {
 } from "../../lib/weighing-scale";
 
 import { HoursAvailabilityPanel } from "./hours-availability-panel";
+import { INDIAN_GST_STATES, formatGstStateLabel } from "../../lib/indian-gst-states";
 
 export type GatewayRow = {
   provider: string;
@@ -409,8 +410,6 @@ type TenantSettings = {
   isCompositionDealer: boolean;
   reverseChargeDefault: boolean;
   roundToRupee: boolean;
-  tcsThresholdRupees: string;
-  tcsRatePercent: string;
   enableEinvoice: boolean;
   ewayBillThresholdRupees: string;
   themeMode?: "light" | "dark";
@@ -461,8 +460,6 @@ const defaultTenantSettings: TenantSettings = {
   isCompositionDealer: false,
   reverseChargeDefault: false,
   roundToRupee: true,
-  tcsThresholdRupees: "5000000",
-  tcsRatePercent: "0",
   enableEinvoice: false,
   ewayBillThresholdRupees: "50000",
   themeMode: "light",
@@ -2052,7 +2049,7 @@ export function SettingsWorkspace({
       })
       .catch(() => {});
 
-    const [receipt, custRes] = await Promise.all([
+    const [receipt, custRes, storesRes] = await Promise.all([
       fetch(`/api/v1/stores/${id}/receipt`, {
         credentials: "include",
         headers: { Accept: "application/json" },
@@ -2061,7 +2058,45 @@ export function SettingsWorkspace({
         credentials: "include",
         headers: { Accept: "application/json" },
       }),
+      fetch("/api/v1/stores", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }).catch(() => null),
     ]);
+
+    type StoreTaxColumns = {
+      id?: string;
+      gstin?: string | null;
+      state_code?: string | null;
+      gst_pricing_mode?: string | null;
+      default_gst_bps?: number | null;
+      eway_bill_threshold_paise?: number | null;
+      enable_einvoice?: boolean | null;
+      is_composition_dealer?: boolean | null;
+      round_to_rupee?: boolean | null;
+      reverse_charge_default?: boolean | null;
+      pan_number?: string | null;
+      cin_number?: string | null;
+      fssai_number?: string | null;
+      drug_license_number?: string | null;
+    };
+
+    let activeStoreRow: StoreTaxColumns | null = null;
+    if (storesRes && storesRes.ok) {
+      try {
+        const sBody = (await storesRes.json()) as {
+          data?: { stores?: StoreTaxColumns[] } | StoreTaxColumns[];
+        };
+        const rows = Array.isArray(sBody?.data)
+          ? sBody.data
+          : Array.isArray(sBody?.data?.stores)
+            ? sBody.data.stores
+            : [];
+        activeStoreRow = rows.find((s) => s.id === id) ?? null;
+      } catch {
+        // ignore
+      }
+    }
 
     if (custRes.ok) {
       try {
@@ -2093,6 +2128,9 @@ export function SettingsWorkspace({
             subtitle?: string;
           };
           tenant_settings?: Partial<TenantSettings>;
+          store_profile?: StoreTaxColumns & { logo_url?: string };
+          store?: StoreTaxColumns;
+          store_tax?: StoreTaxColumns;
           gateway_configs?: Record<string, Record<string, unknown>>;
           store_display?: {
             show_kiosk_pickup?: boolean;
@@ -2124,45 +2162,105 @@ export function SettingsWorkspace({
           }));
         }
       }
+      const pickDefined = (...sources: Array<StoreTaxColumns | null | undefined>): StoreTaxColumns => {
+        const merged: StoreTaxColumns = {};
+        for (const src of sources) {
+          if (!src || typeof src !== "object") continue;
+          for (const [k, v] of Object.entries(src)) {
+            if (v !== undefined && v !== null && v !== "") {
+              (merged as Record<string, unknown>)[k] = v;
+            }
+          }
+        }
+        return merged;
+      };
+      const typedStore = pickDefined(
+        meBody.data?.store as StoreTaxColumns | undefined,
+        rBody.data.store_profile,
+        activeStoreRow,
+        rBody.data.store,
+        rBody.data.store_tax,
+      );
+      const rTenant = (rBody.data.tenant_settings ?? {}) as Partial<TenantSettings>;
+
       setTenantCfg((prev) => ({
         ...prev,
-        ...(rBody.data.tenant_settings ?? {}),
+        ...rTenant,
+        gstin: typedStore.gstin || rTenant.gstin || prev.gstin,
+        pan: typedStore.pan_number || rTenant.pan || prev.pan,
+        cin: typedStore.cin_number || rTenant.cin || prev.cin,
+        fssai: typedStore.fssai_number || rTenant.fssai || prev.fssai,
+        drugLicense: typedStore.drug_license_number || rTenant.drugLicense || prev.drugLicense,
+        stateCode: formatGstStateLabel(
+          typedStore.state_code ?? rTenant.stateCode ?? prev.stateCode,
+          prev.stateCode,
+        ),
+        taxCalculationMethod: typedStore.gst_pricing_mode
+          ? String(typedStore.gst_pricing_mode).toLowerCase() === "exclusive"
+            ? "Exclusive"
+            : "Inclusive"
+          : rTenant.taxCalculationMethod || prev.taxCalculationMethod,
+        defaultGstPercent:
+          typeof typedStore.default_gst_bps === "number" && Number.isFinite(typedStore.default_gst_bps)
+            ? String(Number((typedStore.default_gst_bps / 100).toFixed(2)))
+            : rTenant.defaultGstPercent ?? prev.defaultGstPercent,
+        ewayBillThresholdRupees:
+          typeof typedStore.eway_bill_threshold_paise === "number" &&
+          Number.isFinite(typedStore.eway_bill_threshold_paise)
+            ? String(Math.round(typedStore.eway_bill_threshold_paise / 100))
+            : rTenant.ewayBillThresholdRupees ?? prev.ewayBillThresholdRupees,
+        enableEinvoice:
+          typeof typedStore.enable_einvoice === "boolean"
+            ? typedStore.enable_einvoice
+            : rTenant.enableEinvoice ?? prev.enableEinvoice,
+        isCompositionDealer:
+          typeof typedStore.is_composition_dealer === "boolean"
+            ? typedStore.is_composition_dealer
+            : rTenant.isCompositionDealer ?? prev.isCompositionDealer,
+        roundToRupee:
+          typeof typedStore.round_to_rupee === "boolean"
+            ? typedStore.round_to_rupee
+            : rTenant.roundToRupee ?? prev.roundToRupee,
+        reverseChargeDefault:
+          typeof typedStore.reverse_charge_default === "boolean"
+            ? typedStore.reverse_charge_default
+            : rTenant.reverseChargeDefault ?? prev.reverseChargeDefault,
         currency:
           rBody.data.localization?.currency_code ||
-          rBody.data.tenant_settings?.currency ||
+          rTenant.currency ||
           prev.currency,
         orderPrefix:
           rBody.data.order_prefix ||
-          rBody.data.tenant_settings?.orderPrefix ||
+          rTenant.orderPrefix ||
           prev.orderPrefix ||
           "ORD",
         businessName:
-          rBody.data.tenant_settings?.businessName ||
+          rTenant.businessName ||
           meBody.data?.tenant?.name ||
           meBody.data?.store?.name ||
           prev.businessName,
         tradeName:
-          rBody.data.tenant_settings?.tradeName ||
+          rTenant.tradeName ||
           meBody.data?.store?.name ||
           meBody.data?.tenant?.name ||
           prev.tradeName,
         supportEmail:
-          rBody.data.tenant_settings?.supportEmail ||
+          rTenant.supportEmail ||
           meBody.data?.email ||
           prev.supportEmail,
         logoUrl:
-          (rBody.data.tenant_settings as Partial<TenantSettings> | undefined)?.logoUrl ||
-          (rBody.data as { store_profile?: { logo_url?: string } }).store_profile?.logo_url ||
+          rTenant.logoUrl ||
+          rBody.data.store_profile?.logo_url ||
           prev.logoUrl,
         darkLogoUrl:
-          (rBody.data.tenant_settings as Partial<TenantSettings> | undefined)?.darkLogoUrl ||
+          rTenant.darkLogoUrl ||
           prev.darkLogoUrl,
         logoWidthPx:
-          Number((rBody.data.tenant_settings as Partial<TenantSettings> | undefined)?.logoWidthPx) ||
+          Number(rTenant.logoWidthPx) ||
           prev.logoWidthPx ||
           40,
         showStoreNameWithLogo:
-          (rBody.data.tenant_settings as Partial<TenantSettings> | undefined)?.showStoreNameWithLogo ??
+          rTenant.showStoreNameWithLogo ??
           prev.showStoreNameWithLogo,
       }));
       const rTs = rBody.data.tenant_settings as Partial<TenantSettings> | undefined;
@@ -4103,12 +4201,18 @@ export function SettingsWorkspace({
               <div className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
                 <div className="grid gap-5 sm:grid-cols-2">
                   <label className="block text-[13.5px] font-semibold text-ink-2">
-                    Place of supply (State code)
-                    <input
-                      value={tenantCfg.stateCode}
+                    Place of supply (GST State Code)
+                    <select
+                      value={formatGstStateLabel(tenantCfg.stateCode)}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, stateCode: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                    />
+                    >
+                      {INDIAN_GST_STATES.map((st) => (
+                        <option key={st.code} value={st.label}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                   <div className="block text-[13.5px] font-semibold text-ink">
                     <div className="flex items-center justify-between gap-2">
@@ -5555,7 +5659,7 @@ export function SettingsWorkspace({
                   />
                 </label>
                 <label className="block text-[13.5px] font-semibold text-ink-2">
-                  Default GST slab (%)
+                  Default GST slab for new products (%)
                   <select
                     value={tenantCfg.defaultGstPercent}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, defaultGstPercent: e.target.value })}
@@ -5596,56 +5700,16 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   Place of Supply (GST State Code)
                   <select
-                    value={tenantCfg.stateCode}
+                    value={formatGstStateLabel(tenantCfg.stateCode)}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, stateCode: e.target.value })}
                     className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   >
-                    <option value="01 - Jammu & Kashmir">01 - Jammu &amp; Kashmir</option>
-                    <option value="02 - Himachal Pradesh">02 - Himachal Pradesh</option>
-                    <option value="03 - Punjab">03 - Punjab</option>
-                    <option value="04 - Chandigarh">04 - Chandigarh</option>
-                    <option value="05 - Uttarakhand">05 - Uttarakhand</option>
-                    <option value="06 - Haryana">06 - Haryana</option>
-                    <option value="07 - Delhi">07 - Delhi</option>
-                    <option value="08 - Rajasthan">08 - Rajasthan</option>
-                    <option value="09 - Uttar Pradesh">09 - Uttar Pradesh</option>
-                    <option value="10 - Bihar">10 - Bihar</option>
-                    <option value="18 - Assam">18 - Assam</option>
-                    <option value="19 - West Bengal">19 - West Bengal</option>
-                    <option value="20 - Jharkhand">20 - Jharkhand</option>
-                    <option value="21 - Odisha">21 - Odisha</option>
-                    <option value="22 - Chhattisgarh">22 - Chhattisgarh</option>
-                    <option value="23 - Madhya Pradesh">23 - Madhya Pradesh</option>
-                    <option value="24 - Gujarat">24 - Gujarat</option>
-                    <option value="27 - Maharashtra">27 - Maharashtra</option>
-                    <option value="29 - Karnataka">29 - Karnataka</option>
-                    <option value="30 - Goa">30 - Goa</option>
-                    <option value="32 - Kerala">32 - Kerala</option>
-                    <option value="33 - Tamil Nadu">33 - Tamil Nadu</option>
-                    <option value="36 - Telangana">36 - Telangana</option>
-                    <option value="37 - Andhra Pradesh">37 - Andhra Pradesh</option>
+                    {INDIAN_GST_STATES.map((st) => (
+                      <option key={st.code} value={st.label}>
+                        {st.label}
+                      </option>
+                    ))}
                   </select>
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  TCS B2B Threshold (₹)
-                  <input
-                    type="number"
-                    value={tenantCfg.tcsThresholdRupees}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, tcsThresholdRupees: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  TCS Rate (%)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max="10"
-                    value={tenantCfg.tcsRatePercent}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, tcsRatePercent: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
                 </label>
                 <label className="flex cursor-pointer items-center gap-3 self-end rounded-xl border border-line bg-bg/40 px-4 py-3 text-[13.5px] font-semibold text-ink">
                   <input

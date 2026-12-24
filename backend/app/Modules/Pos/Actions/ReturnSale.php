@@ -3,10 +3,10 @@
 namespace App\Modules\Pos\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Support\AuditLog;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -127,47 +127,42 @@ class ReturnSale
 
             $normalizedRefundMethod = $refundMethod !== null ? strtolower(trim($refundMethod)) : null;
 
-            // R2-C05: Credit customer wallet cleanly when refund_method is wallet or original sale paid via wallet (skip on exchange).
-            $walletCreditedPaise = 0;
-            if ($normalizedRefundMethod !== 'exchange' && ! empty($sale->customer_id) && $total > 0 && Schema::hasTable('customer_wallets')) {
-                $creditToWalletPaise = 0;
-                if (in_array($normalizedRefundMethod, ['wallet', 'store_wallet'], true)) {
-                    $creditToWalletPaise = $total;
-                } elseif ($normalizedRefundMethod === null || $normalizedRefundMethod === '') {
-                    $walletPaidOnSale = (int) DB::table('sale_payments')
-                        ->where('sale_id', $sale->id)
-                        ->where('method', 'wallet')
-                        ->get(['amount_paise', 'change_paise'])
-                        ->sum(static fn ($p): int => max(0, (int) $p->amount_paise - (int) ($p->change_paise ?? 0)));
-                    if ($walletPaidOnSale > 0) {
-                        $priorWalletRefunds = Schema::hasTable('wallet_transactions')
-                            ? (int) DB::table('wallet_transactions')
-                                ->where('tenant_id', $tenantId)
-                                ->where('customer_id', (string) $sale->customer_id)
-                                ->where('direction', 'credit')
-                                ->where('source', 'sale_return')
-                                ->where('reference', (string) ($sale->number ?? $sale->id))
-                                ->sum('amount_paise')
-                            : 0;
-                        $remainingWalletRefundable = max(0, $walletPaidOnSale - $priorWalletRefunds);
-                        $creditToWalletPaise = min($total, $remainingWalletRefundable);
+            // M4 #8: Restore proportional/applicable Gift Card balance when returning a sale paid (partially or fully) by Gift Card.
+            $giftCardRestoredPaise = 0;
+            if ($normalizedRefundMethod !== 'exchange' && $total > 0) {
+                $giftCardService = app(GiftCardService::class);
+                $gcInfo = $giftCardService->remainingRestorableForSaleOrOrder(
+                    $tenantId,
+                    (string) $sale->id,
+                    ! empty($sale->order_id) ? (string) $sale->order_id : null,
+                );
+                if ($gcInfo['remaining_paise'] > 0) {
+                    if ($normalizedRefundMethod === 'gift_voucher') {
+                        $gcRestoreTarget = min($total, $gcInfo['remaining_paise']);
+                    } else {
+                        $nonGcPaidPaise = (int) DB::table('sale_payments')
+                            ->where('sale_id', $sale->id)
+                            ->whereNotIn('method', ['khata', 'gift_voucher'])
+                            ->get(['amount_paise', 'change_paise'])
+                            ->sum(static fn ($p): int => max(0, (int) $p->amount_paise - (int) ($p->change_paise ?? 0)));
+                        $priorNonGcRefunded = max(0, $alreadyRefundedPaise - $gcInfo['restored_paise']);
+                        $remainingNonGcRefundable = max(0, $nonGcPaidPaise - $priorNonGcRefunded);
+                        $proportionalGc = (int) round($total * ($gcInfo['redeemed_paise'] / max(1, (int) ($sale->total_paise ?? 1))));
+                        $minGcNeeded = max(0, $total - $remainingNonGcRefundable);
+                        $gcRestoreTarget = min($gcInfo['remaining_paise'], $total, max($proportionalGc, $minGcNeeded));
                     }
-                }
 
-                if ($creditToWalletPaise > 0) {
-                    app(CustomerWalletService::class)->credit(
-                        $tenantId,
-                        (string) $sale->customer_id,
-                        $creditToWalletPaise,
-                        [
-                            'store_id' => $sale->store_id ? (string) $sale->store_id : null,
-                            'source' => 'sale_return',
-                            'reference' => (string) ($sale->number ?? $sale->id),
-                            'note' => "Credit note {$noteNumber}: {$reason}",
-                            'actor_user_id' => auth()->id() ? (string) auth()->id() : null,
-                        ],
-                    );
-                    $walletCreditedPaise = $creditToWalletPaise;
+                    if ($gcRestoreTarget > 0) {
+                        $giftCardRestoredPaise = $giftCardService->restorePartialForSaleOrOrder(
+                            tenantId: $tenantId,
+                            saleId: (string) $sale->id,
+                            orderId: ! empty($sale->order_id) ? (string) $sale->order_id : null,
+                            amountPaise: $gcRestoreTarget,
+                            actorId: auth()->id() ? (string) auth()->id() : null,
+                            note: "Credit note {$noteNumber}: {$reason}",
+                            idempotencyRef: $noteNumber,
+                        );
+                    }
                 }
             }
 
@@ -262,7 +257,7 @@ class ReturnSale
                 'number' => $noteNumber,
                 'total_paise' => $total,
                 'sale_status' => $fully ? 'returned' : 'partially_returned',
-                'wallet_credited_paise' => $walletCreditedPaise,
+                'gift_card_restored_paise' => $giftCardRestoredPaise,
             ];
         });
     }

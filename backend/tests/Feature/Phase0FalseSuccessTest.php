@@ -222,6 +222,8 @@ class Phase0FalseSuccessTest extends TestCase
             'updated_at' => now(),
         ]);
 
+        DB::table('stores')->where('id', $this->storeId)->update(['enable_einvoice' => true]);
+
         $sale = Sale::withoutTenancy()->findOrFail($saleId);
         try {
             app(EInvoiceService::class)->generateEInvoice($sale);

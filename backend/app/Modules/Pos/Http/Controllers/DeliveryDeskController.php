@@ -3,7 +3,6 @@
 namespace App\Modules\Pos\Http\Controllers;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
-use App\Modules\Fleet\Models\FleetTelemetryLog;
 use App\Modules\Fleet\Models\FleetTrip;
 use App\Modules\Fleet\Models\FleetTripStop;
 use App\Modules\Fleet\Models\FleetVehicle;
@@ -15,6 +14,7 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
+use App\Modules\Pos\Services\MaskedCallingService;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BusinessModules;
@@ -194,7 +194,7 @@ class DeliveryDeskController
                 && $order->updated_at >= $start;
         });
         $collect = $assigned->filter(fn ($order) => in_array($order->payment_method, ['cod', 'pay_at_store'], true) && $order->payment_status !== 'captured')
-            ->sum(fn ($order) => (int) $order->total_paise);
+            ->sum(fn ($order) => $this->codDuePaise($order));
 
         return ApiResponse::ok([
             'mine_only' => $mineOnly,
@@ -299,15 +299,21 @@ class DeliveryDeskController
             ->where('tenant_id', $tenantId)
             ->where('user_id', $request->user()->id)
             ->first();
+        $maskedCallingEnabled = $storePrefs !== null && array_key_exists('masked_calling_enabled', $storePrefs)
+            ? (bool) $storePrefs['masked_calling_enabled']
+            : false;
         $payload = $storePrefs !== null
             ? [
                 'share_phone' => (bool) ($storePrefs['share_phone'] ?? ($row->share_phone ?? true)),
+                'masked_calling_enabled' => $maskedCallingEnabled,
                 'notify_new_order' => (bool) ($storePrefs['notify_new_order'] ?? ($row->notify_new_order ?? true)),
                 'notify_chat' => (bool) ($storePrefs['notify_chat'] ?? ($row->notify_chat ?? true)),
                 'vehicle' => (string) ($storePrefs['vehicle'] ?? ($row->vehicle ?? '')),
                 'note' => $this->sanitizeNote((string) ($storePrefs['note'] ?? ($row->note ?? ''))),
             ]
-            : $this->settingsPayload($row);
+            : array_merge($this->settingsPayload($row), [
+                'masked_calling_enabled' => false,
+            ]);
 
         return ApiResponse::ok($payload);
     }
@@ -320,6 +326,7 @@ class DeliveryDeskController
         }
         $data = $request->validate([
             'share_phone' => ['required', 'boolean'],
+            'masked_calling_enabled' => ['sometimes', 'boolean'],
             'notify_new_order' => ['required', 'boolean'],
             'notify_chat' => ['required', 'boolean'],
             'vehicle' => ['nullable', 'string', 'max:40'],
@@ -327,8 +334,21 @@ class DeliveryDeskController
         ]);
         $now = now();
         $cleanNote = isset($data['note']) ? $this->sanitizeNote((string) $data['note']) : null;
+
+        $store = $this->resolveActiveStore($request, $tenantId);
+        $existingStoreSettings = $store && ! empty($store->settings)
+            ? (is_string($store->settings) ? (json_decode($store->settings, true) ?: []) : (array) $store->settings)
+            : [];
+        $existingPrefs = is_array($existingStoreSettings['delivery_preferences'] ?? null)
+            ? $existingStoreSettings['delivery_preferences']
+            : [];
+        $maskedCallingEnabled = array_key_exists('masked_calling_enabled', $data)
+            ? (bool) $data['masked_calling_enabled']
+            : (bool) ($existingPrefs['masked_calling_enabled'] ?? false);
+
         $storePrefs = [
             'share_phone' => (bool) $data['share_phone'],
+            'masked_calling_enabled' => $maskedCallingEnabled,
             'notify_new_order' => (bool) $data['notify_new_order'],
             'notify_chat' => (bool) $data['notify_chat'],
             'vehicle' => $data['vehicle'] ?? null,
@@ -336,14 +356,10 @@ class DeliveryDeskController
         ];
 
         // Persist store-wide delivery preferences inside stores.settings['delivery_preferences']
-        $store = $this->resolveActiveStore($request, $tenantId);
         if ($store) {
-            $storeSettings = ! empty($store->settings)
-                ? (is_string($store->settings) ? (json_decode($store->settings, true) ?: []) : (array) $store->settings)
-                : [];
-            $storeSettings['delivery_preferences'] = $storePrefs;
+            $existingStoreSettings['delivery_preferences'] = $storePrefs;
             DB::table('stores')->where('id', $store->id)->update([
-                'settings' => json_encode($storeSettings),
+                'settings' => json_encode($existingStoreSettings),
                 'updated_at' => $now,
             ]);
         }
@@ -364,6 +380,7 @@ class DeliveryDeskController
 
         $payload = [
             'share_phone' => (bool) $storePrefs['share_phone'],
+            'masked_calling_enabled' => (bool) $storePrefs['masked_calling_enabled'],
             'notify_new_order' => (bool) $storePrefs['notify_new_order'],
             'notify_chat' => (bool) $storePrefs['notify_chat'],
             'vehicle' => (string) ($storePrefs['vehicle'] ?? ''),
@@ -1212,7 +1229,11 @@ class DeliveryDeskController
                 ->pluck('proof_photo_url', 'order_id')
             : collect();
 
-        $enriched = $orders->map(function ($order) use ($linesByOrder, $proofPhotosByOrder, $storesById, $defaultStore, $extractStoreMeta, $storeTz) {
+        $maskedCallingService = app(MaskedCallingService::class);
+        $voiceCfg = $maskedCallingService->getConfig();
+        $brandCallerId = $maskedCallingService->brandCallerId($voiceCfg);
+
+        $enriched = $orders->map(function ($order) use ($linesByOrder, $proofPhotosByOrder, $storesById, $defaultStore, $extractStoreMeta, $storeTz, $staffId, $maskedCallingService, $voiceCfg, $brandCallerId) {
             $orderLines = collect($linesByOrder->get($order->id, []));
             $address = $order->address_snapshot
                 ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot)
@@ -1222,6 +1243,10 @@ class DeliveryDeskController
                 ? $storesById->get($order->store_id)
                 : $defaultStore;
             $sMeta = $extractStoreMeta($orderStore);
+            $orderStoreSettings = $orderStore && ! empty($orderStore->settings)
+                ? (is_string($orderStore->settings) ? (json_decode($orderStore->settings, true) ?: []) : (array) $orderStore->settings)
+                : [];
+            $orderMaskedCalling = $maskedCallingService->isEnabledForStoreSettings($orderStoreSettings, $voiceCfg);
 
             $rawCustLat = isset($order->latitude) && is_numeric($order->latitude)
                 ? (float) $order->latitude
@@ -1253,6 +1278,11 @@ class DeliveryDeskController
             $deliveryFeePaise = (int) ($order->delivery_fee_paise ?? 0);
             $tipPaise = (int) ($order->tip_paise ?? 0);
             $totalPaise = (int) ($order->total_paise ?? 0);
+            $giftCardDiscountPaise = max(0, (int) ($order->gift_card_discount_paise ?? 0));
+            $codDuePaise = (in_array(strtolower((string) ($order->payment_method ?? '')), ['cod', 'pay_at_store'], true)
+                && ! in_array(strtolower((string) ($order->payment_status ?? '')), ['captured', 'paid', 'succeeded'], true))
+                ? $this->codDuePaise($order)
+                : 0;
 
             $createdAtUtc = $order->created_at
                 ? Carbon::parse((string) $order->created_at, config('app.timezone', 'UTC'))->utc()
@@ -1271,16 +1301,32 @@ class DeliveryDeskController
                     : "https://www.google.com/maps/dir/?api=1&destination={$rawCustLat},{$rawCustLng}&travelmode=driving")
                 : ('https://www.google.com/maps/dir/?api=1&destination='.rawurlencode($fullDestText).'&travelmode=driving');
 
+            $statusStr = (string) ($order->status ?: 'placed');
+            $deliveryStatusStr = (string) ($order->delivery_status ?: 'unassigned');
+            $isAssignedToDriver = ! empty($order->delivery_staff_id) && (string) $order->delivery_staff_id === $staffId;
+            $isTerminalOrder = in_array(strtolower($statusStr), MaskedCallingService::TERMINAL_ORDER_STATUSES, true)
+                || in_array(strtolower($deliveryStatusStr), ['delivered', 'failed'], true);
+            $isActiveAssigned = $isAssignedToDriver && ! $isTerminalOrder && $deliveryStatusStr !== 'unassigned';
+            $rawCustomerPhone = trim((string) ($order->customer_phone ?: ''));
+
+            // Privacy hardening: NEVER expose raw customer phone on unassigned incoming offers or completed/failed orders,
+            // and hide raw phone on active orders whenever masked delivery calling is enabled.
+            $exposedCustomerPhone = ($isActiveAssigned && ! $orderMaskedCalling) ? $rawCustomerPhone : '';
+            $canCallCustomer = $isActiveAssigned && ($rawCustomerPhone !== '');
+
             return [
                 'id' => (string) $order->id,
                 'number' => (string) $order->number,
-                'status' => (string) ($order->status ?: 'placed'),
-                'delivery_status' => (string) ($order->delivery_status ?: 'unassigned'),
+                'status' => $statusStr,
+                'delivery_status' => $deliveryStatusStr,
                 'fulfillment' => (string) ($order->fulfillment ?: 'delivery'),
                 'delivery_staff_id' => $order->delivery_staff_id ? (string) $order->delivery_staff_id : null,
                 'delivery_staff_name' => $order->delivery_staff_name ? (string) $order->delivery_staff_name : null,
                 'customer_name' => (string) ($order->customer_name ?: 'Online Customer'),
-                'customer_phone' => (string) ($order->customer_phone ?: ''),
+                'customer_phone' => $exposedCustomerPhone,
+                'masked_calling_enabled' => $orderMaskedCalling,
+                'can_call_customer' => $canCallCustomer,
+                'brand_caller_id' => $brandCallerId,
                 'address' => $addrText,
                 'city' => $cityText,
                 'pincode' => $pincodeText,
@@ -1296,6 +1342,8 @@ class DeliveryDeskController
                 'store_lng' => $sMeta['lng'],
                 'store_has_coordinates' => $sMeta['has_coords'],
                 'total_paise' => $totalPaise,
+                'gift_card_discount_paise' => $giftCardDiscountPaise,
+                'cod_due_paise' => $codDuePaise,
                 'delivery_fee_paise' => $deliveryFeePaise,
                 'tip_paise' => $tipPaise,
                 'earning_paise' => $deliveryFeePaise + $tipPaise,
@@ -1306,8 +1354,7 @@ class DeliveryDeskController
                 'deliver_by_time' => $deliverByTime,
                 'otp_required' => property_exists($order, 'otp_required') && $order->otp_required !== null
                     ? (bool) $order->otp_required
-                    : ! ((bool) ($address['no_ring_doorstep_drop'] ?? false)),
-                'no_ring_doorstep_drop' => (bool) ($address['no_ring_doorstep_drop'] ?? false),
+                    : true,
                 'proof_photo_url' => $proofPhotosByOrder->get($order->id) ? (string) $proofPhotosByOrder->get($order->id) : null,
                 'items_count' => (float) $orderLines->sum('qty'),
                 'lines' => $orderLines->map(fn ($l) => [
@@ -1753,12 +1800,9 @@ class DeliveryDeskController
                 ];
             }
 
-            $orderSnapshotForOtp = is_string($order->address_snapshot ?? null)
-                ? (json_decode($order->address_snapshot, true) ?: [])
-                : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
             $requiresDeliveryOtp = property_exists($order, 'otp_required') && $order->otp_required !== null
                 ? (bool) $order->otp_required
-                : ! ((bool) ($orderSnapshotForOtp['no_ring_doorstep_drop'] ?? false));
+                : true;
 
             if ($data['status'] === 'delivered' && $requiresDeliveryOtp) {
                 $providedOtp = trim((string) ($data['otp'] ?? ''));
@@ -1788,11 +1832,11 @@ class DeliveryDeskController
                 }
             }
 
-            // Capture pre-delivery payment status BEFORE updating orders.payment_status = 'captured' (F-05)
+            // Capture pre-delivery payment status BEFORE updating orders.payment_status = 'captured' (F-05 + M4 #3)
             $wasAlreadyPaid = in_array(strtolower((string) ($order->payment_status ?? '')), ['captured', 'paid', 'succeeded'], true);
             $isCodMethod = in_array(strtolower((string) ($order->payment_method ?? '')), ['cod', 'pay_at_store'], true);
             $serverCodPaise = ($data['status'] === 'delivered' && $isCodMethod && ! $wasAlreadyPaid)
-                ? max(0, (int) ($order->total_paise ?? 0))
+                ? $this->codDuePaise($order)
                 : 0;
 
             $updates = [
@@ -3432,16 +3476,21 @@ class DeliveryDeskController
             ->filter(fn ($p) => $resolver->isDeliveryRiderCandidate((string) $p->user_id, $tenantId, ! empty($p->partner_user_id)))
             ->values();
 
+        $orderCols = ['delivery_staff_id', 'status', 'delivery_status', 'total_paise', 'payment_method', 'payment_status'];
+        if (Schema::hasColumn('orders', 'gift_card_discount_paise')) {
+            $orderCols[] = 'gift_card_discount_paise';
+        }
         $orders = DB::table('orders')
             ->where('tenant_id', $tenantId)
             ->whereNotNull('delivery_staff_id')
-            ->get(['delivery_staff_id', 'status', 'delivery_status', 'total_paise', 'payment_method', 'payment_status']);
+            ->get($orderCols);
 
         return $profiles->map(function ($p) use ($orders) {
             $mine = $orders->where('delivery_staff_id', $p->id);
             $activeCount = $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && $o->delivery_status !== 'delivered')->count();
             $deliveredCount = $mine->filter(fn ($o) => in_array($o->status, ['delivered', 'picked_up'], true) || $o->delivery_status === 'delivered')->count();
-            $codPending = (int) $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && in_array($o->payment_method, ['cod', 'pay_at_store'], true) && $o->payment_status !== 'captured')->sum('total_paise');
+            $codPending = (int) $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && in_array($o->payment_method, ['cod', 'pay_at_store'], true) && $o->payment_status !== 'captured')
+                ->sum(fn ($o) => $this->codDuePaise($o));
 
             $vehicleType = (property_exists($p, 'driver_vehicle_type') && ! empty($p->driver_vehicle_type))
                 ? (string) $p->driver_vehicle_type
@@ -3609,6 +3658,12 @@ class DeliveryDeskController
             $address = is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot;
         }
 
+        $gcDiscount = max(0, (int) ($order->gift_card_discount_paise ?? 0));
+        $codDue = (in_array(strtolower((string) ($order->payment_method ?? '')), ['cod', 'pay_at_store'], true)
+            && ! in_array(strtolower((string) ($order->payment_status ?? '')), ['captured', 'paid', 'succeeded'], true))
+            ? $this->codDuePaise($order)
+            : 0;
+
         return [
             'id' => (string) $order->id,
             'number' => (string) $order->number,
@@ -3618,11 +3673,18 @@ class DeliveryDeskController
             'fulfillment' => (string) ($order->fulfillment ?: 'delivery'),
             'delivery_status' => (string) ($order->delivery_status ?: 'unassigned'),
             'total_paise' => (int) $order->total_paise,
+            'gift_card_discount_paise' => $gcDiscount,
+            'cod_due_paise' => $codDue,
             'payment_method' => (string) ($order->payment_method ?: 'cod'),
             'payment_status' => (string) ($order->payment_status ?: 'pending'),
             'address' => $address,
             'order_notes' => (string) ($order->order_notes ?: ''),
         ];
+    }
+
+    private function codDuePaise(object $order): int
+    {
+        return max(0, (int) ($order->total_paise ?? 0) - max(0, (int) ($order->gift_card_discount_paise ?? 0)));
     }
 
     /**

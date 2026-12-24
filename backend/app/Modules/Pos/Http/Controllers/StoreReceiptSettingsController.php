@@ -5,6 +5,7 @@ namespace App\Modules\Pos\Http\Controllers;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
 use App\Modules\Orders\Support\OrderNumberGenerator;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
@@ -93,6 +94,7 @@ class StoreReceiptSettingsController
         ));
 
         $receiptOnlineCfg = is_array($model->settings['online_store'] ?? null) ? $model->settings['online_store'] : [];
+        unset($receiptOnlineCfg['taxSettings'], $receiptOnlineCfg['taxRates']);
         $receiptOnlineCfg['returns'] = app(OnlineReturnPolicyService::class)->forStore($model);
         $resolvedLoc = LocalizationHelper::resolveStoreLocalization($model);
 
@@ -132,7 +134,7 @@ class StoreReceiptSettingsController
                 self::defaultFashionStoreSettings($model),
                 is_array($model->settings['fashion_store'] ?? null) ? $model->settings['fashion_store'] : [],
             ),
-            'tenant_settings' => $model->settings['tenant'] ?? null,
+            'tenant_settings' => $this->hydrateTenantSettings($model),
             'localization' => [
                 'currency_code' => $resolvedLoc['currency_code'],
                 'currency' => $resolvedLoc['currency'],
@@ -371,10 +373,10 @@ class StoreReceiptSettingsController
         }
         if (isset($data['online_store_settings']) && is_array($data['online_store_settings'])) {
             $incoming = PlatformConfig::stripTenantMaps($data['online_store_settings']);
-            // Remove retired/insecure keys so inviteCodes, serviceableLocations, and legacy payment secrets are never saved
-            unset($incoming['inviteCodes'], $incoming['serviceableLocations'], $incoming['payments'], $incoming['shippingMethods']);
+            // Remove retired/insecure keys so inviteCodes, serviceableLocations, taxSettings, taxRates, and legacy payment secrets are never saved
+            unset($incoming['inviteCodes'], $incoming['serviceableLocations'], $incoming['payments'], $incoming['shippingMethods'], $incoming['taxSettings'], $incoming['taxRates']);
             $existingOnline = is_array($settings['online_store'] ?? null) ? $settings['online_store'] : [];
-            unset($existingOnline['inviteCodes'], $existingOnline['serviceableLocations'], $existingOnline['payments'], $existingOnline['shippingMethods']);
+            unset($existingOnline['inviteCodes'], $existingOnline['serviceableLocations'], $existingOnline['payments'], $existingOnline['shippingMethods'], $existingOnline['taxSettings'], $existingOnline['taxRates']);
 
             $hasHelpFaqs = array_key_exists('helpFaqs', $incoming);
             if ($hasHelpFaqs) {
@@ -466,11 +468,17 @@ class StoreReceiptSettingsController
                 }
             }
             if (array_key_exists('gstin', $data['tenant_settings'])) {
-                $model->gstin = strtoupper(trim((string) ($tCfg['gstin'] ?? ''))) ?: null;
+                $cleanGstin = strtoupper(trim((string) ($tCfg['gstin'] ?? '')));
+                $model->gstin = $cleanGstin !== '' ? $cleanGstin : null;
+                $settings['tenant']['gstin'] = $model->gstin ?? '';
             }
             if (array_key_exists('stateCode', $data['tenant_settings']) && Schema::hasColumn('stores', 'state_code')) {
-                $sc = substr(preg_replace('/\D+/', '', (string) ($tCfg['stateCode'] ?? '')) ?? '', 0, 2);
+                $sc = app(OrderTaxCalculator::class)->normalizeStateCode(
+                    (string) ($tCfg['stateCode'] ?? ''),
+                    (string) ($model->gstin ?? ''),
+                );
                 $model->state_code = $sc !== '' ? $sc : null;
+                $settings['tenant']['stateCode'] = $model->state_code ?? '';
             }
             if (array_key_exists('pan', $data['tenant_settings']) && Schema::hasColumn('stores', 'pan_number')) {
                 $model->pan_number = strtoupper(trim((string) ($tCfg['pan'] ?? ''))) ?: null;
@@ -710,13 +718,13 @@ class StoreReceiptSettingsController
                 'show_kiosk_pickup' => (bool) ($settings['store_display']['show_kiosk_pickup'] ?? false),
                 'show_pos_orders' => (bool) ($settings['store_display']['show_pos_orders'] ?? false),
             ],
-            'online_store_settings' => PlatformConfig::injectMaps(is_array($settings['online_store'] ?? null) ? $settings['online_store'] : null),
+            'online_store_settings' => PlatformConfig::injectMaps(is_array($settings['online_store'] ?? null) ? array_diff_key($settings['online_store'], ['taxSettings' => true, 'taxRates' => true]) : null),
             'popular_items_settings' => $this->popularItemsSettingsFor($model),
             'fashion_store_settings' => array_replace_recursive(
                 self::defaultFashionStoreSettings($model),
                 is_array($settings['fashion_store'] ?? null) ? $settings['fashion_store'] : [],
             ),
-            'tenant_settings' => $settings['tenant'] ?? null,
+            'tenant_settings' => $this->hydrateTenantSettings($model),
             'localization' => [
                 'currency_code' => $resolvedLoc['currency_code'],
                 'currency' => $resolvedLoc['currency'],
@@ -849,5 +857,58 @@ class StoreReceiptSettingsController
         });
 
         return ApiResponse::ok(['count' => count($data['sections'])]);
+    }
+
+    /**
+     * Hydrate `tenant_settings` from canonical `stores.*` columns so `/branches` and `/settings/taxes`
+     * share a single source of truth and never drift or overwrite each other.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function hydrateTenantSettings(Store $model): ?array
+    {
+        $rawTenant = is_array($model->settings['tenant'] ?? null) ? $model->settings['tenant'] : [];
+        $hydrated = $rawTenant;
+
+        if ($model->gstin !== null && trim((string) $model->gstin) !== '') {
+            $hydrated['gstin'] = strtoupper(trim((string) $model->gstin));
+        }
+        if ($model->state_code !== null && trim((string) $model->state_code) !== '') {
+            $hydrated['stateCode'] = app(OrderTaxCalculator::class)->normalizeStateCode(
+                (string) $model->state_code,
+                (string) ($model->gstin ?? ''),
+            );
+        }
+        $hydrated['taxCalculationMethod'] = $model->gst_pricing_mode === 'exclusive' ? 'exclusive' : 'inclusive';
+        $hydrated['roundToRupee'] = (bool) ($model->round_to_rupee ?? true);
+        if (Schema::hasColumn('stores', 'is_composition_dealer')) {
+            $hydrated['isCompositionDealer'] = (bool) ($model->is_composition_dealer ?? ($rawTenant['isCompositionDealer'] ?? false));
+        }
+        if (Schema::hasColumn('stores', 'default_gst_bps') && $model->default_gst_bps !== null) {
+            $hydrated['defaultGstPercent'] = round(((int) $model->default_gst_bps) / 100, 2);
+        }
+        if (Schema::hasColumn('stores', 'reverse_charge_default')) {
+            $hydrated['reverseChargeDefault'] = (bool) ($model->reverse_charge_default ?? ($rawTenant['reverseChargeDefault'] ?? false));
+        }
+        if (Schema::hasColumn('stores', 'eway_bill_threshold_paise') && $model->eway_bill_threshold_paise !== null) {
+            $hydrated['ewayBillThresholdRupees'] = (int) round(((int) $model->eway_bill_threshold_paise) / 100);
+        }
+        if (Schema::hasColumn('stores', 'enable_einvoice')) {
+            $hydrated['enableEinvoice'] = (bool) ($model->enable_einvoice ?? ($rawTenant['enableEinvoice'] ?? false));
+        }
+        if (Schema::hasColumn('stores', 'pan_number') && $model->pan_number !== null && trim((string) $model->pan_number) !== '') {
+            $hydrated['pan'] = strtoupper(trim((string) $model->pan_number));
+        }
+        if (Schema::hasColumn('stores', 'cin_number') && $model->cin_number !== null && trim((string) $model->cin_number) !== '') {
+            $hydrated['cin'] = strtoupper(trim((string) $model->cin_number));
+        }
+        if (Schema::hasColumn('stores', 'fssai_number') && $model->fssai_number !== null && trim((string) $model->fssai_number) !== '') {
+            $hydrated['fssai'] = trim((string) $model->fssai_number);
+        }
+        if (Schema::hasColumn('stores', 'drug_license_number') && $model->drug_license_number !== null && trim((string) $model->drug_license_number) !== '') {
+            $hydrated['drugLicense'] = trim((string) $model->drug_license_number);
+        }
+
+        return $hydrated !== [] ? $hydrated : null;
     }
 }

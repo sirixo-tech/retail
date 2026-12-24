@@ -32,10 +32,9 @@ use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
 use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Services\PinPolicyService;
 use App\Modules\Pos\Support\DriverTelemetryResolver;
-use App\Modules\Pos\Support\Gst;
-use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Support\FranchiseAccess;
 use App\Modules\Warehouse\Services\WarehouseRoutingService;
@@ -48,6 +47,7 @@ use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -169,7 +169,7 @@ class SaleController
             'lines.*.serial' => ['nullable', 'string', 'max:64'],
             'lines.*.batch_id' => ['nullable', 'uuid'],
             'payments' => ['nullable', 'array', 'min:1'],
-            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,gift_voucher,wallet,other'],
+            'payments.*.method' => ['required_with:payments', 'in:cash,upi,card,gift_voucher,other'],
             'payments.*.amount_paise' => ['required_with:payments', 'integer', 'min:1'],
             'payments.*.reference' => ['nullable', 'string', 'max:120'],
             'payments.*.gift_card_code' => ['nullable', 'string', 'max:32'],
@@ -193,9 +193,6 @@ class SaleController
             foreach ($data['payments'] ?? [] as $payment) {
                 if (($payment['method'] ?? '') === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
                     return ApiResponse::error('gift_voucher.disabled', 'Gift voucher tender is turned off.', 422);
-                }
-                if (($payment['method'] ?? '') === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
-                    return ApiResponse::error('wallet.disabled', 'Wallet tender is turned off.', 422);
                 }
             }
             if ((int) ($data['discount_paise'] ?? 0) > 0) {
@@ -324,11 +321,8 @@ class SaleController
                 (int) ($data['shipping_paise'] ?? 0),
             );
         } catch (RuntimeException $e) {
-            if ($e->getMessage() === 'validation.customer_required_for_wallet') {
-                return ApiResponse::error('validation.customer_required_for_wallet', 'Select a customer to pay using store wallet.', 422);
-            }
-            if ($e->getMessage() === 'conflict.insufficient_wallet_balance') {
-                return ApiResponse::error('conflict.insufficient_wallet_balance', 'Insufficient customer wallet balance for this payment.', 422);
+            if ($e->getMessage() === 'gift_card.code_required') {
+                return ApiResponse::error('gift_card.code_required', 'A valid gift card code is required for gift card payments.', 422);
             }
             if (str_starts_with($e->getMessage(), 'gift_card.')) {
                 return ApiResponse::error($e->getMessage(), 'Gift card validation or redemption failed.', 422);
@@ -468,7 +462,11 @@ class SaleController
         ]);
 
         $inclusive = $model->gst_pricing_mode !== 'exclusive';
-        $storeState = substr(preg_replace('/\D+/', '', (string) ($model->state_code ?? ($model->settings['tenant']['stateCode'] ?? ''))) ?? '', 0, 2);
+        $taxCalculator = app(OrderTaxCalculator::class);
+        $storeState = $taxCalculator->normalizeStateCode(
+            (string) ($model->state_code ?? ($model->settings['tenant']['stateCode'] ?? '')),
+            (string) ($model->gstin ?? ($model->settings['tenant']['gstin'] ?? '')),
+        );
         $buyerState = '';
         $customerPhone = null;
         $customerRow = null;
@@ -483,8 +481,8 @@ class SaleController
                 return ApiResponse::error('resource.not_found', 'Customer not found.', 404);
             }
             $buyerGstin = (string) ($customerRow->gstin ?? '');
-            if (strlen($buyerGstin) >= 2 && ctype_digit(substr($buyerGstin, 0, 2))) {
-                $buyerState = substr($buyerGstin, 0, 2);
+            if ($buyerGstin !== '') {
+                $buyerState = $taxCalculator->normalizeStateCode('', $buyerGstin);
             }
             $customerPhone = $customerRow->phone_e164 ? (string) $customerRow->phone_e164 : null;
         }
@@ -829,7 +827,7 @@ class SaleController
         }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
-            'refund_method' => ['nullable', 'string', 'in:cash,upi,card,wallet,store_wallet,exchange'],
+            'refund_method' => ['nullable', 'string', 'in:cash,upi,card,gift_voucher,exchange'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.sale_line_id' => ['required', 'uuid'],
             'lines.*.qty' => ['required', 'numeric', 'gt:0'],
@@ -1069,16 +1067,12 @@ class SaleController
             $tenderError = null;
             foreach ($sale['payments'] ?? [] as $payment) {
                 $pm = (string) ($payment['method'] ?? '');
-                if (! in_array($pm, ['cash', 'upi', 'card', 'gift_voucher', 'wallet', 'other'], true)) {
+                if (! in_array($pm, ['cash', 'upi', 'card', 'gift_voucher', 'other'], true)) {
                     $tenderError = ['payment.unsupported_method', "Payment method '{$pm}' is not supported."];
                     break;
                 }
                 if ($pm === 'gift_voucher' && ! TenantSettings::flag($model->tenant_id, 'gift_voucher_enabled')) {
                     $tenderError = ['gift_voucher.disabled', 'Gift voucher tender is turned off.'];
-                    break;
-                }
-                if ($pm === 'wallet' && ! TenantSettings::flag($model->tenant_id, 'wallet_tender_enabled')) {
-                    $tenderError = ['wallet.disabled', 'Wallet tender is turned off.'];
                     break;
                 }
             }
@@ -1273,8 +1267,7 @@ class SaleController
                     'conflict.insufficient_stock' => 'Stock no longer available at this store.',
                     'conflict.shift_open' => 'No open register shift on this store.',
                     'price.too_high', 'price.too_low' => 'Product price or tier changed since offline checkout.',
-                    'validation.customer_required_for_wallet' => 'A customer is required for wallet tender.',
-                    'conflict.insufficient_wallet_balance' => 'Insufficient customer wallet balance.',
+                    'gift_card.code_required' => 'A valid gift card code is required for gift card payments.',
                     default => $code,
                 };
                 $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, $code, $friendly);
@@ -1682,12 +1675,9 @@ class SaleController
                 ])));
             }
 
-            // Support the 5 real payment gateways (cod, razorpay, phonepe, paytm, stripe) + additive Store Wallet tender (Q3 Option A)
+            // Support the 5 real payment gateways (cod, razorpay, phonepe, paytm, stripe)
             $method = strtolower(trim((string) ($data['payment_method'] ?? 'cod')));
-            if ($method === 'store_wallet') {
-                $method = 'wallet';
-            }
-            $allowedMethods = array_merge(GatewayController::OFFLINE, GatewayController::PREPAID, ['wallet']);
+            $allowedMethods = array_merge(GatewayController::OFFLINE, GatewayController::PREPAID);
             if ($method === 'pay_at_store') {
                 return ApiResponse::error('validation.failed', 'Pay at Store is no longer supported. Please select Cash on Delivery or an online payment method.', 422);
             }
@@ -1695,33 +1685,24 @@ class SaleController
                 return ApiResponse::error('validation.failed', 'That payment method is not supported for online checkout.', 422);
             }
 
-            if ($method === 'wallet') {
-                if (! $authCustomer) {
-                    return ApiResponse::error('auth.unauthenticated', 'Please sign in to pay with your store wallet.', 401);
-                }
-                if (! TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled')) {
-                    return ApiResponse::error('wallet.disabled', 'Store wallet payments are currently disabled for this store.', 422);
+            $gatewayRow = DB::table('payment_gateways')
+                ->where('store_id', $store->id)
+                ->where('provider', $method)
+                ->where('status', 'active')
+                ->first();
+
+            if (in_array($method, GatewayController::PREPAID, true)) {
+                if (! $gatewayRow || empty($gatewayRow->credentials_ciphertext)) {
+                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
                 }
             } else {
-                $gatewayRow = DB::table('payment_gateways')
+                // COD: allow if active row exists, or if store has zero payment_gateways rows (e.g. legacy branch without seed)
+                $anyRowForMethod = DB::table('payment_gateways')
                     ->where('store_id', $store->id)
                     ->where('provider', $method)
-                    ->where('status', 'active')
-                    ->first();
-
-                if (in_array($method, GatewayController::PREPAID, true)) {
-                    if (! $gatewayRow || empty($gatewayRow->credentials_ciphertext)) {
-                        return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
-                    }
-                } else {
-                    // COD: allow if active row exists, or if store has zero payment_gateways rows (e.g. legacy branch without seed)
-                    $anyRowForMethod = DB::table('payment_gateways')
-                        ->where('store_id', $store->id)
-                        ->where('provider', $method)
-                        ->exists();
-                    if ($anyRowForMethod && ! $gatewayRow) {
-                        return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
-                    }
+                    ->exists();
+                if ($anyRowForMethod && ! $gatewayRow) {
+                    return ApiResponse::error('validation.failed', 'That payment method is not turned on for this store.', 422);
                 }
             }
 
@@ -1813,14 +1794,11 @@ class SaleController
                 if ($e->getMessage() === 'conflict.insufficient_stock') {
                     return ApiResponse::error('conflict.insufficient_stock', 'Not enough stock is available at any eligible location to fulfill your cart.', 422);
                 }
-                if ($e->getMessage() === 'wallet.insufficient_balance') {
-                    return ApiResponse::error('wallet.insufficient_balance', 'Insufficient store wallet balance to complete this order.', 422);
+                if ($e->getMessage() === 'delivery.location_required') {
+                    return ApiResponse::error('delivery.location_required', 'Please provide your delivery pincode or location so we can route your order to the nearest serviceable branch.', 422);
                 }
-                if ($e->getMessage() === 'wallet.disabled') {
-                    return ApiResponse::error('wallet.disabled', 'Store wallet payments are currently disabled for this store.', 422);
-                }
-                if ($e->getMessage() === 'wallet.customer_required') {
-                    return ApiResponse::error('auth.unauthenticated', 'Please sign in to pay with your store wallet.', 401);
+                if ($e->getMessage() === 'gift_card.disabled') {
+                    return ApiResponse::error('gift_voucher.disabled', 'Gift cards are currently disabled for this store.', 422);
                 }
                 if (str_starts_with($e->getMessage(), 'gift_card.')) {
                     return ApiResponse::error($e->getMessage(), 'Gift card validation or redemption failed.', 422);
@@ -1868,7 +1846,8 @@ class SaleController
                 $paymentInit['qr_data'] = $resolvedQrData;
                 $paymentInit['razorpay_order_id'] = $paymentInit['razorpay_order_id'] ?? null;
                 $paymentInit['key_id'] = $paymentInit['key_id'] ?? null;
-                $paymentInit['amount_paise'] = (int) ($paymentInit['amount_paise'] ?? ($order['total_paise'] ?? 0));
+                $payableAfterGiftCard = max(0, (int) ($order['total_paise'] ?? 0) - (int) ($order['gift_card_discount_paise'] ?? 0));
+                $paymentInit['amount_paise'] = (int) ($paymentInit['amount_paise'] ?? $payableAfterGiftCard);
                 $paymentInit['currency'] = (string) ($paymentInit['currency'] ?? $storeCurrency);
                 $paymentInit['order_id'] = (string) $order['id'];
                 $paymentInit['tracking_token'] = $orderTrackingToken;
@@ -2862,7 +2841,7 @@ class SaleController
         bool $includeOlder = false,
         string $search = '',
         array $statusValues = [],
-    ): \Illuminate\Database\Query\Builder {
+    ): Builder {
         $query = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
@@ -2943,7 +2922,7 @@ class SaleController
      * @param  Collection<string, string>|null  $stores
      * @return Collection<int, array<string, mixed>>
      */
-    private function hydrateCounterSales(\Illuminate\Database\Query\Builder $query, mixed $tenantId, $stores = null): Collection
+    private function hydrateCounterSales(Builder $query, mixed $tenantId, $stores = null): Collection
     {
         $stores ??= DB::table('stores')->where('tenant_id', $tenantId)->pluck('name', 'id');
         $sales = $query->get([
@@ -4027,6 +4006,11 @@ class SaleController
             'delivery_staff_id' => $strongVerified ? ($row->delivery_staff_id ?? null) : null,
             'delivery_staff_name' => $staffName,
             'delivery_staff_phone' => $strongVerified ? $staffPhone : null,
+            'masked_calling_enabled' => (bool) ($driverMeta['masked_calling_enabled'] ?? false),
+            'can_call_driver' => ($strongVerified || ($piiUnlocked && (bool) ($driverMeta['masked_calling_enabled'] ?? false)))
+                ? (bool) ($driverMeta['can_call_driver'] ?? false)
+                : false,
+            'brand_caller_id' => $driverMeta['brand_caller_id'] ?? null,
             'delivery_vehicle_type' => $strongVerified ? $driverMeta['delivery_vehicle_type'] : null,
             'delivery_vehicle_number' => $strongVerified ? $driverMeta['delivery_vehicle_number'] : null,
             'driver_lat' => $strongVerified ? $driverMeta['driver_lat'] : null,
@@ -4179,7 +4163,10 @@ class SaleController
                 'live_location_url' => $liveLoc,
                 'delivery_status' => $driverMeta['delivery_status'] ?? ($order->delivery_status ?? $order->status),
                 'delivery_staff_name' => $driverMeta['delivery_staff_name'] ?? ($order->delivery_staff_name ?? null),
-                'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : ($order->delivery_staff_phone ?? null),
+                'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : null,
+                'masked_calling_enabled' => (bool) ($driverMeta['masked_calling_enabled'] ?? false),
+                'can_call_driver' => (bool) ($driverMeta['can_call_driver'] ?? false),
+                'brand_caller_id' => $driverMeta['brand_caller_id'] ?? null,
                 'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'] ?? null,
                 'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'] ?? null,
                 'driver_lat' => $driverMeta['driver_lat'] ?? null,

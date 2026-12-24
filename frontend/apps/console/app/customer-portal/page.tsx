@@ -130,7 +130,6 @@ type SavedAddress = {
 };
 
 type DeletionBlockers = {
-  wallet_balance_paise: number;
   open_orders_count: number;
   open_returns_count: number;
   pending_utrs_count: number;
@@ -154,20 +153,17 @@ type RefundMethodOption = {
 
 const ALL_REFUND_METHODS: RefundMethodOption[] = [
   { value: "original_gateway", label: "Original Payment Mode" },
-  { value: "store_wallet", label: "Store Wallet" },
   { value: "upi", label: "UPI Refund" },
   { value: "bank_transfer", label: "Bank Transfer" },
   { value: "cash", label: "Cash at Store" },
 ];
 
 function normalizeBlockers(raw?: Partial<DeletionBlockers> | null): DeletionBlockers {
-  const wallet = Number(raw?.wallet_balance_paise ?? 0);
   const openOrders = Number(raw?.open_orders_count ?? 0);
   const openReturns = Number(raw?.open_returns_count ?? 0);
   const pendingUtrs = Number(raw?.pending_utrs_count ?? 0);
-  const computed = wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
+  const computed = openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
   return {
-    wallet_balance_paise: wallet,
     open_orders_count: openOrders,
     open_returns_count: openReturns,
     pending_utrs_count: pendingUtrs,
@@ -231,7 +227,7 @@ export default function CustomerPortalPage() {
   // Return request modal
   const [returnOrder, setReturnOrder] = useState<any | null>(null);
   const [returnReason, setReturnReason] = useState("damaged_item");
-  const [returnRefundMethod, setReturnRefundMethod] = useState("store_wallet");
+  const [returnRefundMethod, setReturnRefundMethod] = useState("original_gateway");
   const [returnNotes, setReturnNotes] = useState("");
   const [returnQtyMap, setReturnQtyMap] = useState<Record<string, number>>({});
   const [returnBusy, setReturnBusy] = useState(false);
@@ -899,7 +895,7 @@ export default function CustomerPortalPage() {
       map[key] = returnable && maxQty > 0 ? maxQty : 0;
     });
     const eligibleMethods = getEligibleRefundMethods(ord);
-    setReturnRefundMethod(eligibleMethods[0]?.value || "store_wallet");
+    setReturnRefundMethod(eligibleMethods[0]?.value || "upi");
     setReturnQtyMap(map);
     setReturnNotes("");
     setReturnOrder(ord);
@@ -2379,17 +2375,6 @@ export default function CustomerPortalPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
-                    activeBlockers.wallet_balance_paise === 0
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
-                      : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
-                  }`}
-                >
-                  {activeBlockers.wallet_balance_paise === 0
-                    ? "Wallet ₹0 ✓"
-                    : `Wallet ${formatPortalInr(activeBlockers.wallet_balance_paise)} ✗`}
-                </span>
-                <span
-                  className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
                     activeBlockers.open_orders_count === 0
                       ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
                       : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
@@ -2457,11 +2442,6 @@ export default function CustomerPortalPage() {
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                     <div className="space-y-1 text-[12.5px] text-ink">
-                      {activeBlockers.wallet_balance_paise !== 0 ? (
-                        <p>
-                          Your store wallet balance ({formatPortalInr(activeBlockers.wallet_balance_paise)}) must be ₹0.00 before requesting deletion.
-                        </p>
-                      ) : null}
                       {activeBlockers.open_orders_count > 0 ? (
                         <p>
                           You have <strong>{activeBlockers.open_orders_count}</strong> open online order(s) that must be delivered or cancelled first.

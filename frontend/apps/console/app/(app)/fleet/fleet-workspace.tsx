@@ -1825,9 +1825,7 @@ export function FleetWorkspace() {
                                   ? "Replenish"
                                   : trip.trip_kind === "mixed"
                                     ? "Mixed"
-                                    : trip.trip_kind === "morning_subscription"
-                                      ? "Morning Run"
-                                      : "Delivery"}
+                                    : "Delivery"}
                               </span>
                             </div>
                           </td>

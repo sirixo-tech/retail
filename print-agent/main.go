@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,7 +26,7 @@ import (
 )
 
 const (
-	AgentVersion     = "2.3.0"
+	AgentVersion     = "2.4.0"
 	processedJobsTTL = 24 * time.Hour
 )
 
@@ -35,6 +36,7 @@ var (
 	cloudPollClientTimeout   = 30 * time.Second
 	cloudPollSuccessInterval = 150 * time.Millisecond
 	cloudHeartbeatInterval   = 20 * time.Second
+	cloudDiagLogInterval     = 30 * time.Second
 	cloudPollErrorBackoffs   = []time.Duration{
 		1 * time.Second,
 		2 * time.Second,
@@ -485,6 +487,34 @@ func sendAckHTTP(ctx context.Context, client *http.Client, item PendingAck) bool
 		resp.StatusCode == http.StatusGone
 }
 
+type diagLogLimiter struct {
+	mu       sync.Mutex
+	lastSent map[string]time.Time
+}
+
+func newDiagLogLimiter() *diagLogLimiter {
+	return &diagLogLimiter{
+		lastSent: make(map[string]time.Time),
+	}
+}
+
+func (l *diagLogLimiter) Allow(key string, interval time.Duration) bool {
+	if l == nil {
+		return true
+	}
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lastSent == nil {
+		l.lastSent = make(map[string]time.Time)
+	}
+	if prev, ok := l.lastSent[key]; ok && now.Sub(prev) < interval {
+		return false
+	}
+	l.lastSent[key] = now
+	return true
+}
+
 type AgentState struct {
 	mu                sync.RWMutex
 	processedDiskMu   sync.Mutex
@@ -513,6 +543,7 @@ type AgentState struct {
 	wakeCh            chan struct{}
 	acks              *ackQueue
 	workerPool        *printerWorkerPool
+	diagLog           *diagLogLimiter
 	paused            atomic.Bool
 	jobsPrinted       atomic.Int64
 	jobsFailed        atomic.Int64
@@ -674,6 +705,7 @@ func newAgentState() *AgentState {
 		wakeCh:            make(chan struct{}, 1),
 		acks:              newAckQueue(pendingAcksPath),
 		workerPool:        newPrinterWorkerPool(),
+		diagLog:           newDiagLogLimiter(),
 	}
 }
 
@@ -1309,6 +1341,7 @@ func handleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	pollerStarted := state.ensureCloudPollerLocked()
 	cfg := state.currentConfigLocked()
+	log.Printf("[PrintAgent] Authorized via /authorize -> cloud=%s scope=%s poller_started=%v", cfg.CloudAPIURL, cfg.AgentScope, pollerStarted)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":         "authorized",
@@ -1327,6 +1360,9 @@ func newRouter() *http.ServeMux {
 	mux.HandleFunc("/wake", corsMiddleware(handleWake))
 	mux.HandleFunc("/pair", corsMiddleware(handlePair))
 	mux.HandleFunc("/authorize", corsMiddleware(handleAuthorize))
+	mux.HandleFunc("/handoff", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		handleHandoff(w, r, state)
+	}))
 	mux.HandleFunc("/discover", corsMiddleware(handleDiscover))
 	mux.HandleFunc("/print", corsMiddleware(handlePrint))
 	mux.HandleFunc("/heartbeat", corsMiddleware(handleHeartbeat))
@@ -1379,13 +1415,76 @@ func runDaemon(ctx context.Context, port string, relayAddr string) error {
 	addr := fmt.Sprintf("127.0.0.1:%s", port)
 	mux := newRouter()
 
+	primaryLn, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return fmt.Errorf("print agent listener failed: %w", err)
+	}
+	actualPort := port
+	if _, p, splitErr := net.SplitHostPort(primaryLn.Addr().String()); splitErr == nil && p != "" {
+		actualPort = p
+	}
+
+	ipv6Addr := net.JoinHostPort("::1", actualPort)
+	var srv6 *http.Server
+	var ln6 net.Listener
+	if l6, err6 := net.Listen("tcp6", ipv6Addr); err6 != nil {
+		log.Printf("[PrintAgent] Info: IPv6 loopback listener %s unavailable (%v); continuing on IPv4 %s", ipv6Addr, err6, addr)
+	} else {
+		ln6 = l6
+		srv6 = &http.Server{
+			Addr:    ipv6Addr,
+			Handler: mux,
+		}
+	}
+
+	var relaySrv *http.Server
+	var relayLn net.Listener
+	var relaySrv6 *http.Server
+	var relayLn6 net.Listener
+	if !isRelayDisabled(relayAddr) {
+		relayHandler := newLanRelayHandler(state)
+		if l, errR := net.Listen("tcp", relayAddr); errR != nil {
+			log.Printf("[LANRelay] Warning: listener on %s failed: %v", relayAddr, errR)
+		} else {
+			relayLn = l
+			relaySrv = &http.Server{
+				Addr:    relayAddr,
+				Handler: relayHandler,
+			}
+			if host, rPort, splitErr := net.SplitHostPort(strings.TrimSpace(relayAddr)); splitErr == nil && host == "127.0.0.1" {
+				actualRelayPort := rPort
+				if _, boundPort, bErr := net.SplitHostPort(relayLn.Addr().String()); bErr == nil && boundPort != "" {
+					actualRelayPort = boundPort
+				}
+				if actualRelayPort != "" {
+					relayIPv6Addr := net.JoinHostPort("::1", actualRelayPort)
+					if l6, errR6 := net.Listen("tcp6", relayIPv6Addr); errR6 != nil {
+						log.Printf("[LANRelay] Info: IPv6 loopback listener %s unavailable (%v); continuing on %s", relayIPv6Addr, errR6, relayAddr)
+					} else {
+						relayLn6 = l6
+						relaySrv6 = &http.Server{
+							Addr:    relayIPv6Addr,
+							Handler: relayHandler,
+						}
+					}
+				}
+			}
+		}
+	}
+
 	log.Printf("==================================================")
-	log.Printf(" SelfX Retail Print Agent v%s running on %s", AgentVersion, addr)
+	if srv6 != nil {
+		log.Printf(" SelfX Retail Print Agent v%s running on %s and %s", AgentVersion, primaryLn.Addr().String(), ln6.Addr().String())
+	} else {
+		log.Printf(" SelfX Retail Print Agent v%s running on %s", AgentVersion, primaryLn.Addr().String())
+	}
 	log.Printf(" Modes: Local Bridge + Store/Warehouse Hub Long-Poller (scope=%s)", state.agentScope)
 	if isRelayDisabled(relayAddr) {
 		log.Printf(" LAN Relay & Control UI: disabled")
+	} else if relaySrv6 != nil {
+		log.Printf(" LAN Relay & Control UI: http://%s and http://%s (GET /, /status, /handoff, POST /connect-local, /pause, /resume, /print)", relayLn.Addr().String(), relayLn6.Addr().String())
 	} else {
-		log.Printf(" LAN Relay & Control UI: http://%s (GET /, GET /status, POST /pause, POST /resume, POST /print)", relayAddr)
+		log.Printf(" LAN Relay & Control UI: http://%s (GET /, /status, /handoff, POST /connect-local, /pause, /resume, /print)", relayAddr)
 	}
 	log.Printf(" Config: %s | DryRun=%v", state.configPath, isDryRunEnabled())
 	log.Printf("==================================================")
@@ -1400,26 +1499,46 @@ func runDaemon(ctx context.Context, port string, relayAddr string) error {
 	}
 
 	srv := &http.Server{
-		Addr:    addr,
+		Addr:    primaryLn.Addr().String(),
 		Handler: mux,
 	}
 
-	var relaySrv *http.Server
-	if !isRelayDisabled(relayAddr) {
-		relaySrv = &http.Server{
-			Addr:    relayAddr,
-			Handler: newLanRelayHandler(state),
-		}
+	var srvWg sync.WaitGroup
+	if srv6 != nil && ln6 != nil {
+		srvWg.Add(1)
 		go func() {
-			if err := relaySrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("[LANRelay] Warning: listener on %s failed: %v", relayAddr, err)
+			defer srvWg.Done()
+			if err := srv6.Serve(ln6); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("[PrintAgent] Info: IPv6 listener %s stopped: %v", srv6.Addr, err)
+			}
+		}()
+	}
+
+	if relaySrv != nil && relayLn != nil {
+		srvWg.Add(1)
+		go func() {
+			defer srvWg.Done()
+			if err := relaySrv.Serve(relayLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("[LANRelay] Warning: listener on %s failed: %v", relaySrv.Addr, err)
+			}
+		}()
+	}
+
+	if relaySrv6 != nil && relayLn6 != nil {
+		srvWg.Add(1)
+		go func() {
+			defer srvWg.Done()
+			if err := relaySrv6.Serve(relayLn6); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("[LANRelay] Info: IPv6 listener %s stopped: %v", relaySrv6.Addr, err)
 			}
 		}()
 	}
 
 	errCh := make(chan error, 1)
+	srvWg.Add(1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		defer srvWg.Done()
+		if err := srv.Serve(primaryLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 			return
 		}
@@ -1439,9 +1558,16 @@ func runDaemon(ctx context.Context, port string, relayAddr string) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+	if srv6 != nil {
+		_ = srv6.Shutdown(shutCtx)
+	}
 	if relaySrv != nil {
 		_ = relaySrv.Shutdown(shutCtx)
 	}
+	if relaySrv6 != nil {
+		_ = relaySrv6.Shutdown(shutCtx)
+	}
+	srvWg.Wait()
 	state.StopPoller()
 	return runErr
 }
@@ -2056,6 +2182,13 @@ func sendCloudHeartbeat(ctx context.Context, client *http.Client, s *AgentState,
 	parsed, statusCode, err := executeCloudHeartbeatRequest(ctx, client, cloudURL, deviceToken, agentID, scope, probed, discovered...)
 	if err != nil || statusCode < 200 || statusCode >= 300 {
 		s.setCloudConnected(false)
+		if ctx.Err() == nil && s.diagLog.Allow("heartbeat", cloudDiagLogInterval) {
+			if err != nil {
+				log.Printf("[CLOUD] Heartbeat failed (cloud=%s): %v", cloudURL, err)
+			} else {
+				log.Printf("[CLOUD] Heartbeat rejected (cloud=%s): HTTP %d", cloudURL, statusCode)
+			}
+		}
 		return
 	}
 	s.setCloudConnected(true)
@@ -2076,6 +2209,9 @@ func pollCloudOnce(ctx context.Context, client *http.Client, s *AgentState, clou
 	pollURL := fmt.Sprintf("%s/api/v1/agent/print-jobs/poll?wait=%d", cloudURL, cloudPollWaitSeconds)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, bytes.NewReader(payload))
 	if err != nil {
+		if ctx.Err() == nil && s.diagLog.Allow("poll", cloudDiagLogInterval) {
+			log.Printf("[CLOUD] Poll request error (cloud=%s): %v", cloudURL, err)
+		}
 		return false, 0, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -2088,12 +2224,26 @@ func pollCloudOnce(ctx context.Context, client *http.Client, s *AgentState, clou
 	s.lastPollAt.Store(time.Now().UTC().UnixNano())
 	if err != nil || resp == nil {
 		s.setCloudConnected(false)
+		if ctx.Err() == nil && s.diagLog.Allow("poll", cloudDiagLogInterval) {
+			log.Printf("[CLOUD] Poll failed (cloud=%s): %v", cloudURL, err)
+		}
 		return false, 0, 0
 	}
 	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		s.setCloudConnected(false)
+		if ctx.Err() == nil && s.diagLog.Allow("poll", cloudDiagLogInterval) {
+			snippet := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(rawBody), "\n", " "), "\r", " "))
+			if len(snippet) > 160 {
+				snippet = snippet[:160] + "..."
+			}
+			if snippet != "" {
+				log.Printf("[CLOUD] Poll rejected (cloud=%s): HTTP %d (%s)", cloudURL, resp.StatusCode, snippet)
+			} else {
+				log.Printf("[CLOUD] Poll rejected (cloud=%s): HTTP %d", cloudURL, resp.StatusCode)
+			}
+		}
 		return false, 0, 0
 	}
 	s.setCloudConnected(true)

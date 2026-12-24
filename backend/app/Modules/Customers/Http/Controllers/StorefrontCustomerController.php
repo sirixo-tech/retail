@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Modules\Customers\Models\CustomerAddress;
 use App\Modules\Customers\Services\CustomerAccountDeletionService;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Customers\Support\OrderFeedbackResolver;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Orders\Actions\StorefrontCartQuoteAction;
@@ -27,7 +26,6 @@ class StorefrontCustomerController extends Controller
         private StorefrontCustomerAuthService $auth,
         private StorefrontCartQuoteAction $quoter,
         private LoyaltyProgramService $loyalty,
-        private CustomerWalletService $wallets,
         private OnlineReturnPolicyService $returnPolicy,
         private CustomerAccountDeletionService $deletionService,
     ) {}
@@ -51,7 +49,6 @@ class StorefrontCustomerController extends Controller
             'customer' => $this->auth->sanitizeCustomer($customer),
             'addresses' => $this->auth->listAddresses($tenantId, (string) $customer->id),
             'loyalty' => $this->loyalty->customerLoyaltyProfile($tenantId, $customer, $store),
-            'wallet_balance_paise' => $this->wallets->balancePaise($tenantId, (string) $customer->id),
             'returns_policy' => $this->returnPolicy->forStore($store),
         ]);
     }
@@ -72,9 +69,7 @@ class StorefrontCustomerController extends Controller
         $tenantId = (string) $store->tenant_id;
         $profile = $this->loyalty->customerLoyaltyProfile($tenantId, $customer, $store, 50);
 
-        return ApiResponse::ok(array_merge($profile, [
-            'wallet_balance_paise' => $this->wallets->balancePaise($tenantId, (string) $customer->id),
-        ]));
+        return ApiResponse::ok($profile);
     }
 
     public function joinLoyalty(Request $request, string $slug): JsonResponse
@@ -98,27 +93,6 @@ class StorefrontCustomerController extends Controller
         $enrolled = $this->loyalty->enrollCustomer((string) $store->tenant_id, (string) $customer->id, $store, 'online');
 
         return ApiResponse::ok($enrolled);
-    }
-
-    public function wallet(Request $request, string $slug): JsonResponse
-    {
-        $store = $this->resolveStore($slug);
-        if (! $store) {
-            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
-        }
-
-        $resolved = $this->auth->resolve($request, $store);
-        if (! $resolved) {
-            return ApiResponse::error('auth.unauthenticated', 'Please sign in to view your store wallet.', 401);
-        }
-
-        $customer = $resolved['customer'];
-        $tenantId = (string) $store->tenant_id;
-
-        return ApiResponse::ok([
-            'balance_paise' => $this->wallets->balancePaise($tenantId, (string) $customer->id),
-            'transactions' => $this->wallets->history($tenantId, (string) $customer->id, 50),
-        ]);
     }
 
     public function updateProfile(Request $request, string $slug): JsonResponse
@@ -762,7 +736,10 @@ class StorefrontCustomerController extends Controller
                 'delivered_at' => $order->delivered_at ?? null,
                 'delivery_status' => $driverMeta['delivery_status'] ?? ($order->delivery_status ?? ($order->fulfillment === 'delivery' ? 'unassigned' : 'not_applicable')),
                 'delivery_staff_name' => $driverMeta['delivery_staff_name'] ?? ($order->delivery_staff_name ?? null),
-                'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : ($order->delivery_staff_phone ?? null),
+                'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : null,
+                'masked_calling_enabled' => (bool) ($driverMeta['masked_calling_enabled'] ?? false),
+                'can_call_driver' => (bool) ($driverMeta['can_call_driver'] ?? false),
+                'brand_caller_id' => $driverMeta['brand_caller_id'] ?? null,
                 'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'] ?? null,
                 'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'] ?? null,
                 'driver_lat' => $driverMeta['driver_lat'] ?? null,

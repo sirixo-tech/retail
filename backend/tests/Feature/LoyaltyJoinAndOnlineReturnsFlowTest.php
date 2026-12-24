@@ -220,8 +220,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ->assertJsonPath('data.loyalty.enrolled', false)
             ->assertJsonPath('data.loyalty.points', 0)
             ->assertJsonPath('data.loyalty.tiers_enabled', false)
-            ->assertJsonPath('data.loyalty.tier', null)
-            ->assertJsonPath('data.wallet_balance_paise', 0);
+            ->assertJsonPath('data.loyalty.tier', null);
 
         // Even with loyalty ON, an order BEFORE opt-in enrollment awards 0 points!
         $this->withHeader('X-Customer-Session-Token', $cust['token'])
@@ -381,7 +380,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
                     'enabled' => true,
                     'returnWindowDays' => 7,
                     'allowedRequestTypes' => ['return_refund', 'refund_only', 'replacement'],
-                    'allowedRefundMethods' => ['original_gateway', 'store_wallet'],
+                    'allowedRefundMethods' => ['original_gateway', 'upi'],
                     'eligibleOrderStatuses' => ['delivered', 'completed'],
                     'requirePhotoEvidence' => true,
                     'requireCustomerNote' => true,
@@ -462,7 +461,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ->postJson("/api/v1/public/stores/{$this->slug}/orders/{$orderNumber}/returns", [
                 'reason_code' => 'Damaged or defective item',
                 'request_type' => 'return_refund',
-                'refund_method' => 'store_wallet',
+                'refund_method' => 'upi',
                 'customer_notes' => 'Stitching came loose on collar',
                 'evidence_urls' => [$evidenceUrl],
                 'lines' => [['store_item_id' => $this->returnableItemId, 'qty' => 1]],
@@ -504,7 +503,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
         $this->getJson("/api/v1/orders/{$orderId}")
             ->assertOk()
             ->assertJsonPath('data.returns.0.rma_number', 'RMA-00001')
-            ->assertJsonPath('data.refund_method', 'store_wallet');
+            ->assertJsonPath('data.refund_method', 'upi');
 
         // 6a. Store Owner Reject MUST require review_notes (422 if missing)
         $this->postJson("/api/v1/order-returns/{$ret1Id}/review", [
@@ -524,7 +523,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ->postJson("/api/v1/public/stores/{$this->slug}/orders/{$orderNumber}/returns", [
                 'reason_code' => 'Damaged or defective item',
                 'request_type' => 'return_refund',
-                'refund_method' => 'store_wallet',
+                'refund_method' => 'upi',
                 'customer_notes' => 'Uploaded sharp photo of defect',
                 'evidence_urls' => [$evidenceUrl],
                 'lines' => [['store_item_id' => $this->returnableItemId, 'qty' => 1]],
@@ -536,7 +535,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
         $this->loginAsPrimaryOwner();
         $this->postJson("/api/v1/order-returns/{$ret2Id}/review", [
             'decision' => 'approve',
-            'review_notes' => 'Approved for wallet refund upon inspection',
+            'review_notes' => 'Approved for UPI refund upon inspection',
         ])->assertOk()->assertJsonPath('data.status', 'approved');
 
         // Attempt original_gateway refund on a COD order MUST return 422 (never fabricate RFND-)
@@ -544,12 +543,11 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             'refund_method' => 'original_gateway',
         ])->assertStatus(422)->assertJsonPath('error.code', 'refund.no_online_payment');
 
-        // Inspect & Refund to store_wallet (customer has ₹0 Khata balance — must still credit real wallet cleanly!)
-        $this->assertSame(0, (int) DB::table('customers')->where('id', $cust['customer_id'])->value('khata_balance_paise'));
+        // Inspect & Refund via UPI
         $stockBefore = (float) DB::table('stock_balances')->where('store_item_id', $this->returnableItemId)->value('on_hand');
 
         $refundRes = $this->postJson("/api/v1/order-returns/{$ret2Id}/inspect-refund", [
-            'refund_method' => 'store_wallet',
+            'refund_method' => 'upi',
             'notes' => 'Verified item condition and restocked 1 unit',
             'lines' => [[
                 'line_id' => $ret2LineId,
@@ -561,21 +559,20 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
 
         $refundRes->assertJsonPath('data.return.status', 'refunded')
             ->assertJsonPath('data.return.refund_status', 'refunded')
-            ->assertJsonPath('data.return.refund_amount_paise', 45833)
-            ->assertJsonPath('data.wallet_balance_paise', 45833);
+            ->assertJsonPath('data.return.refund_amount_paise', 45833);
         $this->assertNotNull($refundRes->json('data.return.restocked_at'));
 
         // Stock increased by exactly 1 unit
         $stockAfter = (float) DB::table('stock_balances')->where('store_item_id', $this->returnableItemId)->value('on_hand');
         $this->assertEqualsWithDelta($stockBefore + 1.0, $stockAfter, 0.001);
 
-        // Simulate a failed gateway retry scenario: revert status to 'inspected' keeping restocked_at set, then retry inspect-refund -> stock & wallet must remain strictly idempotent!
+        // Simulate a failed gateway retry scenario: revert status to 'inspected' keeping restocked_at set, then retry inspect-refund -> stock must remain strictly idempotent!
         DB::table('order_returns')->where('id', $ret2Id)->update([
             'status' => 'inspected',
             'refund_status' => 'failed',
         ]);
         $this->postJson("/api/v1/order-returns/{$ret2Id}/inspect-refund", [
-            'refund_method' => 'store_wallet',
+            'refund_method' => 'upi',
             'lines' => [[
                 'line_id' => $ret2LineId,
                 'qty_restocked' => 1,
@@ -584,18 +581,16 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ]],
         ])->assertOk()->assertJsonPath('data.return.refund_status', 'refunded');
 
-        // Stock & Wallet MUST NOT double-restock or double-credit!
+        // Stock MUST NOT double-restock!
         $stockAfterRetry = (float) DB::table('stock_balances')->where('store_item_id', $this->returnableItemId)->value('on_hand');
         $this->assertEqualsWithDelta($stockAfter, $stockAfterRetry, 0.001);
-        $this->assertSame(45833, (int) DB::table('customer_wallets')->where('customer_id', $cust['customer_id'])->value('balance_paise'));
-        $this->assertSame(1, DB::table('wallet_transactions')->where('order_return_id', $ret2Id)->count());
 
         // Order refund_status updated to partially_refunded (since 45833 < 110000)
         $orderRow = DB::table('orders')->where('id', $orderId)->first();
         $this->assertSame('partially_refunded', $orderRow->refund_status);
         $this->assertSame(45833, (int) $orderRow->refunded_paise);
 
-        // Verify customer endpoints reflect refund & wallet balance cleanly
+        // Verify customer endpoints reflect refund cleanly & retired wallet endpoint returns 404
         $this->postJson('/api/v1/auth/staff/logout')->assertOk();
         $this->withHeader('X-Customer-Session-Token', $cust['token'])
             ->getJson("/api/v1/public/stores/{$this->slug}/returns")
@@ -612,14 +607,9 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ->assertJsonPath('data.orders.0.refund_status', 'partially_refunded')
             ->assertJsonPath('data.orders.0.return_eligibility.eligible', true);
 
-        $walletRes = $this->withHeader('X-Customer-Session-Token', $cust['token'])
+        $this->withHeader('X-Customer-Session-Token', $cust['token'])
             ->getJson("/api/v1/public/stores/{$this->slug}/customer/wallet")
-            ->assertOk();
-        $walletRes->assertJsonPath('data.balance_paise', 45833)
-            ->assertJsonPath('data.transactions.0.direction', 'credit')
-            ->assertJsonPath('data.transactions.0.amount_paise', 45833)
-            ->assertJsonPath('data.transactions.0.source', 'order_return')
-            ->assertJsonPath('data.transactions.0.reference', 'RMA-00002');
+            ->assertNotFound();
 
         // 7. Multi-Tenant RMA Uniqueness: Second distinct tenant ALSO creates RMA-00001 with ZERO unique collision!
         $this->postJson('/api/v1/auth/platform/login', [
@@ -652,7 +642,7 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
                     'enabled' => true,
                     'returnWindowDays' => 7,
                     'allowedRequestTypes' => ['return_refund', 'replacement'],
-                    'allowedRefundMethods' => ['store_wallet'],
+                    'allowedRefundMethods' => ['upi'],
                     'eligibleOrderStatuses' => ['delivered', 'completed'],
                     'requirePhotoEvidence' => false,
                     'requireCustomerNote' => false,

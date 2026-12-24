@@ -64,6 +64,26 @@ export interface CloudAgentStatusDetails {
 
 export type TransportMode = "agent" | "browser_raw" | "browser_dialog";
 
+export type LocalNetworkPermissionState = "granted" | "prompt" | "denied" | "unsupported";
+
+export interface LocalAgentRequestOptions {
+  timeoutMs?: number;
+  interactive?: boolean;
+}
+
+export interface PrintAgentHandoffResult {
+  ok: boolean;
+  handoff_code?: string;
+  cloud_url?: string;
+  handoff_url_19100?: string;
+  handoff_url_27182?: string;
+  error?: string;
+}
+
+type LocalNetworkRequestInit = RequestInit & {
+  targetAddressSpace?: "loopback" | "local";
+};
+
 export const AGENT_URL = "http://127.0.0.1:27182";
 export const AGENT_BASE_URLS = ["http://127.0.0.1:27182", "http://localhost:27182"] as const;
 export const DEVICE_TOKEN_KEY = "selfx_device_token";
@@ -72,34 +92,79 @@ const TAB_AGENT_ID_KEY = "selfx_print_tab_agent_id";
 let activeAgentBaseUrl: string = AGENT_URL;
 
 /**
+ * Query Chrome 142+/145+ Local Network Access / loopback permission state when supported.
+ */
+export async function queryLocalNetworkPermission(): Promise<LocalNetworkPermissionState> {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+    return "unsupported";
+  }
+  for (const name of ["loopback-network", "local-network-access"] as const) {
+    try {
+      const status = await navigator.permissions.query({
+        name: name as PermissionName,
+      });
+      if (
+        status.state === "granted" ||
+        status.state === "prompt" ||
+        status.state === "denied"
+      ) {
+        return status.state;
+      }
+    } catch {
+      // Permission descriptor unsupported in this browser — try next fallback
+    }
+  }
+  return "unsupported";
+}
+
+/**
  * Fetch the local Print Agent trying both 127.0.0.1:27182 and localhost:27182.
  * Some browsers (notably Safari and strict HTTPS policies) treat `http://localhost`
  * as a secure loopback context while blocking `http://127.0.0.1` as mixed content.
+ *
+ * Passes `targetAddressSpace: "loopback"` for Chrome 142+ Local Network Access compliance,
+ * and extends the first-attempt timeout to 15s during interactive flows when Chrome's
+ * permission prompt is pending so the request is not aborted before the user clicks Allow.
  */
 async function fetchLocalAgent(
   path: string,
-  init: RequestInit,
+  init: LocalNetworkRequestInit,
   timeoutMs: number,
+  options?: { interactive?: boolean },
 ): Promise<{ response: Response; baseUrl: string }> {
   const candidates = [
     activeAgentBaseUrl,
     ...AGENT_BASE_URLS.filter((u) => u !== activeAgentBaseUrl),
   ];
 
+  let interactivePrompt = false;
+  if (options?.interactive) {
+    const perm = await queryLocalNetworkPermission();
+    interactivePrompt = perm === "prompt";
+  }
+
   let lastError: unknown = null;
   for (let idx = 0; idx < candidates.length; idx++) {
     const baseUrl = candidates[idx];
     const perAttemptMs =
-      idx === 0 && candidates.length > 1
-        ? Math.max(600, Math.min(timeoutMs, Math.ceil(timeoutMs * 0.65)))
+      idx === 0
+        ? interactivePrompt
+          ? Math.max(15000, timeoutMs)
+          : options?.interactive
+            ? Math.max(600, timeoutMs)
+            : candidates.length > 1
+              ? Math.max(600, Math.min(timeoutMs, Math.ceil(timeoutMs * 0.65)))
+              : Math.max(600, timeoutMs)
         : Math.max(600, timeoutMs);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), perAttemptMs);
     try {
-      const response = await fetch(`${baseUrl}${path}`, {
+      const requestInit: LocalNetworkRequestInit = {
         ...init,
+        targetAddressSpace: "loopback",
         signal: controller.signal,
-      });
+      };
+      const response = await fetch(`${baseUrl}${path}`, requestInit);
       clearTimeout(timeout);
       activeAgentBaseUrl = baseUrl;
       return { response, baseUrl };
@@ -142,12 +207,21 @@ function getStoredDeviceToken(): string {
 /**
  * Fetch detailed status from the native local Print Agent on 127.0.0.1:27182 or localhost:27182.
  */
-export async function getAgentStatusDetails(timeoutMs = 1500): Promise<AgentStatusDetails> {
+export async function getAgentStatusDetails(
+  timeoutOrOptions: number | LocalAgentRequestOptions = 1500,
+): Promise<AgentStatusDetails> {
+  const timeoutMs =
+    typeof timeoutOrOptions === "number"
+      ? timeoutOrOptions
+      : (timeoutOrOptions.timeoutMs ?? 1500);
+  const interactive =
+    typeof timeoutOrOptions === "object" ? Boolean(timeoutOrOptions.interactive) : false;
   try {
     const { response: res, baseUrl } = await fetchLocalAgent(
       "/status",
       { method: "GET" },
       timeoutMs,
+      { interactive },
     );
 
     if (!res.ok) return { online: false };
@@ -229,7 +303,7 @@ export async function authorizeLocalAgent(
     cloud_api_url: string;
     agent_scope?: string;
   },
-  timeoutMs = 2500,
+  timeoutOrOptions: number | LocalAgentRequestOptions = 2500,
 ): Promise<{
   ok: boolean;
   baseUrl?: string;
@@ -237,6 +311,12 @@ export async function authorizeLocalAgent(
   error?: string;
   reason?: "unreachable" | "http_error";
 }> {
+  const timeoutMs =
+    typeof timeoutOrOptions === "number"
+      ? timeoutOrOptions
+      : (timeoutOrOptions.timeoutMs ?? 2500);
+  const interactive =
+    typeof timeoutOrOptions === "object" ? Boolean(timeoutOrOptions.interactive) : false;
   try {
     const { response: res, baseUrl } = await fetchLocalAgent(
       "/authorize",
@@ -250,6 +330,7 @@ export async function authorizeLocalAgent(
         }),
       },
       timeoutMs,
+      { interactive },
     );
     if (!res.ok) {
       const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -270,6 +351,80 @@ export async function authorizeLocalAgent(
         err instanceof Error && err.name === "AbortError"
           ? "Local Print Agent timed out."
           : "Local Print Agent is not reachable on this computer.",
+    };
+  }
+}
+
+/**
+ * Create a short-lived one-click handoff code on the cloud backend so the local
+ * Print Agent can pull its pairing credentials over HTTPS via a top-level popup
+ * (zero browser localhost-fetch permissions required).
+ */
+export async function initiatePrintAgentHandoff(
+  storeId: string,
+  csrfToken: string,
+): Promise<PrintAgentHandoffResult> {
+  if (!storeId) {
+    return { ok: false, error: "Store ID is required to start Print Agent handoff." };
+  }
+  try {
+    const res = await fetch("/api/v1/printers/pair-handoff", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": csrfToken,
+      },
+      body: JSON.stringify({ store_id: storeId }),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      data?: {
+        handoff_code?: string;
+        code?: string;
+        cloud_url?: string;
+        handoff_url_19100?: string;
+        handoff_url_27182?: string;
+      };
+      error?: { message?: string };
+      message?: string;
+    } | null;
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          body?.error?.message ||
+          body?.message ||
+          `Could not initiate Print Agent handoff (${res.status}).`,
+      };
+    }
+
+    const data = body?.data;
+    const handoffCode = data?.handoff_code || data?.code;
+    if (!handoffCode) {
+      return {
+        ok: false,
+        error: "Server did not return a handoff code.",
+      };
+    }
+
+    return {
+      ok: true,
+      handoff_code: String(handoffCode),
+      cloud_url: typeof data?.cloud_url === "string" ? data.cloud_url : undefined,
+      handoff_url_19100:
+        typeof data?.handoff_url_19100 === "string" ? data.handoff_url_19100 : undefined,
+      handoff_url_27182:
+        typeof data?.handoff_url_27182 === "string" ? data.handoff_url_27182 : undefined,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Network error while initiating Print Agent handoff.",
     };
   }
 }

@@ -2,9 +2,7 @@
 
 import { GoogleSignInButton } from "@selfx/ui";
 import {
-  ArrowDownLeft,
   ArrowLeft,
-  ArrowUpRight,
   Award,
   Ban,
   Bike,
@@ -41,15 +39,12 @@ import {
   Trash2,
   Truck,
   User,
-  Wallet,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StorefrontAddressSheet } from "../components/checkout/storefront-address-sheet";
 import { DeliveryLocationModal } from "../components/delivery-location-modal";
-import { MySubscriptionsPanel } from "../components/my-subscriptions-panel";
-import { WalletTopupStrip } from "../components/wallet-topup-strip";
 import {
   resolveStorefrontFaqs,
   StorefrontSupportModal,
@@ -67,7 +62,6 @@ import {
   fetchCustomerLoyalty,
   fetchCustomerMe,
   fetchCustomerReturns,
-  fetchCustomerWallet,
   fetchPublicCoupons,
   formatPaise,
   formatReturnReasonLabel,
@@ -75,6 +69,7 @@ import {
   getReturnLineStatus,
   getReturnStatusMeta,
   getThemePalette,
+  initiateMaskedDriverCall,
   joinCustomerLoyalty,
   logoutStorefrontCustomer,
   mergeOrderReturns,
@@ -100,7 +95,6 @@ import {
   type StorefrontReturnPolicy,
   type StorefrontReturnRecord,
   type StorefrontThemeVariant,
-  type StorefrontWalletTransaction,
 } from "../lib/storefront-client";
 import {
   DEFAULT_STOREFRONT_CURRENCY,
@@ -121,7 +115,6 @@ const GATEWAY_LABELS: Record<PaymentMethodKey, { title: string; subtitle: string
   phonepe: { title: "PhonePe (UPI & Wallets)", subtitle: "Fast PhonePe UPI & BHIM checkout", badge: "UPI" },
   paytm: { title: "Paytm (UPI, Wallet & Cards)", subtitle: "Paytm UPI, Wallet, Cards & Banks", badge: "PTM" },
   stripe: { title: "Credit & Debit Cards (Stripe)", subtitle: "Visa, Mastercard, RuPay & Amex", badge: "CARD" },
-  wallet: { title: "Store Wallet", subtitle: "Pay instantly using your available Store Wallet balance", badge: "WLT" },
   cod: { title: "Cash on Delivery", subtitle: "Pay cash at doorstep upon delivery", badge: "COD" },
 };
 
@@ -194,17 +187,20 @@ export default function AccountPage() {
   const [couponsModalOpen, setCouponsModalOpen] = useState<boolean>(false);
   const [paymentsModalOpen, setPaymentsModalOpen] = useState<boolean>(false);
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
-  const [walletModalOpen, setWalletModalOpen] = useState<boolean>(false);
   const [refundsModalOpen, setRefundsModalOpen] = useState<boolean>(false);
   const [highlightedReturnId, setHighlightedReturnId] = useState<string | null>(null);
+  const [callingOrderId, setCallingOrderId] = useState<string | null>(null);
+  const [maskedCallModal, setMaskedCallModal] = useState<{
+    mode: "masked_bridge" | "virtual_number" | "error";
+    brandCallerId: string;
+    virtualNumber?: string | null;
+    message: string;
+  } | null>(null);
 
-  // Loyalty, Wallet & Returns state
+  // Loyalty & Returns state
   const [loyaltyProfile, setLoyaltyProfile] = useState<StorefrontLoyaltyProfile | null>(null);
   const [loyaltyExpanded, setLoyaltyExpanded] = useState<boolean>(false);
   const [joiningLoyalty, setJoiningLoyalty] = useState<boolean>(false);
-  const [walletBalancePaise, setWalletBalancePaise] = useState<number>(0);
-  const [walletTransactions, setWalletTransactions] = useState<StorefrontWalletTransaction[]>([]);
-  const [loadingWallet, setLoadingWallet] = useState<boolean>(false);
   const [customerReturns, setCustomerReturns] = useState<StorefrontReturnRecord[]>([]);
   const [loadingReturns, setLoadingReturns] = useState<boolean>(false);
   const [returnPolicyFromMe, setReturnPolicyFromMe] = useState<StorefrontReturnPolicy | null>(null);
@@ -230,7 +226,6 @@ export default function AccountPage() {
     review_notes?: string | null;
   } | null>(null);
   const [deletionBlockers, setDeletionBlockers] = useState<{
-    wallet_balance_paise: number;
     open_orders_count: number;
     open_returns_count: number;
     can_delete: boolean;
@@ -324,27 +319,65 @@ export default function AccountPage() {
       const prof = await fetchCustomerLoyalty(slug, fallbackProgram ?? onlineSettings?.loyalty, sName ?? storeName);
       if (prof) {
         setLoyaltyProfile(prof);
-        if (typeof prof.wallet_balance_paise === "number") {
-          setWalletBalancePaise(prof.wallet_balance_paise);
-        }
       }
     },
     [onlineSettings?.loyalty, storeName],
   );
 
-  const loadWallet = useCallback(async (slug: string) => {
-    if (!slug) return;
-    setLoadingWallet(true);
-    try {
-      const res = await fetchCustomerWallet(slug);
-      if (res) {
-        setWalletBalancePaise(res.wallet_balance_paise);
-        setWalletTransactions(res.transactions);
+  const handleCallOrderDriver = useCallback(
+    async (ord: StorefrontOrderRecord) => {
+      if (!ord?.id || callingOrderId) return;
+      const brandLabel = ord.brand_caller_id?.trim() || "Company Delivery Line";
+      setCallingOrderId(ord.id);
+      try {
+        const res = await initiateMaskedDriverCall(ord.id, {
+          tracking_token: ord.tracking_token || undefined,
+          phone: customer?.phone || ord.customer_phone || undefined,
+        });
+        if (!res.ok) {
+          setMaskedCallModal({
+            mode: "error",
+            brandCallerId: brandLabel,
+            message: res.message,
+          });
+          return;
+        }
+        const resolvedBrand = res.data.brand_caller_id?.trim() || brandLabel;
+        if (res.data.mode === "virtual_number" && res.data.virtual_number) {
+          const dialNum = res.data.virtual_number.replace(/[^\d+]/g, "");
+          setMaskedCallModal({
+            mode: "virtual_number",
+            brandCallerId: resolvedBrand,
+            virtualNumber: res.data.virtual_number,
+            message:
+              res.data.message ||
+              `Dial the protected ${resolvedBrand} number below to speak with your delivery partner.`,
+          });
+          if (dialNum && typeof window !== "undefined") {
+            window.location.href = `tel:${dialNum}`;
+          }
+          return;
+        }
+        if (res.data.mode === "direct") {
+          const directNum = (res.data.fallback_phone || ord.delivery_staff_phone || "").replace(/[^\d+]/g, "");
+          if (directNum && typeof window !== "undefined") {
+            window.location.href = `tel:${directNum}`;
+            return;
+          }
+        }
+        setMaskedCallModal({
+          mode: "masked_bridge",
+          brandCallerId: resolvedBrand,
+          message:
+            res.data.message ||
+            `Connecting via Company Delivery Line — answer the incoming call from ${resolvedBrand} to speak with your delivery partner.`,
+        });
+      } finally {
+        setCallingOrderId(null);
       }
-    } finally {
-      setLoadingWallet(false);
-    }
-  }, []);
+    },
+    [callingOrderId, customer?.phone],
+  );
 
   const loadReturns = useCallback(async (slug: string, phone?: string) => {
     if (!slug) return;
@@ -496,7 +529,7 @@ export default function AccountPage() {
     const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
     setReturnQtys(initial);
     setReturnRequestType(returnPolicy.allowedRequestTypes[0] || "return_refund");
-    setReturnRefundMethod(allowedMethods[0] || "store_wallet");
+    setReturnRefundMethod(allowedMethods[0] || "upi");
     setReturnReason(reasonOptions[0]?.code || "damaged_item");
     setReturnNotes("");
     setReturnEvidenceUrls([]);
@@ -580,26 +613,21 @@ export default function AccountPage() {
         setEditGstin(meData.customer.gstin || "");
         const normLoy = normalizeLoyaltyProfile(meData.loyalty, loadedSettings?.loyalty, loadedStoreName);
         if (normLoy) setLoyaltyProfile(normLoy);
-        const wBal = Number(meData.wallet_balance_paise ?? meData.loyalty?.wallet_balance_paise ?? 0);
-        if (Number.isFinite(wBal)) setWalletBalancePaise(Math.max(0, wBal));
         if (meData.returns_policy) setReturnPolicyFromMe(meData.returns_policy);
         void loadOrders(activeSlug);
         void loadLoyalty(activeSlug, loadedSettings?.loyalty, loadedStoreName);
-        void loadWallet(activeSlug);
         void loadReturns(activeSlug, meData.customer.phone);
       } else {
         setCustomer(null);
         setAddresses([]);
         setOrders([]);
         setLoyaltyProfile(null);
-        setWalletBalancePaise(0);
-        setWalletTransactions([]);
         setCustomerReturns([]);
       }
     } finally {
       setBooting(false);
     }
-  }, [loadOrders, loadLoyalty, loadWallet, loadReturns]);
+  }, [loadOrders, loadLoyalty, loadReturns]);
 
   useEffect(() => {
     void hydrate();
@@ -709,7 +737,6 @@ export default function AccountPage() {
       setOtpCode("");
       void loadOrders(storeSlug);
       void loadLoyalty(storeSlug);
-      void loadWallet(storeSlug);
       void loadReturns(storeSlug, authCust.phone);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "OTP verification failed.");
@@ -776,11 +803,8 @@ export default function AccountPage() {
     setOrders([]);
     setLoyaltyProfile(null);
     setLoyaltyExpanded(false);
-    setWalletBalancePaise(0);
-    setWalletTransactions([]);
     setCustomerReturns([]);
     setReturnPolicyFromMe(null);
-    setWalletModalOpen(false);
     setRefundsModalOpen(false);
     setReturnOrderModal(null);
     setStatusNotice("You have signed out.");
@@ -983,7 +1007,6 @@ export default function AccountPage() {
                   setEditGstin(authCust.gstin || "");
                   void loadOrders(storeSlug);
                   void loadLoyalty(storeSlug);
-                  void loadWallet(storeSlug);
                   void loadReturns(storeSlug, authCust.phone);
                 }}
               />
@@ -1055,7 +1078,7 @@ export default function AccountPage() {
               </div>
 
               {/* Quick Profile Action Tiles */}
-              <div className={`mt-5 grid grid-cols-2 gap-3 ${returnsEnabled ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>
+              <div className={`mt-5 grid grid-cols-2 gap-3 ${returnsEnabled ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
                 <button
                   type="button"
                   onClick={() => setAddressSheetOpen(true)}
@@ -1066,42 +1089,6 @@ export default function AccountPage() {
                   <div className="mt-2 text-xs font-bold">Saved Addresses</div>
                   <div className="text-[11px]" style={{ color: palette.muted }}>
                     {addresses.length} saved
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    document
-                      .getElementById("subscriptions")
-                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                  }}
-                  className="flex flex-col items-start rounded-2xl border p-3.5 text-left transition hover:opacity-90 cursor-pointer"
-                  style={{ backgroundColor: palette.canvas, borderColor: palette.border }}
-                >
-                  <Repeat className="size-5" style={{ color: palette.primary }} />
-                  <div className="mt-2 text-xs font-bold">My Subscriptions</div>
-                  <div className="text-[11px]" style={{ color: palette.muted }}>
-                    Morning drops
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWalletModalOpen(true);
-                    void loadWallet(storeSlug);
-                  }}
-                  className="flex flex-col items-start rounded-2xl border p-3.5 text-left transition hover:opacity-90 cursor-pointer"
-                  style={{ backgroundColor: palette.canvas, borderColor: palette.border }}
-                >
-                  <Wallet className="size-5" style={{ color: palette.primary }} />
-                  <div className="mt-2 text-xs font-bold">Store Wallet</div>
-                  <div
-                    className="text-[11px] font-semibold"
-                    style={{ color: walletBalancePaise > 0 ? palette.success : palette.muted }}
-                  >
-                    {formatPaise(walletBalancePaise, currencyMeta)} balance
                   </div>
                 </button>
 
@@ -1440,24 +1427,6 @@ export default function AccountPage() {
               )
             ) : null}
 
-            {/* My Subscriptions (Daily Essentials / Milk Subscriptions + Auto-Debit Wallet Top-Up) */}
-            <section
-              id="subscriptions"
-              className="rounded-3xl border p-5 sm:p-6 shadow-xs"
-              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-            >
-              <MySubscriptionsPanel
-                storeSlug={storeSlug}
-                palette={palette}
-                currency={currencyMeta}
-                walletBalancePaise={walletBalancePaise}
-                onWalletBalanceChange={(newBal) => {
-                  setWalletBalancePaise(newBal);
-                  void loadWallet(storeSlug);
-                }}
-              />
-            </section>
-
             {/* Saved Addresses Preview Strip */}
             <section
               className="rounded-3xl border p-5 shadow-xs space-y-3"
@@ -1638,15 +1607,36 @@ export default function AccountPage() {
                               </span>
                             ) : null}
                           </div>
-                          {ord.delivery_staff_phone ? (
-                            <a
-                              href={`tel:${ord.delivery_staff_phone.replace(/\D/g, "")}`}
-                              className="inline-flex items-center gap-1 font-mono text-[11px] font-bold"
-                              style={{ color: palette.primary }}
-                            >
-                              <Phone className="size-3" />
-                              <span>{ord.delivery_staff_phone}</span>
-                            </a>
+                          {!isOrderFinished(ord.status) ? (
+                            ord.masked_calling_enabled || (ord.can_call_driver && !ord.delivery_staff_phone) ? (
+                              <button
+                                type="button"
+                                disabled={callingOrderId === ord.id}
+                                onClick={() => void handleCallOrderDriver(ord)}
+                                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                                style={{
+                                  borderColor: palette.primary,
+                                  backgroundColor: palette.primarySoft,
+                                  color: palette.primary,
+                                }}
+                              >
+                                <ShieldCheck className="size-3" />
+                                <span>
+                                  {callingOrderId === ord.id
+                                    ? "Connecting…"
+                                    : ord.brand_caller_id?.trim() || "Company Delivery Line"}
+                                </span>
+                              </button>
+                            ) : ord.delivery_staff_phone ? (
+                              <a
+                                href={`tel:${ord.delivery_staff_phone.replace(/\D/g, "")}`}
+                                className="inline-flex items-center gap-1 font-mono text-[11px] font-bold"
+                                style={{ color: palette.primary }}
+                              >
+                                <Phone className="size-3" />
+                                <span>{ord.delivery_staff_phone}</span>
+                              </a>
+                            ) : null
                           ) : null}
                         </div>
                       )}
@@ -1933,11 +1923,6 @@ export default function AccountPage() {
 
               {deletionBlockers && !deletionBlockers.can_delete ? (
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  {deletionBlockers.wallet_balance_paise > 0 ? (
-                    <span className="rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                      Wallet balance {formatPaise(deletionBlockers.wallet_balance_paise, currencyMeta)} remaining
-                    </span>
-                  ) : null}
                   {deletionBlockers.open_orders_count > 0 ? (
                     <span className="rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
                       {deletionBlockers.open_orders_count} active order(s) in progress
@@ -1978,8 +1963,8 @@ export default function AccountPage() {
             </p>
             {deletionBlockers && !deletionBlockers.can_delete ? (
               <div className="rounded-xl border border-rose-300/80 bg-rose-50/80 p-3 text-xs text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200">
-                Please clear any remaining wallet balance or active orders/returns before
-                approval can be completed.
+                Please wait until any active orders or open returns are completed before
+                approval can be finalized.
               </div>
             ) : null}
             <div className="space-y-1 text-xs">
@@ -2182,171 +2167,80 @@ export default function AccountPage() {
         </div>
       )}
 
-      {/* Real Store Wallet Modal */}
-      {walletModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      {/* Masked / Branded Delivery Calling Connecting Sheet */}
+      {maskedCallModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-3 sm:items-center sm:p-4"
+          onClick={() => setMaskedCallModal(null)}
+        >
           <div
-            className="w-full max-w-md max-h-[85vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Company Delivery Line"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border p-6 shadow-2xl space-y-4"
             style={{ backgroundColor: palette.surface, borderColor: palette.border, color: palette.text }}
           >
-            <div
-              className="flex items-center justify-between border-b px-5 py-4 shrink-0"
-              style={{ borderColor: palette.border }}
-            >
-              <div className="flex items-center gap-2">
-                <Wallet className="size-4" style={{ color: palette.primary }} />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex size-11 shrink-0 items-center justify-center rounded-2xl"
+                  style={{
+                    backgroundColor: maskedCallModal.mode === "error" ? palette.canvas : palette.successSoft,
+                    color: maskedCallModal.mode === "error" ? palette.muted : palette.success,
+                  }}
+                >
+                  {maskedCallModal.mode === "error" ? <Phone className="size-5" /> : <ShieldCheck className="size-5" />}
+                </div>
                 <div>
-                  <h3 className="text-sm font-bold">Store Wallet &amp; Credit</h3>
-                  <p className="text-[11px]" style={{ color: palette.muted }}>
-                    {storeName} store credit balance &amp; history
+                  <h3 className="text-sm font-extrabold">
+                    {maskedCallModal.mode === "error"
+                      ? "Unable to Connect Call"
+                      : maskedCallModal.mode === "virtual_number"
+                        ? "Protected Delivery Line Ready"
+                        : "Connecting via Company Delivery Line"}
+                  </h3>
+                  <p className="text-[11px] font-semibold" style={{ color: palette.success }}>
+                    {maskedCallModal.brandCallerId} · Numbers stay private
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void loadWallet(storeSlug)}
-                  className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
-                  style={{ color: palette.primary }}
-                  aria-label="Refresh wallet"
-                >
-                  <RefreshCw className={`size-4 ${loadingWallet ? "animate-spin" : ""}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWalletModalOpen(false)}
-                  className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
-                  style={{ color: palette.muted }}
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <div
-                className="rounded-2xl border p-4 space-y-1"
-                style={{ backgroundColor: palette.primarySoft, borderColor: palette.primary }}
-              >
-                <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: palette.primary }}>
-                  Available Store Credit Balance
-                </div>
-                <div className="font-mono text-2xl font-extrabold">
-                  {formatPaise(walletBalancePaise, currencyMeta)}
-                </div>
-                <p className="text-[11px]" style={{ color: palette.muted }}>
-                  Fund your Store Wallet for automatic daily subscription deliveries &amp; instant checkout.
-                </p>
-              </div>
-
-              {storeSlug ? (
-                <WalletTopupStrip
-                  storeSlug={storeSlug}
-                  palette={palette}
-                  currency={currencyMeta}
-                  compact={true}
-                  onBalanceUpdated={(newBal) => {
-                    setWalletBalancePaise(newBal);
-                    void loadWallet(storeSlug);
-                  }}
-                />
-              ) : null}
-
-              <div className="space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: palette.muted }}>
-                  Transaction History
-                </div>
-                {loadingWallet && walletTransactions.length === 0 ? (
-                  <div className="py-8 text-center text-xs" style={{ color: palette.muted }}>
-                    Loading wallet transactions…
-                  </div>
-                ) : walletTransactions.length === 0 ? (
-                  <div
-                    className="rounded-xl border border-dashed p-6 text-center text-xs"
-                    style={{ borderColor: palette.border, color: palette.muted }}
-                  >
-                    No wallet transactions yet. Refunds credited to Store Wallet will appear here.
-                  </div>
-                ) : (
-                  <div
-                    className="rounded-xl border divide-y overflow-hidden"
-                    style={{ backgroundColor: palette.canvas, borderColor: palette.border }}
-                  >
-                    {walletTransactions.map((tx) => {
-                      const isCredit = String(tx.direction || "").toLowerCase() === "credit";
-                      return (
-                        <div
-                          key={tx.id}
-                          className="flex items-center justify-between gap-3 p-3 text-xs"
-                          style={{ borderColor: palette.border }}
-                        >
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            <div
-                              className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg"
-                              style={{
-                                backgroundColor: isCredit
-                                  ? palette.successSoft
-                                  : palette.isDark
-                                    ? "#33121B"
-                                    : "#FFE4E6",
-                                color: isCredit ? palette.success : "#e11d48",
-                              }}
-                            >
-                              {isCredit ? <ArrowDownLeft className="size-3.5" /> : <ArrowUpRight className="size-3.5" />}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-bold truncate">
-                                {tx.note ||
-                                  (tx.source
-                                    ? tx.source.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
-                                    : isCredit
-                                      ? "Store Credit Added"
-                                      : "Store Credit Used")}
-                              </div>
-                              <div className="text-[10.5px] flex flex-wrap items-center gap-1.5" style={{ color: palette.muted }}>
-                                {tx.reference && <span className="font-mono font-semibold">{tx.reference}</span>}
-                                <span>
-                                  {new Date(tx.created_at).toLocaleString("en-IN", {
-                                    day: "numeric",
-                                    month: "short",
-                                    year: "numeric",
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <div
-                              className={`font-mono font-extrabold ${!isCredit ? "text-rose-500" : ""}`}
-                              style={isCredit ? { color: palette.success } : undefined}
-                            >
-                              {isCredit ? "+" : "−"}
-                              {formatPaise(tx.amount_paise, currencyMeta)}
-                            </div>
-                            <div className="text-[10px] font-mono" style={{ color: palette.muted }}>
-                              Bal {formatPaise(tx.balance_after_paise, currencyMeta)}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex justify-end px-5 py-3 border-t shrink-0" style={{ borderColor: palette.border }}>
               <button
                 type="button"
-                onClick={() => setWalletModalOpen(false)}
-                className="h-8 rounded-xl px-4 text-xs font-bold cursor-pointer"
-                style={{ backgroundColor: palette.primary, color: palette.primaryInk }}
+                onClick={() => setMaskedCallModal(null)}
+                className="rounded-lg p-1 cursor-pointer hover:opacity-80"
+                style={{ color: palette.muted }}
+                aria-label="Close"
               >
-                Close
+                <X className="size-4" />
               </button>
             </div>
+
+            <p className="text-xs leading-relaxed" style={{ color: palette.muted }}>
+              {maskedCallModal.mode === "masked_bridge"
+                ? `Connecting via Company Delivery Line — answer the incoming call from ${maskedCallModal.brandCallerId} to speak with your delivery partner.`
+                : maskedCallModal.message}
+            </p>
+
+            {maskedCallModal.mode === "virtual_number" && maskedCallModal.virtualNumber ? (
+              <a
+                href={`tel:${maskedCallModal.virtualNumber.replace(/[^\d+]/g, "")}`}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-extrabold shadow-xs"
+                style={{ backgroundColor: palette.primary, color: palette.primaryInk }}
+              >
+                <Phone className="size-4" />
+                <span>Dial {maskedCallModal.virtualNumber}</span>
+              </a>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setMaskedCallModal(null)}
+              className="flex h-9 w-full items-center justify-center rounded-xl border text-xs font-bold cursor-pointer"
+              style={{ borderColor: palette.border, backgroundColor: palette.canvas, color: palette.text }}
+            >
+              Got it
+            </button>
           </div>
         </div>
       )}
@@ -2612,7 +2506,7 @@ export default function AccountPage() {
           (m) => !(isCodOrder && m === "original_gateway"),
         );
         const effectiveRefundMethods =
-          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_wallet", "upi"];
+          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["upi", "bank_transfer"];
         const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
         const { lineStatusByItemId } = getEligibleReturnLinesForOrder(
           returnOrderModal,

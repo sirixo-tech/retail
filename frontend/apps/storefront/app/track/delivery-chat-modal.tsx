@@ -17,12 +17,22 @@ export function DeliveryChatModal({
   onClose,
   driverName,
   driverPhone,
+  maskedCallingEnabled = false,
+  canCallDriver = false,
+  brandCallerId,
+  callingDriver = false,
+  onCallDriver,
   orderNumber,
 }: {
   isOpen: boolean;
   onClose: () => void;
   driverName?: string | null;
   driverPhone?: string | null;
+  maskedCallingEnabled?: boolean;
+  canCallDriver?: boolean;
+  brandCallerId?: string | null;
+  callingDriver?: boolean;
+  onCallDriver?: () => void;
   storeName?: string | null;
   destinationAddress?: string | null;
   orderNumber: string;
@@ -112,12 +122,36 @@ export function DeliveryChatModal({
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-slate-900">{partnerName}</p>
-              <p className="truncate text-[11px] text-slate-500">Order {orderNumber}</p>
+              <p className="truncate text-[11px] text-slate-500">
+                Order {orderNumber}
+                {maskedCallingEnabled
+                  ? ` · ${brandCallerId?.trim() || "Company Delivery Line"}`
+                  : ""}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {driverPhone ? (
-              <a href={`tel:${driverPhone}`} className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700" aria-label="Call delivery partner">
+            {onCallDriver && (maskedCallingEnabled || canCallDriver || driverPhone) ? (
+              <button
+                type="button"
+                disabled={callingDriver}
+                onClick={onCallDriver}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50 transition cursor-pointer"
+                aria-label="Call delivery partner"
+                title={
+                  maskedCallingEnabled
+                    ? `Call via ${brandCallerId?.trim() || "Company Delivery Line"}`
+                    : "Call delivery partner"
+                }
+              >
+                <Phone size={16} />
+              </button>
+            ) : !maskedCallingEnabled && driverPhone ? (
+              <a
+                href={`tel:${driverPhone}`}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700"
+                aria-label="Call delivery partner"
+              >
                 <Phone size={16} />
               </a>
             ) : null}

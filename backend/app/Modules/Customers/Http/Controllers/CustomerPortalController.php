@@ -12,7 +12,6 @@ use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Support\Http\Controllers\SupportTicketController;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use App\Support\PortalTokenRevocation;
 use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
@@ -680,7 +679,7 @@ class CustomerPortalController
             'reason_code' => ['required', 'string', 'max:120'],
             'request_type' => ['nullable', Rule::in(['return_refund', 'refund_only', 'replacement'])],
             'customer_notes' => ['nullable', 'string', 'max:1000'],
-            'refund_method' => ['nullable', Rule::in(['original_gateway', 'store_wallet', 'store_credit_khata', 'upi', 'cash', 'bank_transfer'])],
+            'refund_method' => ['nullable', Rule::in(['original_gateway', 'upi', 'cash', 'bank_transfer'])],
             'evidence_urls' => ['nullable', 'array', 'max:5'],
             'evidence_urls.*' => ['string', 'max:500'],
             'lines' => ['required', 'array', 'min:1'],

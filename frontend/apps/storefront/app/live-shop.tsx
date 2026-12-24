@@ -53,7 +53,6 @@ import {
   QrCode,
   Receipt,
   RefreshCw,
-  Repeat,
   RotateCcw,
   Search,
   Share2,
@@ -69,7 +68,6 @@ import {
   Truck,
   User,
   Utensils,
-  Wallet,
   X,
   Zap,
 } from "lucide-react";
@@ -132,7 +130,6 @@ import {
   fetchCustomerLoyalty,
   fetchCustomerMe,
   fetchCustomerReturns,
-  fetchCustomerWallet,
   fetchPublicCoupons,
   fetchPublicPromotions,
   formatPaise,
@@ -170,7 +167,6 @@ import {
   type StorefrontPublicPromotion,
   type StorefrontReturnPolicy,
   type StorefrontReturnRecord,
-  type StorefrontWalletTransaction,
 } from "./lib/storefront-client";
 import {
   DefaultStorefrontTheme,
@@ -191,8 +187,6 @@ import {
   LiveShopProfileEditModal,
   LiveShopReturnsModal,
   LiveShopSavedAddressesModal,
-  LiveShopSubscriptionsModal,
-  LiveShopWalletModal,
 } from "./live-shop-account-modals";
 import {
   computeVerificationCode,
@@ -578,15 +572,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [profileCouponsOpen, setProfileCouponsOpen] = useState(false);
   const [profilePaymentsOpen, setProfilePaymentsOpen] = useState(false);
   const [profileRefundsOpen, setProfileRefundsOpen] = useState(false);
-  const [profileWalletOpen, setProfileWalletOpen] = useState(false);
-  const [profileSubscriptionsOpen, setProfileSubscriptionsOpen] = useState(false);
   const [loyaltyProfile, setLoyaltyProfile] = useState<StorefrontLoyaltyProfile | null>(null);
   const [loyaltyExpanded, setLoyaltyExpanded] = useState(false);
   const [joiningLoyalty, setJoiningLoyalty] = useState(false);
-  const [walletBalancePaise, setWalletBalancePaise] = useState(0);
-  const [walletTenderEnabled, setWalletTenderEnabled] = useState(false);
-  const [walletTransactions, setWalletTransactions] = useState<StorefrontWalletTransaction[]>([]);
-  const [loadingWallet, setLoadingWallet] = useState(false);
   const [customerReturns, setCustomerReturns] = useState<StorefrontReturnRecord[]>([]);
   const [loadingReturns, setLoadingReturns] = useState(false);
   const [returnPolicyFromMe, setReturnPolicyFromMe] = useState<StorefrontReturnPolicy | null>(null);
@@ -714,9 +702,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     setLongitude(nextCoords ? nextCoords.lng : null);
     const nextPin = (activeDbAddress.pincode || "").trim();
     setActivePincode(nextPin);
-    if (nextPin) {
-      setPincode(nextPin);
-    }
+    setPincode(nextPin);
   }, [
     activeDbAddress?.id,
     activeDbAddress?.pincode,
@@ -733,9 +719,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     setLongitude(nextCoords ? nextCoords.lng : null);
     const nextPin = (guestDetails.pincode || "").trim();
     setActivePincode(nextPin);
-    if (nextPin) {
-      setPincode(nextPin);
-    }
+    setPincode(nextPin);
   }, [
     storefrontCustomer,
     guestDetails?.pincode,
@@ -773,9 +757,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     longitude,
   ]);
 
-  // Location-Aware Catalog Stock Refresh:
-  // Re-fetch /items with ?pincode=...&lat=...&lng=... ONLY after the shopper checks a serviceable pincode
-  // or switches/selects an address or GPS pin (zero extra waterfall on initial anonymous load).
+  // Location-Aware Catalog Stock & City Availability Refresh (Batch M6):
+  // Re-fetch /items AND /stores/{slug} with ?pincode=...&lat=...&lng=... whenever the shopper sets
+  // a pincode, saved address, or GPS pin so stock AND open/closed availability reflect their city.
   useEffect(() => {
     if (!slug) return;
     const pin = activePincode.trim();
@@ -794,14 +778,58 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       params.set("lng", String(coords.lng));
     }
 
-    void fetch(
-      `/api/v1/public/stores/${encodeURIComponent(slug)}/items?${params.toString()}`,
-      { cache: "no-store", signal: controller.signal },
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((iData: { data?: StorefrontProduct[] } | null) => {
-        if (!controller.signal.aborted && Array.isArray(iData?.data)) {
-          setItems(iData.data);
+    const qs = params.toString();
+    void Promise.all([
+      fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/items?${qs}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+      fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}?${qs}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ])
+      .then(([iData, sData]) => {
+        if (controller.signal.aborted) return;
+        if (Array.isArray(iData?.data)) {
+          setItems(iData.data as StorefrontProduct[]);
+        }
+        const d = sData?.data;
+        if (d) {
+          const avail = d.availability ?? null;
+          const resolvedOpenNow =
+            typeof d.open_now === "boolean"
+              ? d.open_now
+              : typeof avail?.open_now === "boolean"
+                ? avail.open_now
+                : true;
+          setOpenNow(resolvedOpenNow);
+          const resolvedNextOpenLabel =
+            (typeof avail?.next_open_label === "string" && avail.next_open_label.trim()) ||
+            (typeof d.next_open_label === "string" && d.next_open_label.trim()) ||
+            null;
+          const resolvedHoursLabel =
+            (typeof avail?.hours_label === "string" && avail.hours_label.trim()) ||
+            (typeof d.hours_label === "string" && d.hours_label.trim()) ||
+            null;
+          const resolvedClosedMessage =
+            (typeof avail?.closed_message === "string" && avail.closed_message.trim()) ||
+            (typeof d.closed_message === "string" && d.closed_message.trim()) ||
+            null;
+          const resolvedAllowScheduledWhenClosed =
+            avail?.allow_scheduled_orders_when_closed === true ||
+            d.allow_scheduled_orders_when_closed === true;
+          setAvailabilityInfo({
+            status_reason: avail?.status_reason,
+            closed_message: resolvedClosedMessage,
+            next_open_label: resolvedNextOpenLabel,
+            hours_label: resolvedHoursLabel,
+            allow_scheduled_orders_when_closed: resolvedAllowScheduledWhenClosed,
+          });
         }
       })
       .catch(() => {
@@ -821,6 +849,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     number: string;
     invoiceNumber?: string | null;
     totalPaise: number;
+    giftCardDiscountPaise?: number | null;
+    payableTotalPaise?: number | null;
     subtotalPaise?: number | null;
     deliveryFeePaise?: number | null;
     packagingFeePaise?: number | null;
@@ -954,30 +984,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       if (prof) {
         setLoyaltyProfile(prof);
         setLoyaltyBalance(prof.enrolled ? prof.points : 0);
-        if (typeof prof.wallet_balance_paise === "number") {
-          setWalletBalancePaise(prof.wallet_balance_paise);
-        }
       }
     },
     [slug, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName],
-  );
-
-  const refreshCustomerWallet = useCallback(
-    async (targetSlug?: string) => {
-      const activeSlug = targetSlug || slug;
-      if (!activeSlug) return;
-      setLoadingWallet(true);
-      try {
-        const res = await fetchCustomerWallet(activeSlug);
-        if (res) {
-          setWalletBalancePaise(res.wallet_balance_paise);
-          setWalletTransactions(res.transactions);
-        }
-      } finally {
-        setLoadingWallet(false);
-      }
-    },
-    [slug],
   );
 
   const refreshCustomerReturns = useCallback(
@@ -1030,7 +1039,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
       setShopReturnQtys(initial);
       setShopReturnRequestType(returnPolicy.allowedRequestTypes[0] || "return_refund");
-      setShopReturnMethod(allowedMethods[0] || "store_wallet");
+      setShopReturnMethod(allowedMethods[0] || "upi");
       setShopReturnReason(reasonOptions[0]?.code || "damaged_item");
       setShopReturnNotes("");
       setShopReturnEvidenceUrls([]);
@@ -1266,6 +1275,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           number: retNumber,
           invoiceNumber: paidBody?.data?.invoice_number ?? null,
           totalPaise: paidBody?.data?.total_paise ?? pending?.totalPaise ?? 0,
+          giftCardDiscountPaise: paidBody?.data?.gift_card_discount_paise ?? null,
+          payableTotalPaise:
+            typeof paidBody?.data?.payable_total_paise === "number"
+              ? paidBody.data.payable_total_paise
+              : typeof paidBody?.data?.gift_card_discount_paise === "number"
+                ? Math.max(0, (paidBody?.data?.total_paise ?? 0) - paidBody.data.gift_card_discount_paise)
+                : null,
           subtotalPaise: paidBody?.data?.subtotal_paise ?? null,
           deliveryFeePaise: paidBody?.data?.delivery_fee_paise ?? null,
           packagingFeePaise: paidBody?.data?.packaging_fee_paise ?? null,
@@ -1357,17 +1373,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [ordersPageOpen, setOrdersPageOpen] = useState(false);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
-  // Refresh loyalty, wallet balance & returns when Profile Drawer, Orders Page, or Payment Options opens
+  // Refresh loyalty & returns when Profile Drawer or Orders Page opens
   useEffect(() => {
-    if (!slug || (!customerProfileOpen && !ordersDrawerOpen && !ordersPageOpen && !paymentScreenOpen) || (!isVerifiedSignIn && !storefrontCustomer)) return;
-    if (paymentScreenOpen && walletTenderEnabled) {
-      void refreshCustomerWallet(slug);
-    }
-    if (customerProfileOpen || ordersDrawerOpen || ordersPageOpen) {
-      void refreshCustomerLoyalty(slug);
-      void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
-    }
-  }, [slug, customerProfileOpen, ordersDrawerOpen, ordersPageOpen, paymentScreenOpen, walletTenderEnabled, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerWallet, refreshCustomerReturns, phone]);
+    if (!slug || (!customerProfileOpen && !ordersDrawerOpen && !ordersPageOpen) || (!isVerifiedSignIn && !storefrontCustomer)) return;
+    void refreshCustomerLoyalty(slug);
+    void refreshCustomerReturns(slug, storefrontCustomer?.phone || phone);
+  }, [slug, customerProfileOpen, ordersDrawerOpen, ordersPageOpen, isVerifiedSignIn, storefrontCustomer, refreshCustomerLoyalty, refreshCustomerReturns, phone]);
 
   // Load authenticated customer orders from server (works for OTP & Google sessions alike)
   const refreshCustomerOrders = useCallback(
@@ -1636,11 +1647,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     setLoyaltyBalance(0);
     setLoyaltyProfile(null);
     setLoyaltyExpanded(false);
-    setWalletBalancePaise(0);
-    setWalletTransactions([]);
     setCustomerReturns([]);
     setReturnPolicyFromMe(null);
-    setProfileWalletOpen(false);
     setProfileRefundsOpen(false);
     setShopReturnOrder(null);
     setUseLoyaltyPoints(false);
@@ -1952,9 +1960,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         setStoreAddress(sData.data.address_line || sData.data.city || "");
         if (sData.data.lat) setStoreLat(sData.data.lat);
         if (sData.data.lng) setStoreLng(sData.data.lng);
-        if (sData.data.pincode) {
-          setPincode((prev) => prev || sData.data.pincode || "");
-        }
         const avail = sData.data.availability ?? null;
         const resolvedOpenNow =
           typeof sData.data.open_now === "boolean"
@@ -2033,14 +2038,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         setOnlineSettings(loadedSettings);
         setPopularItemsSettings((sData.data as any).popular_items_settings ?? null);
         setTenantSettings(sData.data.tenant_settings ?? null);
-        setWalletTenderEnabled(
-          Boolean(
-            (sData.data as any).wallet_tender_enabled === true ||
-              (sData.data.tenant_settings as any)?.wallet_tender_enabled === true ||
-              (loadedSettings?.payments as any)?.wallet?.enabled === true ||
-              normalizedActive.includes("wallet"),
-          ),
-        );
         setTryonConfig((sData.data as any).tryon_config ?? { enabled: false });
         setOnlineStoreModuleEnabled((sData.data as any).online_store_module_enabled !== false);
 
@@ -2092,8 +2089,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           } else {
             setLoyaltyBalance(Number(meData.loyalty?.points ?? meData.customer.loyalty_points ?? 0));
           }
-          const wBal = Number(meData.wallet_balance_paise ?? meData.loyalty?.wallet_balance_paise ?? 0);
-          if (Number.isFinite(wBal)) setWalletBalancePaise(Math.max(0, wBal));
           if (meData.returns_policy) setReturnPolicyFromMe(meData.returns_policy);
           setIsVerifiedSignIn(true);
           setCustomerAuthMode("signed_in");
@@ -2410,35 +2405,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const totalItemsCount = useMemo(() => cartLines.reduce((sum, l) => sum + l.count, 0), [cartLines]);
   const grossSubtotalPaise = useMemo(() => cartLines.reduce((sum, l) => sum + l.lineTotalPaise, 0), [cartLines]);
 
-  // Taxes dynamically driven by tenant online store tax settings
-  const taxSettings = onlineSettings?.taxSettings ?? {
-    defaultCgstPct: 2.5,
-    defaultSgstPct: 2.5,
-    inclusiveInMrp: true,
-  };
-  const cgstPct = Number(taxSettings.defaultCgstPct ?? 2.5);
-  const sgstPct = Number(taxSettings.defaultSgstPct ?? 2.5);
-  const totalTaxPct = cgstPct + sgstPct;
-  const isTaxInclusive = taxSettings.inclusiveInMrp !== false;
-
-  let netSubtotalPaise = grossSubtotalPaise;
-  let cgstPaise = 0;
-  let sgstPaise = 0;
-  let taxAdditionPaise = 0;
-
-  if (totalTaxPct > 0 && grossSubtotalPaise > 0) {
-    if (isTaxInclusive) {
-      netSubtotalPaise = Math.round(grossSubtotalPaise / (1 + totalTaxPct / 100));
-      const totalTaxPaise = grossSubtotalPaise - netSubtotalPaise;
-      cgstPaise = Math.round((totalTaxPaise * cgstPct) / totalTaxPct);
-      sgstPaise = totalTaxPaise - cgstPaise;
-    } else {
-      cgstPaise = Math.round((grossSubtotalPaise * cgstPct) / 100);
-      sgstPaise = Math.round((grossSubtotalPaise * sgstPct) / 100);
-      taxAdditionPaise = cgstPaise + sgstPaise;
-    }
-  }
-
   // Fetch live capacity-enforced delivery slots whenever cart is open & store uses delivery slots
   useEffect(() => {
     if (!slug || (!cartDrawerOpen && !hasDeliverySlotsFlag)) return;
@@ -2635,7 +2601,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       Math.round(Number(onlineSettings?.basics?.minOrderAmount ?? shippingSettings.minOrderAmount ?? 0) * 100),
     );
     const maxOrderPaise = Math.max(0, Math.round(Number(onlineSettings?.basics?.maxOrderAmount ?? 0) * 100));
-    const totalPaise = Math.max(0, grossSubtotalPaise + taxAdditionPaise + baseDeliveryChargePaise + pkg);
+    const totalPaise = Math.max(0, grossSubtotalPaise + baseDeliveryChargePaise + pkg);
     return {
       available_lines: cartLines.map((l) => ({
         store_item_id: l.id,
@@ -2662,12 +2628,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       free_delivery_above_paise: freeThresholdPaise,
       free_delivery_gap_paise: freeGap,
       packaging_fee_paise: pkg,
-      cgst_pct: cgstPct,
-      sgst_pct: sgstPct,
-      cgst_paise: cgstPaise,
-      sgst_paise: sgstPaise,
-      tax_paise: cgstPaise + sgstPaise,
-      tax_inclusive: isTaxInclusive,
+      cgst_paise: 0,
+      sgst_paise: 0,
+      igst_paise: 0,
+      cess_paise: 0,
+      is_interstate: false,
+      tax_paise: 0,
+      tax_inclusive: true,
       coupon_discount_paise: 0,
       applied_coupon: null,
       coupon_error: null,
@@ -2678,6 +2645,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       discount_paise: 0,
       total_savings_paise: mrpSavings,
       grand_total_paise: totalPaise,
+      payable_total_paise: totalPaise,
       min_order_paise: minOrderPaise,
       max_order_paise: maxOrderPaise,
       meets_min_order: minOrderPaise <= 0 || grossSubtotalPaise >= minOrderPaise,
@@ -2697,12 +2665,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     freeThresholdPaise,
     baseDeliveryChargePaise,
     standardFeePaise,
-    cgstPct,
-    sgstPct,
-    cgstPaise,
-    sgstPaise,
-    isTaxInclusive,
-    taxAdditionPaise,
     loyaltyBalance,
     deliveryPromiseInfo,
     onlineSettings?.basics?.minOrderAmount,
@@ -2726,7 +2688,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const couponDiscountPaise = effectiveCartQuote ? effectiveCartQuote.coupon_discount_paise : 0;
   const grandTotalPaise = effectiveCartQuote
     ? effectiveCartQuote.grand_total_paise
-    : Math.max(0, grossSubtotalPaise + taxAdditionPaise + deliveryChargePaise + packagingChargePaise);
+    : Math.max(0, grossSubtotalPaise + deliveryChargePaise + packagingChargePaise);
+  const payableCartTotalPaise = effectiveCartQuote
+    ? typeof effectiveCartQuote.payable_total_paise === "number"
+      ? effectiveCartQuote.payable_total_paise
+      : Math.max(0, effectiveCartQuote.grand_total_paise - (effectiveCartQuote.gift_card_discount_paise ?? 0))
+    : grandTotalPaise;
 
   // Dynamic Currency Formatter respecting Store Localization currency metadata
   const formatStorePrice = useCallback(
@@ -3372,25 +3339,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setMessage(errMsg);
       return;
     }
-    const isWalletMethod = method === "wallet";
+    const quoteGiftCardDiscountPaise = effectiveCartQuote?.gift_card_discount_paise ?? 0;
     const payableTotalPaise =
       typeof effectiveCartQuote?.payable_total_paise === "number"
         ? effectiveCartQuote.payable_total_paise
         : Math.max(
             0,
             (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise) -
-              (effectiveCartQuote?.gift_card_discount_paise ?? 0),
+              quoteGiftCardDiscountPaise,
           );
-    if (isWalletMethod) {
-      if (!walletTenderEnabled || !storefrontCustomer) {
-        setPaymentErrorMsg("Store Wallet payment is unavailable for this checkout.");
-        return;
-      }
-      if (walletBalancePaise < payableTotalPaise) {
-        setPaymentErrorMsg("Insufficient Store Wallet balance for this order total.");
-        return;
-      }
-    } else if (!enabledRealGateways.includes(method)) {
+    const isGiftCardZeroPayable =
+      payableTotalPaise === 0 && (quoteGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode));
+    if (!isGiftCardZeroPayable && !enabledRealGateways.includes(method)) {
       setPaymentErrorMsg("This payment method is currently unavailable.");
       return;
     }
@@ -3423,11 +3383,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       ? activeDbAddress?.full_address || address || ""
       : guestDetails?.address || address || "";
     const chosenLandmark = isSignedInOrder ? activeDbAddress?.landmark || "" : guestDetails?.landmark || "";
-    const chosenPincode =
-      (isSignedInOrder ? activeDbAddress?.pincode : guestDetails?.pincode) ||
-      activePincode ||
-      pincode ||
-      "";
+    const chosenPincode = isSignedInOrder
+      ? activeDbAddress?.pincode || (!activeDbAddress ? activePincode : "") || ""
+      : guestDetails?.pincode || activePincode || pincode || "";
     const chosenCoords = isSignedInOrder
       ? toValidBuyerCoords(activeDbAddress?.latitude, activeDbAddress?.longitude) ?? resolvedDeliveryCoords
       : toValidBuyerCoords(guestDetails?.latitude, guestDetails?.longitude) ?? resolvedDeliveryCoords;
@@ -3443,7 +3401,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       return;
     }
 
-    const isPrepaidMethod = method !== "cod" && method !== "wallet";
+    const isPrepaidMethod = method !== "cod";
     const startedAt = Date.now();
 
     try {
@@ -3568,17 +3526,28 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const canRedirect = typeof paymentUrl === "string" && /^https?:\/\//i.test(paymentUrl);
       const rawQrString = typeof orderData.payment?.qr_string === "string" ? orderData.payment.qr_string : "";
       const isTrueUpiQr = rawQrString.startsWith("upi://") || rawQrString.startsWith("phonepe://");
-      const alreadyCapturedByGiftCard =
-        String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment;
+      const orderTotalPaise = orderData.total_paise ?? grandTotalPaise;
+      const orderGiftCardDiscountPaise =
+        typeof orderData.gift_card_discount_paise === "number"
+          ? orderData.gift_card_discount_paise
+          : quoteGiftCardDiscountPaise;
+      const orderPayableTotalPaise =
+        typeof orderData.payable_total_paise === "number"
+          ? orderData.payable_total_paise
+          : Math.max(0, orderTotalPaise - orderGiftCardDiscountPaise);
+      const paidFullyViaGiftCard =
+        (orderPayableTotalPaise === 0 && (orderGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode))) ||
+        String(orderData.payment_method || "").toLowerCase() === "gift_voucher" ||
+        (String(orderData.payment_status || "").toLowerCase() === "captured" && !orderData.payment);
 
-      if (isPrepaidMethod && !alreadyCapturedByGiftCard) {
+      if (isPrepaidMethod && !paidFullyViaGiftCard) {
         // Persist pending payment BEFORE redirect or form submit (including Paytm!)
         writePendingPayment({
           orderId: orderData.id,
           orderNumber: orderData.number,
           storeSlug: slug,
           provider: method,
-          totalPaise: orderData.total_paise ?? grandTotalPaise,
+          totalPaise: orderPayableTotalPaise,
           trackingToken,
           qrString: isTrueUpiQr ? rawQrString : null,
           appUrl: typeof orderData.payment?.app_url === "string" ? orderData.payment.app_url : null,
@@ -3650,10 +3619,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         return;
       }
 
-      // Cash on Delivery & Store Wallet: instant confirmation (no external gateway redirect)
-      if (method === "wallet") {
-        void refreshCustomerWallet(slug);
-      }
+      // Cash on Delivery & 100% Gift Card: instant confirmation (no external gateway redirect)
       const elapsed = Date.now() - startedAt;
       if (elapsed < 950) {
         await new Promise((resolve) => window.setTimeout(resolve, 950 - elapsed));
@@ -3676,26 +3642,28 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         id: orderData.id,
         number: orderData.number,
         invoiceNumber: orderData.invoice_number ?? null,
-        totalPaise: orderData.total_paise ?? grandTotalPaise,
+        totalPaise: orderTotalPaise,
+        giftCardDiscountPaise: orderGiftCardDiscountPaise,
+        payableTotalPaise: orderPayableTotalPaise,
         subtotalPaise: orderData.subtotal_paise ?? effectiveCartQuote?.subtotal_paise ?? grossSubtotalPaise,
         deliveryFeePaise: orderData.delivery_fee_paise ?? deliveryChargePaise,
         packagingFeePaise: orderData.packaging_fee_paise ?? packagingChargePaise,
         discountPaise: orderData.discount_paise ?? effectiveCartQuote?.discount_paise ?? couponDiscountPaise,
-        taxPaise: orderData.tax_paise ?? effectiveCartQuote?.tax_paise ?? (cgstPaise + sgstPaise),
-        cgstPaise: orderData.cgst_paise ?? effectiveCartQuote?.cgst_paise ?? cgstPaise,
-        sgstPaise: orderData.sgst_paise ?? effectiveCartQuote?.sgst_paise ?? sgstPaise,
-        igstPaise: orderData.igst_paise ?? 0,
-        cgstPct: effectiveCartQuote?.cgst_pct ?? cgstPct,
-        sgstPct: effectiveCartQuote?.sgst_pct ?? sgstPct,
-        taxInclusive: effectiveCartQuote?.tax_inclusive ?? isTaxInclusive,
-        paymentStatus: orderData.payment_status ?? (method === "wallet" ? "paid" : "unpaid"),
+        taxPaise: orderData.tax_paise ?? effectiveCartQuote?.tax_paise ?? 0,
+        cgstPaise: orderData.cgst_paise ?? effectiveCartQuote?.cgst_paise ?? 0,
+        sgstPaise: orderData.sgst_paise ?? effectiveCartQuote?.sgst_paise ?? 0,
+        igstPaise: orderData.igst_paise ?? effectiveCartQuote?.igst_paise ?? 0,
+        cgstPct: effectiveCartQuote?.cgst_pct ?? null,
+        sgstPct: effectiveCartQuote?.sgst_pct ?? null,
+        taxInclusive: effectiveCartQuote?.tax_inclusive ?? true,
+        paymentStatus: orderData.payment_status ?? (paidFullyViaGiftCard ? "paid" : "unpaid"),
         couponCode: appliedCouponCode || null,
         customerName: chosenName || "Customer",
         customerPhone: chosenPhone || null,
         customerEmail: isSignedInOrder ? email || null : guestDetails?.email || null,
         customerGstin: gstin.trim() || null,
         fulfillment: "delivery",
-        payment: method === "wallet" ? "wallet" : "cod",
+        payment: paidFullyViaGiftCard ? "gift_card" : "cod",
         deliverySlot: orderData.delivery_slot ?? (selectedLiveSlotId ? deliverySlot : null),
         estimatedDeliveryLabel: orderData.estimated_delivery_label ?? deliveryPromiseInfo?.estimated_delivery_label ?? null,
         estimatedDeliveryDate: orderData.estimated_delivery_date ?? deliveryPromiseInfo?.estimated_delivery_date ?? null,
@@ -4886,12 +4854,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         const softTint = darkMode
           ? `color-mix(in srgb, ${brandPrimaryColor} 18%, #151923)`
           : `color-mix(in srgb, ${brandPrimaryColor} 11%, #ffffff)`;
-        const payLabel =
-          orderConfirmed.payment === "cod"
+        const isGiftCardPaid =
+          orderConfirmed.payment === "gift_card" || orderConfirmed.payment === "gift_voucher";
+        const payLabel = isGiftCardPaid
+          ? "Paid via Gift Card"
+          : orderConfirmed.payment === "cod"
             ? "Cash on delivery"
-            : orderConfirmed.payment === "wallet"
-              ? "Store Wallet"
-              : orderConfirmed.payment.replace(/_/g, " ");
+            : orderConfirmed.payment.replace(/_/g, " ");
         const mapHref =
           orderConfirmed.liveLocationUrl ||
           (orderConfirmed.address && orderConfirmed.address !== "Store Counter"
@@ -4958,10 +4927,14 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                 </div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded-full border px-2.5 py-1 text-[11.5px] font-bold capitalize ${
-                      darkMode
-                        ? "border-amber-800/60 bg-amber-950/50 text-amber-300"
-                        : "border-amber-200 bg-amber-50 text-amber-800"
+                    className={`rounded-full border px-2.5 py-1 text-[11.5px] font-bold ${
+                      isGiftCardPaid
+                        ? darkMode
+                          ? "border-emerald-800/60 bg-emerald-950/50 text-emerald-300"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : darkMode
+                          ? "border-amber-800/60 bg-amber-950/50 text-amber-300 capitalize"
+                          : "border-amber-200 bg-amber-50 text-amber-800 capitalize"
                     }`}
                   >
                     {payLabel}
@@ -5083,6 +5056,27 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                           </span>
                         </div>
                       ))}
+                      {(orderConfirmed.giftCardDiscountPaise ?? 0) > 0 && (
+                        <div className="mt-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700 space-y-1 text-[12.5px]">
+                          <div className="flex items-center justify-between font-semibold text-emerald-600 dark:text-emerald-400">
+                            <span>Paid via Gift Card</span>
+                            <span className="tabular-nums">
+                              -{formatStorePrice(orderConfirmed.giftCardDiscountPaise ?? 0)}
+                            </span>
+                          </div>
+                          {typeof orderConfirmed.payableTotalPaise === "number" &&
+                            orderConfirmed.payableTotalPaise > 0 && (
+                              <div className="flex items-center justify-between font-semibold">
+                                <span className={darkMode ? "text-slate-300" : "text-slate-600"}>
+                                  {orderConfirmed.payment === "cod" ? "Payable on Delivery" : "Paid Online"}
+                                </span>
+                                <span className="tabular-nums">
+                                  {formatStorePrice(orderConfirmed.payableTotalPaise)}
+                                </span>
+                              </div>
+                            )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -5685,9 +5679,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                   .join(", ")
           }
           enabledGateways={enabledRealGateways}
-          walletTenderEnabled={walletTenderEnabled}
-          walletBalancePaise={walletBalancePaise}
-          isCustomerAuthenticated={Boolean(storefrontCustomer)}
           submitting={submittingOrder}
           errorMessage={paymentErrorMsg}
           onBack={() => {
@@ -5742,17 +5733,22 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         onClose={() => setDetailedBillOpen(false)}
         brandPrimaryColor={brandPrimaryColor}
         cartLines={cartLines}
-        netSubtotalPaise={netSubtotalPaise}
+        netSubtotalPaise={effectiveCartQuote?.subtotal_paise ?? grossSubtotalPaise}
         couponDiscountPaise={couponDiscountPaise}
         appliedCouponCode={appliedCoupon?.code}
-        cgstPct={cgstPct}
-        cgstPaise={cgstPaise}
-        sgstPct={sgstPct}
-        sgstPaise={sgstPaise}
+        taxPaise={effectiveCartQuote?.tax_paise ?? 0}
+        cgstPaise={effectiveCartQuote?.cgst_paise ?? 0}
+        sgstPaise={effectiveCartQuote?.sgst_paise ?? 0}
+        igstPaise={effectiveCartQuote?.igst_paise ?? 0}
+        cessPaise={effectiveCartQuote?.cess_paise ?? 0}
+        isInterstate={effectiveCartQuote?.is_interstate === true}
+        taxInclusive={effectiveCartQuote?.tax_inclusive ?? true}
+        giftCardDiscountPaise={effectiveCartQuote?.gift_card_discount_paise ?? 0}
         deliveryChargePaise={deliveryChargePaise}
         packagingChargePaise={packagingChargePaise}
         loyaltyPoints={loyaltyPoints}
         grandTotalPaise={grandTotalPaise}
+        payableTotalPaise={payableCartTotalPaise}
         formatStorePrice={formatStorePrice}
       />
 
@@ -5772,7 +5768,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         brandPrimaryColor={brandPrimaryColor}
         actionColor={actionColor}
         displayStoreName={displayStoreName}
-        grandTotalPaise={grandTotalPaise}
+        grandTotalPaise={payableCartTotalPaise}
         activeTrackingOrder={activeTrackingOrder}
         trackingPillMini={trackingPillMini}
         setTrackingPillMini={setTrackingPillMini}
@@ -6969,8 +6965,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                     </span>
                   </div>
 
-                  {/* QUICK ACTION TILES (3 cols when returns OFF, 4 cols when returns ON) */}
-                  <div className={`grid gap-2 ${returnsEnabled ? "grid-cols-4" : "grid-cols-3"}`}>
+                  {/* QUICK ACTION TILES (2 cols when returns OFF, 3 cols when returns ON) */}
+                  <div className={`grid gap-2 ${returnsEnabled ? "grid-cols-3" : "grid-cols-2"}`}>
                     {/* Saved Addresses */}
                     <button
                       type="button"
@@ -7031,33 +7027,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                         </span>
                       </button>
                     )}
-
-                    {/* Store Wallet */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileWalletOpen(true);
-                        void refreshCustomerWallet(slug);
-                      }}
-                      className="relative flex flex-col items-center text-center justify-center rounded-2xl border p-2.5 sm:p-3 shadow-2xs transition group cursor-pointer min-h-[84px] hover:opacity-90"
-                      style={{ backgroundColor: unifiedPalette.surface, borderColor: unifiedPalette.border }}
-                    >
-                      <Wallet size={20} style={{ color: unifiedPalette.primary }} className="group-hover:scale-105 transition" />
-                      <span className="mt-1.5 text-[11px] font-bold leading-tight" style={{ color: unifiedPalette.text }}>
-                        Store<br />Wallet
-                      </span>
-                      {walletBalancePaise > 0 && (
-                        <span
-                          className="mt-0.5 rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold"
-                          style={{
-                            backgroundColor: unifiedPalette.successSoft,
-                            color: unifiedPalette.success,
-                          }}
-                        >
-                          {formatPaise(walletBalancePaise, resolvedCurrency)}
-                        </span>
-                      )}
-                    </button>
                   </div>
 
                   {/* QUICK ACTION ROWS */}
@@ -7068,22 +7037,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                       borderColor: unifiedPalette.border,
                     }}
                   >
-                    {/* My Subscriptions (Daily Essentials / Milk Deliveries) */}
-                    <button
-                      type="button"
-                      onClick={() => setProfileSubscriptionsOpen(true)}
-                      className="w-full flex items-center justify-between p-3.5 text-left transition cursor-pointer hover:opacity-85"
-                      style={{ borderColor: unifiedPalette.border }}
-                    >
-                      <div className="flex items-center gap-3">
-                        <Repeat size={18} style={{ color: unifiedPalette.primary }} />
-                        <span className="text-xs font-bold" style={{ color: unifiedPalette.text }}>
-                          My Subscriptions (Daily Deliveries)
-                        </span>
-                      </div>
-                      <ChevronRight size={16} style={{ color: unifiedPalette.muted }} />
-                    </button>
-
                     {/* Coupons & Offers */}
                     <button
                       type="button"
@@ -7602,7 +7555,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           (m) => !(isCodOrder && m === "original_gateway"),
         );
         const effectiveRefundMethods =
-          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["store_wallet", "upi"];
+          allowedRefundMethods.length > 0 ? allowedRefundMethods : ["upi", "bank_transfer"];
         const reasonOptions = normalizeReturnReasons(returnPolicy.reasons);
         const { lineStatusByItemId } = getEligibleReturnLinesForOrder(
           shopReturnOrder,
@@ -8230,31 +8183,6 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         returnPolicy={returnPolicy}
         onRefresh={() => void refreshCustomerReturns(slug)}
         onClose={() => setProfileRefundsOpen(false)}
-      />
-
-      <LiveShopWalletModal
-        open={profileWalletOpen}
-        storeSlug={slug}
-        unifiedPalette={unifiedPalette}
-        displayStoreName={displayStoreName}
-        loadingWallet={loadingWallet}
-        walletBalancePaise={walletBalancePaise}
-        walletTransactions={walletTransactions}
-        resolvedCurrency={resolvedCurrency}
-        onRefresh={() => void refreshCustomerWallet(slug)}
-        onBalanceUpdated={(newBal) => setWalletBalancePaise(newBal)}
-        onClose={() => setProfileWalletOpen(false)}
-      />
-
-      <LiveShopSubscriptionsModal
-        open={profileSubscriptionsOpen}
-        storeSlug={slug}
-        unifiedPalette={unifiedPalette}
-        displayStoreName={displayStoreName}
-        walletBalancePaise={walletBalancePaise}
-        resolvedCurrency={resolvedCurrency}
-        onWalletBalanceChange={(newBal) => setWalletBalancePaise(newBal)}
-        onClose={() => setProfileSubscriptionsOpen(false)}
       />
 
       {/* Storefront Delivery Location Picker & Interactive Map Modal */}

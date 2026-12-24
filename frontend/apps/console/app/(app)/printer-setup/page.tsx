@@ -1621,7 +1621,6 @@ export default function PrinterSetupPage() {
             headerTagline: savedSettings.headerTagline ?? prev.headerTagline,
             headerAddress: savedSettings.headerAddress ?? prev.headerAddress,
             headerPhone: savedSettings.headerPhone ?? prev.headerPhone,
-            headerGstin: savedSettings.headerGstin ?? prev.headerGstin,
             headerFssai: savedSettings.headerFssai ?? prev.headerFssai,
             headerDrugLic: savedSettings.headerDrugLic ?? prev.headerDrugLic,
             invoiceTitle: savedSettings.invoiceTitle ?? prev.invoiceTitle,
@@ -1679,7 +1678,7 @@ export default function PrinterSetupPage() {
         headerTagline: sample(prev.headerTagline, ["Fresh Groceries & Daily Essentials"], ""),
         headerAddress: sample(prev.headerAddress, ["Plot 42, Road No. 12, Banjara Hills, Hyderabad - 500034"], profile?.address || liveAddress),
         headerPhone: sample(prev.headerPhone, ["+91 98765 43210"], profile?.phone || ""),
-        headerGstin: sample(prev.headerGstin, ["36AABCA1234F1Z5"], profile?.gstin || ""),
+        headerGstin: profile?.gstin || "",
         headerFssai: sample(prev.headerFssai, ["13621011000452"], ""),
         upiVpa: sample(prev.upiVpa, ["annapurnastore@icici"], profile?.upi_vpa || ""),
       }));
@@ -1844,6 +1843,9 @@ export default function PrinterSetupPage() {
 
       const errors: string[] = [];
 
+      const { headerGstin: _omitHeaderGstin, ...persistedPrinterSettings } = synced;
+      void _omitHeaderGstin;
+
       const receiptRes = await fetch(`/api/v1/stores/${storeId}/receipt`, {
         method: "PUT",
         credentials: "include",
@@ -1854,7 +1856,7 @@ export default function PrinterSetupPage() {
         },
         body: JSON.stringify({
           receipt_footer: synced.footerThankYou,
-          printer_settings: synced,
+          printer_settings: persistedPrinterSettings,
         }),
       });
       if (!receiptRes.ok) {
@@ -1914,7 +1916,7 @@ export default function PrinterSetupPage() {
         return;
       }
 
-      window.localStorage.setItem(printerStorageKey(storeId), JSON.stringify(synced));
+      window.localStorage.setItem(printerStorageKey(storeId), JSON.stringify(persistedPrinterSettings));
       showToast("Printer setup saved.", "ok");
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : "Network error while saving printer setup.", "error");
@@ -3692,14 +3694,20 @@ export default function PrinterSetupPage() {
                     className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-3 text-sm font-normal text-ink outline-none focus:border-accent"
                   />
                 </label>
-                <label className="block text-[12px] font-semibold text-ink">
-                  GSTIN Number
-                  <input
-                    value={state.headerGstin ?? ""}
-                    onChange={(e) => setState((s) => ({ ...s, headerGstin: e.target.value }))}
-                    className="num mt-1 h-9 w-full rounded-xl border border-line bg-bg px-3 text-sm font-normal uppercase text-ink outline-none focus:border-accent"
-                  />
-                </label>
+                <div className="block text-[12px] font-semibold text-ink">
+                  <span>GSTIN Number</span>
+                  <div className="mt-1 flex min-h-9 flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/50 px-3 py-1.5 text-xs font-normal text-muted">
+                    <span className="font-mono font-semibold uppercase text-ink">
+                      {state.headerGstin || "Not set"}
+                    </span>
+                    <span className="text-[11px] text-muted">
+                      GSTIN is pulled automatically from{" "}
+                      <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
+                        Settings &rarr; Taxes &amp; GST
+                      </Link>
+                    </span>
+                  </div>
+                </div>
                 <label className="block text-[12px] font-semibold text-ink">
                   FSSAI / Food License No.
                   <input

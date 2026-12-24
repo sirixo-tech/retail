@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
@@ -25,15 +26,25 @@ class EInvoiceService
 
     public function requiresEInvoice(Sale $sale): bool
     {
-        $thresholdPaise = 5000000; // ₹50,000 default
+        $einvoiceEnabled = false;
         if (! empty($sale->store_id)) {
-            $storeThreshold = DB::table('stores')->where('id', $sale->store_id)->value('eway_bill_threshold_paise');
-            if ($storeThreshold !== null && (int) $storeThreshold > 0) {
-                $thresholdPaise = (int) $storeThreshold;
+            $storeRow = DB::table('stores')
+                ->where('id', $sale->store_id)
+                ->first(['enable_einvoice', 'settings']);
+            if ($storeRow) {
+                $storeSettings = is_string($storeRow->settings ?? null)
+                    ? (json_decode((string) $storeRow->settings, true) ?: [])
+                    : (is_array($storeRow->settings ?? null) ? $storeRow->settings : []);
+                $einvoiceEnabled = (bool) ($storeRow->enable_einvoice ?? false)
+                    || (bool) ($storeSettings['tenant']['enableEinvoice'] ?? false);
             }
         }
 
-        if ($sale->total_paise < $thresholdPaise) {
+        if (! $einvoiceEnabled) {
+            return false;
+        }
+
+        if ((int) ($sale->total_paise ?? 0) <= 0) {
             return false;
         }
 
@@ -148,7 +159,8 @@ class EInvoiceService
         $itemList = [];
         $itemIndex = 1;
         foreach ($lines as $line) {
-            $taxable = ($line->taxable_paise ?? ($line->total_paise ?? 0)) / 100;
+            $lineTotalPaise = (int) ($line->line_total_paise ?? ($line->total_paise ?? 0));
+            $taxable = ($line->taxable_paise ?? $lineTotalPaise) / 100;
             $cgst = ($line->cgst_paise ?? 0) / 100;
             $sgst = ($line->sgst_paise ?? 0) / 100;
             $igst = ($line->igst_paise ?? 0) / 100;
@@ -163,9 +175,15 @@ class EInvoiceService
                 'cgst_amount' => $cgst,
                 'sgst_amount' => $sgst,
                 'igst_amount' => $igst,
-                'total_amount' => ($line->total_paise ?? 0) / 100,
+                'total_amount' => $lineTotalPaise / 100,
             ];
         }
+
+        $sellerGstin = $store->gstin ?? $tenant?->gstin;
+        $sellerStateCode = app(OrderTaxCalculator::class)->normalizeStateCode(
+            (string) ($store->state_code ?? ''),
+            (string) ($sellerGstin ?? '')
+        ) ?: '29';
 
         return [
             'document' => [
@@ -176,11 +194,11 @@ class EInvoiceService
             'seller' => [
                 'legal_name' => $tenant->legal_name ?? $tenant->name ?? 'Retail Store',
                 'trade_name' => $store->name ?? $tenant->name ?? 'Retail Store',
-                'gstin' => $store->gstin ?? $tenant?->gstin,
+                'gstin' => $sellerGstin,
                 'address' => $store->address_line ?? 'Commercial Complex',
                 'city' => $store->city ?? (config('brand.default_city') ?: ''),
                 'pincode' => $store->pincode ?? '560001',
-                'state_code' => $store->state_code ?? '29',
+                'state_code' => $sellerStateCode,
             ],
             'buyer' => [
                 'legal_name' => $customer?->name ?? 'B2B Client',

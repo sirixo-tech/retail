@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Identity\Models\User;
 use App\Modules\Platform\Http\Controllers\PlatformPushController;
+use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Actions\CreateTenant;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\BusinessModules;
@@ -72,7 +72,6 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
 
         TenantSettings::merge((string) $tenant->id, [
             'ecommerce_enabled' => true,
-            'wallet_tender_enabled' => $enableWallet,
         ]);
 
         // Seed 2 sellable store items with gallery, variant metadata, active prices, and stock
@@ -268,16 +267,19 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $slug = $ctx['slug'];
         $store = $ctx['store'];
 
-        // 1. publicStore exposes wallet_tender_enabled accurately (false -> true)
+        // 1. publicStore exposes gift_voucher_enabled accurately (defaults true -> false -> true) and omits retired wallet_tender_enabled
+        $pub1 = $this->getJson("/api/v1/public/stores/{$slug}")
+            ->assertOk()
+            ->assertJsonPath('data.gift_voucher_enabled', true);
+        $this->assertArrayNotHasKey('wallet_tender_enabled', $pub1->json('data'));
+
+        TenantSettings::merge($ctx['tenant_id'], ['gift_voucher_enabled' => false]);
+
         $this->getJson("/api/v1/public/stores/{$slug}")
             ->assertOk()
-            ->assertJsonPath('data.wallet_tender_enabled', false);
+            ->assertJsonPath('data.gift_voucher_enabled', false);
 
-        TenantSettings::merge($ctx['tenant_id'], ['wallet_tender_enabled' => true]);
-
-        $this->getJson("/api/v1/public/stores/{$slug}")
-            ->assertOk()
-            ->assertJsonPath('data.wallet_tender_enabled', true);
+        TenantSettings::merge($ctx['tenant_id'], ['gift_voucher_enabled' => true]);
 
         // 2. Storefront catalog merges image + details.gallery + details.images even when gallery === []
         $itemsRes = $this->getJson("/api/v1/public/stores/{$slug}/items")->assertOk();
@@ -484,78 +486,63 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $slug = $ctx['slug'];
         $tenantId = $ctx['tenant_id'];
 
-        $cust = $this->signInStorefrontCustomer($slug, '9876503333', 'Karthik Wallet');
+        $cust = $this->signInStorefrontCustomer($slug, '9876503333', 'Karthik Shopper');
 
-        $payload = [
-            'customer_name' => 'Karthik Wallet',
+        // 1. Retired store_wallet & wallet payment methods are cleanly rejected with 422 (Batch M1)
+        $walletPayload = [
+            'customer_name' => 'Karthik Shopper',
             'customer_phone' => '9876503333',
             'fulfillment' => 'delivery',
             'payment_method' => 'store_wallet',
             'pincode' => '560038',
             'address' => '12th Main, HAL 2nd Stage',
             'lines' => [
-                ['store_item_id' => $ctx['item_id'], 'qty' => 1], // 5000 + 3000 delivery = 8000 paise
+                ['store_item_id' => $ctx['item_id'], 'qty' => 1],
             ],
         ];
-
-        // 1. Guest checkout with wallet -> 401
-        $this->postJson("/api/v1/public/stores/{$slug}/checkout", $payload)
-            ->assertStatus(401)
-            ->assertJsonPath('error.code', 'auth.unauthenticated');
-
-        // 2. Authenticated customer with wallet_tender_enabled = false -> 422 wallet.disabled
         $this->withHeader('Authorization', 'Bearer '.$cust['token'])
-            ->postJson("/api/v1/public/stores/{$slug}/checkout", $payload)
-            ->assertStatus(422)
-            ->assertJsonPath('error.code', 'wallet.disabled');
+            ->postJson("/api/v1/public/stores/{$slug}/checkout", $walletPayload)
+            ->assertStatus(422);
 
-        // Enable wallet_tender_enabled = true
-        TenantSettings::merge($tenantId, ['wallet_tender_enabled' => true]);
-
-        // 3. Insufficient balance (1000 < 8000) -> 422 wallet.insufficient_balance & rollback
-        app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $cust): void {
-            app(CustomerWalletService::class)->credit($tenantId, $cust['customer_id'], 1000, ['source' => 'promo']);
-        });
-
-        $this->withHeader('Authorization', 'Bearer '.$cust['token'])
-            ->postJson("/api/v1/public/stores/{$slug}/checkout", $payload)
-            ->assertStatus(422)
-            ->assertJsonPath('error.code', 'wallet.insufficient_balance');
-
-        $balAfterFail = app(TenantContext::class)->actingAsTenant(
+        // 2. 100%-Gift-Card-paid prepaid online checkout auto-confirms ('accepted') and cancellation restores balance atomically!
+        $gc = app(TenantContext::class)->actingAsTenant($tenantId, fn () => app(GiftCardService::class)->issue(
             $tenantId,
-            fn () => app(CustomerWalletService::class)->balancePaise($tenantId, $cust['customer_id'])
-        );
-        $this->assertSame(1000, $balAfterFail);
-        $orderCountAfterFail = app(TenantContext::class)->actingAsTenant(
-            $tenantId,
-            fn () => DB::table('orders')->where('tenant_id', $tenantId)->count()
-        );
-        $this->assertSame(0, $orderCountAfterFail);
-
-        // 4. Top up wallet to 15000 paise and checkout with store_wallet -> normalized to wallet, captured, auto-confirmed
-        app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $cust): void {
-            app(CustomerWalletService::class)->credit($tenantId, $cust['customer_id'], 14000, ['source' => 'topup']);
-        });
+            [
+                'issued_store_id' => (string) $ctx['store']->id,
+                'initial_amount_paise' => 15000,
+                'customer_id' => $cust['customer_id'],
+            ],
+            (string) $ctx['owner']->id,
+        ));
 
         $orderRes = $this->withHeader('Authorization', 'Bearer '.$cust['token'])
-            ->postJson("/api/v1/public/stores/{$slug}/checkout", $payload)
-            ->assertCreated();
+            ->postJson("/api/v1/public/stores/{$slug}/checkout", [
+                'customer_name' => 'Karthik Shopper',
+                'customer_phone' => '9876503333',
+                'fulfillment' => 'delivery',
+                'payment_method' => 'cod',
+                'gift_card_code' => $gc['code'],
+                'pincode' => '560038',
+                'address' => '12th Main, HAL 2nd Stage',
+                'lines' => [
+                    ['store_item_id' => $ctx['item_id'], 'qty' => 1], // 5000 + 3000 delivery = 8000 paise
+                ],
+            ])->assertCreated();
 
         $orderId = (string) $orderRes->json('data.id');
         $grandTotal = (int) $orderRes->json('data.total_paise');
         $this->assertGreaterThanOrEqual(8000, $grandTotal);
-        $orderRes->assertJsonPath('data.payment_method', 'wallet')
-            ->assertJsonPath('data.payment_status', 'captured')
-            ->assertJsonPath('data.status', 'accepted'); // Prepaid auto-confirm honored!
+        $orderRes->assertJsonPath('data.payment_status', 'captured')
+            ->assertJsonPath('data.status', 'accepted') // 100%-GC prepaid auto-confirm honored (M4 Bug 6)!
+            ->assertJsonPath('data.payable_total_paise', 0);
 
-        $balAfterOrder = app(TenantContext::class)->actingAsTenant(
+        $balAfterOrder = (int) app(TenantContext::class)->actingAsTenant(
             $tenantId,
-            fn () => app(CustomerWalletService::class)->balancePaise($tenantId, $cust['customer_id'])
+            fn () => DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise')
         );
         $this->assertSame(15000 - $grandTotal, $balAfterOrder);
 
-        // 5. Cancel order with refund: true -> refunds exact total back to customer wallet!
+        // 3. Cancel order with refund: true -> restores exact total back to gift card!
         $this->signInOwner($ctx['owner'], $tenantId, (string) $ctx['store']->id);
         $cancelRes = $this->postJson("/api/v1/orders/{$orderId}/cancel", [
             'reason' => 'Customer changed mind',
@@ -565,11 +552,11 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $cancelRes->assertJsonPath('data.status', 'cancelled')
             ->assertJsonPath('data.payment_status', 'refunded')
             ->assertJsonPath('data.refund_status', 'refunded')
-            ->assertJsonPath('data.refunded_paise', $grandTotal);
+            ->assertJsonPath('data.gift_card_restored_paise', $grandTotal);
 
-        $balAfterRefund = app(TenantContext::class)->actingAsTenant(
+        $balAfterRefund = (int) app(TenantContext::class)->actingAsTenant(
             $tenantId,
-            fn () => app(CustomerWalletService::class)->balancePaise($tenantId, $cust['customer_id'])
+            fn () => DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise')
         );
         $this->assertSame(15000, $balAfterRefund);
     }
@@ -1422,7 +1409,7 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $this->getJson("/api/v1/public/stores/{$slug}")
             ->assertOk()
             ->assertJsonPath('data.enable_store_pickup', false)
-            ->assertJsonPath('data.wallet_tender_enabled', true);
+            ->assertJsonPath('data.gift_voucher_enabled', true);
 
         $settings = is_array($store->settings) ? $store->settings : [];
         $settings['online_store']['themeConfig']['enableStorePickupToggle'] = true;
@@ -1467,19 +1454,26 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
             'tip_paise' => 50001,
         ])->assertStatus(422);
 
-        // 3. Checkout with wallet + tip_paise = 2000 persists orders.tip_paise, includes it in total_paise & wallet debit
+        // 3. Checkout with Gift Card + tip_paise = 2000 persists orders.tip_paise, includes it in total_paise & GC debit
         $cust = $this->signInStorefrontCustomer($slug, '9876507777', 'Devika Tip');
-        $startingWalletPaise = 25000;
-        app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $cust, $startingWalletPaise): void {
-            app(CustomerWalletService::class)->credit($tenantId, $cust['customer_id'], $startingWalletPaise, ['source' => 'topup']);
-        });
+        $startingGcPaise = 25000;
+        $gc = app(TenantContext::class)->actingAsTenant($tenantId, fn () => app(GiftCardService::class)->issue(
+            $tenantId,
+            [
+                'issued_store_id' => (string) $store->id,
+                'initial_amount_paise' => $startingGcPaise,
+                'customer_id' => $cust['customer_id'],
+            ],
+            (string) $ctx['owner']->id,
+        ));
 
         $checkoutRes = $this->flushHeaders()->withHeader('Authorization', 'Bearer '.$cust['token'])
             ->postJson("/api/v1/public/stores/{$slug}/checkout", [
                 'customer_name' => 'Devika Tip',
                 'customer_phone' => '9876507777',
                 'fulfillment' => 'delivery',
-                'payment_method' => 'store_wallet',
+                'payment_method' => 'cod',
+                'gift_card_code' => $gc['code'],
                 'pincode' => '560038',
                 'address' => '100 Feet Road, Indiranagar',
                 'tip_paise' => 2000,
@@ -1493,8 +1487,8 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
 
         $checkoutRes->assertJsonPath('data.tip_paise', 2000)
             ->assertJsonPath('data.total_paise', $expectedGrandTotal)
-            ->assertJsonPath('data.payment_method', 'wallet')
-            ->assertJsonPath('data.payment_status', 'captured');
+            ->assertJsonPath('data.payment_status', 'captured')
+            ->assertJsonPath('data.payable_total_paise', 0);
 
         $dbOrder = app(TenantContext::class)->actingAsTenant(
             $tenantId,
@@ -1504,14 +1498,14 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $this->assertSame(2000, (int) $dbOrder->tip_paise);
         $this->assertSame($expectedGrandTotal, (int) $dbOrder->total_paise);
 
-        // Exact wallet balance debit matches total_paise (including ₹20 untaxed tip)
-        $walletAfter = app(TenantContext::class)->actingAsTenant(
+        // Exact Gift Card balance debit matches total_paise (including ₹20 untaxed tip)
+        $gcAfter = (int) app(TenantContext::class)->actingAsTenant(
             $tenantId,
-            fn () => app(CustomerWalletService::class)->balancePaise($tenantId, $cust['customer_id'])
+            fn () => DB::table('gift_cards')->where('id', $gc['id'])->value('balance_paise')
         );
-        $this->assertSame($startingWalletPaise - $expectedGrandTotal, $walletAfter);
+        $this->assertSame($startingGcPaise - $expectedGrandTotal, $gcAfter);
 
-        // If auto-invoiced on wallet capture, invoice total === order total with zero round_off drift
+        // If auto-invoiced on gift card capture, invoice total === order total with zero round_off drift
         if (! empty($dbOrder->sale_id)) {
             $saleRow = app(TenantContext::class)->actingAsTenant(
                 $tenantId,

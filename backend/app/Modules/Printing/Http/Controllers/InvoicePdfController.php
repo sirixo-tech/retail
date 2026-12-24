@@ -358,6 +358,7 @@ class InvoicePdfController extends Controller
             'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
             'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
             'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
+            'reverse_charge' => (bool) ($store->reverse_charge_default ?? false) || (bool) ($tenantCfg['reverseChargeDefault'] ?? false),
             'invoice_number' => (string) ($sale->number ?? $sale->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $sale->created_at ?? now()),
             'payment_mode' => $paymentMode,
@@ -411,15 +412,18 @@ class InvoicePdfController extends Controller
             ? DB::table($taxTableName)->whereIn('id', $taxClassIds)->get(['id', 'hsn', 'gst_bps'])->keyBy('id')
             : collect();
 
-        $defaultGstBps = (int) round((((float) ($snap['cgst_pct'] ?? 0)) + ((float) ($snap['sgst_pct'] ?? 0))) * 100);
+        $defaultGstBps = max(0, (int) ($store->default_gst_bps ?? 0));
 
         $lines = [];
         foreach ($rawLines as $l) {
             $item = $itemsById->get($l->store_item_id);
             $taxId = ($item && $item->master_product_id) ? ($taxClassIdsByMaster[$item->master_product_id] ?? null) : null;
             $taxRow = $taxId ? $taxById->get($taxId) : null;
-            $gstBps = (int) ($taxRow->gst_bps ?? $item->gst_bps ?? $defaultGstBps);
-            $hsn = (string) ($taxRow->hsn ?? '—');
+            $gstBps = (property_exists($l, 'gst_bps') && $l->gst_bps !== null)
+                ? (int) $l->gst_bps
+                : (int) ($taxRow->gst_bps ?? $item->gst_bps ?? $defaultGstBps);
+            $hsnSnapshot = property_exists($l, 'hsn_snapshot') ? trim((string) ($l->hsn_snapshot ?? '')) : '';
+            $hsn = $hsnSnapshot !== '' ? $hsnSnapshot : (string) ($taxRow->hsn ?? '—');
             $qty = (float) ($l->qty ?? 1);
             $unitPrice = (int) ($l->unit_price_paise ?? 0);
 
@@ -485,6 +489,7 @@ class InvoicePdfController extends Controller
             'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
             'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
             'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
+            'reverse_charge' => (bool) ($store->reverse_charge_default ?? false) || (bool) ($tenantCfg['reverseChargeDefault'] ?? false),
             'invoice_number' => (string) ($order->number ?? $order->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $order->created_at ?? now()),
             'payment_mode' => strtoupper(str_replace('_', ' ', (string) ($order->payment_method ?? 'COD'))).' ('.strtoupper((string) ($order->payment_status ?? 'UNPAID')).')',

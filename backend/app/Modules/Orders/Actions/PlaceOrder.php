@@ -6,7 +6,6 @@ use App\Jobs\DispatchIntegrationNotificationsJob;
 use App\Jobs\PushExternalStockJob;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Models\TimeSlot;
@@ -23,9 +22,9 @@ use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Organizations\Services\OrganizationCentralSupplyService;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
-use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
@@ -384,6 +383,12 @@ class PlaceOrder
                     && DB::table('delivery_zones')->whereIn('store_id', $zoneStoreIds)->exists();
                 $anyGeoConfigured = ($routeResult !== null && ! empty($routeResult['any_geo_configured']))
                     || ($splitPlan !== null && ! empty($splitPlan['any_geo_configured']));
+                $isMultiCity = ($routeResult !== null && ! empty($routeResult['is_multi_city']))
+                    || ($splitPlan !== null && ! empty($splitPlan['is_multi_city']));
+
+                if (! $isKiosk && $anyGeoConfigured && $isMultiCity && $cleanPin === '' && ($lat === null || $lng === null)) {
+                    throw new RuntimeException('delivery.location_required');
+                }
 
                 if ($zone) {
                     $fee = (int) $zone->charge_paise;
@@ -444,10 +449,40 @@ class PlaceOrder
             $couponApplied = $matchedPromoCode
                 ? ['coupon_id' => null, 'coupon_code' => null, 'discount_paise' => 0]
                 : $this->applyCoupon($store->tenant_id, max(0, $subtotal - $promoDiscountPaise), $couponCode, $authenticatedCustomerId, $phone, $promoLines);
-            $discount = min($subtotal, $promoDiscountPaise + (int) $couponApplied['discount_paise']);
+            $commercialDiscount = min($subtotal, $promoDiscountPaise + (int) $couponApplied['discount_paise']);
             $appliedCouponId = $couponApplied['coupon_id'];
             $appliedCouponCode = $couponApplied['coupon_code'];
 
+            // R2-H15 + M5: Unified canonical GST + Cess + Interstate IGST calculation matching StorefrontCartQuoteAction & InvoiceOrder 1:1.
+            // Pass ONLY commercial discounts (promo + coupon) pre-tax; loyalty is deducted post-tax (Q2 = Option A, matching POS!).
+            $taxLines = [];
+            foreach ($built as [$builtItem, $builtQty, $builtUnit]) {
+                $taxLines[] = [
+                    'item' => $builtItem,
+                    'qty' => (float) $builtQty,
+                    'unit_price_paise' => (int) $builtUnit,
+                ];
+            }
+            $taxCalc = app(OrderTaxCalculator::class)->calculate(
+                store: $store,
+                lines: $taxLines,
+                discountPaise: $commercialDiscount,
+                deliveryFeePaise: $fee,
+                packagingFeePaise: $packagingFee,
+                dispatchStore: $fulfillingStore,
+                addressSnapshot: is_array($addressData) ? $addressData : null,
+                buyerState: is_array($addressData) ? ($addressData['state_code'] ?? $addressData['state'] ?? null) : null,
+                buyerGstin: is_array($addressData) ? ($addressData['gstin'] ?? null) : null,
+            );
+            $inclusive = $taxCalc['is_tax_inclusive'];
+            $cgstPaise = $taxCalc['cgst_paise'];
+            $sgstPaise = $taxCalc['sgst_paise'];
+            $igstPaise = $taxCalc['igst_paise'];
+            $cessPaise = $taxCalc['cess_paise'];
+            $totalGstPaise = $taxCalc['gst_paise'];
+            $netSubtotalPaise = $taxCalc['taxable_subtotal_paise'];
+
+            // Q2 = Option A (Indian GST Sec 15(3) + POS parity): Apply loyalty redemption POST-TAX without altering GST base.
             $loyaltyService = app(LoyaltyProgramService::class);
             $loyaltyProgram = $loyaltyService->effectiveOnlineProgram($store);
             $loyaltyDiscount = 0;
@@ -469,7 +504,7 @@ class PlaceOrder
                     $calc = $loyaltyService->calculateRedemption(
                         $redeemPoints,
                         max(0, (int) ($custRow->loyalty_points ?? 0)),
-                        max(0, $subtotal - $discount),
+                        max(0, (int) $taxCalc['goods_total_paise']),
                         $loyaltyProgram,
                     );
                     $redeemPoints = $calc['points'];
@@ -480,39 +515,8 @@ class PlaceOrder
             } else {
                 $redeemPoints = 0;
             }
-            $discount += $loyaltyDiscount;
+            $discount = $commercialDiscount + $loyaltyDiscount;
 
-            // R2-H15: Unified canonical GST + Cess + Interstate IGST calculation matching StorefrontCartQuoteAction & InvoiceOrder 1:1.
-            $taxSettings = is_array($onlineSettings['taxSettings'] ?? null) ? $onlineSettings['taxSettings'] : [];
-            $taxLines = [];
-            foreach ($built as [$builtItem, $builtQty, $builtUnit]) {
-                $taxLines[] = [
-                    'item' => $builtItem,
-                    'qty' => (float) $builtQty,
-                    'unit_price_paise' => (int) $builtUnit,
-                ];
-            }
-            $taxCalc = app(OrderTaxCalculator::class)->calculate(
-                store: $store,
-                lines: $taxLines,
-                discountPaise: $discount,
-                deliveryFeePaise: $fee,
-                packagingFeePaise: $packagingFee,
-                dispatchStore: $fulfillingStore,
-                addressSnapshot: is_array($addressData) ? $addressData : null,
-                buyerState: is_array($addressData) ? ($addressData['state_code'] ?? $addressData['state'] ?? null) : null,
-                buyerGstin: is_array($addressData) ? ($addressData['gstin'] ?? null) : null,
-            );
-            $inclusive = $taxCalc['is_tax_inclusive'];
-            $isComposition = $taxCalc['is_composition'];
-            $cgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultCgstPct'] ?? 0.0);
-            $sgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultSgstPct'] ?? 0.0);
-            $cgstPaise = $taxCalc['cgst_paise'];
-            $sgstPaise = $taxCalc['sgst_paise'];
-            $igstPaise = $taxCalc['igst_paise'];
-            $cessPaise = $taxCalc['cess_paise'];
-            $totalGstPaise = $taxCalc['gst_paise'];
-            $netSubtotalPaise = $taxCalc['taxable_subtotal_paise'];
             $orderNumber = $this->numbers->next($store, 'online');
             // DB-03: Wrap cross-tenant Org WH token allocation in actingAsTenant() to satisfy PG RLS WITH CHECK.
             if ((string) $fulfillingStore->tenant_id !== (string) $store->tenant_id) {
@@ -550,9 +554,9 @@ class PlaceOrder
                 'igst_paise' => $igstPaise,
                 'cess_paise' => $cessPaise,
                 'is_interstate' => $taxCalc['is_interstate'],
-                'cgst_pct' => $cgstPct,
-                'sgst_pct' => $sgstPct,
                 'is_tax_inclusive' => $inclusive,
+                'commercial_discount_paise' => $commercialDiscount,
+                'loyalty_discount_paise' => $loyaltyDiscount,
                 'packaging_fee_paise' => $packagingFee,
                 'tip_paise' => $resolvedTipPaise,
                 'coupon_code' => $appliedCouponCode,
@@ -561,7 +565,7 @@ class PlaceOrder
                 'free_items' => $promoEval['free_items'],
             ];
 
-            $finalTotal = $taxCalc['grand_total_paise'] + $resolvedTipPaise;
+            $finalTotal = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise;
 
             if (! $isKiosk) {
                 $maxOrderPaise = max(0, (int) round(((float) ($basicsSettings['maxOrderAmount'] ?? 0)) * 100));
@@ -571,10 +575,9 @@ class PlaceOrder
                 }
             }
 
-            $resolvedPaymentMethod = $paymentMethod === 'store_wallet' ? 'wallet' : $paymentMethod;
-            $isWallet = $resolvedPaymentMethod === 'wallet';
+            $resolvedPaymentMethod = $paymentMethod;
             $isPrepaid = in_array($resolvedPaymentMethod, GatewayController::PREPAID, true);
-            $initialPaymentStatus = $isWallet ? 'captured' : 'unpaid';
+            $initialPaymentStatus = 'unpaid';
 
             $deliveryPromise = app(DeliveryPromiseService::class)
                 ->computeForOrder($store, $deliverySlotDate, $snapshotArray['delivery_slot'] ?? null);
@@ -627,7 +630,7 @@ class PlaceOrder
                 'number' => $orderNumber,
                 'token_number' => $tokenNumber,
                 'packing_status' => 'new',
-                'status' => $this->openingStatus($store, $isPrepaid, $addressData, $isWallet),
+                'status' => $this->openingStatus($store, $isPrepaid, $addressData, false),
                 'fulfillment' => $fulfillment,
                 'customer_name' => $name,
                 'customer_phone' => $phone,
@@ -714,8 +717,13 @@ class PlaceOrder
             /** @var list<string> $insertedLineIds */
             $insertedLineIds = [];
             $hasFulfillmentCol = Schema::hasColumn('order_lines', 'order_fulfillment_id');
+            $hasTaxSnapshotCols = Schema::hasColumn('order_lines', 'gst_bps')
+                && Schema::hasColumn('order_lines', 'cess_bps')
+                && Schema::hasColumn('order_lines', 'hsn_snapshot');
+            $taxLinesByIdx = $taxCalc['lines'] ?? [];
 
             if ($isSplitOrder && $preparedLegs !== [] && Schema::hasTable('order_fulfillments')) {
+                $flatLineCursor = 0;
                 foreach ($preparedLegs as $legSpec) {
                     DB::table('order_fulfillments')->insert([
                         'id' => $legSpec['fulfillment_id'],
@@ -746,6 +754,8 @@ class PlaceOrder
                     foreach ($legSpec['remapped_built'] as [$item, $qty, $unit, $lineName]) {
                         $lineId = (string) Str::uuid7();
                         $insertedLineIds[] = $lineId;
+                        $computedTaxLine = $taxLinesByIdx[$flatLineCursor] ?? null;
+                        $flatLineCursor++;
                         $lineInsert = [
                             'id' => $lineId,
                             'tenant_id' => $store->tenant_id,
@@ -760,14 +770,22 @@ class PlaceOrder
                         if ($hasFulfillmentCol) {
                             $lineInsert['order_fulfillment_id'] = $legSpec['fulfillment_id'];
                         }
+                        if ($hasTaxSnapshotCols && is_array($computedTaxLine)) {
+                            $lineInsert['gst_bps'] = (int) ($computedTaxLine['gst_bps'] ?? 0);
+                            $lineInsert['cess_bps'] = (int) ($computedTaxLine['cess_bps'] ?? 0);
+                            $lineInsert['hsn_snapshot'] = $computedTaxLine['hsn'] !== null
+                                ? mb_substr((string) $computedTaxLine['hsn'], 0, 32)
+                                : null;
+                        }
                         DB::table('order_lines')->insert($lineInsert);
                     }
                 }
             } else {
-                foreach ($built as [$item, $qty, $unit, $lineName]) {
+                foreach ($built as $lineIdx => [$item, $qty, $unit, $lineName]) {
                     $lineId = (string) Str::uuid7();
                     $insertedLineIds[] = $lineId;
-                    DB::table('order_lines')->insert([
+                    $computedTaxLine = $taxLinesByIdx[$lineIdx] ?? null;
+                    $lineInsert = [
                         'id' => $lineId,
                         'tenant_id' => $store->tenant_id,
                         'order_id' => $orderId,
@@ -777,7 +795,15 @@ class PlaceOrder
                         'unit_price_paise' => $unit,
                         'created_at' => now(),
                         'updated_at' => now(),
-                    ]);
+                    ];
+                    if ($hasTaxSnapshotCols && is_array($computedTaxLine)) {
+                        $lineInsert['gst_bps'] = (int) ($computedTaxLine['gst_bps'] ?? 0);
+                        $lineInsert['cess_bps'] = (int) ($computedTaxLine['cess_bps'] ?? 0);
+                        $lineInsert['hsn_snapshot'] = $computedTaxLine['hsn'] !== null
+                            ? mb_substr((string) $computedTaxLine['hsn'], 0, 32)
+                            : null;
+                    }
+                    DB::table('order_lines')->insert($lineInsert);
                 }
             }
             $this->event($orderId, null, $orderInsert['status'], null, null);
@@ -832,7 +858,7 @@ class PlaceOrder
                             $reTax = app(OrderTaxCalculator::class)->calculate(
                                 store: $store,
                                 lines: $reTaxLines,
-                                discountPaise: $discount,
+                                discountPaise: $commercialDiscount,
                                 deliveryFeePaise: $fee,
                                 packagingFeePaise: $packagingFee,
                                 dispatchStore: $fulfillingStore,
@@ -840,7 +866,23 @@ class PlaceOrder
                                 buyerState: is_array($addressData) ? ($addressData['state_code'] ?? $addressData['state'] ?? null) : null,
                                 buyerGstin: is_array($addressData) ? ($addressData['gstin'] ?? null) : null,
                             );
-                            $finalTotal = $reTax['grand_total_paise'] + $resolvedTipPaise;
+                            $finalTotal = max(0, $reTax['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise;
+                            if ($hasTaxSnapshotCols) {
+                                foreach ($reTax['lines'] as $reIdx => $reLine) {
+                                    if (isset($insertedLineIds[$reIdx])) {
+                                        DB::table('order_lines')
+                                            ->where('id', $insertedLineIds[$reIdx])
+                                            ->update([
+                                                'gst_bps' => (int) ($reLine['gst_bps'] ?? 0),
+                                                'cess_bps' => (int) ($reLine['cess_bps'] ?? 0),
+                                                'hsn_snapshot' => $reLine['hsn'] !== null
+                                                    ? mb_substr((string) $reLine['hsn'], 0, 32)
+                                                    : null,
+                                                'updated_at' => now(),
+                                            ]);
+                                    }
+                                }
+                            }
                             $snapshotArray['cgst_paise'] = $reTax['cgst_paise'];
                             $snapshotArray['sgst_paise'] = $reTax['sgst_paise'];
                             $snapshotArray['igst_paise'] = $reTax['igst_paise'];
@@ -893,14 +935,24 @@ class PlaceOrder
 
             // Record promotion redemptions
             if ($appliedPromotions !== []) {
-                $promoEngine->recordRedemptions($appliedPromotions);
+                $promoEngine->recordRedemptions(
+                    $appliedPromotions,
+                    (string) $store->tenant_id,
+                    $authenticatedCustomerId,
+                    (string) $orderId,
+                    null,
+                );
             }
 
-            // Pack 3: Atomically redeem gift_card_code if provided on storefront checkout
+            // Pack 3 + M4 #5/#6: Atomically redeem gift_card_code if provided on storefront checkout
             $giftCardRedeemedPaise = 0;
+            $isFullyPaidByGiftCard = false;
             $giftCardCodeIn = is_array($addressData) ? trim((string) ($addressData['gift_card_code'] ?? '')) : '';
             $giftCardPinIn = is_array($addressData) ? (isset($addressData['gift_card_pin']) ? trim((string) $addressData['gift_card_pin']) : null) : null;
             if ($giftCardCodeIn !== '' && $finalTotal > 0 && Schema::hasTable('gift_cards')) {
+                if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
+                    throw new RuntimeException('gift_card.disabled');
+                }
                 $gcRedeem = app(GiftCardService::class)->redeem(
                     (string) $store->tenant_id,
                     $giftCardCodeIn,
@@ -924,55 +976,41 @@ class PlaceOrder
                     $gcOrderUpdate['gift_card_discount_paise'] = $giftCardRedeemedPaise;
                 }
                 if ($giftCardRedeemedPaise >= $finalTotal) {
+                    $isFullyPaidByGiftCard = true;
                     $gcOrderUpdate['payment_status'] = 'captured';
-                    if ($isPrepaid) {
-                        $gcOrderUpdate['status'] = $this->openingStatus($store, false, $addressData, true);
+                    if (Schema::hasColumn('orders', 'payment_expires_at')) {
+                        $gcOrderUpdate['payment_expires_at'] = null;
                     }
+                    $gcOrderUpdate['status'] = $this->openingStatus($store, false, $addressData, true);
                 }
                 DB::table('orders')->where('id', $orderId)->update($gcOrderUpdate);
+                if ($isFullyPaidByGiftCard && $appliedCouponId !== null && Schema::hasTable('coupon_redemptions')) {
+                    DB::table('coupon_redemptions')
+                        ->where('order_id', $orderId)
+                        ->where('status', 'reserved')
+                        ->update(['status' => 'applied', 'updated_at' => now()]);
+                }
                 $created = DB::table('orders')->where('id', $orderId)->first();
             }
 
-            $remainingPayableAfterGiftCard = max(0, $finalTotal - $giftCardRedeemedPaise);
-
-            // Q3 Option A: Atomically validate & debit customer store wallet inside the checkout transaction
-            if ($isWallet) {
-                if (! TenantSettings::flag((string) $store->tenant_id, 'wallet_tender_enabled')) {
-                    throw new RuntimeException('wallet.disabled');
-                }
-                if ($authenticatedCustomerId === null) {
-                    throw new RuntimeException('wallet.customer_required');
-                }
-                if ($remainingPayableAfterGiftCard > 0) {
-                    app(CustomerWalletService::class)->debit(
-                        (string) $store->tenant_id,
-                        $authenticatedCustomerId,
-                        $remainingPayableAfterGiftCard,
-                        [
-                            'store_id' => (string) $store->id,
-                            'order_id' => $orderId,
-                            'source' => 'order_checkout',
-                            'reference' => $orderNumber,
-                            'note' => "Online checkout payment for order #{$orderNumber}",
-                        ],
-                    );
-                }
-                if (
-                    $created
-                    && (string) $created->status === 'accepted'
-                    && empty($created->sale_id)
-                    && DB::table('invoice_series')->where('store_id', $store->id)->exists()
-                ) {
-                    $this->invoices->create($created);
-                    $created = DB::table('orders')->where('id', $orderId)->first();
-                }
+            if (
+                $isFullyPaidByGiftCard
+                && $created
+                && (string) $created->status === 'accepted'
+                && empty($created->sale_id)
+                && DB::table('invoice_series')->where('store_id', $store->id)->exists()
+            ) {
+                $this->invoices->create($created);
+                $created = DB::table('orders')->where('id', $orderId)->first();
             }
+
+            $isAwaitingPayment = $isPrepaid && ! $isFullyPaidByGiftCard;
 
             // Redeem held loyalty immediately (refunded atomically on payment failure),
             // but defer EARNING loyalty & customer order-placed notifications for prepaid orders until payment capture!
-            $this->applyLoyalty($store, $name, $phone, $orderId, $finalTotal, $loyaltyProgram, $loyaltyCustomerId, $redeemPoints, ! $isPrepaid, $discount > 0);
+            $this->applyLoyalty($store, $name, $phone, $orderId, $finalTotal, $loyaltyProgram, $loyaltyCustomerId, $redeemPoints, ! $isAwaitingPayment, $discount > 0);
 
-            if (! $isPrepaid) {
+            if (! $isAwaitingPayment) {
                 app(MarketingDispatchService::class)->attributeOrder(
                     (string) $store->tenant_id,
                     $orderId,
@@ -982,7 +1020,7 @@ class PlaceOrder
                 );
             }
 
-            if (! $isPrepaid) {
+            if (! $isAwaitingPayment) {
                 $etaPart = ! empty($deliveryPromise['estimated_delivery_label'])
                     ? ' '.$deliveryPromise['estimated_delivery_label'].'.'
                     : '';
@@ -1075,7 +1113,7 @@ class PlaceOrder
                 'built' => $built,
                 'delivery_promise' => $deliveryPromise,
                 'resolved_payment_method' => $resolvedPaymentMethod,
-                'is_prepaid' => $isPrepaid,
+                'is_prepaid' => $isAwaitingPayment,
             ];
         });
 
@@ -1382,7 +1420,7 @@ class PlaceOrder
     /**
      * @return array<string, mixed>
      */
-    private function openingStatus(Store $store, bool $isPrepaid, ?array $addressData, bool $isWallet = false): string
+    private function openingStatus(Store $store, bool $isPrepaid, ?array $addressData, bool $isPaidImmediately = false): string
     {
         if ($isPrepaid) {
             return 'awaiting_payment';
@@ -1392,8 +1430,8 @@ class PlaceOrder
             return 'accepted';
         }
 
-        // Captured store wallet payments follow prepaid auto-confirm rules (Q3 Option A)
-        if ($isWallet && (($store->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true)) {
+        // Captured instant payments (e.g. 100% Gift Card paid prepaid orders) follow prepaid auto-confirm rules.
+        if ($isPaidImmediately && (($store->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true)) {
             return 'accepted';
         }
 
@@ -1909,6 +1947,10 @@ class PlaceOrder
         $isSplitOrder = (bool) ($order->is_split_order ?? false);
         $fulfillmentCount = (int) ($order->fulfillment_count ?? 1);
 
+        $totalPaise = (int) $order->total_paise;
+        $giftCardDiscountPaise = max(0, (int) ($order->gift_card_discount_paise ?? 0));
+        $promoDiscountPaise = max(0, (int) ($order->promo_discount_paise ?? 0));
+
         return [
             'id' => $order->id,
             'store_id' => $order->store_id,
@@ -1928,11 +1970,14 @@ class PlaceOrder
             'fulfillment' => $order->fulfillment,
             'customer_name' => $order->customer_name,
             'customer_phone' => $order->customer_phone,
-            'total_paise' => (int) $order->total_paise,
-            'subtotal_paise' => (int) ($order->subtotal_paise ?? $order->total_paise),
+            'total_paise' => $totalPaise,
+            'subtotal_paise' => (int) ($order->subtotal_paise ?? $totalPaise),
             'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
             'tip_paise' => (int) ($order->tip_paise ?? 0),
             'discount_paise' => (int) ($order->discount_paise ?? 0),
+            'promo_discount_paise' => $promoDiscountPaise,
+            'gift_card_discount_paise' => $giftCardDiscountPaise,
+            'payable_total_paise' => max(0, $totalPaise - $giftCardDiscountPaise),
             'coupon_code' => $order->coupon_code ?? null,
             'customer_id' => $order->customer_id ?? null,
             'payment_status' => $order->payment_status,

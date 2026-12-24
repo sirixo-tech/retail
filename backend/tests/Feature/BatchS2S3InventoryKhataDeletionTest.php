@@ -551,7 +551,7 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
                     'enabled' => true,
                     'returnWindowDays' => 7,
                     'allowedRequestTypes' => ['return_refund', 'refund_only'],
-                    'allowedRefundMethods' => ['original_gateway', 'store_wallet', 'store_credit_khata'],
+                    'allowedRefundMethods' => ['original_gateway', 'upi'],
                     'eligibleOrderStatuses' => ['delivered', 'completed'],
                     'requirePhotoEvidence' => false,
                     'requireCustomerNote' => false,
@@ -643,10 +643,18 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        $retRes = $this->withHeader('X-Customer-Portal-Token', $portalToken)
+        // Retired `store_credit_khata` and `store_wallet` refund methods are rejected (422), while `upi` succeeds cleanly
+        $this->withHeader('X-Customer-Portal-Token', $portalToken)
             ->postJson("/api/v1/customer-portal/orders/{$orderId}/return", [
                 'reason_code' => 'damaged_item',
                 'refund_method' => 'store_credit_khata',
+                'lines' => [['order_line_id' => $olId, 'qty' => 1]],
+            ])->assertStatus(422);
+
+        $retRes = $this->withHeader('X-Customer-Portal-Token', $portalToken)
+            ->postJson("/api/v1/customer-portal/orders/{$orderId}/return", [
+                'reason_code' => 'damaged_item',
+                'refund_method' => 'upi',
                 'lines' => [['order_line_id' => $olId, 'qty' => 1]],
             ])->assertCreated();
         $returnId = (string) $retRes->json('data.return.id');
@@ -654,12 +662,10 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
 
         $this->postJson("/api/v1/order-returns/{$returnId}/review", ['decision' => 'approve'])->assertOk();
         $this->postJson("/api/v1/order-returns/{$returnId}/inspect-refund", [
-            'refund_method' => 'store_credit_khata',
+            'refund_method' => 'upi',
             'refund_amount_paise' => 35000,
             'lines' => [['line_id' => $returnLineId, 'qty_restocked' => 1, 'qty_damaged' => 0, 'disposition' => 'saleable']],
         ])->assertOk()->assertJsonPath('data.return.refund_status', 'refunded');
-
-        $this->assertSame(35000, (int) DB::table('customer_wallets')->where('customer_id', $custId)->value('balance_paise'));
 
         // Duplicate phone conflict on update returns 422 conflict.duplicate (never 500) + Customer pagination
         $this->putJson("/api/v1/customers/{$otherCustId}", [
@@ -686,7 +692,7 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
                     'enabled' => true,
                     'returnWindowDays' => 7,
                     'allowedRequestTypes' => ['return_refund', 'refund_only'],
-                    'allowedRefundMethods' => ['store_wallet'],
+                    'allowedRefundMethods' => ['upi'],
                     'eligibleOrderStatuses' => ['delivered'],
                     'requirePhotoEvidence' => false,
                     'requireCustomerNote' => false,
@@ -864,21 +870,21 @@ class BatchS2S3InventoryKhataDeletionTest extends TestCase
         $this->withHeader('X-Customer-Portal-Token', $token)
             ->postJson("/api/v1/customer-portal/orders/{$orderId}/return", [
                 'reason_code' => 'wrong_size',
-                'refund_method' => 'store_wallet',
+                'refund_method' => 'upi',
                 'lines' => [['order_line_id' => $olM, 'qty' => 1]],
             ])->assertCreated();
 
         $this->withHeader('X-Customer-Portal-Token', $token)
             ->postJson("/api/v1/customer-portal/orders/{$orderId}/return", [
                 'reason_code' => 'wrong_size',
-                'refund_method' => 'store_wallet',
+                'refund_method' => 'upi',
                 'lines' => [['order_line_id' => $olL, 'qty' => 1]],
             ])->assertCreated();
 
         $this->withHeader('X-Customer-Portal-Token', $token)
             ->postJson("/api/v1/customer-portal/orders/{$orderId}/return", [
                 'reason_code' => 'changed_mind',
-                'refund_method' => 'store_wallet',
+                'refund_method' => 'upi',
                 'lines' => [['order_line_id' => $olNr, 'qty' => 1]],
             ])->assertStatus(422);
     }

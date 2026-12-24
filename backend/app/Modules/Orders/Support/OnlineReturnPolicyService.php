@@ -15,7 +15,6 @@ class OnlineReturnPolicyService
     /** @var list<string> */
     public const VALID_REFUND_METHODS = [
         'original_gateway',
-        'store_wallet',
         'upi',
         'cash',
         'bank_transfer',
@@ -30,7 +29,7 @@ class OnlineReturnPolicyService
             'enabled' => false,
             'returnWindowDays' => 7,
             'allowedRequestTypes' => ['return_refund', 'refund_only'],
-            'allowedRefundMethods' => ['original_gateway', 'store_wallet'],
+            'allowedRefundMethods' => ['original_gateway', 'upi', 'bank_transfer'],
             'eligibleOrderStatuses' => ['delivered', 'picked_up', 'completed'],
             'requirePhotoEvidence' => false,
             'requireCustomerNote' => true,
@@ -236,9 +235,6 @@ class OnlineReturnPolicyService
                 continue;
             }
             $norm = strtolower(trim($val));
-            if ($norm === 'store_credit_khata') {
-                $norm = 'store_wallet';
-            }
             if ($norm !== '' && in_array($norm, $allowed, true) && ! in_array($norm, $clean, true)) {
                 $clean[] = $norm;
             }

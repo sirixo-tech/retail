@@ -16,7 +16,6 @@ final class CustomerAccountDeletionService
      * Evaluate live financial & operational blockers preventing erasure of a customer account.
      *
      * @return array{
-     *     wallet_balance_paise: int,
      *     open_orders_count: int,
      *     open_returns_count: int,
      *     can_delete: bool
@@ -26,14 +25,6 @@ final class CustomerAccountDeletionService
     {
         $customerId = (string) $customer->id;
         $phoneVariants = $this->phoneVariants($customer->phone_e164 ?? null);
-
-        $walletBalancePaise = 0;
-        if (Schema::hasTable('customer_wallets')) {
-            $walletBalancePaise = (int) DB::table('customer_wallets')
-                ->where('tenant_id', $tenantId)
-                ->where('customer_id', $customerId)
-                ->sum('balance_paise');
-        }
 
         $openOrdersCount = 0;
         if (Schema::hasTable('orders')) {
@@ -70,12 +61,10 @@ final class CustomerAccountDeletionService
                 ->count();
         }
 
-        $canDelete = $walletBalancePaise === 0
-            && $openOrdersCount === 0
+        $canDelete = $openOrdersCount === 0
             && $openReturnsCount === 0;
 
         return [
-            'wallet_balance_paise' => $walletBalancePaise,
             'open_orders_count' => $openOrdersCount,
             'open_returns_count' => $openReturnsCount,
             'can_delete' => $canDelete,
@@ -428,12 +417,6 @@ final class CustomerAccountDeletionService
                     ->where('customer_id', $customerId)
                     ->exists();
 
-            $hasWalletTransactions = Schema::hasTable('wallet_transactions')
-                && DB::table('wallet_transactions')
-                    ->where('tenant_id', $tenantId)
-                    ->where('customer_id', $customerId)
-                    ->exists();
-
             $hasOrderReturns = Schema::hasTable('order_returns')
                 && DB::table('order_returns')
                     ->where('tenant_id', $tenantId)
@@ -445,17 +428,11 @@ final class CustomerAccountDeletionService
                     })
                     ->exists();
 
-            $hasFinancialRecords = $hasSales || $hasOrders || $hasKhataEntries || $hasWalletTransactions || $hasOrderReturns;
+            $hasFinancialRecords = $hasSales || $hasOrders || $hasKhataEntries || $hasOrderReturns;
             $now = now();
 
             if (! $hasFinancialRecords) {
                 // Zero GST / financial records -> permanently hard-delete the customer row & zero-balance sidecars
-                if (Schema::hasTable('customer_wallets')) {
-                    DB::table('customer_wallets')
-                        ->where('tenant_id', $tenantId)
-                        ->where('customer_id', $customerId)
-                        ->delete();
-                }
                 if (Schema::hasTable('loyalty_entries')) {
                     DB::table('loyalty_entries')
                         ->where('tenant_id', $tenantId)

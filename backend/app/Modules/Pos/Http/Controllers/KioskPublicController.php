@@ -15,6 +15,7 @@ use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
 use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ActiveItemPrice;
@@ -647,12 +648,7 @@ class KioskPublicController
             })->values();
 
             $onlineSettings = is_array($store->settings['online_store'] ?? null) ? $store->settings['online_store'] : [];
-            $taxSettings = is_array($onlineSettings['taxSettings'] ?? null) ? $onlineSettings['taxSettings'] : [];
-            $taxRates = is_array($onlineSettings['taxRates'] ?? null) ? $onlineSettings['taxRates'] : [];
-            $firstTaxRate = ! empty($taxRates) && is_array($taxRates) ? ($taxRates[0] ?? null) : null;
-            $cgstPct = (float) ($taxSettings['defaultCgstPct'] ?? ($firstTaxRate['cgstPct'] ?? 2.5));
-            $sgstPct = (float) ($taxSettings['defaultSgstPct'] ?? ($firstTaxRate['sgstPct'] ?? 2.5));
-            $taxInclusive = ($taxSettings['inclusiveInMrp'] ?? ($firstTaxRate['inclusiveInMrp'] ?? true)) !== false;
+            $taxInclusive = app(OrderTaxCalculator::class)->isTaxInclusive($store);
 
             $gateways = DB::table('payment_gateways')
                 ->where('store_id', $store->id)
@@ -690,8 +686,7 @@ class KioskPublicController
                     'gstin' => $store->gstin,
                     'timezone' => $store->timezone ?: 'Asia/Kolkata',
                     'tax_inclusive' => $taxInclusive,
-                    'cgst_pct' => $cgstPct,
-                    'sgst_pct' => $sgstPct,
+                    'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
                 ],
                 'terminal' => $activeTerminal ? [
                     'id' => $activeTerminal->id,
@@ -1266,23 +1261,80 @@ class KioskPublicController
                 ];
             }
 
-            $discountPaise = 0;
-            $appliedCouponCode = null;
-            $couponError = null;
-            $couponMessage = null;
             $rawCoupon = trim((string) ($data['coupon_code'] ?? ''));
+            $cleanCoupon = strtoupper($rawCoupon);
 
-            if ($rawCoupon !== '' && $subtotalPaise > 0) {
+            // Resolve optional customer ID for per-customer promotion limits when customer_phone is supplied
+            $kioskCustomerId = null;
+            if (! empty($data['customer_phone'])) {
+                $tenDigits = substr(preg_replace('/\D+/', '', (string) $data['customer_phone']) ?? '', -10);
+                if (strlen($tenDigits) === 10 && Schema::hasTable('customers')) {
+                    $foundCustomerId = DB::table('customers')
+                        ->where('tenant_id', $store->tenant_id)
+                        ->whereNull('deleted_at')
+                        ->where(function ($q) use ($tenDigits): void {
+                            $q->where('phone_e164', $tenDigits)
+                                ->orWhere('phone_e164', '+91'.$tenDigits)
+                                ->orWhere('phone_e164', '91'.$tenDigits);
+                        })
+                        ->value('id');
+                    if ($foundCustomerId) {
+                        $kioskCustomerId = (string) $foundCustomerId;
+                    }
+                }
+            }
+
+            $promoLines = array_map(static fn (array $e): array => [
+                'store_item_id' => (string) $e['item']->id,
+                'qty' => (float) $e['qty'],
+                'unit_price_paise' => (int) $e['unit_price_paise'],
+                'line_total_paise' => (int) $e['gross_paise'],
+                'category_id' => $e['item']->category_id ? (string) $e['item']->category_id : null,
+                'sub_category_id' => ! empty($e['item']->sub_category_id) ? (string) $e['item']->sub_category_id : null,
+                'brand_id' => $e['item']->brand_id ? (string) $e['item']->brand_id : null,
+                'name' => (string) $e['name'],
+            ], $validEntries);
+
+            $promoEval = $subtotalPaise > 0
+                ? app(PromotionEngineService::class)->evaluate(
+                    (string) $store->tenant_id,
+                    (string) $store->id,
+                    'kiosk',
+                    $promoLines,
+                    $rawCoupon !== '' ? $rawCoupon : null,
+                    $kioskCustomerId,
+                )
+                : [
+                    'promo_discount_paise' => 0,
+                    'applied_promotions' => [],
+                    'free_items' => [],
+                    'line_discounts' => [],
+                ];
+
+            $promoDiscountPaise = (int) ($promoEval['promo_discount_paise'] ?? 0);
+            $appliedPromotions = is_array($promoEval['applied_promotions'] ?? null) ? $promoEval['applied_promotions'] : [];
+            $freeItems = is_array($promoEval['free_items'] ?? null) ? $promoEval['free_items'] : [];
+
+            $matchedPromoCode = $cleanCoupon !== '' && collect($appliedPromotions)->contains(
+                static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCoupon
+            );
+
+            $couponDiscountPaise = 0;
+            $appliedCouponCode = $matchedPromoCode ? $cleanCoupon : null;
+            $couponError = null;
+            $couponMessage = $matchedPromoCode ? "Promotion {$cleanCoupon} applied." : null;
+
+            if ($rawCoupon !== '' && ! $matchedPromoCode && $subtotalPaise > 0) {
                 $eval = $this->evaluateKioskCoupon(
                     $store,
                     $rawCoupon,
-                    $subtotalPaise,
+                    max(0, $subtotalPaise - $promoDiscountPaise),
                     isset($data['customer_phone']) ? (string) $data['customer_phone'] : null,
                 );
                 if ($eval['ok']) {
                     /** @var object $coupon */
                     $coupon = $eval['coupon'];
-                    $discountPaise = (int) $eval['discount_paise'];
+                    $couponDiscountPaise = (int) $eval['discount_paise'];
                     $appliedCouponCode = (string) $coupon->code;
                     $couponMessage = (string) ($eval['message'] ?? '');
                 } else {
@@ -1290,6 +1342,8 @@ class KioskPublicController
                     $couponMessage = $couponError;
                 }
             }
+
+            $discountPaise = min($subtotalPaise, $promoDiscountPaise + $couponDiscountPaise);
 
             $carryBagPaise = $subtotalPaise > 0 ? $this->resolveKioskCarryBagPaise($data, $kioskConfig) : 0;
 
@@ -1332,6 +1386,10 @@ class KioskPublicController
             return ApiResponse::ok([
                 'subtotal_paise' => (int) $taxCalc['gross_subtotal_paise'],
                 'discount_paise' => (int) $taxCalc['discount_paise'],
+                'promo_discount_paise' => $promoDiscountPaise,
+                'coupon_discount_paise' => $couponDiscountPaise,
+                'applied_promotions' => $appliedPromotions,
+                'free_items' => $freeItems,
                 'taxable_subtotal_paise' => (int) $taxCalc['taxable_subtotal_paise'],
                 'tax_paise' => (int) $taxCalc['total_tax_paise'],
                 'cgst_paise' => (int) $taxCalc['cgst_paise'],

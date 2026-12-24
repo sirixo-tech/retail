@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Modules\Orders\Actions;
 
 use App\Modules\Customers\Actions\PostLoyalty;
-use App\Modules\Customers\Support\CustomerWalletService;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Inventory\Models\StoreItem;
@@ -175,6 +174,7 @@ class CancelOrderOrSale
                 'payment_status' => $fresh->payment_status,
                 'refund_status' => $fresh->refund_status,
                 'refunded_paise' => (int) $fresh->refunded_paise,
+                'gift_card_restored_paise' => (int) ($phase1['gift_card_restored_paise'] ?? 0),
                 'refunded_at' => $fresh->refunded_at,
                 'refund_reference' => $refundReference !== '' ? $refundReference : null,
                 'refund_error' => $refundError,
@@ -274,7 +274,7 @@ class CancelOrderOrSale
         $this->loyalty->reverseSale($order->id);
 
         // Pack 3: Atomically restore any Gift Card balance redeemed on this order/sale.
-        app(GiftCardService::class)->restoreForSaleOrOrder(
+        $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(
             (string) $order->tenant_id,
             saleId: ! empty($order->sale_id) ? (string) $order->sale_id : null,
             orderId: (string) $order->id,
@@ -284,7 +284,9 @@ class CancelOrderOrSale
 
         $isPaid = in_array((string) ($order->payment_status ?? ''), ['paid', 'captured', 'partial'], true);
         $alreadyRefundedPaise = max(0, (int) ($order->refunded_paise ?? 0));
-        $refundablePaise = max(0, (int) $order->total_paise - $alreadyRefundedPaise);
+        $giftCardDiscountPaise = max(max(0, (int) ($order->gift_card_discount_paise ?? 0)), $giftCardRestoredPaise);
+        $payableNonGiftCardPaise = max(0, (int) $order->total_paise - $giftCardDiscountPaise);
+        $refundablePaise = max(0, $payableNonGiftCardPaise - $alreadyRefundedPaise);
         $shouldRefund = $refundRequested && $isPaid && $refundablePaise > 0;
 
         $capturedPayment = $shouldRefund && Schema::hasTable('payments')
@@ -297,10 +299,8 @@ class CancelOrderOrSale
             : null;
 
         $payMethod = strtolower((string) ($order->payment_method ?? ''));
-        $isWalletPayment = in_array($payMethod, ['wallet', 'store_wallet'], true)
-            || ($capturedPayment !== null && in_array(strtolower((string) ($capturedPayment->provider ?? '')), ['wallet', 'store_wallet'], true));
-        $isPrepaidGateway = ! $isWalletPayment
-            && ($capturedPayment !== null || in_array($payMethod, ['razorpay', 'phonepe', 'paytm', 'stripe'], true));
+        $isPrepaidGateway = $capturedPayment !== null
+            || in_array($payMethod, ['razorpay', 'phonepe', 'paytm', 'stripe'], true);
 
         $nextPaymentStatus = (string) ($order->payment_status ?? 'unpaid');
         $nextRefundStatus = $alreadyRefundedPaise > 0 ? (string) ($order->refund_status ?? 'partially_refunded') : 'none';
@@ -315,56 +315,7 @@ class CancelOrderOrSale
             : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
 
         if ($shouldRefund) {
-            if ($isWalletPayment) {
-                $targetCustomerId = ! empty($order->customer_id) ? (string) $order->customer_id : null;
-                if ($targetCustomerId === null && ! empty($order->sale_id)) {
-                    $saleCustId = DB::table('sales')->where('id', $order->sale_id)->value('customer_id');
-                    $targetCustomerId = $saleCustId ? (string) $saleCustId : null;
-                }
-                if ($targetCustomerId === null && ! empty($order->customer_phone)) {
-                    $digits10 = substr(preg_replace('/\D+/', '', (string) $order->customer_phone) ?? '', -10);
-                    if (strlen($digits10) === 10) {
-                        $foundCust = DB::table('customers')
-                            ->where('tenant_id', $order->tenant_id)
-                            ->whereNull('deleted_at')
-                            ->where(function ($q) use ($digits10): void {
-                                $q->where('phone_e164', $digits10)
-                                    ->orWhere('phone_e164', '+91'.$digits10)
-                                    ->orWhere('phone_e164', '91'.$digits10)
-                                    ->orWhere('phone_e164', 'like', '%'.$digits10);
-                            })
-                            ->value('id');
-                        $targetCustomerId = $foundCust ? (string) $foundCust : null;
-                    }
-                }
-
-                if ($targetCustomerId !== null && Schema::hasTable('customer_wallets')) {
-                    $credited = app(CustomerWalletService::class)->credit(
-                        (string) $order->tenant_id,
-                        $targetCustomerId,
-                        $refundablePaise,
-                        [
-                            'store_id' => (string) $order->store_id,
-                            'order_id' => (string) $order->id,
-                            'source' => 'order_cancel',
-                            'reference' => (string) ($order->number ?? $order->id),
-                            'note' => 'Order cancellation wallet refund'.($reason ? ": {$reason}" : ''),
-                            'actor_user_id' => $actorId,
-                        ],
-                    );
-                    $nextPaymentStatus = 'refunded';
-                    $nextRefundStatus = 'refunded';
-                    $nextRefundedPaise = $alreadyRefundedPaise + $refundablePaise;
-                    $nextRefundedAt = now();
-                    $refundReference = 'WALLET-'.strtoupper(substr((string) ($credited['transaction']->id ?? ''), 0, 8));
-                    $snapshot['refund_reference'] = $refundReference;
-                    unset($snapshot['refund_error']);
-                } else {
-                    $nextRefundStatus = 'refund_failed';
-                    $refundError = 'Unable to refund to customer wallet because no customer profile is linked to this order.';
-                    $snapshot['refund_error'] = $refundError;
-                }
-            } elseif ($isPrepaidGateway) {
+            if ($isPrepaidGateway) {
                 if ($capturedPayment !== null) {
                     // Defer external gateway HTTP refund until Phase 2 (strictly outside DB::transaction()).
                     $nextRefundStatus = 'refund_pending';
@@ -381,6 +332,12 @@ class CancelOrderOrSale
                 $nextRefundedPaise = $alreadyRefundedPaise + $refundablePaise;
                 $nextRefundedAt = now();
             }
+        } elseif ($refundRequested && $giftCardRestoredPaise > 0 && $payableNonGiftCardPaise === 0) {
+            // Order paid 100% by Gift Card — balance was already restored atomically above.
+            $nextPaymentStatus = 'refunded';
+            $nextRefundStatus = 'refunded';
+            $nextRefundedPaise = min((int) $order->total_paise, $alreadyRefundedPaise + $giftCardRestoredPaise);
+            $nextRefundedAt = now();
         }
 
         $update = [
@@ -447,6 +404,7 @@ class CancelOrderOrSale
                 'payment' => $capturedPayment,
                 'refundable_paise' => $refundablePaise,
                 'already_refunded_paise' => $alreadyRefundedPaise,
+                'gift_card_restored_paise' => $giftCardRestoredPaise,
             ];
         }
 
@@ -463,6 +421,7 @@ class CancelOrderOrSale
                 'payment_status' => $fresh->payment_status,
                 'refund_status' => $fresh->refund_status,
                 'refunded_paise' => (int) $fresh->refunded_paise,
+                'gift_card_restored_paise' => $giftCardRestoredPaise,
                 'refunded_at' => $fresh->refunded_at,
                 'refund_reference' => $refundReference,
                 'refund_error' => $refundError,
@@ -526,7 +485,7 @@ class CancelOrderOrSale
         $this->loyalty->reverseSale($sale->id);
 
         // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
-        app(GiftCardService::class)->restoreForSaleOrOrder(
+        $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(
             (string) $sale->tenant_id,
             saleId: (string) $sale->id,
             orderId: null,
@@ -534,37 +493,15 @@ class CancelOrderOrSale
             note: 'Sale cancelled gift card restore'.($reason ? ": {$reason}" : ''),
         );
 
+        // Exclude khata & gift_voucher (restored directly above) from cash/gateway refund calculation.
         $paidPaise = (int) DB::table('sale_payments')
             ->where('sale_id', $sale->id)
-            ->where('method', '!=', 'khata')
+            ->whereNotIn('method', ['khata', 'gift_voucher'])
             ->get(['amount_paise', 'change_paise'])
             ->sum(fn ($p) => max(0, (int) $p->amount_paise - (int) $p->change_paise));
 
         $shouldRefund = $refundRequested && $paidPaise > 0;
-        $refundedPaise = $shouldRefund ? min($paidPaise, (int) $sale->total_paise) : 0;
-
-        // R2-C05: Credit back any wallet tender paid on a cancelled POS sale when refund is requested.
-        if ($shouldRefund && ! empty($sale->customer_id) && Schema::hasTable('customer_wallets')) {
-            $walletPaidPaise = (int) DB::table('sale_payments')
-                ->where('sale_id', $sale->id)
-                ->where('method', 'wallet')
-                ->get(['amount_paise', 'change_paise'])
-                ->sum(static fn ($p): int => max(0, (int) $p->amount_paise - (int) ($p->change_paise ?? 0)));
-            if ($walletPaidPaise > 0) {
-                app(CustomerWalletService::class)->credit(
-                    (string) $sale->tenant_id,
-                    (string) $sale->customer_id,
-                    min($walletPaidPaise, $refundedPaise),
-                    [
-                        'store_id' => $sale->store_id ? (string) $sale->store_id : null,
-                        'source' => 'sale_cancel',
-                        'reference' => (string) ($sale->number ?? $sale->id),
-                        'note' => 'Cancelled sale wallet refund'.($reason ? ": {$reason}" : ''),
-                        'actor_user_id' => $actorId,
-                    ],
-                );
-            }
-        }
+        $refundedPaise = $shouldRefund ? min($paidPaise, max(0, (int) $sale->total_paise - $giftCardRestoredPaise)) : 0;
 
         DB::table('sales')->where('id', $sale->id)->update([
             'status' => 'cancelled',
@@ -573,14 +510,16 @@ class CancelOrderOrSale
             'cancel_comments' => $comments,
             'cancelled_by' => $actorId,
             'cancelled_at' => now(),
-            'refund_status' => $shouldRefund ? 'refunded' : 'none',
+            'refund_status' => ($shouldRefund || ($refundRequested && $giftCardRestoredPaise > 0)) ? 'refunded' : 'none',
             'refunded_paise' => $refundedPaise,
-            'refunded_at' => $shouldRefund ? now() : null,
+            'refunded_at' => ($shouldRefund || ($refundRequested && $giftCardRestoredPaise > 0)) ? now() : null,
             'updated_at' => now(),
         ]);
 
         $fresh = DB::table('sales')->where('id', $sale->id)->first();
-        $paymentStatus = $shouldRefund ? 'refunded' : ($paidPaise >= (int) $sale->total_paise ? 'paid' : ($paidPaise > 0 ? 'partial' : 'due'));
+        $paymentStatus = ($shouldRefund || ($refundRequested && $giftCardRestoredPaise > 0))
+            ? 'refunded'
+            : (($paidPaise + $giftCardRestoredPaise) >= (int) $sale->total_paise ? 'paid' : (($paidPaise + $giftCardRestoredPaise) > 0 ? 'partial' : 'due'));
 
         return [
             'id' => $fresh->id,
@@ -591,6 +530,7 @@ class CancelOrderOrSale
             'payment_status' => $paymentStatus,
             'refund_status' => $fresh->refund_status,
             'refunded_paise' => (int) $fresh->refunded_paise,
+            'gift_card_restored_paise' => $giftCardRestoredPaise,
             'refunded_at' => $fresh->refunded_at,
             'cancel_reason' => $fresh->cancel_reason,
             'cancel_comments' => $fresh->cancel_comments,

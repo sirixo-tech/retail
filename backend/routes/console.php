@@ -82,4 +82,3 @@ $singleServer(Schedule::call(function () {
 
 $singleServer(Schedule::command('fleet:prune-telemetry')->dailyAt('03:45')->withoutOverlapping(30));
 $singleServer(Schedule::command('fleet:check-offline-devices')->everyTwoMinutes()->withoutOverlapping(5));
-$singleServer(Schedule::command('subscriptions:generate-orders')->dailyAt('22:30')->timezone('Asia/Kolkata')->withoutOverlapping(30));

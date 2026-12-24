@@ -1,6 +1,5 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
 import { PageHeader, confirmAction, notify, promptAction } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -22,7 +21,6 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 type DeletionBlockers = {
-  wallet_balance_paise: number;
   open_orders_count: number;
   open_returns_count: number;
   pending_utrs_count: number;
@@ -70,14 +68,11 @@ function formatRequestedVia(via: string | null | undefined): string {
 }
 
 function normalizeBlockers(raw?: DeletionBlockers | null): DeletionBlockers {
-  const wallet = Number(raw?.wallet_balance_paise ?? 0);
   const openOrders = Number(raw?.open_orders_count ?? 0);
   const openReturns = Number(raw?.open_returns_count ?? 0);
   const pendingUtrs = Number(raw?.pending_utrs_count ?? 0);
-  const computedCanDelete =
-    wallet === 0 && openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
+  const computedCanDelete = openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
   return {
-    wallet_balance_paise: wallet,
     open_orders_count: openOrders,
     open_returns_count: openReturns,
     pending_utrs_count: pendingUtrs,
@@ -87,9 +82,6 @@ function normalizeBlockers(raw?: DeletionBlockers | null): DeletionBlockers {
 
 function blockerTooltip(blockers: DeletionBlockers): string {
   const reasons: string[] = [];
-  if (blockers.wallet_balance_paise !== 0) {
-    reasons.push(`Wallet balance ${formatInr(blockers.wallet_balance_paise)} must be ₹0`);
-  }
   if (blockers.open_orders_count > 0) {
     reasons.push(`${blockers.open_orders_count} open order(s) must be completed or cancelled`);
   }
@@ -306,7 +298,7 @@ export default function CustomerDeletionRequestsPage() {
         <div className="space-y-0.5">
           <p className="font-semibold text-ink">Pre-Deletion Safety &amp; GST Compliance Checks</p>
           <p>
-            Accounts with non-zero wallet balances, open online orders, pending returns, or unverified portal UTR submissions are automatically blocked from erasure until resolved.
+            Accounts with open online orders, pending returns, or unverified portal UTR submissions are automatically blocked from erasure until resolved.
           </p>
         </div>
       </div>
@@ -532,19 +524,6 @@ export default function CustomerDeletionRequestsPage() {
                         Live Pre-Deletion Checklist
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {/* Wallet */}
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
-                            blockers.wallet_balance_paise === 0
-                              ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300"
-                              : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300"
-                          }`}
-                        >
-                          {blockers.wallet_balance_paise === 0
-                            ? "Wallet ₹0 ✓"
-                            : `Wallet ${formatInr(blockers.wallet_balance_paise)} ✗`}
-                        </span>
-
                         {/* Open Orders */}
                         <span
                           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${

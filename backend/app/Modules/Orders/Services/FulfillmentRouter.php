@@ -15,7 +15,10 @@ use App\Support\Tenancy\TenantScope;
 use App\Support\TenantSettings;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -30,6 +33,12 @@ use Illuminate\Support\Facades\Schema;
  */
 class FulfillmentRouter
 {
+    public const DEFAULT_MULTI_LOCATION_RADIUS_KM = 25.0;
+
+    public const MULTI_CITY_DISTANCE_KM = 60.0;
+
+    public const GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
+
     // F-58: Canonical active load statuses (removed ghost 'new' and 'confirmed')
     public const ACTIVE_LOAD_STATUSES = [
         'placed',
@@ -152,6 +161,7 @@ class FulfillmentRouter
         $afterCapacityIds = $pre['after_capacity_ids'];
         $nearestOutOfAreaKm = $pre['nearest_out_of_area_km'];
         $anyGeoConfigured = $pre['any_geo_configured'];
+        $isMultiCity = (bool) ($pre['is_multi_city'] ?? false);
 
         if ($pre['failure_code'] !== null) {
             return $this->buildResult(
@@ -169,6 +179,7 @@ class FulfillmentRouter
                 failureMessage: $pre['failure_message'],
                 nearestOutOfAreaKm: $nearestOutOfAreaKm !== null ? round($nearestOutOfAreaKm, 2) : null,
                 anyGeoConfigured: $anyGeoConfigured,
+                isMultiCity: $isMultiCity,
                 useRoadEta: $useRoadEta,
             );
         }
@@ -270,6 +281,7 @@ class FulfillmentRouter
                 failureMessage: 'No single fulfillment location currently has sufficient stock for all items in your cart.',
                 nearestOutOfAreaKm: $nearestOutOfAreaKm !== null ? round($nearestOutOfAreaKm, 2) : null,
                 anyGeoConfigured: $anyGeoConfigured,
+                isMultiCity: $isMultiCity,
                 useRoadEta: $useRoadEta,
             );
         }
@@ -307,6 +319,7 @@ class FulfillmentRouter
             failureMessage: null,
             nearestOutOfAreaKm: $nearestOutOfAreaKm !== null ? round($nearestOutOfAreaKm, 2) : null,
             anyGeoConfigured: $anyGeoConfigured,
+            isMultiCity: $isMultiCity,
             useRoadEta: $useRoadEta,
         );
     }
@@ -390,6 +403,7 @@ class FulfillmentRouter
         $candidateMeta = $pre['candidate_meta'];
         $afterCapacityIds = $pre['after_capacity_ids'];
         $anyGeoConfigured = $pre['any_geo_configured'];
+        $isMultiCity = (bool) ($pre['is_multi_city'] ?? false);
 
         if (count($afterCapacityIds) < 2) {
             return null;
@@ -451,7 +465,14 @@ class FulfillmentRouter
                     continue;
                 }
 
-                $avail = $availByStoreItem[$locId.':'.((string) $matched->id)] ?? 0.0;
+                if (ComboStockService::isComboDetails($matched->details ?? null)) {
+                    $comboModel = StoreItem::withoutGlobalScopes()->find($matched->id);
+                    $avail = $comboModel
+                        ? app(ComboStockService::class)->maxBuildableQty($comboModel, $locId)
+                        : 0.0;
+                } else {
+                    $avail = $availByStoreItem[$locId.':'.((string) $matched->id)] ?? 0.0;
+                }
                 if ($avail + 0.0001 >= $nl['qty']) {
                     $coveredMap[$originId] = (string) $matched->id;
                 } else {
@@ -466,7 +487,8 @@ class FulfillmentRouter
         }
 
         // Greedy 2-node cover: prefer assigning the maximum number of lines to the nearest candidate first,
-        // then assign all remaining uncovered lines wholly to the next nearest candidate covering 100% of them.
+        // then assign all remaining uncovered lines wholly to the next nearest candidate covering 100% of them
+        // within the same city cluster (never split an order across two different cities).
         $chosenPair = null;
         foreach ($afterCapacityIds as $loc1Id) {
             $loc1Map = $coveredByLoc[$loc1Id] ?? [];
@@ -481,6 +503,9 @@ class FulfillmentRouter
 
             foreach ($afterCapacityIds as $loc2Id) {
                 if ($loc2Id === $loc1Id) {
+                    continue;
+                }
+                if (! $this->isNodeInSameClusterAsOrigin($candidateMeta[$loc1Id]['store'], $candidateMeta[$loc2Id]['store'])) {
                     continue;
                 }
                 $loc2Map = $coveredByLoc[$loc2Id] ?? [];
@@ -595,11 +620,13 @@ class FulfillmentRouter
             'fulfillment_count' => count($legs),
             'legs' => $legs,
             'any_geo_configured' => $anyGeoConfigured,
+            'is_multi_city' => $isMultiCity,
             'decision_log' => [
                 'evaluated_at' => now()->toIso8601String(),
                 'mode' => $mode,
                 'preference' => $preference,
                 'is_split_order' => true,
+                'is_multi_city' => $isMultiCity,
                 'fulfillment_count' => count($legs),
                 'customer_pincode' => $cleanPin !== '' ? $cleanPin : null,
                 'customer_lat' => $lat,
@@ -736,6 +763,7 @@ class FulfillmentRouter
                 'after_capacity_ids' => [],
                 'nearest_out_of_area_km' => null,
                 'any_geo_configured' => false,
+                'is_multi_city' => false,
                 'failure_code' => 'store_not_accepting_online_orders',
                 'failure_message' => $mode === 'warehouses'
                     ? 'No online fulfillment warehouse is currently available.'
@@ -743,8 +771,11 @@ class FulfillmentRouter
             ];
         }
 
-        // STEP 2 — Serviceability Filter (Pincode & Haversine Radius)
+        // STEP 2 — Serviceability Filter (Pincode & Haversine Radius — Multi-City Hardened)
         $poolIds = array_keys($candidateMeta);
+        $poolSize = count($pool);
+        $isMultiCity = $this->isPoolMultiCity($pool);
+
         /** @var array<string, list<string>> $zonePinsByStore */
         $zonePinsByStore = [];
         if (Schema::hasTable('delivery_zones') && $poolIds !== []) {
@@ -760,38 +791,75 @@ class FulfillmentRouter
         }
 
         $anyGeoConfigured = false;
+        /** @var array<string, list<string>> $nodePinsById */
+        $nodePinsById = [];
+        /** @var array<string, ?float> $nodeRadiusById */
+        $nodeRadiusById = [];
+        $needsPincodeGeocode = false;
+
+        foreach ($pool as $node) {
+            $id = (string) $node->id;
+            $pins = $this->extractNodePincodes($node, $zonePinsByStore[$id] ?? []);
+            $rad = $this->extractNodeRadiusKm($node);
+            $nodePinsById[$id] = $pins;
+            $nodeRadiusById[$id] = $rad;
+
+            $hasPins = $pins !== [];
+            $hasRad = $rad !== null && $rad > 0.0;
+            if ($hasPins || $hasRad) {
+                $anyGeoConfigured = true;
+            }
+            if ($candidateMeta[$id]['node_lat'] !== null && ($hasRad || (! $hasPins && ($poolSize > 1 || $isMultiCity)))) {
+                $needsPincodeGeocode = true;
+            }
+        }
+
+        $hasCustomerPin = $cleanPin !== '';
+        $hasCustomerCoords = $lat !== null && $lng !== null;
+        $hasGeocodedCoords = false;
+
+        if (! $skipServiceability && $hasCustomerPin && ! $hasCustomerCoords && $needsPincodeGeocode) {
+            $geocoded = $this->geocodePincode($cleanPin);
+            if ($geocoded !== null) {
+                $hasGeocodedCoords = true;
+                foreach ($pool as $node) {
+                    $id = (string) $node->id;
+                    if ($candidateMeta[$id]['node_lat'] !== null && $candidateMeta[$id]['node_lng'] !== null) {
+                        $dist = round($this->haversineKm(
+                            $geocoded['lat'],
+                            $geocoded['lng'],
+                            (float) $candidateMeta[$id]['node_lat'],
+                            (float) $candidateMeta[$id]['node_lng'],
+                        ), 2);
+                        $candidateMeta[$id]['distance_km'] = $dist;
+                        $candidateMeta[$id]['eta_minutes'] = HaversineDistanceProvider::estimateEtaMinutes($dist);
+                    }
+                }
+            }
+        }
+
         $nearestOutOfAreaKm = null;
         /** @var list<string> $afterGeoIds */
         $afterGeoIds = [];
 
-        $hasCustomerPin = $cleanPin !== '';
-        $hasCustomerCoords = $lat !== null && $lng !== null;
-
         foreach ($pool as $node) {
             $id = (string) $node->id;
-            $nodePins = $this->extractNodePincodes($node, $zonePinsByStore[$id] ?? []);
-            $radiusKm = $this->extractNodeRadiusKm($node);
-
-            $hasPincodes = $nodePins !== [];
-            $hasRadius = $radiusKm !== null && $radiusKm > 0.0;
-            if ($hasPincodes || $hasRadius) {
-                $anyGeoConfigured = true;
-            }
-
-            if ($skipServiceability || (! $hasPincodes && ! $hasRadius) || (! $hasCustomerPin && ! $hasCustomerCoords)) {
-                $afterGeoIds[] = $id;
-
-                continue;
-            }
-
             $distanceKm = $candidateMeta[$id]['distance_km'];
-            $pincodeEvaluated = $hasPincodes && $hasCustomerPin;
-            $pincodeMatched = $pincodeEvaluated && in_array($cleanPin, $nodePins, true);
+            $eligible = $this->evaluateNodeServiceability(
+                node: $node,
+                nodePins: $nodePinsById[$id] ?? [],
+                radiusKm: $nodeRadiusById[$id] ?? null,
+                distanceKm: $distanceKm,
+                cleanPin: $cleanPin,
+                hasCustomerCoords: $hasCustomerCoords,
+                hasGeocodedCoords: $hasGeocodedCoords,
+                skipServiceability: $skipServiceability,
+                poolSize: $poolSize,
+                anyGeoConfigured: $anyGeoConfigured,
+                isMultiCity: $isMultiCity,
+            );
 
-            $radiusEvaluated = $hasRadius && $distanceKm !== null;
-            $radiusMatched = $radiusEvaluated && ($distanceKm <= $radiusKm + 0.0001);
-
-            if (($pincodeEvaluated || $radiusEvaluated) && ! $pincodeMatched && ! $radiusMatched) {
+            if (! $eligible) {
                 $candidateMeta[$id]['status'] = 'skipped';
                 $candidateMeta[$id]['skip_reason'] = 'out_of_service_area';
                 if ($distanceKm !== null) {
@@ -816,10 +884,13 @@ class FulfillmentRouter
                 'after_capacity_ids' => [],
                 'nearest_out_of_area_km' => $nearestOutOfAreaKm,
                 'any_geo_configured' => $anyGeoConfigured,
+                'is_multi_city' => $isMultiCity,
                 'failure_code' => 'delivery.out_of_service_area',
-                'failure_message' => ($hasCustomerPin
+                'failure_message' => ($hasCustomerPin && ! $hasCustomerCoords
                     ? "Sorry, we do not deliver to pincode {$cleanPin} yet."
-                    : 'Your location is currently outside our delivery service area.').$distNote,
+                    : ($hasCustomerPin
+                        ? "Sorry, we do not deliver to your location ({$cleanPin}) yet."
+                        : 'Your location is currently outside our delivery service area.')).$distNote,
             ];
         }
 
@@ -863,6 +934,7 @@ class FulfillmentRouter
                 'after_capacity_ids' => [],
                 'nearest_out_of_area_km' => $nearestOutOfAreaKm,
                 'any_geo_configured' => $anyGeoConfigured,
+                'is_multi_city' => $isMultiCity,
                 'failure_code' => 'delivery.all_locations_closed',
                 'failure_message' => $closedFailureMsg,
             ];
@@ -931,6 +1003,7 @@ class FulfillmentRouter
                 'after_capacity_ids' => [],
                 'nearest_out_of_area_km' => $nearestOutOfAreaKm,
                 'any_geo_configured' => $anyGeoConfigured,
+                'is_multi_city' => $isMultiCity,
                 'failure_code' => 'delivery.all_locations_busy',
                 'failure_message' => 'All nearby fulfillment locations are currently at full capacity. Please try again shortly.',
             ];
@@ -941,6 +1014,7 @@ class FulfillmentRouter
             'after_capacity_ids' => $afterCapacityIds,
             'nearest_out_of_area_km' => $nearestOutOfAreaKm,
             'any_geo_configured' => $anyGeoConfigured,
+            'is_multi_city' => $isMultiCity,
             'failure_code' => null,
             'failure_message' => null,
         ];
@@ -1410,8 +1484,13 @@ class FulfillmentRouter
      *
      * @return array<string, mixed>
      */
-    public function evaluatePoolAvailability(Store $originStore, ?CarbonInterface $at = null): array
-    {
+    public function evaluatePoolAvailability(
+        Store $originStore,
+        ?CarbonInterface $at = null,
+        ?string $pincode = null,
+        ?float $lat = null,
+        ?float $lng = null,
+    ): array {
         $availabilityService = app(StoreAvailabilityService::class);
         $originEval = $availabilityService->evaluate($originStore, $at);
         $allowScheduled = $this->allowScheduledOrdersWhenClosed($originStore);
@@ -1460,6 +1539,27 @@ class FulfillmentRouter
                 }
             }
             $pool[] = $node;
+        }
+
+        // Bug A8: Narrow pool by customer geo (when supplied) or by origin city/cluster so a different city's
+        // open store/darkstore never makes a closed city's storefront falsely report "Open Now".
+        if ($pool !== []) {
+            $cleanPin = trim((string) ($pincode ?? ''));
+            $hasCoords = $lat !== null && $lng !== null;
+            if ($cleanPin !== '' || $hasCoords) {
+                $geoFiltered = $this->filterPoolByGeo($pool, $cleanPin, $lat, $lng);
+                $pool = $geoFiltered !== []
+                    ? $geoFiltered
+                    : array_values(array_filter(
+                        $pool,
+                        fn (Store $n): bool => $this->isNodeInSameClusterAsOrigin($originStore, $n, $linkedWarehouseIds),
+                    ));
+            } else {
+                $pool = array_values(array_filter(
+                    $pool,
+                    fn (Store $n): bool => $this->isNodeInSameClusterAsOrigin($originStore, $n, $linkedWarehouseIds),
+                ));
+            }
         }
 
         // Single-store 'stores' mode (or empty pool fallback): return origin store's direct evaluation
@@ -1552,6 +1652,9 @@ class FulfillmentRouter
         iterable $stores,
         ?array $tenantSettingsByTenantId = null,
         ?CarbonInterface $at = null,
+        ?string $pincode = null,
+        ?float $lat = null,
+        ?float $lng = null,
     ): array {
         $storeList = [];
         $tenantIds = [];
@@ -1592,6 +1695,12 @@ class FulfillmentRouter
                 'location_role',
                 'warehouse_type',
                 'accepts_online_orders',
+                'city',
+                'pincode',
+                'lat',
+                'lng',
+                'service_radius_km',
+                'serviceable_pincodes',
                 'timezone',
                 'settings',
                 'status',
@@ -1601,14 +1710,29 @@ class FulfillmentRouter
         /** @var array<string, list<Store>> $onlineByTenant */
         $onlineByTenant = [];
         $hasAnyInStoreHub = false;
+        $allOnlineIds = [];
         foreach ($allOnlineLocations as $loc) {
             $tid = (string) $loc->tenant_id;
             $onlineByTenant[$tid][] = $loc;
+            $allOnlineIds[] = (string) $loc->id;
             if (
                 $this->normalizeRole($loc) === 'warehouse'
                 && (string) ($loc->warehouse_type ?? 'warehouse') === 'in_store_hub'
             ) {
                 $hasAnyInStoreHub = true;
+            }
+        }
+
+        $cleanPin = trim((string) ($pincode ?? ''));
+        $hasCoords = $lat !== null && $lng !== null;
+        /** @var array<string, list<string>> $zonePinsByStore */
+        $zonePinsByStore = [];
+        if ($cleanPin !== '' && $allOnlineIds !== [] && Schema::hasTable('delivery_zones')) {
+            foreach (DB::table('delivery_zones')->whereIn('store_id', $allOnlineIds)->get(['store_id', 'pincode']) as $zr) {
+                $zp = trim((string) ($zr->pincode ?? ''));
+                if ($zp !== '') {
+                    $zonePinsByStore[(string) $zr->store_id][] = $zp;
+                }
             }
         }
 
@@ -1648,6 +1772,7 @@ class FulfillmentRouter
                 : (bool) ($profile['allow_scheduled_orders_when_closed'] ?? ($tSettings['allow_scheduled_orders_when_closed'] ?? false));
             $originEval['allow_scheduled_orders_when_closed'] = $allowScheduled;
 
+            $linkedForOrigin = $linkedByStoreId[$originId] ?? [];
             $pool = [];
             foreach ($onlineByTenant[$tid] ?? [] as $node) {
                 $role = $this->normalizeRole($node);
@@ -1659,11 +1784,28 @@ class FulfillmentRouter
                 }
                 if ($role === 'warehouse') {
                     $wType = (string) ($node->warehouse_type ?? 'warehouse');
-                    if ($wType === 'in_store_hub' && empty($linkedByStoreId[$originId][(string) $node->id])) {
+                    if ($wType === 'in_store_hub' && empty($linkedForOrigin[(string) $node->id])) {
                         continue;
                     }
                 }
                 $pool[] = $node;
+            }
+
+            if ($pool !== []) {
+                if ($cleanPin !== '' || $hasCoords) {
+                    $geoFiltered = $this->filterPoolByGeo($pool, $cleanPin, $lat, $lng, $zonePinsByStore);
+                    $pool = $geoFiltered !== []
+                        ? $geoFiltered
+                        : array_values(array_filter(
+                            $pool,
+                            fn (Store $n): bool => $this->isNodeInSameClusterAsOrigin($originStore, $n, $linkedForOrigin),
+                        ));
+                } else {
+                    $pool = array_values(array_filter(
+                        $pool,
+                        fn (Store $n): bool => $this->isNodeInSameClusterAsOrigin($originStore, $n, $linkedForOrigin),
+                    ));
+                }
             }
 
             if ($pool === [] || ($mode === 'stores' && count($pool) === 1 && (string) $pool[0]->id === $originId)) {
@@ -1870,17 +2012,17 @@ class FulfillmentRouter
         $tz = OrderNumberGenerator::sanitizeTimezone((string) ($node->timezone ?: 'Asia/Kolkata')) ?? 'Asia/Kolkata';
         $now = $at ? Carbon::instance($at)->setTimezone($tz) : Carbon::now($tz);
 
-        // 1. Rich hours_availability panel (manual closed toggle + weekly shifts)
+        // 1. Rich hours_availability panel (manual closed toggle + weekly shifts) — authoritative when configured!
+        // Bug A10: NEVER fall through to stale legacy settings['warehouse']['open_time'|'close_time'] when modern hours_availability exists.
         if (is_array($settings['hours_availability'] ?? null)) {
             $eval = app(StoreAvailabilityService::class)->evaluate($node, $now);
-            if (($eval['open_now'] ?? true) === false) {
-                return false;
-            }
+
+            return (bool) ($eval['open_now'] ?? true);
         }
 
         // 2. Standard settings['hours'] ({ open, close }) — supports overnight spans cleanly
         $legacyHours = is_array($settings['hours'] ?? null) ? $settings['hours'] : null;
-        if ($legacyHours !== null && ! is_array($settings['hours_availability'] ?? null)) {
+        if ($legacyHours !== null) {
             $open = trim((string) ($legacyHours['open'] ?? ''));
             $close = trim((string) ($legacyHours['close'] ?? ''));
             if ($this->isValidClock($open) && $this->isValidClock($close)) {
@@ -2104,6 +2246,7 @@ class FulfillmentRouter
         ?string $failureMessage,
         ?float $nearestOutOfAreaKm,
         bool $anyGeoConfigured,
+        bool $isMultiCity = false,
         bool $useRoadEta = false,
     ): array {
         $winnerId = $winner ? (string) $winner->id : null;
@@ -2130,11 +2273,13 @@ class FulfillmentRouter
             'failure_message' => $failureMessage,
             'nearest_out_of_area_km' => $nearestOutOfAreaKm,
             'any_geo_configured' => $anyGeoConfigured,
+            'is_multi_city' => $isMultiCity,
             'decision_log' => [
                 'evaluated_at' => now()->toIso8601String(),
                 'mode' => $mode,
                 'preference' => $preference,
                 'is_split_order' => false,
+                'is_multi_city' => $isMultiCity,
                 'fulfillment_count' => $winner !== null ? 1 : 0,
                 'customer_pincode' => $cleanPin !== '' ? $cleanPin : null,
                 'customer_lat' => $lat,
@@ -2152,5 +2297,357 @@ class FulfillmentRouter
                 'candidates' => $candidatesLog,
             ],
         ];
+    }
+
+    /**
+     * Determine whether the tenant's active online fulfillment pool spans 2+ cities
+     * (either 2+ distinct non-empty city labels OR any pair of nodes > 60 km apart).
+     *
+     * @param  list<Store>  $pool
+     */
+    private function isPoolMultiCity(array $pool): bool
+    {
+        if (count($pool) < 2) {
+            return false;
+        }
+
+        $cities = [];
+        $coordsList = [];
+        foreach ($pool as $node) {
+            $c = strtolower(trim((string) ($node->city ?? '')));
+            if ($c !== '') {
+                $cities[$c] = true;
+            }
+            $coords = $this->extractNodeCoords($node);
+            if ($coords !== null) {
+                $coordsList[] = $coords;
+            }
+        }
+
+        if (count($cities) >= 2) {
+            return true;
+        }
+
+        $n = count($coordsList);
+        for ($i = 0; $i < $n; $i++) {
+            for ($j = $i + 1; $j < $n; $j++) {
+                if ($this->haversineKm(
+                    $coordsList[$i]['lat'],
+                    $coordsList[$i]['lng'],
+                    $coordsList[$j]['lat'],
+                    $coordsList[$j]['lng'],
+                ) > self::MULTI_CITY_DISTANCE_KM) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether `$node` belongs to the same city/cluster as `$originStore`
+     * (used when evaluating open/closed status without customer coords/pincode and when pairing split-order legs).
+     *
+     * @param  array<string, mixed>  $linkedWarehouseIds
+     */
+    private function isNodeInSameClusterAsOrigin(Store $originStore, Store $node, array $linkedWarehouseIds = []): bool
+    {
+        if ((string) $node->id === (string) $originStore->id) {
+            return true;
+        }
+        if (isset($linkedWarehouseIds[(string) $node->id])) {
+            return true;
+        }
+
+        $oCoords = $this->extractNodeCoords($originStore);
+        $nCoords = $this->extractNodeCoords($node);
+        if ($oCoords !== null && $nCoords !== null) {
+            return $this->haversineKm($oCoords['lat'], $oCoords['lng'], $nCoords['lat'], $nCoords['lng']) <= self::MULTI_CITY_DISTANCE_KM;
+        }
+
+        $oCity = strtolower(trim((string) ($originStore->city ?? '')));
+        $nCity = strtolower(trim((string) ($node->city ?? '')));
+        if ($oCity !== '' && $nCity !== '') {
+            return $oCity === $nCity;
+        }
+
+        return true;
+    }
+
+    /**
+     * Shared Step 2 geo-serviceability filter for `evaluatePoolAvailability` and `evaluatePoolAvailabilityBatch`.
+     *
+     * @param  list<Store>  $pool
+     * @param  array<string, list<string>>|null  $zonePinsByStore
+     * @return list<Store>
+     */
+    private function filterPoolByGeo(
+        array $pool,
+        string $cleanPin,
+        ?float $lat,
+        ?float $lng,
+        ?array $zonePinsByStore = null,
+    ): array {
+        $poolSize = count($pool);
+        $isMultiCity = $this->isPoolMultiCity($pool);
+
+        if ($zonePinsByStore === null) {
+            $zonePinsByStore = [];
+            $poolIds = array_map(static fn (Store $n): string => (string) $n->id, $pool);
+            if ($cleanPin !== '' && $poolIds !== [] && Schema::hasTable('delivery_zones')) {
+                foreach (DB::table('delivery_zones')->whereIn('store_id', $poolIds)->get(['store_id', 'pincode']) as $zr) {
+                    $zp = trim((string) ($zr->pincode ?? ''));
+                    if ($zp !== '') {
+                        $zonePinsByStore[(string) $zr->store_id][] = $zp;
+                    }
+                }
+            }
+        }
+
+        $anyGeoConfigured = false;
+        $nodePinsById = [];
+        $nodeRadiusById = [];
+        $nodeCoordsById = [];
+        $needsGeocode = false;
+        foreach ($pool as $node) {
+            $id = (string) $node->id;
+            $pins = $this->extractNodePincodes($node, $zonePinsByStore[$id] ?? []);
+            $rad = $this->extractNodeRadiusKm($node);
+            $coords = $this->extractNodeCoords($node);
+            $nodePinsById[$id] = $pins;
+            $nodeRadiusById[$id] = $rad;
+            $nodeCoordsById[$id] = $coords;
+            $hasPins = $pins !== [];
+            $hasRad = $rad !== null && $rad > 0.0;
+            if ($hasPins || $hasRad) {
+                $anyGeoConfigured = true;
+            }
+            if ($coords !== null && ($hasRad || (! $hasPins && ($poolSize > 1 || $isMultiCity)))) {
+                $needsGeocode = true;
+            }
+        }
+
+        $hasCustomerCoords = $lat !== null && $lng !== null;
+        $hasGeocodedCoords = false;
+        $effLat = $lat;
+        $effLng = $lng;
+        if ($cleanPin !== '' && ! $hasCustomerCoords && $needsGeocode) {
+            $geo = $this->geocodePincode($cleanPin);
+            if ($geo !== null) {
+                $hasGeocodedCoords = true;
+                $effLat = $geo['lat'];
+                $effLng = $geo['lng'];
+            }
+        }
+
+        $matched = [];
+        foreach ($pool as $node) {
+            $id = (string) $node->id;
+            $coords = $nodeCoordsById[$id];
+            $dist = ($coords !== null && $effLat !== null && $effLng !== null)
+                ? round($this->haversineKm($effLat, $effLng, $coords['lat'], $coords['lng']), 2)
+                : null;
+            if ($this->evaluateNodeServiceability(
+                node: $node,
+                nodePins: $nodePinsById[$id] ?? [],
+                radiusKm: $nodeRadiusById[$id] ?? null,
+                distanceKm: $dist,
+                cleanPin: $cleanPin,
+                hasCustomerCoords: $hasCustomerCoords,
+                hasGeocodedCoords: $hasGeocodedCoords,
+                skipServiceability: false,
+                poolSize: $poolSize,
+                anyGeoConfigured: $anyGeoConfigured,
+                isMultiCity: $isMultiCity,
+            )) {
+                $matched[] = $node;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * Strict multi-city geo-serviceability evaluation for a single fulfillment node (Bugs A2, A3, A4, A6).
+     *
+     * @param  list<string>  $nodePins
+     */
+    private function evaluateNodeServiceability(
+        Store $node,
+        array $nodePins,
+        ?float $radiusKm,
+        ?float $distanceKm,
+        string $cleanPin,
+        bool $hasCustomerCoords,
+        bool $hasGeocodedCoords,
+        bool $skipServiceability,
+        int $poolSize,
+        bool $anyGeoConfigured,
+        bool $isMultiCity,
+    ): bool {
+        $hasCustomerPin = $cleanPin !== '';
+        $hasPincodes = $nodePins !== [];
+        $hasRadius = $radiusKm !== null && $radiusKm > 0.0;
+
+        if ($skipServiceability || (! $hasCustomerPin && ! $hasCustomerCoords)) {
+            return true;
+        }
+
+        // Case 1: Customer provided explicit GPS lat/lng (never let a stale prefilled pincode override a GPS distance mismatch!).
+        if ($hasCustomerCoords) {
+            if ($distanceKm !== null) {
+                if ($hasRadius) {
+                    // Explicit radius is evaluated strictly against GPS distance (Bug A6).
+                    return $distanceKm <= $radiusKm + 0.0001;
+                }
+
+                if ($hasPincodes) {
+                    // Pincode-configured node with coords: enforce multi-location safety radius first so stale pincode cannot bridge cities.
+                    if (($poolSize > 1 || $isMultiCity) && $distanceKm > self::DEFAULT_MULTI_LOCATION_RADIUS_KM + 0.0001) {
+                        return false;
+                    }
+
+                    return $hasCustomerPin
+                        ? in_array($cleanPin, $nodePins, true)
+                        : ($distanceKm <= self::DEFAULT_MULTI_LOCATION_RADIUS_KM + 0.0001);
+                }
+
+                // Unconfigured node (neither radius nor pincodes): enforce 25 km safety guard in multi-location / geo-configured tenants (Bug A2).
+                if ($poolSize > 1 || $anyGeoConfigured || $isMultiCity) {
+                    return $distanceKm <= self::DEFAULT_MULTI_LOCATION_RADIUS_KM + 0.0001;
+                }
+
+                return true;
+            }
+
+            // Node has NO coordinates while customer sent GPS
+            if ($hasPincodes) {
+                if ($hasCustomerPin) {
+                    return in_array($cleanPin, $nodePins, true);
+                }
+
+                // Bug A4: GPS-only customer vs pincode-only unlocated node must fail closed.
+                return false;
+            }
+
+            if ($hasRadius || ($anyGeoConfigured && ($poolSize > 1 || $isMultiCity))) {
+                return false;
+            }
+
+            return true;
+        }
+
+        // Case 2: Customer provided PINCODE ONLY (no GPS lat/lng).
+        if ($hasPincodes && in_array($cleanPin, $nodePins, true)) {
+            return true;
+        }
+
+        if ($hasPincodes) {
+            // Node has explicit serviceable pincodes and customer's pincode is not among them.
+            // If node also configured a radius and we successfully geocoded the pincode, check radius strictly.
+            if ($hasRadius && $hasGeocodedCoords && $distanceKm !== null) {
+                return $distanceKm <= $radiusKm + 0.0001;
+            }
+
+            return false;
+        }
+
+        // Node has NO explicit serviceable_pincodes: check store's own pincode as a baseline match.
+        $storeOwnPin = trim((string) ($node->pincode ?? ''));
+        if ($storeOwnPin !== '' && $storeOwnPin === $cleanPin) {
+            return true;
+        }
+
+        // If geocoding resolved the customer's pincode, evaluate radius (or 25 km multi-location safety guard).
+        if ($hasGeocodedCoords && $distanceKm !== null) {
+            $effectiveRadiusKm = $hasRadius
+                ? $radiusKm
+                : (($poolSize > 1 || $anyGeoConfigured || $isMultiCity) ? self::DEFAULT_MULTI_LOCATION_RADIUS_KM : null);
+
+            return $effectiveRadiusKm === null || ($distanceKm <= $effectiveRadiusKm + 0.0001);
+        }
+
+        // Bug A3: Without geocoded coords, a radius-only or multi-city/geo-configured node must NEVER blindly match another city's pincode!
+        if ($hasRadius || $anyGeoConfigured || $isMultiCity) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Cached Google Geocoding lookup for pincode-only checkout/serviceability.
+     *
+     * @return array{lat: float, lng: float}|null
+     */
+    private function geocodePincode(string $cleanPin): ?array
+    {
+        if ($cleanPin === '') {
+            return null;
+        }
+
+        $cacheKey = 'fulfillment:geocode:pin:'.strtolower($cleanPin);
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached) && isset($cached['lat'], $cached['lng'])) {
+                return ['lat' => (float) $cached['lat'], 'lng' => (float) $cached['lng']];
+            }
+            if ($cached === false) {
+                return null;
+            }
+        } catch (\Throwable) {
+        }
+
+        $apiKey = PlatformConfig::mapsServerKey();
+        if ($apiKey === null || $apiKey === '' || (app()->runningUnitTests() && ! $this->isHttpFaked())) {
+            return null;
+        }
+
+        try {
+            $resp = Http::timeout(2.5)->get(self::GEOCODE_URL, [
+                'components' => 'postal_code:'.$cleanPin.'|country:IN',
+                'key' => $apiKey,
+            ]);
+            if ($resp->successful()) {
+                $loc = $resp->json('results.0.geometry.location');
+                if (is_array($loc) && is_numeric($loc['lat'] ?? null) && is_numeric($loc['lng'] ?? null)) {
+                    $coords = ['lat' => (float) $loc['lat'], 'lng' => (float) $loc['lng']];
+                    try {
+                        Cache::put($cacheKey, $coords, 86400 * 30);
+                    } catch (\Throwable) {
+                    }
+
+                    return $coords;
+                }
+            }
+            try {
+                Cache::put($cacheKey, false, 3600);
+            } catch (\Throwable) {
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
+    private function isHttpFaked(): bool
+    {
+        try {
+            $factory = Http::getFacadeRoot();
+            if (! is_object($factory)) {
+                return false;
+            }
+            $ref = new \ReflectionObject($factory);
+            if ($ref->hasProperty('stubCallbacks')) {
+                $prop = $ref->getProperty('stubCallbacks');
+                $stubs = $prop->getValue($factory);
+
+                return $stubs instanceof Collection && $stubs->isNotEmpty();
+            }
+        } catch (\Throwable) {
+        }
+
+        return false;
     }
 }

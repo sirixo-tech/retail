@@ -9,6 +9,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -48,13 +49,32 @@ class GiftCardController
 
         $cards = $query->limit(200)->get()->map(fn ($c): array => $this->giftCards->presentCard($c))->values()->all();
 
+        $now = now();
+        $totalCards = (int) DB::table('gift_cards')->where('tenant_id', $tenantId)->count();
+        $activeAgg = DB::table('gift_cards')
+            ->where('tenant_id', $tenantId)
+            ->where('status', 'active')
+            ->where(function ($q) use ($now): void {
+                $q->whereNull('expires_at')->orWhere('expires_at', '>=', $now);
+            })
+            ->selectRaw('COUNT(*) as active_cards, COALESCE(SUM(balance_paise), 0) as outstanding_liability_paise')
+            ->first();
+
+        $txnAgg = DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->selectRaw("
+                COALESCE(SUM(CASE WHEN type IN ('issue', 'topup') THEN amount_paise ELSE 0 END), 0) as total_issued_paise,
+                COALESCE(SUM(CASE WHEN type = 'redeem' THEN amount_paise ELSE 0 END), 0) as gross_redeemed_paise,
+                COALESCE(SUM(CASE WHEN type = 'refund_restore' THEN amount_paise ELSE 0 END), 0) as total_restored_paise
+            ")
+            ->first();
+
         $summary = [
-            'total_cards' => count($cards),
-            'active_cards' => count(array_filter($cards, static fn (array $c): bool => $c['status'] === 'active')),
-            'outstanding_liability_paise' => (int) array_sum(array_map(
-                static fn (array $c): int => $c['status'] === 'active' ? (int) $c['balance_paise'] : 0,
-                $cards
-            )),
+            'total_cards' => $totalCards,
+            'active_cards' => (int) ($activeAgg->active_cards ?? 0),
+            'total_issued_paise' => (int) ($txnAgg->total_issued_paise ?? 0),
+            'total_redeemed_paise' => max(0, (int) ($txnAgg->gross_redeemed_paise ?? 0) - (int) ($txnAgg->total_restored_paise ?? 0)),
+            'outstanding_liability_paise' => (int) ($activeAgg->outstanding_liability_paise ?? 0),
         ];
 
         return ApiResponse::ok([
@@ -120,8 +140,8 @@ class GiftCardController
         ]);
 
         $res = $this->giftCards->lookup($tenantId, $data['code'], $data['pin'] ?? null);
-        if (! $res['valid']) {
-            return ApiResponse::error('gift_card.invalid', (string) ($res['error'] ?? 'Invalid gift card.'), 422, $res);
+        if (! empty($res['not_found'])) {
+            return ApiResponse::error('gift_card.not_found', (string) ($res['error'] ?? 'Gift card code not found.'), 404);
         }
 
         return ApiResponse::ok($res);
@@ -229,6 +249,9 @@ class GiftCardController
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
         app(TenantContext::class)->setTenantId((string) $store->tenant_id);
+        if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
+            return ApiResponse::error('gift_voucher.disabled', 'Gift cards are currently disabled for this store.', 422);
+        }
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32'],

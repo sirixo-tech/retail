@@ -169,9 +169,15 @@ class OrderTaxCalculator
             );
 
             $itemHsn = $this->readAttr($item, 'hsn_code');
-            $hsn = ($taxClass && ! empty($taxClass->hsn))
-                ? (string) $taxClass->hsn
-                : (is_string($itemHsn) && $itemHsn !== '' ? $itemHsn : null);
+            $explicitHsn = isset($line['hsn_snapshot']) && is_string($line['hsn_snapshot']) && trim($line['hsn_snapshot']) !== ''
+                ? trim($line['hsn_snapshot'])
+                : (isset($line['hsn']) && is_string($line['hsn']) && trim($line['hsn']) !== ''
+                    ? trim($line['hsn'])
+                    : null);
+            $hsn = $explicitHsn
+                ?? (($taxClass && ! empty($taxClass->hsn))
+                    ? (string) $taxClass->hsn
+                    : (is_string($itemHsn) && $itemHsn !== '' ? $itemHsn : null));
 
             $prepared[] = [
                 'gross_paise' => $grossPaise,
@@ -181,7 +187,8 @@ class OrderTaxCalculator
             ];
         }
 
-        // Section 15(3) CGST Act: distribute commercial + loyalty discount proportionally across product lines BEFORE tax.
+        // Section 15(3) CGST Act: distribute commercial discounts (promo + coupon) proportionally across product lines BEFORE tax.
+        // Loyalty point redemptions are applied post-tax on BOTH POS & Online channels (Q2 = Option A).
         $effectiveDiscount = min(max(0, $discountPaise), $totalGrossPaise);
         $remainingDiscount = $effectiveDiscount;
         $lastIndex = count($prepared) - 1;
@@ -369,19 +376,6 @@ class OrderTaxCalculator
     {
         if (is_array($addressSnapshot) && array_key_exists('is_tax_inclusive', $addressSnapshot)) {
             return (bool) $addressSnapshot['is_tax_inclusive'];
-        }
-
-        $settings = is_array($store->settings) ? $store->settings : [];
-        $onlineSettings = is_array($settings['online_store'] ?? null) ? $settings['online_store'] : [];
-        $taxSettings = is_array($onlineSettings['taxSettings'] ?? null) ? $onlineSettings['taxSettings'] : [];
-        $taxRates = $onlineSettings['taxRates'] ?? [];
-        $firstTaxRate = ! empty($taxRates) && is_array($taxRates) ? ($taxRates[0] ?? null) : null;
-
-        if (array_key_exists('inclusiveInMrp', $taxSettings)) {
-            return $taxSettings['inclusiveInMrp'] !== false;
-        }
-        if (is_array($firstTaxRate) && array_key_exists('inclusiveInMrp', $firstTaxRate)) {
-            return $firstTaxRate['inclusiveInMrp'] !== false;
         }
 
         return $store->gst_pricing_mode !== 'exclusive';

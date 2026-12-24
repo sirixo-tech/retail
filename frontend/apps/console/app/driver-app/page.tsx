@@ -179,6 +179,8 @@ type DriverOrder = {
   delivery_staff_name: string | null;
   customer_name: string;
   customer_phone: string;
+  masked_calling_enabled?: boolean;
+  can_call_customer?: boolean;
   address: string;
   city: string;
   pincode: string;
@@ -958,6 +960,16 @@ export default function DriverPwaPage() {
   const [failExtraNote, setFailExtraNote] = useState<string>("");
   const [failError, setFailError] = useState<string | null>(null);
 
+  // Masked Branded Calling state
+  const [callingOrderId, setCallingOrderId] = useState<string | null>(null);
+  const [maskedCallModal, setMaskedCallModal] = useState<{
+    orderNumber: string;
+    mode: string;
+    brandName?: string | null;
+    virtualNumber?: string | null;
+    message?: string | null;
+  } | null>(null);
+
   // Customer Chat Drawer
   const [chatOrder, setChatOrder] = useState<DriverOrder | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -1557,6 +1569,68 @@ export default function DriverPwaPage() {
       await fetchDriverFeed(undefined, true);
     } catch {
       // Offer already skipped locally
+    }
+  }
+
+  async function handleCallCustomer(order: DriverOrder) {
+    if (callingOrderId === order.id) return;
+    setCallingOrderId(order.id);
+    try {
+      const res = await apiRequest<{
+        data?: {
+          mode?: string;
+          virtual_number?: string | null;
+          fallback_phone?: string | null;
+          brand_name?: string | null;
+          message?: string | null;
+        };
+        mode?: string;
+        virtual_number?: string | null;
+        fallback_phone?: string | null;
+        brand_name?: string | null;
+        message?: string | null;
+      }>("POST", `/api/v1/driver-pwa/orders/${encodeURIComponent(order.id)}/call-customer`, {}, driverToken);
+
+      const payload = res.data ?? res;
+      const mode = String(payload?.mode || "click_to_call").toLowerCase();
+      const virtualNumber = payload?.virtual_number ?? null;
+      const fallbackPhone = payload?.fallback_phone ?? null;
+      const brandName = payload?.brand_name ?? null;
+      const serverMessage = payload?.message ?? null;
+
+      if (mode === "virtual_number" && virtualNumber) {
+        toast.info("Dialing protected company delivery number...");
+        setMaskedCallModal({
+          orderNumber: order.number,
+          mode,
+          brandName,
+          virtualNumber,
+          message: serverMessage || "Dial the company delivery number below to connect safely with the customer.",
+        });
+        window.location.href = `tel:${virtualNumber}`;
+        return;
+      }
+
+      if ((mode === "direct" || mode === "fallback") && fallbackPhone) {
+        window.location.href = `tel:${fallbackPhone}`;
+        return;
+      }
+
+      toast.success("Connecting via Company Delivery Line — answer the incoming call...");
+      setMaskedCallModal({
+        orderNumber: order.number,
+        mode,
+        brandName,
+        virtualNumber,
+        message:
+          serverMessage ||
+          "Connecting via Company Delivery Line — answer the incoming call on your registered mobile to bridge with the customer.",
+      });
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : "Could not connect masked delivery call.";
+      toast.error(msg);
+    } finally {
+      setCallingOrderId(null);
     }
   }
 
@@ -2256,11 +2330,26 @@ export default function DriverPwaPage() {
                       <h3 className="mt-2.5 text-lg font-semibold text-slate-900">
                         {focusedOrder.customer_name}
                       </h3>
-                      {focusedOrder.customer_phone ? (
-                        <p className="mt-0.5 text-[12.5px] font-medium text-slate-500">
-                          {focusedOrder.customer_phone}
-                        </p>
-                      ) : null}
+                      {(() => {
+                        const isMaskedLine =
+                          Boolean(focusedOrder.masked_calling_enabled) ||
+                          (Boolean(focusedOrder.can_call_customer) &&
+                            (!focusedOrder.customer_phone || focusedOrder.customer_phone.includes("*"))) ||
+                          Boolean(focusedOrder.customer_phone && focusedOrder.customer_phone.includes("*"));
+                        if (isMaskedLine) {
+                          return (
+                            <p className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11.5px] font-semibold text-emerald-700">
+                              <ShieldCheck size={12} />
+                              <span>Protected Customer Line</span>
+                            </p>
+                          );
+                        }
+                        return focusedOrder.customer_phone ? (
+                          <p className="mt-0.5 text-[12.5px] font-medium text-slate-500">
+                            {focusedOrder.customer_phone}
+                          </p>
+                        ) : null;
+                      })()}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
@@ -2272,15 +2361,43 @@ export default function DriverPwaPage() {
                       >
                         <MessageSquare size={17} />
                       </button>
-                      {focusedOrder.customer_phone ? (
-                        <a
-                          href={`tel:${focusedOrder.customer_phone}`}
-                          className="flex size-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700"
-                          title="Call Customer"
-                        >
-                          <Phone size={17} />
-                        </a>
-                      ) : null}
+                      {(() => {
+                        const isMaskedLine =
+                          Boolean(focusedOrder.masked_calling_enabled) ||
+                          (Boolean(focusedOrder.can_call_customer) &&
+                            (!focusedOrder.customer_phone || focusedOrder.customer_phone.includes("*"))) ||
+                          Boolean(focusedOrder.customer_phone && focusedOrder.customer_phone.includes("*"));
+                        const canCall =
+                          focusedOrder.can_call_customer !== false &&
+                          (isMaskedLine || Boolean(focusedOrder.customer_phone));
+                        if (!canCall) return null;
+                        if (isMaskedLine) {
+                          return (
+                            <button
+                              type="button"
+                              disabled={callingOrderId === focusedOrder.id}
+                              onClick={() => void handleCallCustomer(focusedOrder)}
+                              className="flex size-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                              title="Call Customer via Company Delivery Line"
+                            >
+                              {callingOrderId === focusedOrder.id ? (
+                                <RefreshCw size={16} className="animate-spin" />
+                              ) : (
+                                <Phone size={17} />
+                              )}
+                            </button>
+                          );
+                        }
+                        return (
+                          <a
+                            href={`tel:${focusedOrder.customer_phone}`}
+                            className="flex size-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700"
+                            title="Call Customer"
+                          >
+                            <Phone size={17} />
+                          </a>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -3574,6 +3691,72 @@ export default function DriverPwaPage() {
                 <span>
                   {actionBusyId === failModalOrder.id ? "Submitting..." : "Confirm Failed Delivery"}
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Masked Branded Delivery Call Connecting Modal */}
+      {maskedCallModal ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+                  <Phone size={20} />
+                </div>
+                <div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
+                    <ShieldCheck size={11} />
+                    Protected Company Line
+                  </span>
+                  <h3 className="mt-0.5 text-[15.5px] font-bold text-slate-900">
+                    {maskedCallModal.brandName || "Company Delivery Line"}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMaskedCallModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <p className="text-[13px] leading-relaxed text-slate-600">
+              {maskedCallModal.message ||
+                "Connecting via Company Delivery Line — answer the incoming call to speak with the customer."}
+            </p>
+
+            {maskedCallModal.virtualNumber ? (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-center">
+                <p className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-700">
+                  Order #{maskedCallModal.orderNumber} · Company Line
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900">
+                  {maskedCallModal.virtualNumber}
+                </p>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              {maskedCallModal.virtualNumber ? (
+                <a
+                  href={`tel:${maskedCallModal.virtualNumber}`}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-[13px] font-semibold text-white shadow-sm hover:bg-emerald-700"
+                >
+                  <Phone size={14} />
+                  <span>Dial Now</span>
+                </a>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setMaskedCallModal(null)}
+                className="h-10 rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                Done
               </button>
             </div>
           </div>

@@ -8,6 +8,7 @@ use App\Modules\Promotions\Models\Promotion;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 /**
  * Shared Supermarket & Q-Commerce Promotions Engine:
@@ -60,12 +61,21 @@ class PromotionEngineService
         if ($cartSubtotalPaise <= 0) {
             return $empty;
         }
+        $totalItemCount = (float) array_sum(array_column($normalizedLines, 'qty'));
 
         $cleanCode = $couponCode !== null ? strtoupper(trim($couponCode)) : '';
 
-        $candidates = Promotion::query()
+        $candidateQuery = Promotion::query()
             ->where('tenant_id', $tenantId)
-            ->where('is_active', true)
+            ->where('is_active', true);
+
+        if (Schema::hasColumn('promotions', 'status')) {
+            $candidateQuery->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', 'active');
+            });
+        }
+
+        $candidates = $candidateQuery
             ->orderBy('priority')
             ->orderBy('created_at')
             ->get();
@@ -77,7 +87,7 @@ class PromotionEngineService
         $eligibleEvaluations = [];
 
         foreach ($candidates as $promo) {
-            if (! $this->matchesEligibility($promo, $storeId, $channel, $cleanCode, $cartSubtotalPaise, $now, $localNow)) {
+            if (! $this->matchesEligibility($promo, $tenantId, $storeId, $channel, $cleanCode, $cartSubtotalPaise, $totalItemCount, $customerId, $now, $localNow)) {
                 continue;
             }
 
@@ -232,12 +242,18 @@ class PromotionEngineService
     }
 
     /**
-     * Increment redemption counts for applied promotions after an order/sale commits.
+     * Increment redemption counts and persist per-customer redemption audit rows
+     * for applied promotions after an order/sale commits.
      *
      * @param  list<array<string, mixed>>  $appliedPromotions
      */
-    public function recordRedemptions(array $appliedPromotions): void
-    {
+    public function recordRedemptions(
+        array $appliedPromotions,
+        ?string $tenantId = null,
+        ?string $customerId = null,
+        ?string $orderId = null,
+        ?string $saleId = null,
+    ): void {
         if (! Schema::hasTable('promotions') || $appliedPromotions === []) {
             return;
         }
@@ -245,20 +261,63 @@ class PromotionEngineService
             static fn (array $p): string => (string) ($p['id'] ?? ''),
             $appliedPromotions
         ))));
-        if ($ids !== []) {
-            DB::table('promotions')->whereIn('id', $ids)->increment('redemption_count', 1, ['updated_at' => now()]);
+        if ($ids === []) {
+            return;
+        }
+
+        $now = now();
+        DB::table('promotions')->whereIn('id', $ids)->increment('redemption_count', 1, ['updated_at' => $now]);
+
+        if (Schema::hasTable('promotion_redemptions')) {
+            $tenantByPromoId = ($tenantId !== null && $tenantId !== '')
+                ? []
+                : DB::table('promotions')->whereIn('id', $ids)->pluck('tenant_id', 'id')->all();
+
+            foreach ($appliedPromotions as $ap) {
+                $promoId = (string) ($ap['id'] ?? '');
+                if ($promoId === '') {
+                    continue;
+                }
+                $resolvedTenantId = ($tenantId !== null && $tenantId !== '')
+                    ? $tenantId
+                    : (string) ($tenantByPromoId[$promoId] ?? '');
+                if ($resolvedTenantId === '') {
+                    continue;
+                }
+                DB::table('promotion_redemptions')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $resolvedTenantId,
+                    'promotion_id' => $promoId,
+                    'customer_id' => ($customerId !== null && $customerId !== '') ? $customerId : null,
+                    'order_id' => ($orderId !== null && $orderId !== '') ? $orderId : null,
+                    'sale_id' => ($saleId !== null && $saleId !== '') ? $saleId : null,
+                    'discount_paise' => max(0, (int) ($ap['discount_paise'] ?? 0)),
+                    'created_at' => $now,
+                ]);
+            }
         }
     }
 
     private function matchesEligibility(
         Promotion $promo,
+        string $tenantId,
         string $storeId,
         string $channel,
         string $cleanCode,
         int $cartSubtotalPaise,
+        float $totalItemCount,
+        ?string $customerId,
         Carbon $now,
         Carbon $localNow,
     ): bool {
+        // Status check: never apply draft or paused promotions
+        if (! $promo->is_active) {
+            return false;
+        }
+        if ($promo->status !== null && $promo->status !== '' && $promo->status !== 'active') {
+            return false;
+        }
+
         // Code check: null/empty = auto-apply; otherwise must match provided code
         $promoCode = $promo->code !== null ? strtoupper(trim((string) $promo->code)) : '';
         if ($promoCode !== '' && $promoCode !== $cleanCode) {
@@ -285,9 +344,35 @@ class PromotionEngineService
             return false;
         }
 
-        // Minimum cart check
+        // Minimum cart & minimum item count checks
         if ((int) $promo->min_cart_paise > 0 && $cartSubtotalPaise < (int) $promo->min_cart_paise) {
             return false;
+        }
+        if ($promo->min_item_count !== null && (int) $promo->min_item_count > 0 && $totalItemCount < (float) $promo->min_item_count) {
+            return false;
+        }
+
+        // Global redemption cap check
+        if ($promo->max_redemptions !== null && (int) $promo->max_redemptions > 0 && (int) $promo->redemption_count >= (int) $promo->max_redemptions) {
+            return false;
+        }
+
+        // Per-customer redemption limit check
+        if (
+            $promo->per_customer_limit !== null
+            && (int) $promo->per_customer_limit > 0
+            && $customerId !== null
+            && $customerId !== ''
+            && Schema::hasTable('promotion_redemptions')
+        ) {
+            $usedByCustomer = DB::table('promotion_redemptions')
+                ->where('tenant_id', $tenantId)
+                ->where('promotion_id', $promo->id)
+                ->where('customer_id', $customerId)
+                ->count();
+            if ($usedByCustomer >= (int) $promo->per_customer_limit) {
+                return false;
+            }
         }
 
         // Day-of-week check (0=Sun..6=Sat)
@@ -340,7 +425,34 @@ class PromotionEngineService
         $buyQty = max(1, (int) ceil((float) ($promo->buy_qty ?: 1)));
         $getQty = max(1, (int) ceil((float) ($promo->get_qty ?: 1)));
 
-        if ($type === 'bogo' || ($type === 'buy_x_get_y' && $getScope === 'same')) {
+        if ($type === 'discount') {
+            $eligibleTotal = (int) array_sum(array_column($buyLines, 'line_total_paise'));
+            if ($eligibleTotal > 0) {
+                $fixedPaise = (int) ($promo->discount_amount_paise ?? 0);
+                if (($promo->discount_type ?? null) === 'fixed' && $fixedPaise > 0) {
+                    $discount = min($eligibleTotal, $fixedPaise);
+                    $remaining = $discount;
+                    $lastIdx = count($buyLines) - 1;
+                    foreach ($buyLines as $idx => $l) {
+                        $ld = $idx === $lastIdx
+                            ? min($remaining, (int) $l['line_total_paise'])
+                            : min($remaining, (int) round(($l['line_total_paise'] / $eligibleTotal) * $discount));
+                        $remaining -= $ld;
+                        if ($ld > 0) {
+                            $lineDiscounts[$l['store_item_id']] = ($lineDiscounts[$l['store_item_id']] ?? 0) + $ld;
+                        }
+                    }
+                } else {
+                    $discount = (int) round(($eligibleTotal * $bps) / 10000);
+                    foreach ($buyLines as $l) {
+                        $ld = (int) round(($l['line_total_paise'] * $bps) / 10000);
+                        if ($ld > 0) {
+                            $lineDiscounts[$l['store_item_id']] = ($lineDiscounts[$l['store_item_id']] ?? 0) + $ld;
+                        }
+                    }
+                }
+            }
+        } elseif ($type === 'bogo' || ($type === 'buy_x_get_y' && $getScope === 'same')) {
             // Same-pool BOGO / Buy X Get Y: every (buyQty + getQty) units gets getQty cheapest units discounted
             $units = [];
             foreach ($buyLines as $l) {
@@ -467,12 +579,28 @@ class PromotionEngineService
                 $discount = max(0, $bundleOriginal - ($bundles * $bundlePricePaise));
             }
         } elseif ($type === 'happy_hour') {
-            $scopeSubtotal = array_sum(array_column($buyLines, 'line_total_paise'));
-            $discount = (int) round(($scopeSubtotal * $bps) / 10000);
-            foreach ($buyLines as $l) {
-                $ld = (int) round(($l['line_total_paise'] * $bps) / 10000);
-                if ($ld > 0) {
-                    $lineDiscounts[$l['store_item_id']] = $ld;
+            $scopeSubtotal = (int) array_sum(array_column($buyLines, 'line_total_paise'));
+            $fixedPaise = (int) ($promo->discount_amount_paise ?? 0);
+            if ($scopeSubtotal > 0 && ($promo->discount_type ?? null) === 'fixed' && $fixedPaise > 0) {
+                $discount = min($scopeSubtotal, $fixedPaise);
+                $remaining = $discount;
+                $lastIdx = count($buyLines) - 1;
+                foreach ($buyLines as $idx => $l) {
+                    $ld = $idx === $lastIdx
+                        ? min($remaining, (int) $l['line_total_paise'])
+                        : min($remaining, (int) round(($l['line_total_paise'] / $scopeSubtotal) * $discount));
+                    $remaining -= $ld;
+                    if ($ld > 0) {
+                        $lineDiscounts[$l['store_item_id']] = ($lineDiscounts[$l['store_item_id']] ?? 0) + $ld;
+                    }
+                }
+            } else {
+                $discount = (int) round(($scopeSubtotal * $bps) / 10000);
+                foreach ($buyLines as $l) {
+                    $ld = (int) round(($l['line_total_paise'] * $bps) / 10000);
+                    if ($ld > 0) {
+                        $lineDiscounts[$l['store_item_id']] = $ld;
+                    }
                 }
             }
         } elseif ($type === 'cart_threshold_freebie') {

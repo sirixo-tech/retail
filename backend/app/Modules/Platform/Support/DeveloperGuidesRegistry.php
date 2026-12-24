@@ -709,7 +709,7 @@ final class DeveloperGuidesRegistry
                         'title' => 'Process partial/full sale return & credit note',
                         'method' => 'POST',
                         'path' => '/api/v1/sales/{sale}/returns',
-                        'notes' => 'Restocks returned quantities and records cash, wallet, or original-mode refund.',
+                        'notes' => 'Restocks returned quantities and records cash, gift card, or original-mode refund.',
                         'sample_headers' => ['Idempotency-Key' => '<uuid-v7>'],
                     ],
                     [

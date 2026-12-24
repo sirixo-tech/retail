@@ -14,8 +14,7 @@ export type FleetVehicleStatus = "idle" | "in_transit" | "delayed" | "maintenanc
 export type FleetTripKind =
   | "customer_delivery"
   | "branch_replenishment"
-  | "mixed"
-  | "morning_subscription";
+  | "mixed";
 
 export type FleetTripStatus = "planned" | "in_transit" | "delayed" | "on_hold" | "completed" | "cancelled";
 
@@ -23,8 +22,7 @@ export type FleetStopType =
   | "hub_pickup"
   | "customer_order"
   | "branch_transfer"
-  | "org_indent"
-  | "subscription_drop";
+  | "org_indent";
 
 export type FleetStopStatus = "pending" | "en_route" | "arrived" | "completed" | "delayed" | "skipped" | "on_hold";
 

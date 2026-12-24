@@ -360,7 +360,7 @@ class ComprehensivePlatformFlowsTest extends TestCase
                     'enabled' => true,
                     'returnWindowDays' => 7,
                     'allowedRequestTypes' => ['return_refund', 'refund_only'],
-                    'allowedRefundMethods' => ['original_gateway', 'store_wallet'],
+                    'allowedRefundMethods' => ['original_gateway', 'upi'],
                     'eligibleOrderStatuses' => ['delivered', 'completed'],
                     'requirePhotoEvidence' => false,
                     'requireCustomerNote' => true,
@@ -372,7 +372,7 @@ class ComprehensivePlatformFlowsTest extends TestCase
         $pubRet = $this->postJson("/api/v1/public/stores/{$ctx['slug']}/orders/{$orderNumber}/returns", [
             'phone' => '9123456789',
             'reason_code' => 'damaged_item',
-            'refund_method' => 'store_credit_khata',
+            'refund_method' => 'upi',
             'customer_notes' => 'One bag leaked',
             'lines' => [['store_item_id' => $itemId, 'qty' => 2]],
         ])->assertCreated();
@@ -389,7 +389,7 @@ class ComprehensivePlatformFlowsTest extends TestCase
             ->assertJsonPath('data.status', 'approved');
 
         $this->postJson("/api/v1/order-returns/{$returnId}/inspect-refund", [
-            'refund_method' => 'store_credit_khata',
+            'refund_method' => 'upi',
             'refund_amount_paise' => 30000,
             'lines' => [[
                 'line_id' => $returnLineId,
@@ -408,8 +408,6 @@ class ComprehensivePlatformFlowsTest extends TestCase
             'sale_id' => $saleId,
             'total_paise' => 30000,
         ]);
-        // Legacy store_credit_khata refund normalizes to store_wallet -> credits full ₹300 (30000 paise) directly to customer wallet
-        $this->assertSame(30000, (int) (DB::table('customer_wallets')->where('customer_id', $customerId)->value('balance_paise') ?? 0));
     }
 
     public function test_ai_status_support_voice_agent_and_admin_chat_endpoints(): void

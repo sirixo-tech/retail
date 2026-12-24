@@ -1164,7 +1164,10 @@ class GlobalShopperController extends Controller
                     'invoice_url' => "/api/v1/public/stores/{$storeSlug}/orders/{$orderId}/invoice-pdf?tracking_token={$invoiceTrackingToken}",
                     'delivery_status' => $driverMeta['delivery_status'] ?? ($order->delivery_status ?? (($order->fulfillment ?? 'delivery') === 'delivery' ? 'unassigned' : 'not_applicable')),
                     'delivery_staff_name' => $driverMeta['delivery_staff_name'] ?? ($order->delivery_staff_name ?? null),
-                    'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : ($order->delivery_staff_phone ?? null),
+                    'delivery_staff_phone' => $driverMeta ? $driverMeta['delivery_staff_phone'] : null,
+                    'masked_calling_enabled' => (bool) ($driverMeta['masked_calling_enabled'] ?? false),
+                    'can_call_driver' => (bool) ($driverMeta['can_call_driver'] ?? false),
+                    'brand_caller_id' => $driverMeta['brand_caller_id'] ?? null,
                     'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'] ?? null,
                     'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'] ?? null,
                     'driver_lat' => $driverMeta['driver_lat'] ?? null,
@@ -1198,13 +1201,11 @@ class GlobalShopperController extends Controller
                 return [
                     'total_points' => 0,
                     'total_points_value_paise' => 0,
-                    'total_wallet_paise' => 0,
                     'stores' => [],
                 ];
             }
 
             $tenantIds = $linkedCustomers->pluck('tenant_id')->map(static fn ($id): string => (string) $id)->unique()->all();
-            $customerIds = $linkedCustomers->pluck('id')->map(static fn ($id): string => (string) $id)->all();
 
             $storesByTenant = Store::query()
                 ->withoutGlobalScopes()
@@ -1220,23 +1221,12 @@ class GlobalShopperController extends Controller
                 ->unique('tenant_id')
                 ->keyBy('tenant_id');
 
-            $walletsByCustomer = Schema::hasTable('customer_wallets')
-                ? DB::table('customer_wallets')
-                    ->whereIn('customer_id', $customerIds)
-                    ->get(['tenant_id', 'customer_id', 'balance_paise'])
-                    ->mapWithKeys(static fn ($w): array => [
-                        ((string) $w->tenant_id).':'.((string) $w->customer_id) => (int) $w->balance_paise,
-                    ])
-                : collect();
-
             $totalPoints = 0;
             $totalPointsValuePaise = 0;
-            $totalWalletPaise = 0;
             $cards = [];
 
             foreach ($linkedCustomers as $cust) {
                 $tenantId = (string) $cust->tenant_id;
-                $customerId = (string) $cust->id;
                 /** @var Store|null $store */
                 $store = $storesByTenant->get($tenantId);
                 if (! $store) {
@@ -1261,12 +1251,10 @@ class GlobalShopperController extends Controller
                 $paisePerPoint = max(1, (int) ($program['redeemPaisePerPoint'] ?? 100));
                 $points = max(0, (int) ($cust->loyalty_points ?? 0));
                 $pointsValuePaise = $points * $paisePerPoint;
-                $walletBalancePaise = (int) ($walletsByCustomer->get($tenantId.':'.$customerId) ?? 0);
                 $enrolled = ! empty($cust->loyalty_enrolled_at);
 
                 $totalPoints += $points;
                 $totalPointsValuePaise += $pointsValuePaise;
-                $totalWalletPaise += $walletBalancePaise;
 
                 $cards[] = [
                     'store_id' => (string) $store->id,
@@ -1284,7 +1272,6 @@ class GlobalShopperController extends Controller
                     'points_balance' => $points,
                     'points_value_paise' => $pointsValuePaise,
                     'redeem_paise_per_point' => $paisePerPoint,
-                    'wallet_balance_paise' => $walletBalancePaise,
                     'tier_name' => $enrolled ? 'Member' : null,
                     'enrolled' => $enrolled,
                     'loyalty_enabled' => ! empty($program['enabled']) && ! empty($program['onlineEnabled']),
@@ -1294,7 +1281,6 @@ class GlobalShopperController extends Controller
             return [
                 'total_points' => $totalPoints,
                 'total_points_value_paise' => $totalPointsValuePaise,
-                'total_wallet_paise' => $totalWalletPaise,
                 'stores' => $cards,
             ];
         });
@@ -1531,10 +1517,6 @@ class GlobalShopperController extends Controller
                 }
                 if (! empty($blockers['open_returns_count'])) {
                     $blockerMessages[] = "{$storeLabel}: {$blockers['open_returns_count']} open return request(s)";
-                }
-                if (! empty($blockers['wallet_balance_paise'])) {
-                    $rs = number_format(((int) $blockers['wallet_balance_paise']) / 100, 2);
-                    $blockerMessages[] = "{$storeLabel}: ₹{$rs} remaining wallet balance";
                 }
             }
         });

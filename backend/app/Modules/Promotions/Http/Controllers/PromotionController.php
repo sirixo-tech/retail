@@ -32,6 +32,9 @@ class PromotionController
         if ($request->filled('promo_type')) {
             $query->where('promo_type', (string) $request->query('promo_type'));
         }
+        if ($request->filled('status')) {
+            $query->where('status', (string) $request->query('status'));
+        }
         if ($request->filled('is_active')) {
             $query->where('is_active', $request->boolean('is_active'));
         }
@@ -39,6 +42,28 @@ class PromotionController
         $rows = $query->get()->values()->all();
 
         return ApiResponse::ok($rows);
+    }
+
+    /**
+     * GET /api/v1/promotions/{promotion}
+     */
+    public function show(Request $request, string $promotion): JsonResponse
+    {
+        $tenantId = $this->tenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
+
+        $model = Promotion::query()
+            ->where('tenant_id', $tenantId)
+            ->where('id', $promotion)
+            ->first();
+
+        if (! $model) {
+            return ApiResponse::error('resource.not_found', 'Promotion not found.', 404);
+        }
+
+        return ApiResponse::ok($model);
     }
 
     /**
@@ -53,8 +78,12 @@ class PromotionController
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160'],
+            'description' => ['nullable', 'string', 'max:2000'],
             'code' => ['nullable', 'string', 'max:40'],
             'promo_type' => ['required', 'string', Rule::in(Promotion::PROMO_TYPES)],
+            'status' => ['nullable', 'string', Rule::in(Promotion::STATUSES)],
+            'discount_type' => ['nullable', 'string', Rule::in(Promotion::DISCOUNT_TYPES)],
+            'discount_amount_paise' => ['nullable', 'integer', 'min:0'],
             'channels' => ['nullable', 'array'],
             'channels.*' => ['string', Rule::in(Promotion::CHANNELS)],
             'store_ids' => ['nullable', 'array'],
@@ -70,7 +99,10 @@ class PromotionController
             'get_discount_bps' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'slab_tiers_json' => ['nullable', 'array'],
             'min_cart_paise' => ['nullable', 'integer', 'min:0'],
+            'min_item_count' => ['nullable', 'integer', 'min:1'],
             'max_discount_paise' => ['nullable', 'integer', 'min:0'],
+            'max_redemptions' => ['nullable', 'integer', 'min:1'],
+            'per_customer_limit' => ['nullable', 'integer', 'min:1'],
             'days_of_week' => ['nullable', 'array'],
             'days_of_week.*' => ['integer', 'min:0', 'max:6'],
             'start_time' => ['nullable', 'string', 'max:8'],
@@ -90,11 +122,27 @@ class PromotionController
             return ApiResponse::error('conflict.duplicate_code', "Promotion code '{$code}' already exists.", 422);
         }
 
+        if (isset($data['status']) && $data['status'] !== '') {
+            $status = (string) $data['status'];
+            $isActive = $status === 'active';
+        } else {
+            $isActive = (bool) ($data['is_active'] ?? true);
+            $status = $isActive ? 'active' : 'paused';
+        }
+
+        $defaultBps = $data['promo_type'] === 'discount' && ($data['discount_type'] ?? null) === 'fixed' ? 0 : 10000;
+
         $promo = Promotion::query()->create([
             'tenant_id' => $tenantId,
             'name' => trim($data['name']),
+            'description' => isset($data['description']) && trim((string) $data['description']) !== ''
+                ? trim((string) $data['description'])
+                : null,
             'code' => $code,
             'promo_type' => $data['promo_type'],
+            'status' => $status,
+            'discount_type' => $data['discount_type'] ?? null,
+            'discount_amount_paise' => $data['discount_amount_paise'] ?? null,
             'channels' => $data['channels'] ?? ['all'],
             'store_ids' => $data['store_ids'] ?? null,
             'buy_scope' => $data['buy_scope'] ?? 'any',
@@ -103,10 +151,13 @@ class PromotionController
             'get_scope' => $data['get_scope'] ?? 'same',
             'get_target_ids' => $data['get_target_ids'] ?? null,
             'get_qty' => (float) ($data['get_qty'] ?? 1),
-            'get_discount_bps' => (int) ($data['get_discount_bps'] ?? 10000),
+            'get_discount_bps' => (int) ($data['get_discount_bps'] ?? $defaultBps),
             'slab_tiers_json' => $data['slab_tiers_json'] ?? null,
             'min_cart_paise' => (int) ($data['min_cart_paise'] ?? 0),
+            'min_item_count' => $data['min_item_count'] ?? null,
             'max_discount_paise' => $data['max_discount_paise'] ?? null,
+            'max_redemptions' => $data['max_redemptions'] ?? null,
+            'per_customer_limit' => $data['per_customer_limit'] ?? null,
             'days_of_week' => $data['days_of_week'] ?? null,
             'start_time' => $data['start_time'] ?? null,
             'end_time' => $data['end_time'] ?? null,
@@ -114,7 +165,7 @@ class PromotionController
             'ends_at' => $data['ends_at'] ?? null,
             'priority' => (int) ($data['priority'] ?? 10),
             'stackable' => (bool) ($data['stackable'] ?? false),
-            'is_active' => (bool) ($data['is_active'] ?? true),
+            'is_active' => $isActive,
             'redemption_count' => 0,
         ]);
 
@@ -138,8 +189,12 @@ class PromotionController
 
         $data = $request->validate([
             'name' => ['sometimes', 'string', 'max:160'],
+            'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'code' => ['sometimes', 'nullable', 'string', 'max:40'],
             'promo_type' => ['sometimes', 'string', Rule::in(Promotion::PROMO_TYPES)],
+            'status' => ['sometimes', 'nullable', 'string', Rule::in(Promotion::STATUSES)],
+            'discount_type' => ['sometimes', 'nullable', 'string', Rule::in(Promotion::DISCOUNT_TYPES)],
+            'discount_amount_paise' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'channels' => ['sometimes', 'nullable', 'array'],
             'channels.*' => ['string', Rule::in(Promotion::CHANNELS)],
             'store_ids' => ['sometimes', 'nullable', 'array'],
@@ -153,7 +208,10 @@ class PromotionController
             'get_discount_bps' => ['sometimes', 'integer', 'min:0', 'max:10000'],
             'slab_tiers_json' => ['sometimes', 'nullable', 'array'],
             'min_cart_paise' => ['sometimes', 'integer', 'min:0'],
+            'min_item_count' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'max_discount_paise' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'max_redemptions' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'per_customer_limit' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'days_of_week' => ['sometimes', 'nullable', 'array'],
             'start_time' => ['sometimes', 'nullable', 'string', 'max:8'],
             'end_time' => ['sometimes', 'nullable', 'string', 'max:8'],
@@ -164,10 +222,37 @@ class PromotionController
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
+        if (array_key_exists('name', $data)) {
+            $data['name'] = trim((string) $data['name']);
+        }
+        if (array_key_exists('description', $data)) {
+            $data['description'] = $data['description'] !== null && trim((string) $data['description']) !== ''
+                ? trim((string) $data['description'])
+                : null;
+        }
         if (array_key_exists('code', $data)) {
             $data['code'] = $data['code'] !== null && trim((string) $data['code']) !== ''
                 ? strtoupper(trim((string) $data['code']))
                 : null;
+
+            if (
+                $data['code'] !== null
+                && Promotion::query()
+                    ->where('tenant_id', $tenantId)
+                    ->where('code', $data['code'])
+                    ->where('id', '!=', $model->id)
+                    ->exists()
+            ) {
+                return ApiResponse::error('conflict.duplicate_code', "Promotion code '{$data['code']}' already exists.", 422);
+            }
+        }
+
+        if (array_key_exists('status', $data) && $data['status'] !== null && $data['status'] !== '') {
+            $data['is_active'] = ($data['status'] === 'active');
+        } elseif (array_key_exists('is_active', $data)) {
+            $data['status'] = $data['is_active']
+                ? 'active'
+                : ($model->status === 'draft' ? 'draft' : 'paused');
         }
 
         $model->fill($data);
@@ -195,10 +280,16 @@ class PromotionController
             return ApiResponse::error('resource.not_found', 'Promotion not found.', 404);
         }
 
-        $model->is_active = $request->has('is_active') ? $request->boolean('is_active') : ! $model->is_active;
+        $nextActive = $request->has('is_active') ? $request->boolean('is_active') : ! $model->is_active;
+        $model->is_active = $nextActive;
+        $model->status = $nextActive ? 'active' : 'paused';
         $model->save();
 
-        return ApiResponse::ok(['id' => (string) $model->id, 'is_active' => (bool) $model->is_active]);
+        return ApiResponse::ok([
+            'id' => (string) $model->id,
+            'is_active' => (bool) $model->is_active,
+            'status' => (string) $model->status,
+        ]);
     }
 
     /**
@@ -235,6 +326,9 @@ class PromotionController
         $rows = Promotion::query()
             ->where('tenant_id', $store->tenant_id)
             ->where('is_active', true)
+            ->where(function ($q): void {
+                $q->whereNull('status')->orWhere('status', 'active');
+            })
             ->where(function ($q) use ($now): void {
                 $q->whereNull('starts_at')->orWhere('starts_at', '<=', $now);
             })
@@ -244,6 +338,9 @@ class PromotionController
             ->orderBy('priority')
             ->get()
             ->filter(function (Promotion $p) use ($store): bool {
+                if ($p->max_redemptions !== null && (int) $p->max_redemptions > 0 && (int) $p->redemption_count >= (int) $p->max_redemptions) {
+                    return false;
+                }
                 $channels = is_array($p->channels) && $p->channels !== [] ? $p->channels : ['all'];
                 if (! in_array('all', $channels, true) && ! in_array('online', $channels, true)) {
                     return false;
@@ -255,8 +352,12 @@ class PromotionController
             ->map(static fn (Promotion $p): array => [
                 'id' => (string) $p->id,
                 'name' => (string) $p->name,
+                'description' => $p->description ? (string) $p->description : null,
                 'code' => $p->code,
                 'promo_type' => (string) $p->promo_type,
+                'status' => (string) ($p->status ?? 'active'),
+                'discount_type' => $p->discount_type ? (string) $p->discount_type : null,
+                'discount_amount_paise' => $p->discount_amount_paise !== null ? (int) $p->discount_amount_paise : null,
                 'auto_applied' => empty($p->code),
                 'buy_scope' => (string) $p->buy_scope,
                 'buy_target_ids' => $p->buy_target_ids,
@@ -267,6 +368,7 @@ class PromotionController
                 'get_discount_bps' => (int) $p->get_discount_bps,
                 'slab_tiers_json' => $p->slab_tiers_json,
                 'min_cart_paise' => (int) $p->min_cart_paise,
+                'min_item_count' => $p->min_item_count !== null ? (int) $p->min_item_count : null,
                 'max_discount_paise' => $p->max_discount_paise,
                 'days_of_week' => $p->days_of_week,
                 'start_time' => $p->start_time,

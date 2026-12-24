@@ -18,13 +18,19 @@ use RuntimeException;
 class InvoiceOrder
 {
     /** @var list<string> */
-    private const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe', 'wallet'];
+    private const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe'];
 
     public function __construct(private ReserveStock $reservations, private PostLoyalty $loyalty) {}
 
     public function applies(object $order, string $to): bool
     {
         $method = (string) ($order->payment_method ?? '');
+        $fullyPaidByGiftCard = (string) ($order->payment_status ?? '') === 'captured'
+            && (int) ($order->gift_card_discount_paise ?? 0) >= (int) ($order->total_paise ?? 0)
+            && (int) ($order->total_paise ?? 0) > 0;
+        if ($fullyPaidByGiftCard && $to === 'accepted') {
+            return true;
+        }
         if ($method === 'cod') {
             return in_array($to, ['delivered', 'picked_up'], true);
         }
@@ -86,11 +92,21 @@ class InvoiceOrder
                 if ($item && $lineCost === 0 && $comboStock->isCombo($item)) {
                     $lineCost = $comboStock->computeComponentCostPaise($item, (string) $dispatchStore->id);
                 }
-                $taxInputs[] = [
+                $lineInput = [
                     'item' => $item,
                     'qty' => $qty,
                     'unit_price_paise' => $unit,
                 ];
+                if (property_exists($line, 'gst_bps') && $line->gst_bps !== null) {
+                    $lineInput['gst_bps'] = (int) $line->gst_bps;
+                }
+                if (property_exists($line, 'cess_bps') && $line->cess_bps !== null) {
+                    $lineInput['cess_bps'] = (int) $line->cess_bps;
+                }
+                if (property_exists($line, 'hsn_snapshot') && is_string($line->hsn_snapshot) && trim($line->hsn_snapshot) !== '') {
+                    $lineInput['hsn_snapshot'] = trim($line->hsn_snapshot);
+                }
+                $taxInputs[] = $lineInput;
                 $lineMeta[] = [
                     'item_id' => $line->store_item_id,
                     'name' => $line->name_snapshot,
@@ -104,12 +120,18 @@ class InvoiceOrder
             $packagingFee = max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0));
             $tipPaise = max(0, (int) ($lockedOrder->tip_paise ?? ($snapshot['tip_paise'] ?? 0)));
 
-            // R2-H15: Use canonical OrderTaxCalculator so Final Tax Invoice === PlaceOrder === StorefrontCartQuoteAction
+            // Q2 = Option A: Pass ONLY commercial discounts (promo + coupon) pre-tax; loyalty is deducted post-tax!
+            $loyaltyDiscountPaise = max(0, (int) ($snapshot['loyalty_discount_paise'] ?? 0));
+            $preTaxCommercialDiscountPaise = array_key_exists('commercial_discount_paise', $snapshot)
+                ? max(0, (int) $snapshot['commercial_discount_paise'])
+                : max(0, (int) ($lockedOrder->discount_paise ?? 0) - $loyaltyDiscountPaise);
+
+            // R2-H15 + M5: Use canonical OrderTaxCalculator so Final Tax Invoice === PlaceOrder === StorefrontCartQuoteAction
             // with round_off_paise === 0 across 0%/5%/12%/18%/28% GST, Cess, inclusive/exclusive, and interstate IGST.
             $taxCalc = app(OrderTaxCalculator::class)->calculate(
                 store: $store,
                 lines: $taxInputs,
-                discountPaise: (int) ($lockedOrder->discount_paise ?? 0),
+                discountPaise: $preTaxCommercialDiscountPaise,
                 deliveryFeePaise: $delivery,
                 packagingFeePaise: $packagingFee,
                 dispatchStore: $dispatchStore,
@@ -203,8 +225,9 @@ class InvoiceOrder
             }
 
             $computed = $subtotal + $cgst + $sgst + $igst + $cessTotal;
+            $expectedAfterLoyalty = max(0, $computed - $loyaltyDiscountPaise);
             $total = (int) $lockedOrder->total_paise;
-            $roundOff = $total - $computed;
+            $roundOff = $total - $expectedAfterLoyalty;
 
             $series = DB::table('invoice_series')->where('store_id', $store->id)->lockForUpdate()->first();
             if (! $series) {
@@ -322,15 +345,36 @@ class InvoiceOrder
 
             $this->reservations->convert($lockedOrder);
 
-            DB::table('sale_payments')->insert([
-                'id' => (string) Str::uuid7(),
-                'sale_id' => $newSaleId,
-                'method' => (string) ($lockedOrder->payment_method ?: 'cod'),
-                'amount_paise' => $total,
-                'change_paise' => 0,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            // M4 #7: Split sale_payments accurately into `gift_voucher` + remaining tender so Tally XML & Cash Flow reports match reality.
+            $giftCardPaise = min($total, max(0, (int) ($lockedOrder->gift_card_discount_paise ?? 0)));
+            $remainingTenderPaise = max(0, $total - $giftCardPaise);
+            $hasRefCol = Schema::hasColumn('sale_payments', 'reference');
+            if ($giftCardPaise > 0) {
+                $gcPayRow = [
+                    'id' => (string) Str::uuid7(),
+                    'sale_id' => $newSaleId,
+                    'method' => 'gift_voucher',
+                    'amount_paise' => $giftCardPaise,
+                    'change_paise' => 0,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+                if ($hasRefCol && ! empty($snapshot['gift_card_code'])) {
+                    $gcPayRow['reference'] = mb_substr((string) $snapshot['gift_card_code'], 0, 120);
+                }
+                DB::table('sale_payments')->insert($gcPayRow);
+            }
+            if ($remainingTenderPaise > 0 || $giftCardPaise === 0) {
+                DB::table('sale_payments')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'sale_id' => $newSaleId,
+                    'method' => (string) ($lockedOrder->payment_method ?: 'cod'),
+                    'amount_paise' => $remainingTenderPaise,
+                    'change_paise' => 0,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
             $this->link($lockedOrder, $newSaleId);
 
             $loyaltyService = app(LoyaltyProgramService::class);
@@ -404,61 +448,6 @@ class InvoiceOrder
         return $saleId;
     }
 
-    private function normalizeStateCode(string $rawState, string $gstin = ''): string
-    {
-        $cleanGstin = strtoupper(trim($gstin));
-        if (strlen($cleanGstin) >= 2 && ctype_digit(substr($cleanGstin, 0, 2))) {
-            return substr($cleanGstin, 0, 2);
-        }
-
-        $clean = strtoupper(trim($rawState));
-        if ($clean === '') {
-            return '';
-        }
-        $digits = preg_replace('/\D+/', '', $clean) ?? '';
-        if (strlen($digits) >= 2) {
-            return substr($digits, 0, 2);
-        }
-
-        $map = [
-            'JK' => '01', 'JAMMU AND KASHMIR' => '01',
-            'HP' => '02', 'HIMACHAL PRADESH' => '02',
-            'PB' => '03', 'PUNJAB' => '03',
-            'CH' => '04', 'CHANDIGARH' => '04',
-            'UK' => '05', 'UTTARAKHAND' => '05',
-            'HR' => '06', 'HARYANA' => '06',
-            'DL' => '07', 'DELHI' => '07', 'NEW DELHI' => '07',
-            'RJ' => '08', 'RAJASTHAN' => '08',
-            'UP' => '09', 'UTTAR PRADESH' => '09',
-            'BR' => '10', 'BIHAR' => '10',
-            'SK' => '11', 'SIKKIM' => '11',
-            'AR' => '12', 'ARUNACHAL PRADESH' => '12',
-            'NL' => '13', 'NAGALAND' => '13',
-            'MN' => '14', 'MANIPUR' => '14',
-            'MZ' => '15', 'MIZORAM' => '15',
-            'TR' => '16', 'TRIPURA' => '16',
-            'ML' => '17', 'MEGHALAYA' => '17',
-            'AS' => '18', 'ASSAM' => '18',
-            'WB' => '19', 'WEST BENGAL' => '19',
-            'JH' => '20', 'JHARKHAND' => '20',
-            'OR' => '21', 'OD' => '21', 'ODISHA' => '21',
-            'CG' => '22', 'CHHATTISGARH' => '22',
-            'MP' => '23', 'MADHYA PRADESH' => '23',
-            'GJ' => '24', 'GUJARAT' => '24',
-            'MH' => '27', 'MAHARASHTRA' => '27',
-            'KA' => '29', 'KARNATAKA' => '29',
-            'GA' => '30', 'GOA' => '30',
-            'KL' => '32', 'KERALA' => '32',
-            'TN' => '33', 'TAMIL NADU' => '33',
-            'PY' => '34', 'PUDUCHERRY' => '34',
-            'TS' => '36', 'TG' => '36', 'TELANGANA' => '36',
-            'AP' => '37', 'ANDHRA PRADESH' => '37',
-            'LA' => '38', 'LADAKH' => '38',
-        ];
-
-        return $map[$clean] ?? $clean;
-    }
-
     private function link(object $order, string $saleId): void
     {
         DB::table('orders')->where('id', $order->id)->update([
@@ -466,10 +455,5 @@ class InvoiceOrder
             'payment_status' => 'captured',
             'updated_at' => now(),
         ]);
-    }
-
-    private function catalog(string $name): string
-    {
-        return DB::getDriverName() === 'pgsql' ? 'catalog.'.$name : 'catalog_'.$name;
     }
 }

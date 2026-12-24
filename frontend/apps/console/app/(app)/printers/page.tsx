@@ -42,11 +42,14 @@ import {
   discoverLocalAgentPrinters,
   getAgentStatusDetails,
   getCloudAgentStatus,
+  initiatePrintAgentHandoff,
   pushPrintJobsDirect,
+  queryLocalNetworkPermission,
   wakeLocalAgent,
   type AgentStatusDetails,
   type CloudAgentStatusDetails,
   type DiscoveredLocalPrinter,
+  type LocalNetworkPermissionState,
   type PrintJobItem,
 } from "../../lib/print-transport";
 
@@ -226,6 +229,8 @@ export default function PrintersPage() {
     online: false,
     discovered_printers: [],
   });
+  const [lnaPermission, setLnaPermission] =
+    useState<LocalNetworkPermissionState>("unsupported");
   const [checkingAgent, setCheckingAgent] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
   const [storedDeviceToken, setStoredDeviceToken] = useState("");
@@ -282,21 +287,26 @@ export default function PrintersPage() {
       const qStore = params.get("store_id");
       if (qDept) setHighlightDeptId(qDept);
       if (qStore) setQueryStoreId(qStore);
+      void queryLocalNetworkPermission().then(setLnaPermission);
     }
   }, []);
 
   const refreshAgent = useCallback(
-    async (overrideStoreId?: string) => {
+    async (overrideStoreId?: string, options?: { interactive?: boolean }) => {
       setCheckingAgent(true);
       try {
         const targetStore = overrideStoreId ?? storeId ?? "";
-        const [local, cloud] = await Promise.all([
-          getAgentStatusDetails(1500),
+        const [local, cloud, perm] = await Promise.all([
+          getAgentStatusDetails(
+            options?.interactive ? { timeoutMs: 15000, interactive: true } : 1500,
+          ),
           targetStore
             ? getCloudAgentStatus(targetStore)
             : Promise.resolve<CloudAgentStatusDetails>({ online: false, discovered_printers: [] }),
+          queryLocalNetworkPermission(),
         ]);
         setAgentDetails(local);
+        setLnaPermission(perm);
         if (targetStore) {
           setCloudAgent(cloud);
         }
@@ -304,7 +314,7 @@ export default function PrintersPage() {
         if (typeof window !== "undefined") {
           setStoredDeviceToken(window.localStorage.getItem(DEVICE_TOKEN_KEY) || "");
         }
-        return { local, cloud };
+        return { local, cloud, lnaPermission: perm };
       } finally {
         setCheckingAgent(false);
       }
@@ -375,7 +385,7 @@ export default function PrintersPage() {
         store.location_role === "warehouse" || store.type === "warehouse" ? "warehouse" : "store",
       );
 
-      const [printerRes, deptRes, terminalRes, agent, cloudStatus] = await Promise.all([
+      const [printerRes, deptRes, terminalRes, agent, cloudStatus, perm] = await Promise.all([
         fetch(`/api/v1/printers?store_id=${encodeURIComponent(store.id)}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -391,6 +401,7 @@ export default function PrintersPage() {
         }),
         getAgentStatusDetails(1500),
         getCloudAgentStatus(store.id),
+        queryLocalNetworkPermission(),
       ]);
 
       if (printerRes.ok) {
@@ -410,6 +421,7 @@ export default function PrintersPage() {
       }
       setAgentDetails(agent);
       setCloudAgent(cloudStatus);
+      setLnaPermission(perm);
       setLastCheckedAt(new Date());
       void loadPrintQueue(store.id);
     } finally {
@@ -774,8 +786,13 @@ export default function PrintersPage() {
   }
 
   /**
-   * One-Screen Pairing: checks local agent (127.0.0.1 & localhost) -> generates 4-digit code ->
-   * exchanges for device_token -> authorizes local agent -> verifies live handshake.
+   * One-Screen Pairing:
+   *  1. If Chrome Local Network Access is not denied, try direct browser pairing
+   *     (`authorizeLocalAgent` with interactive 15s timeout so Chrome's LNA prompt never aborts early).
+   *  2. If direct localhost fetch fails or is blocked (Chrome LNA denied, Safari, Brave, Firefox, etc.),
+   *     automatically initiate a 1-click Instant Handoff Popup (`127.0.0.1:19100/handoff`) and poll
+   *     `refreshAgent(storeId)` every 1500ms for up to 15s until Cloud heartbeat comes online.
+   *  3. Only fall back to showing the CLI command if the handoff popup is blocked or fails to report online.
    */
   async function pairThisComputer() {
     if (!storeId) {
@@ -785,100 +802,185 @@ export default function PrintersPage() {
     setPairingBusy(true);
     setPairingMessage(null);
     try {
-      const { local: status } = await refreshAgent(storeId);
-      const fingerprint = status.fingerprint || `web-host-${storeCode || "store"}`;
+      const currentLna = await queryLocalNetworkPermission();
+      setLnaPermission(currentLna);
 
-      // Step 1: Request 4-digit pairing code from cloud backend
-      const codeRes = await fetch("/api/v1/printers/pair-code", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-XSRF-TOKEN": csrf(),
-        },
-        body: JSON.stringify({ store_id: storeId, agent_fingerprint: fingerprint }),
-      });
-      const codeBody = (await codeRes.json().catch(() => null)) as {
-        data?: { code?: string };
-        error?: { message?: string };
-      } | null;
-      if (!codeRes.ok || !codeBody?.data?.code) {
-        setPairingMessage({
-          tone: "error",
-          text: codeBody?.error?.message || "Could not initiate pairing session with server.",
+      let mintedDeviceToken = storedDeviceToken;
+      let lastDirectAuthError: string | null = null;
+      let directHttpError = false;
+
+      const mintCliDeviceToken = async (fingerprint: string): Promise<string | null> => {
+        const codeRes = await fetch("/api/v1/printers/pair-code", {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrf(),
+          },
+          body: JSON.stringify({ store_id: storeId, agent_fingerprint: fingerprint }),
         });
-        return;
-      }
-      const generatedCode = String(codeBody.data.code);
-      setPairCode(generatedCode);
-
-      // Step 2: Immediately authorize pairing code on server to receive device_token
-      const pairRes = await fetch("/api/v1/printers/pair", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-XSRF-TOKEN": csrf(),
-        },
-        body: JSON.stringify({
-          code: generatedCode,
-          store_id: storeId,
-          agent_fingerprint: fingerprint,
-        }),
-      });
-      const pairBody = (await pairRes.json().catch(() => null)) as {
-        data?: { device_token?: string };
-        error?: { message?: string };
-      } | null;
-      if (!pairRes.ok || !pairBody?.data?.device_token) {
-        setPairingMessage({
-          tone: "error",
-          text: pairBody?.error?.message || "Could not authorize pairing code on server.",
-        });
-        return;
-      }
-
-      const tokenVal = String(pairBody.data.device_token);
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem(DEVICE_TOKEN_KEY, tokenVal);
-      }
-      setStoredDeviceToken(tokenVal);
-
-      // Step 3: Push credentials to local Print Agent (automatically tries 127.0.0.1:27182 & localhost:27182)
-      const authResult = await authorizeLocalAgent({
-        device_token: tokenVal,
-        cloud_api_url: window.location.origin,
-        agent_scope: "store",
-      });
-
-      if (authResult.ok) {
-        // Step 4: Verify live handshake (both local & cloud heartbeat)
-        const { local: verified } = await refreshAgent(storeId);
-        if (verified.online && verified.authorized) {
+        const codeBody = (await codeRes.json().catch(() => null)) as {
+          data?: { code?: string };
+          error?: { message?: string };
+        } | null;
+        if (!codeRes.ok || !codeBody?.data?.code) {
           setPairingMessage({
-            tone: "ok",
-            text: `Paired & verified live handshake with Print Agent v${verified.version || "2.3"} on ${authResult.baseUrl || "127.0.0.1:27182"} (scope: ${verified.scope || "store"}).`,
+            tone: "error",
+            text: codeBody?.error?.message || "Could not initiate pairing session with server.",
           });
-          showToast("This computer is paired for silent thermal printing.", "ok");
-          void load();
-        } else {
+          return null;
+        }
+        const generatedCode = String(codeBody.data.code);
+        setPairCode(generatedCode);
+
+        const pairRes = await fetch("/api/v1/printers/pair", {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrf(),
+          },
+          body: JSON.stringify({
+            code: generatedCode,
+            store_id: storeId,
+            agent_fingerprint: fingerprint,
+          }),
+        });
+        const pairBody = (await pairRes.json().catch(() => null)) as {
+          data?: { device_token?: string };
+          error?: { message?: string };
+        } | null;
+        if (!pairRes.ok || !pairBody?.data?.device_token) {
+          setPairingMessage({
+            tone: "error",
+            text: pairBody?.error?.message || "Could not authorize pairing code on server.",
+          });
+          return null;
+        }
+
+        const tokenVal = String(pairBody.data.device_token);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(DEVICE_TOKEN_KEY, tokenVal);
+        }
+        setStoredDeviceToken(tokenVal);
+        mintedDeviceToken = tokenVal;
+        return tokenVal;
+      };
+
+      const defaultFingerprint = agentDetails.fingerprint || `web-host-${storeCode || "store"}`;
+
+      // Path A: Try direct localhost browser pairing when LNA is not explicitly denied
+      if (currentLna !== "denied") {
+        const tokenVal = await mintCliDeviceToken(defaultFingerprint);
+        if (!tokenVal) {
+          return;
+        }
+
+        const authResult = await authorizeLocalAgent(
+          {
+            device_token: tokenVal,
+            cloud_api_url: window.location.origin,
+            agent_scope: "store",
+          },
+          { interactive: true, timeoutMs: 15000 },
+        );
+
+        const postAuthLna = await queryLocalNetworkPermission();
+        setLnaPermission(postAuthLna);
+
+        if (authResult.ok) {
+          const { local: verified } = await refreshAgent(storeId);
+          if (verified.online && verified.authorized) {
+            setPairingMessage({
+              tone: "ok",
+              text: `Paired & verified live handshake with Print Agent v${verified.version || "2.3"} on ${authResult.baseUrl || "127.0.0.1:27182"} (scope: ${verified.scope || "store"}).`,
+            });
+            showToast("This computer is paired for silent thermal printing.", "ok");
+            void load();
+            return;
+          }
           setPairingMessage({
             tone: "warn",
             text: "Device token pushed to local Print Agent, but handshake status did not confirm yet. Click Check status to verify.",
           });
+          return;
+        }
+
+        directHttpError = authResult.reason === "http_error";
+        lastDirectAuthError = authResult.error || null;
+      }
+
+      // Path B: Automatic Zero-Browser-Permission 1-Click Instant Handoff Popup
+      const handoff = await initiatePrintAgentHandoff(storeId, csrf());
+      let handoffFailureReason: string | null = null;
+
+      if (handoff.ok && handoff.handoff_code) {
+        const cloudOrigin = handoff.cloud_url || window.location.origin;
+        const handoffUrl =
+          handoff.handoff_url_19100 ||
+          `http://127.0.0.1:19100/handoff?cloud=${encodeURIComponent(cloudOrigin)}&handoff=${encodeURIComponent(handoff.handoff_code)}`;
+
+        const popup = window.open(
+          handoffUrl,
+          "selfx-print-agent-handoff",
+          "width=440,height=380,resizable=yes,scrollbars=yes",
+        );
+
+        if (popup) {
+          setPairingMessage({
+            tone: "warn",
+            text: "Instant Handoff popup opened — waiting for Print Agent on 127.0.0.1:19100 to complete Cloud pairing...",
+          });
+
+          const deadline = Date.now() + 15000;
+          let pairedOverCloud = false;
+          while (Date.now() < deadline) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+            const { cloud } = await refreshAgent(storeId);
+            if (cloud.online) {
+              pairedOverCloud = true;
+              break;
+            }
+          }
+
+          if (pairedOverCloud) {
+            try {
+              if (!popup.closed) popup.close();
+            } catch {
+              // ignore cross-origin window close restrictions
+            }
+            setPairingMessage({
+              tone: "ok",
+              text: "Paired via Print Agent Handoff — printers detected over Cloud!",
+            });
+            showToast("Paired via Print Agent Handoff — printers detected over Cloud!", "ok");
+            void load();
+            return;
+          }
+
+          handoffFailureReason =
+            "Instant Handoff popup opened, but Print Agent did not report online over Cloud within 15s.";
+        } else {
+          handoffFailureReason =
+            "Your browser blocked the Instant Handoff popup window (127.0.0.1:19100).";
         }
       } else {
-        setHeadlessOpen(true);
-        setPairingMessage({
-          tone: "warn",
-          text:
-            authResult.reason === "http_error" && authResult.error
-              ? `Cloud token created, but local Print Agent rejected authorization (${authResult.error}). Run the Quick connect command below in Terminal.`
-              : "Cloud token created, but Print Agent is not running on this computer yet (or your browser blocked localhost access). Start Print Agent using the 1-line installer below, then paste the Quick connect command — status will turn green automatically.",
-        });
+        handoffFailureReason = handoff.error || "Could not initiate Print Agent Handoff.";
       }
+
+      // Path C: Fallback to CLI Quick Connect command (only if direct pairing & handoff did not complete)
+      if (!mintedDeviceToken) {
+        await mintCliDeviceToken(defaultFingerprint);
+      }
+      setHeadlessOpen(true);
+      setPairingMessage({
+        tone: "warn",
+        text: directHttpError && lastDirectAuthError
+          ? `Local Print Agent rejected direct authorization (${lastDirectAuthError}), and Instant Handoff did not confirm (${handoffFailureReason}). Run the Quick connect command below in Terminal.`
+          : `${handoffFailureReason} Ensure SelfX Print Agent is running on this computer (or open Local Agent UI at 127.0.0.1:19100), or paste the Quick connect command below — status will turn green automatically.`,
+      });
     } finally {
       setPairingBusy(false);
     }
@@ -1426,6 +1528,21 @@ export default function PrintersPage() {
           </span>
         </div>
 
+        {/* Chrome 142+ Local Network Access Denied Banner */}
+        {lnaPermission === "denied" && !effectiveAgentPaired ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/80 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="leading-relaxed">
+                Chrome is blocking direct localhost access for this site — click{" "}
+                <strong>Pair This Computer</strong> (uses Instant Handoff Popup with zero Chrome
+                settings needed), or click the site settings icon left of the URL bar →{" "}
+                <strong>Local network access</strong> → <strong>Allow</strong>.
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {/* Domain Mismatch Banner (e.g., local agent pointed at localhost while browsing live domain) */}
         {cloudDomainMismatch ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/80 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100">
@@ -1515,9 +1632,21 @@ export default function PrintersPage() {
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {!effectiveAgentPaired || lnaPermission === "denied" ? (
+              <a
+                href="http://127.0.0.1:19100"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
+                title="Open local SelfX Print Agent UI directly on 127.0.0.1:19100"
+              >
+                <ExternalLink size={12} className="text-muted" />
+                <span>Open Local Agent UI (127.0.0.1:19100)</span>
+              </a>
+            ) : null}
             <button
               type="button"
-              onClick={() => void refreshAgent()}
+              onClick={() => void refreshAgent(undefined, { interactive: true })}
               disabled={checkingAgent}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-60"
               title="Re-check local Print Agent status"

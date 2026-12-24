@@ -131,7 +131,7 @@ function canCancelOrder(ord: any): boolean {
 function formatPaymentMethodLabel(method?: string | null): string {
   const m = String(method || "cod").trim().toLowerCase();
   if (m === "cod" || m === "cash") return "COD";
-  if (m === "wallet" || m === "store_wallet") return "Store Wallet";
+  if (m === "gift_voucher" || m === "gift_card") return "Paid via Gift Card";
   if (m === "upi" || m === "phonepe" || m === "gpay" || m === "paytm") return "UPI";
   if (m === "razorpay" || m === "stripe" || m === "card" || m === "online") return "Online";
   if (m === "credit" || m === "store_credit") return "Store Credit";

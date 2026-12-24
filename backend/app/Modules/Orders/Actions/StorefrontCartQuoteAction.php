@@ -120,7 +120,6 @@ class StorefrontCartQuoteAction
         $onlineSettings = is_array($store->settings['online_store'] ?? null) ? $store->settings['online_store'] : [];
         $basics = is_array($onlineSettings['basics'] ?? null) ? $onlineSettings['basics'] : [];
         $shipping = is_array($onlineSettings['shipping'] ?? null) ? $onlineSettings['shipping'] : [];
-        $taxSettings = is_array($onlineSettings['taxSettings'] ?? null) ? $onlineSettings['taxSettings'] : [];
         $loyaltyProgram = is_array($onlineSettings['loyalty'] ?? null) ? $onlineSettings['loyalty'] : [];
 
         // Resolve fulfillment mode & eligible locations via unified FulfillmentRouter for 100% parity with PlaceOrder.
@@ -419,37 +418,8 @@ class StorefrontCartQuoteAction
             }
         }
 
-        // Loyalty preview (STRICTLY for authenticated AND opted-in enrolled customer & aligned 1:1 with PlaceOrder via LoyaltyProgramService!)
-        $loyaltyService = app(LoyaltyProgramService::class);
-        $resolvedLoyalty = $loyaltyService->effectiveOnlineProgram($store);
-        $loyaltyDiscountPaise = 0;
-        $loyaltyAppliedPoints = 0;
-        $loyaltyAvailablePoints = 0;
-        $loyaltyEnrolled = $authenticatedCustomer !== null && ! empty($authenticatedCustomer->loyalty_enrolled_at);
-        $loyaltyEligible = false;
-        if (
-            $authenticatedCustomer
-            && $loyaltyEnrolled
-            && ! empty($resolvedLoyalty['enabled'])
-            && ! empty($resolvedLoyalty['onlineEnabled'])
-        ) {
-            $loyaltyAvailablePoints = max(0, (int) ($authenticatedCustomer->loyalty_points ?? 0));
-            $minRedeem = max(1, (int) ($resolvedLoyalty['minRedeemPoints'] ?? 1));
-            $loyaltyEligible = $loyaltyAvailablePoints >= $minRedeem && $subtotalPaise > 0;
-
-            if ($requestedLoyaltyPoints > 0 && $loyaltyEligible) {
-                $calc = $loyaltyService->calculateRedemption(
-                    $requestedLoyaltyPoints,
-                    $loyaltyAvailablePoints,
-                    max(0, $subtotalPaise - $promoDiscountPaise - $couponDiscountPaise),
-                    $resolvedLoyalty,
-                );
-                $loyaltyAppliedPoints = $calc['points'];
-                $loyaltyDiscountPaise = $calc['discount_paise'];
-            }
-        }
-
-        $totalDiscountPaise = min($subtotalPaise, $promoDiscountPaise + $couponDiscountPaise + $loyaltyDiscountPaise);
+        // Pre-tax commercial discounts ONLY (promo + coupon). Loyalty redemption is applied post-tax (Q2 = Option A, matching POS!).
+        $commercialDiscountPaise = min($subtotalPaise, $promoDiscountPaise + $couponDiscountPaise);
 
         // R2-M12 + Batch 3: Unified 6-step FulfillmentRouter single-node full-cart check matching PlaceOrder 1:1
         $canFulfillFromSingleNode = true;
@@ -618,7 +588,7 @@ class StorefrontCartQuoteAction
         $taxCalc = app(OrderTaxCalculator::class)->calculate(
             store: $store,
             lines: $taxLines,
-            discountPaise: $totalDiscountPaise,
+            discountPaise: $commercialDiscountPaise,
             deliveryFeePaise: $deliveryFeePaise,
             packagingFeePaise: $packagingFeePaise,
             dispatchStore: $resolvedDispatchStore,
@@ -626,6 +596,38 @@ class StorefrontCartQuoteAction
             buyerState: $buyerState,
             buyerGstin: $buyerGstin,
         );
+
+        // Q2 = Option A (Indian GST Sec 15(3) + POS parity): apply loyalty redemption POST-TAX without altering GST base!
+        $loyaltyService = app(LoyaltyProgramService::class);
+        $resolvedLoyalty = $loyaltyService->effectiveOnlineProgram($store);
+        $loyaltyDiscountPaise = 0;
+        $loyaltyAppliedPoints = 0;
+        $loyaltyAvailablePoints = 0;
+        $loyaltyEnrolled = $authenticatedCustomer !== null && ! empty($authenticatedCustomer->loyalty_enrolled_at);
+        $loyaltyEligible = false;
+        if (
+            $authenticatedCustomer
+            && $loyaltyEnrolled
+            && ! empty($resolvedLoyalty['enabled'])
+            && ! empty($resolvedLoyalty['onlineEnabled'])
+        ) {
+            $loyaltyAvailablePoints = max(0, (int) ($authenticatedCustomer->loyalty_points ?? 0));
+            $minRedeem = max(1, (int) ($resolvedLoyalty['minRedeemPoints'] ?? 1));
+            $loyaltyEligible = $loyaltyAvailablePoints >= $minRedeem && $taxCalc['goods_total_paise'] > 0;
+
+            if ($requestedLoyaltyPoints > 0 && $loyaltyEligible) {
+                $calc = $loyaltyService->calculateRedemption(
+                    $requestedLoyaltyPoints,
+                    $loyaltyAvailablePoints,
+                    max(0, (int) $taxCalc['goods_total_paise']),
+                    $resolvedLoyalty,
+                );
+                $loyaltyAppliedPoints = $calc['points'];
+                $loyaltyDiscountPaise = $calc['discount_paise'];
+            }
+        }
+
+        $totalDiscountPaise = $commercialDiscountPaise + $loyaltyDiscountPaise;
 
         $inclusiveInMrp = $taxCalc['is_tax_inclusive'];
         $cgstPaise = $taxCalc['cgst_paise'];
@@ -637,10 +639,7 @@ class StorefrontCartQuoteAction
         $resolvedTipPaise = ($isPickup || $availableLines === [])
             ? 0
             : max(0, min(50000, $tipPaise));
-        $grandTotalPaise = $taxCalc['grand_total_paise'] + $resolvedTipPaise;
-        $isComposition = $taxCalc['is_composition'];
-        $cgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultCgstPct'] ?? 0.0);
-        $sgstPct = $isComposition ? 0.0 : (float) ($taxSettings['defaultSgstPct'] ?? 0.0);
+        $grandTotalPaise = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscountPaise) + $resolvedTipPaise;
 
         $minOrderPaise = max(0, (int) round(((float) ($basics['minOrderAmount'] ?? ($shipping['minOrderAmount'] ?? 0))) * 100));
         $maxOrderPaise = max(0, (int) round(((float) ($basics['maxOrderAmount'] ?? 0)) * 100));
@@ -661,18 +660,22 @@ class StorefrontCartQuoteAction
         $giftCardError = null;
         $cleanGc = strtoupper(trim((string) ($giftCardCode ?? '')));
         if ($cleanGc !== '' && $grandTotalPaise > 0) {
-            $gcLookup = app(GiftCardService::class)->lookup((string) $store->tenant_id, $cleanGc, $giftCardPin);
-            if (! empty($gcLookup['valid']) && isset($gcLookup['card'])) {
-                $gcCard = $gcLookup['card'];
-                $giftCardDiscountPaise = min((int) $gcCard['balance_paise'], $grandTotalPaise);
-                $appliedGiftCard = [
-                    'code' => (string) $gcCard['code'],
-                    'balance_paise' => (int) $gcCard['balance_paise'],
-                    'applied_paise' => $giftCardDiscountPaise,
-                    'remaining_balance_paise' => max(0, (int) $gcCard['balance_paise'] - $giftCardDiscountPaise),
-                ];
+            if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
+                $giftCardError = 'Gift cards are currently disabled for this store.';
             } else {
-                $giftCardError = (string) ($gcLookup['error'] ?? 'Invalid gift card code.');
+                $gcLookup = app(GiftCardService::class)->lookup((string) $store->tenant_id, $cleanGc, $giftCardPin);
+                if (! empty($gcLookup['valid']) && isset($gcLookup['card'])) {
+                    $gcCard = $gcLookup['card'];
+                    $giftCardDiscountPaise = min((int) $gcCard['balance_paise'], $grandTotalPaise);
+                    $appliedGiftCard = [
+                        'code' => (string) $gcCard['code'],
+                        'balance_paise' => (int) $gcCard['balance_paise'],
+                        'applied_paise' => $giftCardDiscountPaise,
+                        'remaining_balance_paise' => max(0, (int) $gcCard['balance_paise'] - $giftCardDiscountPaise),
+                    ];
+                } else {
+                    $giftCardError = (string) ($gcLookup['error'] ?? 'Invalid gift card code.');
+                }
             }
         }
         $payableTotalPaise = max(0, $grandTotalPaise - $giftCardDiscountPaise);
@@ -699,8 +702,6 @@ class StorefrontCartQuoteAction
             'free_delivery_gap_paise' => $freeDeliveryGapPaise,
             'packaging_fee_paise' => $packagingFeePaise,
             'tip_paise' => $resolvedTipPaise,
-            'cgst_pct' => $cgstPct,
-            'sgst_pct' => $sgstPct,
             'cgst_paise' => $cgstPaise,
             'sgst_paise' => $sgstPaise,
             'igst_paise' => $igstPaise,

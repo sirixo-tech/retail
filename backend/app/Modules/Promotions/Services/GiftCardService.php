@@ -42,6 +42,7 @@ class GiftCardService
             }
 
             $pin = isset($data['pin']) && trim((string) $data['pin']) !== '' ? trim((string) $data['pin']) : null;
+            $expiresAt = $this->normalizeExpiresAt($data['expires_at'] ?? null);
             $id = (string) Str::uuid7();
             $now = now();
 
@@ -58,7 +59,7 @@ class GiftCardService
                 'customer_id' => $data['customer_id'] ?? null,
                 'issued_store_id' => $data['issued_store_id'] ?? null,
                 'status' => 'active',
-                'expires_at' => $data['expires_at'] ?? null,
+                'expires_at' => $expiresAt,
                 'issued_by' => $actorId,
                 'notes' => isset($data['notes']) ? trim((string) $data['notes']) : null,
                 'created_at' => $now,
@@ -107,7 +108,10 @@ class GiftCardService
             if ($card->status === 'cancelled') {
                 throw new RuntimeException('gift_card.cancelled');
             }
-            if ($card->expires_at && Carbon::parse((string) $card->expires_at)->isPast()) {
+            if ($this->isExpired($card->expires_at)) {
+                if ($card->status === 'active') {
+                    DB::table('gift_cards')->where('id', $card->id)->update(['status' => 'expired', 'updated_at' => now()]);
+                }
                 throw new RuntimeException('gift_card.expired');
             }
 
@@ -201,15 +205,16 @@ class GiftCardService
             ->first();
 
         if (! $card) {
-            return ['valid' => false, 'error' => 'Gift card code not found.'];
+            return ['valid' => false, 'not_found' => true, 'error' => 'Gift card code not found.'];
         }
 
         $status = (string) $card->status;
-        if ($card->expires_at && Carbon::parse((string) $card->expires_at)->isPast()) {
+        if ($this->isExpired($card->expires_at)) {
             $status = 'expired';
             if ($card->status === 'active') {
                 DB::table('gift_cards')->where('id', $card->id)->update(['status' => 'expired', 'updated_at' => now()]);
             }
+            $card->status = 'expired';
         }
 
         if ($status === 'cancelled') {
@@ -225,7 +230,7 @@ class GiftCardService
         $requiresPin = ! empty($card->pin_hash);
         if ($requiresPin && $pin !== null && $pin !== '') {
             if (! Hash::check($pin, (string) $card->pin_hash)) {
-                return ['valid' => false, 'error' => 'Invalid gift card PIN.'];
+                return ['valid' => false, 'error' => 'Invalid gift card PIN.', 'requires_pin' => true];
             }
         } elseif ($requiresPin && ($pin === null || $pin === '')) {
             return ['valid' => false, 'error' => 'PIN is required for this gift card.', 'requires_pin' => true];
@@ -269,7 +274,7 @@ class GiftCardService
             if ($card->status === 'cancelled') {
                 throw new RuntimeException('gift_card.cancelled');
             }
-            if ($card->expires_at && Carbon::parse((string) $card->expires_at)->isPast()) {
+            if ($this->isExpired($card->expires_at)) {
                 DB::table('gift_cards')->where('id', $card->id)->update(['status' => 'expired', 'updated_at' => now()]);
                 throw new RuntimeException('gift_card.expired');
             }
@@ -365,15 +370,10 @@ class GiftCardService
             $now = now();
 
             foreach ($redeems as $red) {
-                // Idempotency check
-                $alreadyRestored = DB::table('gift_card_transactions')
-                    ->where('tenant_id', $tenantId)
-                    ->where('gift_card_id', $red->gift_card_id)
-                    ->where('type', 'refund_restore')
-                    ->when($saleId !== null, fn ($q) => $q->where('sale_id', $saleId))
-                    ->when($orderId !== null, fn ($q) => $q->where('order_id', $orderId))
-                    ->exists();
-                if ($alreadyRestored) {
+                $alreadyRestoredPaise = $this->sumRestoredForCard($tenantId, (string) $red->gift_card_id, $saleId, $orderId);
+                $redeemedForCard = $this->sumRedeemedForCard($tenantId, (string) $red->gift_card_id, $saleId, $orderId);
+                $restoreAmt = max(0, $redeemedForCard - $alreadyRestoredPaise);
+                if ($restoreAmt <= 0) {
                     continue;
                 }
 
@@ -383,11 +383,6 @@ class GiftCardService
                     ->lockForUpdate()
                     ->first();
                 if (! $card) {
-                    continue;
-                }
-
-                $restoreAmt = max(0, (int) $red->amount_paise);
-                if ($restoreAmt <= 0) {
                     continue;
                 }
 
@@ -407,8 +402,8 @@ class GiftCardService
                     'type' => 'refund_restore',
                     'amount_paise' => $restoreAmt,
                     'balance_after_paise' => $nextBalance,
-                    'sale_id' => $saleId,
-                    'order_id' => $orderId,
+                    'sale_id' => $saleId ?? ($red->sale_id ? (string) $red->sale_id : null),
+                    'order_id' => $orderId ?? ($red->order_id ? (string) $red->order_id : null),
                     'store_id' => $red->store_id,
                     'actor_user_id' => $actorId,
                     'note' => $note ? mb_substr(trim($note), 0, 255) : 'Gift card balance restored on cancel/void',
@@ -420,6 +415,250 @@ class GiftCardService
 
             return $totalRestored;
         });
+    }
+
+    /**
+     * Inspect how much gift card balance was redeemed on a sale/order and how much remains restorable.
+     *
+     * @return array{redeemed_paise: int, restored_paise: int, remaining_paise: int}
+     */
+    public function remainingRestorableForSaleOrOrder(
+        string $tenantId,
+        ?string $saleId = null,
+        ?string $orderId = null,
+    ): array {
+        if (! Schema::hasTable('gift_cards') || ! Schema::hasTable('gift_card_transactions')) {
+            return ['redeemed_paise' => 0, 'restored_paise' => 0, 'remaining_paise' => 0];
+        }
+        if ($saleId === null && $orderId === null) {
+            return ['redeemed_paise' => 0, 'restored_paise' => 0, 'remaining_paise' => 0];
+        }
+
+        $scope = static function ($q) use ($saleId, $orderId): void {
+            if ($saleId !== null && $orderId !== null) {
+                $q->where('sale_id', $saleId)->orWhere('order_id', $orderId);
+            } elseif ($saleId !== null) {
+                $q->where('sale_id', $saleId);
+            } else {
+                $q->where('order_id', $orderId);
+            }
+        };
+
+        $redeemed = (int) DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->where('type', 'redeem')
+            ->where($scope)
+            ->sum('amount_paise');
+
+        if ($redeemed <= 0) {
+            return ['redeemed_paise' => 0, 'restored_paise' => 0, 'remaining_paise' => 0];
+        }
+
+        $restored = (int) DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->where('type', 'refund_restore')
+            ->where($scope)
+            ->sum('amount_paise');
+
+        return [
+            'redeemed_paise' => $redeemed,
+            'restored_paise' => $restored,
+            'remaining_paise' => max(0, $redeemed - $restored),
+        ];
+    }
+
+    /**
+     * Atomically restore a partial (or full) gift card amount for a sale/order return.
+     * Capped strictly at remaining un-restored redeemed balance across all gift cards used on the document.
+     */
+    public function restorePartialForSaleOrOrder(
+        string $tenantId,
+        ?string $saleId,
+        ?string $orderId,
+        int $amountPaise,
+        ?string $actorId = null,
+        ?string $note = null,
+        ?string $idempotencyRef = null,
+    ): int {
+        if ($amountPaise <= 0 || ! Schema::hasTable('gift_cards') || ! Schema::hasTable('gift_card_transactions')) {
+            return 0;
+        }
+        if ($saleId === null && $orderId === null) {
+            return 0;
+        }
+
+        return DB::transaction(function () use ($tenantId, $saleId, $orderId, $amountPaise, $actorId, $note, $idempotencyRef): int {
+            $scope = static function ($q) use ($saleId, $orderId): void {
+                if ($saleId !== null && $orderId !== null) {
+                    $q->where('sale_id', $saleId)->orWhere('order_id', $orderId);
+                } elseif ($saleId !== null) {
+                    $q->where('sale_id', $saleId);
+                } else {
+                    $q->where('order_id', $orderId);
+                }
+            };
+
+            $refTag = ($idempotencyRef !== null && trim($idempotencyRef) !== '')
+                ? '['.trim($idempotencyRef).']'
+                : null;
+            if ($refTag !== null) {
+                $existingForRef = (int) DB::table('gift_card_transactions')
+                    ->where('tenant_id', $tenantId)
+                    ->where('type', 'refund_restore')
+                    ->where($scope)
+                    ->where('note', 'like', '%'.$refTag.'%')
+                    ->sum('amount_paise');
+                if ($existingForRef > 0) {
+                    return $existingForRef;
+                }
+            }
+
+            $redeems = DB::table('gift_card_transactions')
+                ->where('tenant_id', $tenantId)
+                ->where('type', 'redeem')
+                ->where($scope)
+                ->orderBy('created_at')
+                ->get();
+
+            if ($redeems->isEmpty()) {
+                return 0;
+            }
+
+            $remainingToRestore = $amountPaise;
+            $totalRestored = 0;
+            $now = now();
+            $seenCardIds = [];
+
+            foreach ($redeems as $red) {
+                if ($remainingToRestore <= 0) {
+                    break;
+                }
+                $cardId = (string) $red->gift_card_id;
+                if (isset($seenCardIds[$cardId])) {
+                    continue;
+                }
+                $seenCardIds[$cardId] = true;
+
+                $redeemedForCard = $this->sumRedeemedForCard($tenantId, $cardId, $saleId, $orderId);
+                $alreadyRestored = $this->sumRestoredForCard($tenantId, $cardId, $saleId, $orderId);
+                $cardRemaining = max(0, $redeemedForCard - $alreadyRestored);
+                if ($cardRemaining <= 0) {
+                    continue;
+                }
+
+                $card = DB::table('gift_cards')
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $cardId)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $card) {
+                    continue;
+                }
+
+                $restoreAmt = min($remainingToRestore, $cardRemaining);
+                $nextBalance = (int) $card->balance_paise + $restoreAmt;
+                $nextStatus = $card->status === 'depleted' ? 'active' : (string) $card->status;
+
+                DB::table('gift_cards')->where('id', $card->id)->update([
+                    'balance_paise' => $nextBalance,
+                    'status' => $nextStatus,
+                    'updated_at' => $now,
+                ]);
+
+                $baseNote = $note ? trim($note) : 'Gift card balance restored on return';
+                if ($refTag !== null && ! str_contains($baseNote, $refTag)) {
+                    $baseNote = trim($baseNote.' '.$refTag);
+                }
+
+                DB::table('gift_card_transactions')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'gift_card_id' => $card->id,
+                    'type' => 'refund_restore',
+                    'amount_paise' => $restoreAmt,
+                    'balance_after_paise' => $nextBalance,
+                    'sale_id' => $saleId ?? ($red->sale_id ? (string) $red->sale_id : null),
+                    'order_id' => $orderId ?? ($red->order_id ? (string) $red->order_id : null),
+                    'store_id' => $red->store_id,
+                    'actor_user_id' => $actorId,
+                    'note' => mb_substr($baseNote, 0, 255),
+                    'created_at' => $now,
+                ]);
+
+                $remainingToRestore -= $restoreAmt;
+                $totalRestored += $restoreAmt;
+            }
+
+            return $totalRestored;
+        });
+    }
+
+    private function sumRedeemedForCard(string $tenantId, string $cardId, ?string $saleId, ?string $orderId): int
+    {
+        return (int) DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->where('gift_card_id', $cardId)
+            ->where('type', 'redeem')
+            ->where(function ($q) use ($saleId, $orderId): void {
+                if ($saleId !== null && $orderId !== null) {
+                    $q->where('sale_id', $saleId)->orWhere('order_id', $orderId);
+                } elseif ($saleId !== null) {
+                    $q->where('sale_id', $saleId);
+                } else {
+                    $q->where('order_id', $orderId);
+                }
+            })
+            ->sum('amount_paise');
+    }
+
+    private function sumRestoredForCard(string $tenantId, string $cardId, ?string $saleId, ?string $orderId): int
+    {
+        return (int) DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->where('gift_card_id', $cardId)
+            ->where('type', 'refund_restore')
+            ->where(function ($q) use ($saleId, $orderId): void {
+                if ($saleId !== null && $orderId !== null) {
+                    $q->where('sale_id', $saleId)->orWhere('order_id', $orderId);
+                } elseif ($saleId !== null) {
+                    $q->where('sale_id', $saleId);
+                } else {
+                    $q->where('order_id', $orderId);
+                }
+            })
+            ->sum('amount_paise');
+    }
+
+    private function normalizeExpiresAt(mixed $raw): ?Carbon
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $str = trim((string) $raw);
+        if ($str === '') {
+            return null;
+        }
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $str)) {
+            return Carbon::parse($str)->endOfDay();
+        }
+
+        return Carbon::parse($str);
+    }
+
+    private function isExpired(mixed $rawExpiresAt): bool
+    {
+        if ($rawExpiresAt === null) {
+            return false;
+        }
+        $str = trim((string) $rawExpiresAt);
+        if ($str === '') {
+            return false;
+        }
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $str)) {
+            return Carbon::parse($str)->endOfDay()->isPast();
+        }
+
+        return Carbon::parse($str)->isPast();
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Modules\Orders\Actions;
 
 use App\Modules\Inventory\Actions\ReserveStock;
+use App\Modules\Promotions\Services\GiftCardService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -133,6 +134,15 @@ class CancelUnpaidOrderAction
                     'updated_at' => now(),
                 ]);
             }
+
+            // 4b. Restore any Gift Card balance redeemed on the unpaid prepaid order.
+            app(GiftCardService::class)->restoreForSaleOrOrder(
+                (string) $order->tenant_id,
+                null,
+                (string) $order->id,
+                null,
+                'Gift card restored: unpaid prepaid order cancelled',
+            );
 
             // 5. Append audit event on order timeline.
             if (Schema::hasTable('order_status_events')) {

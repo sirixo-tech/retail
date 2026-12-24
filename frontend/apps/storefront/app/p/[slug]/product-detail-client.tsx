@@ -129,15 +129,6 @@ function normalizeStoreItem(raw: any): ProductDetailItem {
       typeof raw?.review_count === "number" && Number.isFinite(raw.review_count)
         ? raw.review_count
         : 0,
-    is_subscribable: Boolean(raw?.is_subscribable),
-    subscription_discount_bps:
-      typeof raw?.subscription_discount_bps === "number" &&
-      Number.isFinite(raw.subscription_discount_bps)
-        ? raw.subscription_discount_bps
-        : 0,
-    subscription_frequencies: Array.isArray(raw?.subscription_frequencies)
-      ? raw.subscription_frequencies
-      : null,
   };
 }
 

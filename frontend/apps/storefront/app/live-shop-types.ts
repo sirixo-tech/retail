@@ -55,9 +55,6 @@ export interface StorefrontProduct {
   inventory_classification?: string | null;
   avg_rating?: number | null;
   review_count?: number | null;
-  is_subscribable?: boolean;
-  subscription_discount_bps?: number | null;
-  subscription_frequencies?: string[] | null;
 }
 
 export interface PublicStoreSummary {
@@ -349,22 +346,6 @@ export interface OnlineStoreSettingsPayload {
     codAvailable: boolean;
     enabled: boolean;
   }[];
-  taxSettings?: {
-    defaultCgstPct?: number;
-    defaultSgstPct?: number;
-    defaultIgstPct?: number;
-    inclusiveInMrp?: boolean;
-  };
-  taxRates?: {
-    id: string;
-    name: string;
-    hsnPrefix?: string;
-    cgstPct?: number;
-    sgstPct?: number;
-    igstPct?: number;
-    inclusiveInMrp?: boolean;
-    enabled?: boolean;
-  }[];
   payments?: {
     cod?: { enabled?: boolean; displayName?: string; description?: string };
     payAtStore?: { enabled?: boolean; displayName?: string; description?: string };
@@ -396,7 +377,6 @@ export interface TenantSettingsPayload {
   supportPhone?: string;
   registeredAddress?: string;
   currency?: string | null;
-  wallet_tender_enabled?: boolean;
 }
 
 export const CART_STORAGE_KEY = "selfx_storefront_cart_v2";

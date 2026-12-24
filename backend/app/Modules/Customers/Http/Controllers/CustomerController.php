@@ -295,17 +295,7 @@ class CustomerController
             return ApiResponse::error('resource.not_found', 'Customer not found.', 404);
         }
 
-        // DB-42: Block customer deletion with 409 if non-zero wallet balance or open orders exist.
-        if (Schema::hasTable('customer_wallets')) {
-            $walletBalance = (int) DB::table('customer_wallets')
-                ->where('tenant_id', $tenantId)
-                ->where('customer_id', $customer)
-                ->sum('balance_paise');
-            if ($walletBalance !== 0) {
-                return ApiResponse::error('conflict.in_use', 'Cannot delete customer with a non-zero wallet balance.', 409);
-            }
-        }
-
+        // DB-42: Block customer deletion with 409 if open orders exist.
         $hasOpenOrders = DB::table('orders')
             ->where('tenant_id', $tenantId)
             ->whereNotIn('status', ['delivered', 'picked_up', 'cancelled', 'rejected', 'completed'])

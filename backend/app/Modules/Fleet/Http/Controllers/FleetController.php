@@ -54,7 +54,6 @@ class FleetController
         'customer_delivery' => 'Customer Delivery',
         'branch_replenishment' => 'Branch Replenishment',
         'mixed' => 'Mixed Multi-Stop',
-        'morning_subscription' => 'Morning Subscription Run',
     ];
 
     private const DISPATCHABLE_ORDER_STATUSES = [
@@ -1883,9 +1882,6 @@ class FleetController
         $tripKindSplit = [];
         foreach (FleetTrip::TRIP_KINDS as $kind) {
             $kindCount = $nonCancelled->where('trip_kind', $kind)->count();
-            if ($kind === 'morning_subscription' && $kindCount === 0) {
-                continue;
-            }
             $tripKindSplit[] = [
                 'kind' => $kind,
                 'label' => self::TRIP_KIND_LABELS[$kind] ?? ucfirst(str_replace('_', ' ', $kind)),

@@ -530,7 +530,7 @@ class AiAssistantController
         } else {
             $reply = match ($category) {
                 'item_quality' => "We're sorry about the item issue! ".($orderContext ? "On order **{$orderContext->number}**, you can request a quick **Return / Replacement** or submit a photo ticket for instant resolution." : 'Share your Order # below and tap **Escalate to Store Ticket** so our manager can replace or refund it right away.'),
-                'payment_refund' => 'UPI & gateway refunds automatically settle back within **3–5 business days** (or instantly into Store Wallet). '.($orderContext ? "Order **{$orderContext->number}** payment status is **{$orderContext->payment_status}** (refund: **{$orderContext->refund_status}**)." : 'Tap **Escalate to Store Ticket** with your UTR number for priority verification.'),
+                'payment_refund' => 'UPI & gateway refunds automatically settle back within **3–5 business days** (and Gift Card balances restore instantly). '.($orderContext ? "Order **{$orderContext->number}** payment status is **{$orderContext->payment_status}** (refund: **{$orderContext->refund_status}**)." : 'Tap **Escalate to Store Ticket** with your UTR number for priority verification.'),
                 'delivery_issue' => $orderContext
                     ? "Order **{$orderContext->number}** is currently **{$orderContext->status}** (delivery: **{$orderContext->delivery_status}**). If it's delayed beyond the slot, tap **Escalate to Store Ticket** to alert the dispatch desk."
                     : 'Most deliveries arrive within 15–30 minutes after packing. Enter your Order # to check live status or raise a ticket.',

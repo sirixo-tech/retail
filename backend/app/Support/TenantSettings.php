@@ -15,8 +15,7 @@ class TenantSettings
         return [
             'ecommerce_enabled' => true,
             'show_tracking_live_map' => true,
-            'gift_voucher_enabled' => false,
-            'wallet_tender_enabled' => false,
+            'gift_voucher_enabled' => true,
             'online_fulfillment_source' => 'stores',
             'online_smart_auto_preference' => 'nearest_wins',
             'default_fulfillment_warehouse_id' => null,
@@ -93,6 +92,7 @@ class TenantSettings
         $merged = array_merge($defaults, $profile, [
             'operating_profile' => (string) ($row->operating_profile ?? 'supermarket'),
         ]);
+        unset($merged['wallet_tender_enabled']);
 
         // Deep merge nested configuration sections so partial updates never erase sibling defaults
         $merged['approvals'] = array_replace_recursive($defaults['approvals'], is_array($profile['approvals'] ?? null) ? $profile['approvals'] : []);
@@ -140,8 +140,9 @@ class TenantSettings
         $settings = self::decode($row->settings ?? null);
         $defaults = self::defaults(true);
         $profile = array_merge($defaults, is_array($settings['profile'] ?? null) ? $settings['profile'] : []);
+        unset($profile['wallet_tender_enabled']);
         foreach ($patch as $key => $value) {
-            if ($key === 'operating_profile') {
+            if ($key === 'operating_profile' || $key === 'wallet_tender_enabled') {
                 continue;
             }
             if (in_array($key, ['approvals', 'procurement', 'supplier_email', 'notification_matrix', 'auth_policy'], true) && is_array($value)) {

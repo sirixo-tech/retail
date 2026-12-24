@@ -2377,6 +2377,11 @@ class BillingController
             'gateways.mollie.api_key',
             'gateways.dodopayments.api_key',
             'gateways.dodopayments.webhook_secret',
+            'voice_calling.exotel.api_token',
+            'voice_calling.knowlarity.sr_api_key',
+            'voice_calling.knowlarity.auth_token',
+            'voice_calling.twilio.auth_token',
+            'voice_calling.webhook_token',
         ];
         foreach ($paths as $path) {
             $incomingValue = data_get($incoming, $path);
