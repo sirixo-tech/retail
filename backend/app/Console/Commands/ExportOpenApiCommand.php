@@ -21,9 +21,10 @@ class ExportOpenApiCommand extends Command
             mkdir($dir, 0755, true);
         }
 
-        // Remove volatile timestamp when exporting committed spec so diffs stay deterministic
+        // Remove volatile timestamp and normalize server URL when exporting committed spec so diffs stay deterministic across local .env and CI
         $exportSpec = $spec;
         unset($exportSpec['x-generated-at']);
+        $exportSpec['servers'] = [['url' => 'http://localhost']];
 
         $json = json_encode($exportSpec, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
         file_put_contents($outPath, $json);

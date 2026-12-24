@@ -2765,7 +2765,7 @@ class SalesReportController
             : [];
 
         $gstr1Stream = fopen('php://temp', 'r+');
-        fputcsv($gstr1Stream, ['Invoice Number', 'Date', 'Type', 'Customer Name', 'Customer GSTIN', 'Customer Contact', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Cess (INR)', 'Total Value (INR)', 'Status']);
+        fputcsv($gstr1Stream, ['Invoice Number', 'Date', 'Type', 'Customer Name', 'Customer GSTIN', 'Customer Contact', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Cess (INR)', 'Total Value (INR)', 'Status'], ',', '"', '');
         foreach ($sales as $s) {
             $custGstin = strtoupper(trim((string) ($s->customer_gstin ?? '')));
             $igstPaise = (int) ($s->igst_paise ?? 0);
@@ -2801,7 +2801,7 @@ class SalesReportController
                 round($cessPaise / 100, 2),
                 round($totalPaise / 100, 2),
                 SpreadsheetSanitizer::cell($s->status),
-            ]);
+            ], ',', '"', '');
         }
         rewind($gstr1Stream);
         $zip->addFromString('1_GSTR1_Outward_Supplies.csv', (string) stream_get_contents($gstr1Stream));
@@ -2826,7 +2826,7 @@ class SalesReportController
             ]);
 
         $hsnStream = fopen('php://temp', 'r+');
-        fputcsv($hsnStream, ['HSN/SAC Code', 'Rate %', 'Total Quantity', 'UQC', 'Total Value (INR)', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)']);
+        fputcsv($hsnStream, ['HSN/SAC Code', 'Rate %', 'Total Quantity', 'UQC', 'Total Value (INR)', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)'], ',', '"', '');
         foreach ($hsnRows as $h) {
             $rate = ($h->gst_bps ?? 0) / 100;
             $taxable = $h->total_taxable / 100;
@@ -2844,7 +2844,7 @@ class SalesReportController
                 $cgst,
                 $sgst,
                 $igst,
-            ]);
+            ], ',', '"', '');
         }
         rewind($hsnStream);
         $zip->addFromString('2_HSN_Summary_Table12.csv', (string) stream_get_contents($hsnStream));
@@ -2866,7 +2866,7 @@ class SalesReportController
             ]);
 
         $itcStream = fopen('php://temp', 'r+');
-        fputcsv($itcStream, ['GRN / Invoice Number', 'Date', 'Supplier Name', 'Supplier GSTIN', 'Taxable (INR)', 'Estimated CGST (INR)', 'Estimated SGST (INR)', 'Total ITC Claimable (INR)']);
+        fputcsv($itcStream, ['GRN / Invoice Number', 'Date', 'Supplier Name', 'Supplier GSTIN', 'Taxable (INR)', 'Estimated CGST (INR)', 'Estimated SGST (INR)', 'Total ITC Claimable (INR)'], ',', '"', '');
         foreach ($purchases as $p) {
             $tot = ((int) $p->good_total_paise) / 100;
             $tax = ((int) $p->order_tax_paise) / 100;
@@ -2886,7 +2886,7 @@ class SalesReportController
                 $halfTax,
                 $halfTax,
                 $tot,
-            ]);
+            ], ',', '"', '');
         }
         rewind($itcStream);
         $zip->addFromString('3_Purchase_ITC_Register.csv', (string) stream_get_contents($itcStream));
@@ -2906,14 +2906,14 @@ class SalesReportController
             ]);
 
         $dayBookStream = fopen('php://temp', 'r+');
-        fputcsv($dayBookStream, ['Date', 'Payment Tender / Method', 'Total Received (INR)']);
+        fputcsv($dayBookStream, ['Date', 'Payment Tender / Method', 'Total Received (INR)'], ',', '"', '');
         foreach ($payments as $pay) {
             $amt = ((int) $pay->total_paise) / 100;
             fputcsv($dayBookStream, [
                 SpreadsheetSanitizer::cell($pay->sale_date),
                 strtoupper((string) $pay->method),
                 $amt,
-            ]);
+            ], ',', '"', '');
         }
         rewind($dayBookStream);
         $zip->addFromString('4_Financial_Day_Book.csv', (string) stream_get_contents($dayBookStream));
