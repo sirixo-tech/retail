@@ -74,7 +74,11 @@ class _WebPosLocalStore implements PosLocalStore {
     final next = existing.map((item) {
       final dec = qtyByItemId[item.id];
       if (dec == null || !item.trackStock) return item;
-      final m = item.toJson()..['on_hand'] = (item.onHand - dec).clamp(0.0, double.infinity);
+      final m = item.toJson()
+        ..['on_hand'] = (item.onHand - dec).clamp(0.0, double.infinity);
+      if (item.available != null) {
+        m['available'] = (item.available! - dec).clamp(0.0, double.infinity);
+      }
       return PosItem.fromJson(m);
     }).toList();
     await replaceCatalog(storeId, next);

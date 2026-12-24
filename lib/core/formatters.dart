@@ -133,6 +133,7 @@ class PosStockDisplay {
 class CartTotals {
   final int subtotalPaise;
   final int manualDiscountPaise;
+  final int promoDiscountPaise;
   final int couponDiscountPaise;
   final int loyaltyDiscountPaise;
   final int taxablePaise;
@@ -145,6 +146,7 @@ class CartTotals {
   const CartTotals({
     required this.subtotalPaise,
     required this.manualDiscountPaise,
+    this.promoDiscountPaise = 0,
     required this.couponDiscountPaise,
     required this.loyaltyDiscountPaise,
     required this.taxablePaise,
@@ -156,7 +158,11 @@ class CartTotals {
   });
 
   int get totalDiscountPaise =>
-      manualDiscountPaise + couponDiscountPaise + loyaltyDiscountPaise;
+      manualDiscountPaise +
+      promoDiscountPaise +
+      couponDiscountPaise +
+      loyaltyDiscountPaise;
 
-  int get commercialDiscountPaise => manualDiscountPaise + couponDiscountPaise;
+  int get commercialDiscountPaise =>
+      manualDiscountPaise + promoDiscountPaise + couponDiscountPaise;
 }

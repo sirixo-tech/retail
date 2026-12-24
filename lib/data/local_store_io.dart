@@ -311,6 +311,10 @@ class _SqlitePosLocalStore implements PosLocalStore {
         if (!item.trackStock) continue;
         final next = (item.onHand - entry.value).clamp(0.0, double.infinity);
         final updatedMap = item.toJson()..['on_hand'] = next;
+        if (item.available != null) {
+          updatedMap['available'] =
+              (item.available! - entry.value).clamp(0.0, double.infinity);
+        }
         await txn.update(
           'catalog_cache',
           {

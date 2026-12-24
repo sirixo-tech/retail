@@ -19,32 +19,11 @@ import '../reports/print_report_modal.dart';
 ///  - 2-Column Grouped Retail Administration Cards:
 ///      • STORE: Hours & Availability | Billing & Subscription | Discounts & Coupons
 ///      • CATALOG: Products | Time Slots | Popular & Cross-Sell
-///      • OPERATIONS: Orders & Returns | Reports | Customers & Khata
+///      • OPERATIONS: Orders & Returns | Reports | Customers
 int? _safeInt(dynamic value) {
   if (value == null) return null;
   if (value is num) return value.round();
   return num.tryParse(value.toString().trim())?.round();
-}
-
-/// Classifies a Khata ledger entry `direction` from `khata_entries`.
-/// Backend records `'collect'` for customer payments/settlements and `'reversal'`
-/// for reversals (reducing due balance: emerald `-₹`), whereas `'charge'`
-/// increments due balance (amber `+₹`).
-bool isKhataCreditDirection(String? direction) {
-  final dir = (direction ?? 'charge').trim().toLowerCase();
-  return dir == 'collect' ||
-      dir == 'reversal' ||
-      dir == 'payment' ||
-      dir == 'credit' ||
-      dir == 'settle';
-}
-
-/// Human-readable label for a Khata ledger entry direction.
-String khataDirectionLabel(String? direction) {
-  final dir = (direction ?? 'charge').trim().toLowerCase();
-  if (dir == 'reversal') return 'Reversal';
-  if (isKhataCreditDirection(dir)) return 'Payment / Settled';
-  return 'Credit Charge';
 }
 
 /// Safely extracts the human-readable plan name from `/api/v1/billing/subscription`,
@@ -847,13 +826,13 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
                   _adminTile(
                     icon: Icons.people_alt_outlined,
                     iconColor: PosTheme.amber,
-                    title: 'Customers & Khata',
-                    subtitle: 'Customer directory, loyalty points, wallet & khata ledger',
-                    permitted: _canAccess(const ['customers.view', 'customers.khata', 'pos.sell']),
+                    title: 'Customers',
+                    subtitle: 'Customer directory, loyalty points & wallet balances',
+                    permitted: _canAccess(const ['customers.view', 'pos.sell']),
                     onTap: () => _guardedOpen(
-                      requiredPerms: const ['customers.view', 'customers.khata', 'pos.sell'],
-                      featureTitle: 'Customers & Khata',
-                      action: _openCustomersKhataModal,
+                      requiredPerms: const ['customers.view', 'pos.sell'],
+                      featureTitle: 'Customers',
+                      action: _openCustomersModal,
                     ),
                   ),
                 ]),
@@ -1033,10 +1012,10 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
     );
   }
 
-  Future<void> _openCustomersKhataModal() async {
+  Future<void> _openCustomersModal() async {
     await showDialog<void>(
       context: context,
-      builder: (_) => _CustomersKhataAdminModal(api: _activeApi),
+      builder: (_) => _CustomersAdminModal(api: _activeApi),
     );
   }
 }
@@ -2084,23 +2063,20 @@ class _RecommendationRulesAdminModalState
   }
 }
 
-// ==================== 6. CUSTOMERS & KHATA DIRECTORY MODAL ====================
+// ==================== 6. CUSTOMER DIRECTORY MODAL ====================
 
-class _CustomersKhataAdminModal extends StatefulWidget {
+class _CustomersAdminModal extends StatefulWidget {
   final PosApiClient api;
-  const _CustomersKhataAdminModal({required this.api});
+  const _CustomersAdminModal({required this.api});
 
   @override
-  State<_CustomersKhataAdminModal> createState() => _CustomersKhataAdminModalState();
+  State<_CustomersAdminModal> createState() => _CustomersAdminModalState();
 }
 
-class _CustomersKhataAdminModalState extends State<_CustomersKhataAdminModal> {
+class _CustomersAdminModalState extends State<_CustomersAdminModal> {
   final _searchCtrl = TextEditingController();
   bool _loading = true;
   List<PosCustomer> _customers = const [];
-  PosCustomer? _selected;
-  List<Map<String, dynamic>> _ledger = const [];
-  bool _loadingLedger = false;
   String? _error;
 
   @override
@@ -2138,50 +2114,16 @@ class _CustomersKhataAdminModalState extends State<_CustomersKhataAdminModal> {
     }
   }
 
-  Future<void> _openLedger(PosCustomer c) async {
-    setState(() {
-      _selected = c;
-      _loadingLedger = true;
-      _error = null;
-      _ledger = const [];
-    });
-    try {
-      final entries = await widget.api.fetchCustomerKhataLedger(c.id);
-      if (mounted) {
-        setState(() {
-          _ledger = entries;
-          _loadingLedger = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _loadingLedger = false;
-          _error = e.toString();
-        });
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return PosGradientModal(
-      eyebrow: 'CRM & KHATA LEDGER',
-      title: _selected != null ? _selected!.name : 'Customers & Khata',
-      subtitle: _selected != null
-          ? 'Khata ${PosFormat.inr(_selected!.khataBalancePaise)} · Wallet ${PosFormat.inr(_selected!.walletBalancePaise)} · ${_selected!.loyaltyPoints} pts'
-          : '${_customers.length} customer(s)',
+      eyebrow: 'CUSTOMER DIRECTORY',
+      title: 'Customers',
+      subtitle: '${_customers.length} customer(s)',
       icon: Icons.people_alt_outlined,
-      headerAction: _selected != null
-          ? PosGradientModal.headerPillButton(
-              icon: Icons.arrow_back_rounded,
-              label: 'All Customers',
-              onTap: () => setState(() => _selected = null),
-            )
-          : null,
       maxWidth: 580,
       maxHeight: 660,
-      body: _selected != null ? _buildLedgerView() : _buildDirectoryView(),
+      body: _buildDirectoryView(),
     );
   }
 
@@ -2191,6 +2133,7 @@ class _CustomersKhataAdminModalState extends State<_CustomersKhataAdminModal> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
           child: TextField(
+            key: const ValueKey('customers-directory-search'),
             controller: _searchCtrl,
             onSubmitted: _search,
             decoration: InputDecoration(
@@ -2212,173 +2155,88 @@ class _CustomersKhataAdminModalState extends State<_CustomersKhataAdminModal> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  itemCount: _customers.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (ctx, i) {
-                    final c = _customers[i];
-                    return InkWell(
-                      onTap: () => _openLedger(c),
-                      borderRadius: BorderRadius.circular(13),
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: PosTheme.surfaceOf(context),
-                          borderRadius: BorderRadius.circular(13),
-                          border: Border.all(color: PosTheme.borderOf(context)),
+              : _customers.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No customers found.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: PosTheme.mutedInkOf(context),
                         ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      itemCount: _customers.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (ctx, i) {
+                        final c = _customers[i];
+                        return Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: PosTheme.surfaceOf(context),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(color: PosTheme.borderOf(context)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      c.name,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      c.phone.isNotEmpty ? c.phone : 'No phone',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: PosTheme.mutedInkOf(context),
+                                      ),
+                                    ),
+                                    if (c.email != null && c.email!.trim().isNotEmpty)
+                                      Text(
+                                        c.email!.trim(),
+                                        style: TextStyle(
+                                          fontSize: 10.8,
+                                          color: PosTheme.mutedInkOf(context),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
                                   Text(
-                                    c.name,
+                                    'Wallet ${PosFormat.inr(c.walletBalancePaise)}',
                                     style: const TextStyle(
-                                      fontSize: 13.5,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w800,
+                                      color: PosTheme.emerald,
                                     ),
                                   ),
                                   Text(
-                                    c.phone.isNotEmpty ? c.phone : 'No phone',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: PosTheme.mutedInkOf(context),
+                                    '${c.loyaltyPoints} pts',
+                                    style: const TextStyle(
+                                      fontSize: 10.8,
+                                      fontWeight: FontWeight.w700,
+                                      color: PosTheme.accentViolet,
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(
-                                  'Khata ${PosFormat.inr(c.khataBalancePaise)}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: c.khataBalancePaise > 0
-                                        ? PosTheme.amber
-                                        : PosTheme.emerald,
-                                  ),
-                                ),
-                                Text(
-                                  'Wallet ${PosFormat.inr(c.walletBalancePaise)} · ${c.loyaltyPoints} pts',
-                                  style: TextStyle(
-                                    fontSize: 10.8,
-                                    color: PosTheme.mutedInkOf(context),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(width: 6),
-                            Icon(Icons.chevron_right_rounded, size: 18, color: PosTheme.mutedInkOf(context)),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
         ),
       ],
-    );
-  }
-
-  Widget _buildLedgerView() {
-    if (_loadingLedger) {
-      return const Padding(
-        padding: EdgeInsets.all(42),
-        child: Center(child: CircularProgressIndicator()),
-      );
-    }
-    if (_error != null && _error!.isNotEmpty) {
-      return Padding(
-        padding: const EdgeInsets.all(24),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline_rounded, color: PosTheme.rose, size: 32),
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: PosTheme.rose, fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-              if (_selected != null) ...[
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () => _openLedger(_selected!),
-                  icon: const Icon(Icons.refresh_rounded, size: 15),
-                  label: const Text('Retry'),
-                ),
-              ],
-            ],
-          ),
-        ),
-      );
-    }
-    if (_ledger.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(36),
-        child: Center(child: Text('No Khata ledger transactions recorded yet.')),
-      );
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _ledger.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (ctx, i) {
-        final e = _ledger[i];
-        final rawDir = e['direction']?.toString();
-        final amt = _safeInt(e['amount_paise']) ?? 0;
-        final isCredit = isKhataCreditDirection(rawDir);
-        final directionLabel = khataDirectionLabel(rawDir);
-        final rawNote = (e['note'] ?? '').toString().trim();
-        final title = rawNote.isNotEmpty ? rawNote : directionLabel;
-        final timeStr = PosFormat.timeShort(e['created_at']?.toString());
-        final subtitle = rawNote.isNotEmpty
-            ? (timeStr.isNotEmpty ? '$directionLabel · $timeStr' : directionLabel)
-            : timeStr;
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: PosTheme.mutedSurfaceOf(context),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: PosTheme.borderOf(context)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                    ),
-                    if (subtitle.isNotEmpty)
-                      Text(
-                        subtitle,
-                        style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(context)),
-                      ),
-                  ],
-                ),
-              ),
-              Text(
-                '${isCredit ? '-' : '+'}${PosFormat.inr(amt)}',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: isCredit ? PosTheme.emerald : PosTheme.amber,
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

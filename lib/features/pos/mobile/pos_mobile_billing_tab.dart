@@ -535,8 +535,10 @@ class _MobileProductCard extends StatelessWidget {
     final inCartQty = controller.qtyInCartForGroup(group);
     final inCart = inCartQty > 0;
     final dark = PosTheme.isDark(context);
+    final displayStock =
+        group.totalOnHand < -0.0001 ? group.totalOnHand : group.totalAvailableStock;
     final stock = PosFormat.stockDisplay(
-      group.totalOnHand,
+      displayStock,
       trackStock: item.trackStock,
       isAvailable: !oos,
     );

@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 import '../../../core/formatters.dart';
 import '../../../core/models.dart';
 import '../../../core/theme.dart';
+import '../batch_picker_dialog.dart';
 import '../state/pos_workspace_controller.dart';
 
 /// Dedicated `< 600 dp` Mobile Cart View (`F-44`):
 ///  - Swipe-to-remove & `>= 48 dp` thumb-friendly stepper controls
 ///  - Line price tier / custom override & weight-edit support
-///  - Customer picker chip with live Khata / Wallet / Loyalty balances
+///  - Customer picker chip with live Wallet / Loyalty balances
 ///  - Hold Cart & 1-tap Recall Held Carts sheet
 ///  - Collapsible Adjustments (Discount ₹/%, Promo Coupon, Loyalty Points, Shipping, Order Notes)
 ///  - Live Subtotal / GST / Cess / Round-Off summary
@@ -31,6 +32,38 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
 
   PosWorkspaceController get c => widget.controller;
   PosWorkspaceActions get a => widget.actions;
+
+  Future<void> _handlePickBatch(int idx) async {
+    if (a.onPickLineBatch != null) {
+      await a.onPickLineBatch!(idx);
+      return;
+    }
+    if (idx < 0 || idx >= c.cart.length) return;
+    final line = c.cart[idx];
+    final res = await PosBatchPickerDialog.show(
+      context,
+      item: line.item,
+      selectedBatchId: line.selectedBatchId,
+    );
+    if (res != null && mounted) {
+      c.setLineBatch(idx, res.batch);
+    }
+  }
+
+  Future<void> _handlePickPriceList() async {
+    if (a.onOpenPriceListPicker != null) {
+      await a.onOpenPriceListPicker!();
+      return;
+    }
+    final res = await PosPriceListPickerDialog.show(
+      context,
+      priceLists: c.priceLists,
+      selectedPriceListId: c.selectedPriceListId,
+    );
+    if (res != null && mounted) {
+      c.setPriceList(res.priceListId);
+    }
+  }
 
   Future<void> _openHeldCartsSheet() async {
     await showModalBottomSheet<void>(
@@ -329,14 +362,6 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                   children: [
                     _balanceChip(
                       context,
-                      'Khata',
-                      PosFormat.inr(c.customer!.khataBalancePaise),
-                      c.customer!.khataBalancePaise > 0
-                          ? PosTheme.amber
-                          : PosTheme.mutedInkOf(context),
-                    ),
-                    _balanceChip(
-                      context,
                       'Wallet',
                       PosFormat.inr(c.customer!.walletBalancePaise),
                       PosTheme.emerald,
@@ -348,6 +373,65 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                       PosTheme.accentViolet,
                     ),
                   ],
+                ),
+              ],
+              if (c.priceLists.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  key: const ValueKey('mobile-price-list-selector'),
+                  onTap: _handlePickPriceList,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 38),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.selectedPriceList != null
+                          ? (dark
+                              ? PosTheme.accentViolet.withValues(alpha: 0.18)
+                              : PosTheme.accentFaint)
+                          : PosTheme.mutedSurfaceOf(context),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: c.selectedPriceList != null
+                            ? PosTheme.accentViolet.withValues(alpha: 0.45)
+                            : PosTheme.borderOf(context),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.sell_outlined,
+                          size: 15,
+                          color: PosTheme.accentViolet,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            c.selectedPriceList != null
+                                ? '${c.selectedPriceList!.name} · ${c.selectedPriceList!.channelLabel}'
+                                : 'Price List: Standard / Default',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: c.selectedPriceList != null
+                                  ? PosTheme.accentViolet
+                                  : PosTheme.inkOf(context),
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: PosTheme.mutedInkOf(context),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ],
@@ -421,6 +505,85 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
                   children: [
+                    if (c.appliedPromotions.isNotEmpty || c.promoDiscountPaise > 0) ...[
+                      Container(
+                        key: const ValueKey('mobile-auto-promo-banner'),
+                        padding: const EdgeInsets.all(11),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        decoration: BoxDecoration(
+                          color: PosTheme.emeraldBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: PosTheme.emeraldBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.auto_awesome_rounded,
+                                  size: 15,
+                                  color: PosTheme.emerald,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    c.appliedPromotions.isNotEmpty
+                                        ? c.appliedPromotions.map((p) => p.name).join(' · ')
+                                        : 'Auto Promotion Applied',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: PosTheme.emerald,
+                                    ),
+                                  ),
+                                ),
+                                if (c.promoDiscountPaise > 0)
+                                  Text(
+                                    '-${PosFormat.inr(c.promoDiscountPaise)}',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: PosTheme.emerald,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (c.freeItems.isNotEmpty) ...[
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 4,
+                                children: c.freeItems
+                                    .map(
+                                      (fi) => Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: PosTheme.emerald,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          'FREE · ${fi.name} × ${PosFormat.qty(fi.qty)}',
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                     for (var i = 0; i < c.cart.length; i++) ...[
                       _buildCartLineCard(context, i, c.cart[i]),
                       const SizedBox(height: 10),
@@ -614,6 +777,7 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
 
   Widget _buildCartLineCard(BuildContext context, int idx, PosCartLine line) {
     final dark = PosTheme.isDark(context);
+    final freeQty = c.freeQtyForItem(line.item.id);
     final tierLabel = switch (line.priceTier) {
       'wholesale' => 'Wholesale',
       'custom' => 'Custom',
@@ -650,15 +814,42 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        line.item.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: PosTheme.inkOf(context),
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            line.item.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: PosTheme.inkOf(context),
+                            ),
+                          ),
+                          if (freeQty > 0)
+                            Container(
+                              key: ValueKey('mobile-cart-free-tag-${line.item.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: PosTheme.emerald,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                freeQty == 1 ? 'FREE' : '${PosFormat.qty(freeQty)} FREE',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -687,6 +878,66 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                 ),
               ],
             ),
+            if (line.item.isBatchTracked) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: InkWell(
+                  key: ValueKey('mobile-cart-batch-chip-${line.item.id}'),
+                  onTap: () => _handlePickBatch(idx),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: line.selectedBatchId != null
+                          ? PosTheme.accentFaint
+                          : PosTheme.emeraldBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: line.selectedBatchId != null
+                            ? PosTheme.accentSoft
+                            : PosTheme.emeraldBorder,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.inventory_2_outlined,
+                          size: 13,
+                          color: line.selectedBatchId != null
+                              ? PosTheme.accentViolet
+                              : PosTheme.emerald,
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            line.batchChipLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: line.selectedBatchId != null
+                                  ? PosTheme.accentViolet
+                                  : PosTheme.emerald,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: line.selectedBatchId != null
+                              ? PosTheme.accentViolet
+                              : PosTheme.emerald,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               children: [
@@ -1194,11 +1445,18 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
       child: Column(
         children: [
           _summaryRow(context, 'Subtotal', PosFormat.inr(totals.subtotalPaise)),
-          if (totals.totalDiscountPaise > 0)
+          if (totals.promoDiscountPaise > 0)
+            _summaryRow(
+              context,
+              'Auto Promo',
+              '-${PosFormat.inr(totals.promoDiscountPaise)}',
+              accent: PosTheme.emerald,
+            ),
+          if (totals.totalDiscountPaise - totals.promoDiscountPaise > 0)
             _summaryRow(
               context,
               'Discount',
-              '-${PosFormat.inr(totals.totalDiscountPaise)}',
+              '-${PosFormat.inr(totals.totalDiscountPaise - totals.promoDiscountPaise)}',
               accent: PosTheme.emerald,
             ),
           _summaryRow(context, 'Tax (GST)', PosFormat.inr(totals.taxPaise)),

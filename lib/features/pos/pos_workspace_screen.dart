@@ -34,6 +34,7 @@ import '../settings/pos_settings_screen.dart';
 import '../settings/security_settings_modal.dart';
 import '../shifts/shift_modal.dart';
 import 'barcode_scanner_sheet.dart';
+import 'batch_picker_dialog.dart';
 import 'checkout_modal.dart';
 import 'customer_picker_dialog.dart';
 import 'mobile/pos_mobile_shell.dart';
@@ -174,6 +175,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       onOpenWeighDialog: _openWeighDialog,
       onEditLineWeight: _editLineWeight,
       onChangeLinePriceTier: _changeLinePriceTier,
+      onPickLineBatch: _openBatchPicker,
+      onOpenPriceListPicker: _openPriceListPicker,
       onOpenOrdersDrawer: _openOrdersDrawer,
       onOpenStoreDisplay: _openStoreDisplayModal,
       onOpenProducts: _openProductsSheet,
@@ -530,10 +533,12 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
           itemBuilder: (ctx, i) {
             final v = group.variants[i];
             final oos = v.isOutOfStock;
+            final stockQty =
+                v.onHand < -0.0001 ? v.onHand : v.effectiveAvailableStock;
             final stockInfo = PosFormat.stockDisplay(
-              v.onHand,
+              stockQty,
               trackStock: v.trackStock,
-              isAvailable: v.isAvailable,
+              isAvailable: !oos,
             );
             final label = v.variantLabel?.isNotEmpty == true ? v.variantLabel! : v.name;
             return InkWell(
@@ -710,7 +715,11 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
         final kg = match.weightKg!;
         _addItem(item, qtyDelta: kg, fromScanner: true);
         _controller.clearSearch();
-        _toast('Weighed: ${item.name} · ${kg.toStringAsFixed(3)} kg');
+        _toast(
+          match.isPriceEmbedded
+              ? 'Weighed: ${item.name} · ${kg.toStringAsFixed(3)} ${item.unitShort ?? 'kg'} (${PosFormat.inr(match.embeddedPricePaise!)})'
+              : 'Weighed: ${item.name} · ${kg.toStringAsFixed(3)} kg',
+        );
       case PosBarcodeMatchKind.catalogItem:
         unawaited(_addItemOrPromptWeight(match.item!, fromScanner: true));
         _controller.clearSearch();
@@ -754,7 +763,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
             }
             return PosBarcodeScanFeedback(
               matched: true,
-              message: 'Added ${item.name} · ${kg.toStringAsFixed(3)} kg',
+              message: match.isPriceEmbedded
+                  ? 'Added ${item.name} · ${kg.toStringAsFixed(3)} ${item.unitShort ?? 'kg'} (${PosFormat.inr(match.embeddedPricePaise!)})'
+                  : 'Added ${item.name} · ${kg.toStringAsFixed(3)} kg',
             );
           case PosBarcodeMatchKind.catalogItem:
             final item = match.item!;
@@ -1316,6 +1327,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       payments: result.payments,
       terminalId: _session.terminalId,
       customerId: _customer?.id,
+      priceListId: _controller.selectedPriceListId,
       appliedCoupon: _appliedCoupon,
       loyaltyPointsApplied: _loyaltyPointsApplied,
     );
@@ -1391,7 +1403,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       if (e.isNetworkError) {
         await saveOfflineFallback();
       } else {
-        _toast(e.message, error: true);
+        _playEffect(PosSoundEffect.errorBuzz);
+        _toast(e.cashierDisplayMessage, error: true);
         return;
       }
     }
@@ -1604,6 +1617,28 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     );
     if (picked == null || !mounted) return;
     _controller.setCustomer(picked.cleared ? null : picked.customer);
+  }
+
+  Future<void> _openBatchPicker(int idx) async {
+    if (idx < 0 || idx >= _cart.length) return;
+    final line = _cart[idx];
+    final res = await PosBatchPickerDialog.show(
+      context,
+      item: line.item,
+      selectedBatchId: line.selectedBatchId,
+    );
+    if (res == null || !mounted) return;
+    _controller.setLineBatch(idx, res.batch);
+  }
+
+  Future<void> _openPriceListPicker() async {
+    final res = await PosPriceListPickerDialog.show(
+      context,
+      priceLists: _controller.priceLists,
+      selectedPriceListId: _controller.selectedPriceListId,
+    );
+    if (res == null || !mounted) return;
+    _controller.setPriceList(res.priceListId);
   }
 
   Future<void> _openProductsSheet() async {
@@ -3546,8 +3581,10 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     final inCartQty = _qtyInCartForGroup(group);
     final inCart = inCartQty > 0;
     final dark = PosTheme.isDark(context);
+    final displayStock =
+        group.totalOnHand < -0.0001 ? group.totalOnHand : group.totalAvailableStock;
     final stock = PosFormat.stockDisplay(
-      group.totalOnHand,
+      displayStock,
       trackStock: item.trackStock,
       isAvailable: !oos,
     );
@@ -4100,7 +4137,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                             Tooltip(
                               message: stock.managerTooltip ?? stock.label,
                               child: Text(
-                                item.trackStock ? PosFormat.qty(group.totalOnHand) : '∞',
+                                item.trackStock ? PosFormat.qty(group.totalAvailableStock) : '∞',
                                 style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
@@ -4250,7 +4287,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
             ),
           ),
 
-          // Live Attached Customer Balances Strip (Khata, Wallet, Loyalty Points)
+          // Live Attached Customer Balances Strip (Wallet, Loyalty Points)
           if (_customer != null)
             Container(
               key: const Key('cart-customer-balances'),
@@ -4266,11 +4303,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                       spacing: 6,
                       runSpacing: 4,
                       children: [
-                        _customerBalancePill(
-                          'Khata',
-                          PosFormat.inr(_customer!.khataBalancePaise),
-                          color: _customer!.khataBalancePaise > 0 ? PosTheme.amber : PosTheme.mutedInkOf(context),
-                        ),
                         _customerBalancePill(
                           'Wallet',
                           PosFormat.inr(_customer!.walletBalancePaise),
@@ -4292,6 +4324,152 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                       child: Icon(Icons.edit_outlined, size: 15, color: PosTheme.accentViolet),
                     ),
                   ),
+                ],
+              ),
+            ),
+
+          // Multi-Tier Price List Selector Chip (Channel & B2B/Bulk Only)
+          if (_controller.priceLists.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              decoration: BoxDecoration(
+                color: PosTheme.mutedSurfaceOf(context),
+                border: Border(bottom: BorderSide(color: PosTheme.borderOf(context))),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.sell_outlined, size: 14, color: PosTheme.accentViolet),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Price List:',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: PosTheme.mutedInkOf(context),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: InkWell(
+                      key: const ValueKey('pos-price-list-selector'),
+                      onTap: _openPriceListPicker,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _controller.selectedPriceList != null
+                              ? (dark
+                                  ? PosTheme.accentViolet.withValues(alpha: 0.2)
+                                  : PosTheme.accentFaint)
+                              : PosTheme.surfaceOf(context),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _controller.selectedPriceList != null
+                                ? PosTheme.accentViolet
+                                : PosTheme.borderOf(context),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _controller.selectedPriceList != null
+                                    ? '${_controller.selectedPriceList!.name} · ${_controller.selectedPriceList!.channelLabel}'
+                                    : 'Standard / Default POS Rate',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: _controller.selectedPriceList != null
+                                      ? PosTheme.accentViolet
+                                      : PosTheme.inkOf(context),
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 15,
+                              color: PosTheme.mutedInkOf(context),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Live Auto-Applied BOGO / Slab / Happy-Hour Promotions Banner
+          if (_controller.appliedPromotions.isNotEmpty || _controller.promoDiscountPaise > 0)
+            Container(
+              key: const ValueKey('pos-auto-promo-banner'),
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: PosTheme.emeraldBg,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: PosTheme.emeraldBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.auto_awesome_rounded, size: 14, color: PosTheme.emerald),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _controller.appliedPromotions.isNotEmpty
+                              ? _controller.appliedPromotions.map((p) => p.name).join(' · ')
+                              : 'Auto Promotion Applied',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: PosTheme.emerald,
+                          ),
+                        ),
+                      ),
+                      if (_controller.promoDiscountPaise > 0)
+                        Text(
+                          '-${PosFormat.inr(_controller.promoDiscountPaise)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                            color: PosTheme.emerald,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (_controller.freeItems.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 4,
+                      children: _controller.freeItems
+                          .map(
+                            (fi) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: PosTheme.emerald,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'FREE · ${fi.name} × ${PosFormat.qty(fi.qty)}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -4485,10 +4663,16 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
 
                 const SizedBox(height: 8),
 
-                // Subtotal, Discount, GST, Cess, Shipping & Round-Off Summary Lines
+                // Subtotal, Auto Promo, Discount, GST, Cess, Shipping & Round-Off Summary Lines
                 _summaryRow('Subtotal', PosFormat.inr(totals.subtotalPaise)),
-                if (totals.totalDiscountPaise > 0)
-                  _summaryRow('Discount', '-${PosFormat.inr(totals.totalDiscountPaise)}', accent: PosTheme.emerald),
+                if (totals.promoDiscountPaise > 0)
+                  _summaryRow('Auto Promo', '-${PosFormat.inr(totals.promoDiscountPaise)}', accent: PosTheme.emerald),
+                if (totals.totalDiscountPaise - totals.promoDiscountPaise > 0)
+                  _summaryRow(
+                    'Discount',
+                    '-${PosFormat.inr(totals.totalDiscountPaise - totals.promoDiscountPaise)}',
+                    accent: PosTheme.emerald,
+                  ),
                 _summaryRow('Tax (GST)', PosFormat.inr(totals.taxPaise)),
                 if (totals.cessPaise > 0)
                   _summaryRow('GST Cess', PosFormat.inr(totals.cessPaise)),
@@ -4580,6 +4764,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
 
   Widget _buildCartItemRow(int idx, PosCartLine line) {
     final imgUrl = resolveMediaUrl(_session.baseUrl, line.item.imageUrl);
+    final freeQty = _controller.freeQtyForItem(line.item.id);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4595,16 +4780,41 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
           ),
         ),
         const SizedBox(width: 10),
-        // Name + SKU + Purple unit price + Price Tier dropdown (Exact Image 8)
+        // Name + SKU + Purple unit price + Price Tier dropdown + optional Batch/FEFO chip
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                line.item.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: PosTheme.inkOf(context)),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      line.item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: PosTheme.inkOf(context)),
+                    ),
+                  ),
+                  if (freeQty > 0) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      key: ValueKey('cart-free-tag-${line.item.id}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: PosTheme.emerald,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        freeQty == 1 ? 'FREE' : '${PosFormat.qty(freeQty)} FREE',
+                        style: const TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
               Text(
                 'SKU ${line.item.sku}',
@@ -4615,6 +4825,63 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                 '× ${PosFormat.inr(line.unitPricePaise)}',
                 style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: PosTheme.accentViolet),
               ),
+              if (line.item.isBatchTracked) ...[
+                const SizedBox(height: 4),
+                InkWell(
+                  key: ValueKey('cart-batch-chip-${line.item.id}'),
+                  onTap: () => _openBatchPicker(idx),
+                  borderRadius: BorderRadius.circular(7),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: line.selectedBatchId != null
+                          ? PosTheme.accentFaint
+                          : PosTheme.emeraldBg,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: line.selectedBatchId != null
+                            ? PosTheme.accentSoft
+                            : PosTheme.emeraldBorder,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.inventory_2_outlined,
+                          size: 11,
+                          color: line.selectedBatchId != null
+                              ? PosTheme.accentViolet
+                              : PosTheme.emerald,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            line.batchChipLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: line.selectedBatchId != null
+                                  ? PosTheme.accentViolet
+                                  : PosTheme.emerald,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 13,
+                          color: line.selectedBatchId != null
+                              ? PosTheme.accentViolet
+                              : PosTheme.emerald,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 5),
               // Price Tier Dropdown ("Retail Price ▾" exact Image 8)
               Container(

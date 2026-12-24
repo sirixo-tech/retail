@@ -32,6 +32,8 @@ class PosWorkspaceActions {
   final Future<void> Function() onOpenWeighDialog;
   final Future<void> Function(int index) onEditLineWeight;
   final Future<void> Function(int index, String tier) onChangeLinePriceTier;
+  final Future<void> Function(int index)? onPickLineBatch;
+  final Future<void> Function()? onOpenPriceListPicker;
   final Future<void> Function({int initialTab}) onOpenOrdersDrawer;
   final Future<void> Function() onOpenStoreDisplay;
   final Future<void> Function() onOpenProducts;
@@ -74,6 +76,8 @@ class PosWorkspaceActions {
     required this.onOpenWeighDialog,
     required this.onEditLineWeight,
     required this.onChangeLinePriceTier,
+    this.onPickLineBatch,
+    this.onOpenPriceListPicker,
     required this.onOpenOrdersDrawer,
     required this.onOpenStoreDisplay,
     required this.onOpenProducts,
@@ -177,6 +181,12 @@ class PosWorkspaceController extends ChangeNotifier {
   // Cart & Order State (100% preserved across resize/rotation)
   final List<PosCartLine> _cart = [];
   PosCustomer? _customer;
+  List<PosPriceList> _priceLists = [];
+  String? _selectedPriceListId;
+  PosCartQuote? _cartQuote;
+  bool _quotingCart = false;
+  Timer? _quoteDebounceTimer;
+  int _quoteReqSeq = 0;
   PosAppliedCoupon? _appliedCoupon;
   final TextEditingController discountCtrl = TextEditingController(text: '0');
   String _discountMode = 'flat'; // flat (₹) | pct (%)
@@ -281,6 +291,44 @@ class PosWorkspaceController extends ChangeNotifier {
 
   List<PosCartLine> get cart => _cart;
   PosCustomer? get customer => _customer;
+  List<PosPriceList> get priceLists => _priceLists;
+  String? get selectedPriceListId => _selectedPriceListId;
+  PosPriceList? get selectedPriceList {
+    final id = _selectedPriceListId;
+    if (id == null || id.isEmpty) return null;
+    for (final pl in _priceLists) {
+      if (pl.id == id) return pl;
+    }
+    return null;
+  }
+
+  PosCartQuote? get cartQuote => _cartQuote;
+  bool get quotingCart => _quotingCart;
+  List<PosAppliedPromotion> get appliedPromotions =>
+      _cartQuote?.appliedPromotions ?? const [];
+  List<PosFreeItem> get freeItems {
+    final map = <String, PosFreeItem>{};
+    for (final fi in _cartQuote?.freeItems ?? const <PosFreeItem>[]) {
+      map['${fi.storeItemId}:${fi.promotionId}'] = fi;
+    }
+    for (final fi in _appliedCoupon?.freeItems ?? const <PosFreeItem>[]) {
+      map.putIfAbsent('${fi.storeItemId}:${fi.promotionId}', () => fi);
+    }
+    return map.values.toList();
+  }
+
+  int get promoDiscountPaise => _cartQuote?.promoDiscountPaise ?? 0;
+
+  double freeQtyForItem(String storeItemId) {
+    var total = 0.0;
+    for (final fi in freeItems) {
+      if (fi.storeItemId == storeItemId) {
+        total += fi.qty;
+      }
+    }
+    return total;
+  }
+
   PosAppliedCoupon? get appliedCoupon => _appliedCoupon;
   String get discountMode => _discountMode;
   int get loyaltyPointsApplied => _loyaltyPointsApplied;
@@ -353,6 +401,7 @@ class PosWorkspaceController extends ChangeNotifier {
   CartTotals get totals => PosCalculator.compute(
         lines: _cart,
         manualDiscountPaise: manualDiscountPaise,
+        promoDiscountPaise: promoDiscountPaise,
         couponDiscountPaise: _appliedCoupon?.discountPaise ?? 0,
         loyaltyDiscountPaise: loyaltyDiscountPaise,
         taxInclusive: (_store?.gstPricingMode ?? 'inclusive') == 'inclusive',
@@ -492,6 +541,7 @@ class PosWorkspaceController extends ChangeNotifier {
     _heartbeatTimer?.cancel();
     _cfdResetTimer?.cancel();
     _autoLockTimer?.cancel();
+    _quoteDebounceTimer?.cancel();
     searchCtrl.dispose();
     searchFocus.dispose();
     discountCtrl.dispose();
@@ -781,6 +831,8 @@ class PosWorkspaceController extends ChangeNotifier {
         _notify();
         broadcastCfd();
       }
+
+      unawaited(loadPriceListsQuietly());
 
       if (_offlineQueue.isNotEmpty) {
         await flushOfflineQueue();
@@ -1089,11 +1141,12 @@ class PosWorkspaceController extends ChangeNotifier {
     final currentQty = idx >= 0 ? _cart[idx].qty : 0.0;
     final nextQty = currentQty + qtyDelta;
 
-    if (item.trackStock && nextQty > item.onHand + 0.0001) {
+    if (item.trackStock && nextQty > item.effectiveAvailableStock + 0.0001) {
       return (
         added: false,
-        errorMessage:
-            'Only ${PosFormat.qty(item.onHand)} in stock for ${item.name}.',
+        errorMessage: item.reserved > 0.0001
+            ? 'Only ${PosFormat.qty(item.effectiveAvailableStock)} available for ${item.name} (${PosFormat.qty(item.reserved)} reserved).'
+            : 'Only ${PosFormat.qty(item.effectiveAvailableStock)} in stock for ${item.name}.',
       );
     }
 
@@ -1113,6 +1166,7 @@ class PosWorkspaceController extends ChangeNotifier {
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
     return (added: true, errorMessage: null);
   }
 
@@ -1121,19 +1175,68 @@ class PosWorkspaceController extends ChangeNotifier {
     final line = _cart[index];
     if (nextQty <= 0) {
       _cart.removeAt(index);
+      if (_cart.isEmpty) {
+        _cartQuote = null;
+      }
       _notify();
       persistDraftCart();
       broadcastCfd();
+      scheduleCartQuote();
       return null;
     }
-    if (line.item.trackStock && nextQty > line.item.onHand + 0.0001) {
-      return 'Only ${PosFormat.qty(line.item.onHand)} available for ${line.item.name}.';
+    if (line.item.trackStock &&
+        nextQty > line.item.effectiveAvailableStock + 0.0001) {
+      return line.item.reserved > 0.0001
+          ? 'Only ${PosFormat.qty(line.item.effectiveAvailableStock)} available for ${line.item.name} (${PosFormat.qty(line.item.reserved)} reserved).'
+          : 'Only ${PosFormat.qty(line.item.effectiveAvailableStock)} available for ${line.item.name}.';
     }
     _cart[index] = line.copyWith(qty: nextQty);
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
     return null;
+  }
+
+  /// Sets an explicit unexpired batch lot on a cart line, or clears back to
+  /// `FEFO Auto` when [batch] is null.
+  void setLineBatch(int index, PosItemBatch? batch) {
+    if (index < 0 || index >= _cart.length) return;
+    final line = _cart[index];
+    if (batch == null) {
+      _cart[index] = line.copyWith(clearBatch: true);
+    } else {
+      _cart[index] = line.copyWith(
+        selectedBatchId: batch.id,
+        selectedBatchNumber: batch.batchNumber,
+        selectedBatchExpiry: batch.shortExpiryLabel ?? batch.expiryDate,
+      );
+    }
+    _notify();
+    persistDraftCart();
+  }
+
+  Future<void> loadPriceListsQuietly() async {
+    try {
+      final lists = await _api.fetchPriceLists();
+      if (!_disposed) {
+        _priceLists = lists;
+        _notify();
+      }
+    } catch (_) {
+      // Non-fatal: workspace continues cleanly with default pricing.
+    }
+  }
+
+  void setPriceList(String? priceListId) {
+    final normalized = (priceListId != null && priceListId.trim().isNotEmpty)
+        ? priceListId.trim()
+        : null;
+    if (_selectedPriceListId == normalized) return;
+    _selectedPriceListId = normalized;
+    _notify();
+    persistDraftCart();
+    scheduleCartQuote();
   }
 
   void applyLinePriceTier(
@@ -1171,15 +1274,22 @@ class PosWorkspaceController extends ChangeNotifier {
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
   }
 
   void setCustomer(PosCustomer? next) {
     _customer = next;
     _loyaltyPointsApplied = 0;
     loyaltyCtrl.text = '0';
+    if (next?.priceListId != null && next!.priceListId!.isNotEmpty) {
+      _selectedPriceListId = next.priceListId;
+    } else if (next == null) {
+      _selectedPriceListId = null;
+    }
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
   }
 
   void toggleDiscountMode() {
@@ -1187,12 +1297,14 @@ class PosWorkspaceController extends ChangeNotifier {
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
   }
 
   void notifyCartInputsChanged() {
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
   }
 
   void removeCoupon() {
@@ -1200,6 +1312,73 @@ class PosWorkspaceController extends ChangeNotifier {
     _notify();
     persistDraftCart();
     broadcastCfd();
+    scheduleCartQuote();
+  }
+
+  void scheduleCartQuote({Duration delay = const Duration(milliseconds: 220)}) {
+    _quoteDebounceTimer?.cancel();
+    if (_cart.isEmpty) {
+      if (_cartQuote != null) {
+        _cartQuote = null;
+        _notify();
+        broadcastCfd();
+      }
+      return;
+    }
+    if (!_isOnline) return;
+    _quoteDebounceTimer = Timer(delay, () {
+      if (!_disposed) {
+        unawaited(refreshCartQuote());
+      }
+    });
+  }
+
+  Future<PosCartQuote?> refreshCartQuote() async {
+    if (_cart.isEmpty) {
+      _cartQuote = null;
+      _quotingCart = false;
+      _notify();
+      return null;
+    }
+    final seq = ++_quoteReqSeq;
+    _quotingCart = true;
+    final quoteLines = _cart
+        .map((l) => <String, dynamic>{
+              'store_item_id': l.item.id,
+              'qty': l.qty,
+              'unit_price_paise': l.unitPricePaise,
+            })
+        .toList();
+    final rawDisc = double.tryParse(discountCtrl.text.trim()) ?? 0;
+    try {
+      final quote = await _api.quotePosCart(
+        _session.storeId,
+        lines: quoteLines,
+        customerId: _customer?.id,
+        priceListId: _selectedPriceListId,
+        discountPaise: _discountMode == 'flat' && rawDisc > 0
+            ? (rawDisc * 100).round()
+            : null,
+        discountPercent: _discountMode == 'pct' && rawDisc > 0
+            ? rawDisc.clamp(0, 100).toDouble()
+            : null,
+        couponCode: _appliedCoupon?.code,
+        loyaltyPoints: _loyaltyPointsApplied > 0 ? _loyaltyPointsApplied : null,
+        shippingPaise: shippingPaise > 0 ? shippingPaise : null,
+      );
+      if (!_disposed && seq == _quoteReqSeq) {
+        _cartQuote = quote;
+        _quotingCart = false;
+        _notify();
+        broadcastCfd();
+      }
+      return quote;
+    } catch (_) {
+      if (!_disposed && seq == _quoteReqSeq) {
+        _quotingCart = false;
+      }
+      return null;
+    }
   }
 
   Future<({bool ok, String message})> applyPromoCode() async {
@@ -1216,11 +1395,19 @@ class PosWorkspaceController extends ChangeNotifier {
     _validatingPromo = true;
     _notify();
     try {
+      final linePayloads = _cart
+          .map((l) => <String, dynamic>{
+                'store_item_id': l.item.id,
+                'qty': l.qty,
+                'unit_price_paise': l.unitPricePaise,
+              })
+          .toList();
       final applied = await _api.validateCoupon(
         _session.storeId,
         code: code,
         subtotalPaise: subtotalPaise,
         customerId: _customer?.id,
+        lines: linePayloads,
       );
       if (!_disposed) {
         _appliedCoupon = applied;
@@ -1228,6 +1415,7 @@ class PosWorkspaceController extends ChangeNotifier {
         _notify();
         persistDraftCart();
         broadcastCfd();
+        scheduleCartQuote(delay: Duration.zero);
       }
       return (
         ok: true,
@@ -1297,6 +1485,7 @@ class PosWorkspaceController extends ChangeNotifier {
       _notify();
       persistDraftCart();
       broadcastCfd();
+      scheduleCartQuote();
     }
   }
 
@@ -1310,8 +1499,11 @@ class PosWorkspaceController extends ChangeNotifier {
   }
 
   void clearCartOnly() {
+    _quoteDebounceTimer?.cancel();
     _cart.clear();
     _customer = null;
+    _selectedPriceListId = null;
+    _cartQuote = null;
     _appliedCoupon = null;
     discountCtrl.text = '0';
     shippingCtrl.text = '0';
@@ -1325,8 +1517,11 @@ class PosWorkspaceController extends ChangeNotifier {
   }
 
   void resetCartAndFilters() {
+    _quoteDebounceTimer?.cancel();
     _cart.clear();
     _customer = null;
+    _selectedPriceListId = null;
+    _cartQuote = null;
     _appliedCoupon = null;
     discountCtrl.text = '0';
     shippingCtrl.text = '0';
@@ -1425,6 +1620,7 @@ class PosWorkspaceController extends ChangeNotifier {
     final payload = <String, dynamic>{
       'lines': _cart.map((l) => l.toJson()).toList(),
       'customer': _customer?.toJson(),
+      if (_selectedPriceListId != null) 'price_list_id': _selectedPriceListId,
       'discount_text': discountCtrl.text,
       'discount_mode': _discountMode,
       'shipping_text': shippingCtrl.text,
@@ -1485,6 +1681,9 @@ class PosWorkspaceController extends ChangeNotifier {
         ..clear()
         ..addAll(rawLines);
       _customer = restoredCustomer;
+      final restoredPl = draft['price_list_id']?.toString().trim();
+      _selectedPriceListId =
+          (restoredPl != null && restoredPl.isNotEmpty) ? restoredPl : restoredCustomer?.priceListId;
       _appliedCoupon = restoredCoupon;
       discountCtrl.text = discountText;
       _discountMode = discountMode;

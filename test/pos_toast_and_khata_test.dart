@@ -6,14 +6,13 @@ import 'package:pos_app/core/theme.dart';
 import 'package:pos_app/data/pos_api_client.dart';
 import 'package:pos_app/features/admin/pos_administration_screen.dart';
 
-class _FakeKhataAdminApiClient extends PosApiClient {
-  _FakeKhataAdminApiClient({
+class _FakeCustomersAdminApiClient extends PosApiClient {
+  _FakeCustomersAdminApiClient({
     required this.customers,
-    required this.ledgerByCustomer,
   }) : super(baseUrl: 'http://127.0.0.1:8000', token: 'tok-test');
 
   final List<PosCustomer> customers;
-  final Map<String, List<Map<String, dynamic>>> ledgerByCustomer;
+  final List<String> searchedQueries = [];
 
   @override
   Future<Map<String, dynamic>> fetchSubscription() async => <String, dynamic>{
@@ -22,13 +21,16 @@ class _FakeKhataAdminApiClient extends PosApiClient {
       };
 
   @override
-  Future<List<PosCustomer>> searchCustomers(String query) async => customers;
-
-  @override
-  Future<List<Map<String, dynamic>>> fetchCustomerKhataLedger(
-    String customerId,
-  ) async =>
-      ledgerByCustomer[customerId] ?? const <Map<String, dynamic>>[];
+  Future<List<PosCustomer>> searchCustomers(String query) async {
+    searchedQueries.add(query);
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return customers;
+    return customers
+        .where((c) =>
+            c.name.toLowerCase().contains(q) ||
+            c.phone.toLowerCase().contains(q))
+        .toList();
+  }
 }
 
 PosSession _ownerSession() {
@@ -308,81 +310,31 @@ void main() {
     });
   });
 
-  group("Track S3-POS #14 — Khata Ledger 'collect' Direction Fix", () {
-    test('isKhataCreditDirection and khataDirectionLabel classify collect, reversal & charge accurately', () {
-      // Settlements / credits (-₹ emerald)
-      expect(isKhataCreditDirection('collect'), isTrue);
-      expect(isKhataCreditDirection('COLLECT'), isTrue);
-      expect(isKhataCreditDirection('  collect  '), isTrue);
-      expect(isKhataCreditDirection('reversal'), isTrue);
-      expect(isKhataCreditDirection('REVERSAL'), isTrue);
-      expect(isKhataCreditDirection('payment'), isTrue);
-      expect(isKhataCreditDirection('credit'), isTrue);
-      expect(isKhataCreditDirection('settle'), isTrue);
-
-      // Debits / charges (+₹ amber)
-      expect(isKhataCreditDirection('charge'), isFalse);
-      expect(isKhataCreditDirection('CHARGE'), isFalse);
-      expect(isKhataCreditDirection(''), isFalse);
-      expect(isKhataCreditDirection(null), isFalse);
-
-      // Human-readable labels
-      expect(khataDirectionLabel('collect'), 'Payment / Settled');
-      expect(khataDirectionLabel('payment'), 'Payment / Settled');
-      expect(khataDirectionLabel('reversal'), 'Reversal');
-      expect(khataDirectionLabel('charge'), 'Credit Charge');
-      expect(khataDirectionLabel(null), 'Credit Charge');
-    });
-
-    testWidgets('Customers & Khata ledger renders collect/reversal as emerald -₹ and charge as amber +₹', (tester) async {
+  group('Administration — Customer Directory Modal', () {
+    testWidgets('Customers modal lists customers with wallet & loyalty balances and supports search', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
 
-      const customer = PosCustomer(
-        id: 'cust-khata-1',
-        name: 'Ramesh Traders',
-        phone: '+919800112233',
-        khataBalancePaise: 27000,
-        walletBalancePaise: 5000,
-        loyaltyPoints: 40,
-      );
+      const customers = [
+        PosCustomer(
+          id: 'cust-1',
+          name: 'Ramesh Traders',
+          phone: '+919800112233',
+          email: 'ramesh@traders.test',
+          walletBalancePaise: 5000,
+          loyaltyPoints: 40,
+        ),
+        PosCustomer(
+          id: 'cust-2',
+          name: 'Anita Sharma',
+          phone: '+919911223344',
+          walletBalancePaise: 12500,
+          loyaltyPoints: 120,
+        ),
+      ];
 
-      final fakeApi = _FakeKhataAdminApiClient(
-        customers: const [customer],
-        ledgerByCustomer: {
-          'cust-khata-1': [
-            {
-              'direction': 'collect',
-              'amount_paise': 25000,
-              'note': 'Cash collected at counter',
-              'created_at': '2026-12-18T11:30:00Z',
-            },
-            {
-              'direction': 'reversal',
-              'amount_paise': 10000,
-              'note': 'Voided sale reversal',
-              'created_at': '2026-12-18T11:15:00Z',
-            },
-            {
-              'direction': 'charge',
-              'amount_paise': 50000,
-              'note': 'POS Credit Bill #101',
-              'created_at': '2026-12-18T10:45:00Z',
-            },
-            {
-              'direction': 'collect',
-              'amount_paise': 5000,
-              'created_at': '2026-12-18T10:10:00Z',
-            },
-            {
-              'direction': 'charge',
-              'amount_paise': 12000,
-              'created_at': '2026-12-18T09:50:00Z',
-            },
-          ],
-        },
-      );
+      final fakeApi = _FakeCustomersAdminApiClient(customers: customers);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -404,40 +356,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Customers & Khata modal
+      // Open Customers modal
       await tester.scrollUntilVisible(
-        find.text('Customers & Khata'),
+        find.text('Customers'),
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Customers & Khata'));
+      await tester.tap(find.text('Customers'));
       await tester.pumpAndSettle();
 
-      // Open customer ledger
+      // Verify clean Customer Directory header, entries, Wallet & Loyalty balances
+      expect(find.text('CUSTOMER DIRECTORY'), findsOneWidget);
+      expect(find.text('2 customer(s)'), findsOneWidget);
       expect(find.text('Ramesh Traders'), findsOneWidget);
-      await tester.tap(find.text('Ramesh Traders'));
+      expect(find.text('+919800112233'), findsOneWidget);
+      expect(find.text('ramesh@traders.test'), findsOneWidget);
+      expect(find.text('Wallet ₹50.00'), findsOneWidget);
+      expect(find.text('40 pts'), findsOneWidget);
+      expect(find.text('Anita Sharma'), findsOneWidget);
+      expect(find.text('Wallet ₹125.00'), findsOneWidget);
+      expect(find.text('120 pts'), findsOneWidget);
+
+      // Search filters directory via searchCustomers API
+      final searchField = find.byKey(const ValueKey('customers-directory-search'));
+      await tester.enterText(searchField, 'Anita');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
 
-      // Verify 'collect' settlement renders -₹250.00 in emerald + Payment / Settled label
-      final collectAmtText = tester.widget<Text>(find.text('-₹250.00'));
-      expect(collectAmtText.style?.color, PosTheme.emerald);
-      expect(find.textContaining('Payment / Settled'), findsWidgets);
-
-      // Verify 'reversal' renders -₹100.00 in emerald
-      final reversalAmtText = tester.widget<Text>(find.text('-₹100.00'));
-      expect(reversalAmtText.style?.color, PosTheme.emerald);
-      expect(find.textContaining('Reversal'), findsWidgets);
-
-      // Verify 'charge' debit renders +₹500.00 in amber + Credit Charge label
-      final chargeAmtText = tester.widget<Text>(find.text('+₹500.00'));
-      expect(chargeAmtText.style?.color, PosTheme.amber);
-      expect(find.textContaining('Credit Charge'), findsWidgets);
-
-      // Verify note-less 'collect' and 'charge' entries default to readable labels & correct colors
-      final defaultCollectAmt = tester.widget<Text>(find.text('-₹50.00'));
-      expect(defaultCollectAmt.style?.color, PosTheme.emerald);
-      final defaultChargeAmt = tester.widget<Text>(find.text('+₹120.00'));
-      expect(defaultChargeAmt.style?.color, PosTheme.amber);
+      expect(fakeApi.searchedQueries, contains('Anita'));
+      expect(find.text('Anita Sharma'), findsOneWidget);
+      expect(find.text('Ramesh Traders'), findsNothing);
+      expect(find.text('1 customer(s)'), findsOneWidget);
     });
   });
 }

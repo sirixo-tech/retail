@@ -20,6 +20,24 @@ class PosApiException implements Exception {
   });
 
   bool get isPinRequired => statusCode == 401 && code == 'auth.pin_required';
+  bool get isExpiredBatchOnly => code == 'conflict.expired_batch_only';
+  bool get isBatchRecalled => code == 'batch.recalled';
+
+  /// Human-friendly error message surfacing actionable cashier guidance for
+  /// Batch/FEFO blocks (`conflict.expired_batch_only`, `batch.recalled`).
+  String get cashierDisplayMessage {
+    if (isExpiredBatchOnly) {
+      return message.isNotEmpty
+          ? 'Expired Batch Block: $message'
+          : 'Only expired stock batches remain for an item in this cart. Remove the item or receive fresh stock.';
+    }
+    if (isBatchRecalled) {
+      return message.isNotEmpty
+          ? 'Recalled Batch Block: $message'
+          : 'The selected batch has been recalled and cannot be sold. Choose another active batch.';
+    }
+    return message;
+  }
 
   @override
   String toString() => message;
@@ -542,22 +560,116 @@ class PosApiClient {
     required String code,
     required int subtotalPaise,
     String? customerId,
+    List<Map<String, dynamic>>? lines,
   }) async {
     final json = await _call(() => _dio.post(
           '/stores/$storeId/pos/coupons/validate',
           data: {
             'code': code,
             'subtotal_paise': subtotalPaise,
-            'customer_id': ?customerId,
+            if (customerId != null && customerId.isNotEmpty)
+              'customer_id': customerId,
+            if (lines != null && lines.isNotEmpty) 'lines': lines,
           },
         ));
     final d = Map<String, dynamic>.from(json['data'] as Map);
+    final rawFree = d['free_items'] is List ? d['free_items'] as List : const [];
     return PosAppliedCoupon(
-      couponId: (d['coupon_id'] ?? '').toString(),
+      couponId: (d['coupon_id'] ?? d['promotion_id'] ?? '').toString(),
       code: (d['code'] ?? code).toString(),
       discountPaise: (d['discount_paise'] as num? ?? 0).round(),
       description: (d['description'] ?? '').toString(),
+      kind: d['kind']?.toString(),
+      freeItems: rawFree
+          .whereType<Map>()
+          .map((e) => PosFreeItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
     );
+  }
+
+  /// Live POS cart quote evaluating auto-applied BOGO / Buy-X-Get-Y / Slab /
+  /// Happy-Hour promotions, coupons, loyalty, and GST (`POST /stores/{store}/pos/quote`).
+  Future<PosCartQuote> quotePosCart(
+    String storeId, {
+    required List<Map<String, dynamic>> lines,
+    String? customerId,
+    String? priceListId,
+    int? discountPaise,
+    double? discountPercent,
+    String? couponCode,
+    int? loyaltyPoints,
+    int? shippingPaise,
+  }) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/pos/quote',
+          data: {
+            'lines': lines,
+            if (customerId != null && customerId.isNotEmpty)
+              'customer_id': customerId,
+            if (priceListId != null && priceListId.isNotEmpty)
+              'price_list_id': priceListId,
+            if (discountPaise != null && discountPaise > 0)
+              'discount_paise': discountPaise,
+            if (discountPercent != null && discountPercent > 0)
+              'discount_percent': discountPercent,
+            if (couponCode != null && couponCode.trim().isNotEmpty)
+              'coupon_code': couponCode.trim(),
+            if (loyaltyPoints != null && loyaltyPoints > 0)
+              'loyalty_points': loyaltyPoints,
+            if (shippingPaise != null && shippingPaise > 0)
+              'shipping_paise': shippingPaise,
+          },
+        ));
+    final d = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+    return PosCartQuote.fromJson(d);
+  }
+
+  /// Fetch Multi-Tier Price Lists (Channel & B2B/Bulk Only — NO VIP/Loyalty tiers).
+  Future<List<PosPriceList>> fetchPriceLists() async {
+    final json = await _call(() => _dio.get('/price-lists'));
+    final raw = json['data'];
+    final list = raw is List
+        ? raw
+        : (raw is Map && raw['items'] is List ? raw['items'] as List : const []);
+    return list
+        .whereType<Map>()
+        .map((e) => PosPriceList.fromJson(Map<String, dynamic>.from(e)))
+        .where((pl) => pl.isActive)
+        .toList();
+  }
+
+  /// Verify a Gift Card / Store Credit Voucher code (+ optional 4-digit PIN)
+  /// via `POST /api/v1/gift-cards/lookup`.
+  Future<PosGiftCardLookupResult> lookupGiftCard(
+    String code, {
+    String? pin,
+  }) async {
+    final cleanCode = code.trim().toUpperCase();
+    try {
+      final json = await _call(() => _dio.post(
+            '/gift-cards/lookup',
+            data: {
+              'code': cleanCode,
+              if (pin != null && pin.trim().isNotEmpty) 'pin': pin.trim(),
+            },
+          ));
+      final d = json['data'] is Map
+          ? Map<String, dynamic>.from(json['data'] as Map)
+          : Map<String, dynamic>.from(json);
+      return PosGiftCardLookupResult.fromJson(d, fallbackCode: cleanCode);
+    } on PosApiException catch (e) {
+      if (e.statusCode == 422) {
+        return PosGiftCardLookupResult(
+          valid: false,
+          code: cleanCode,
+          requiresPin: e.details['requires_pin'] == true,
+          error: e.message,
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>> completeSale(
@@ -1684,16 +1796,5 @@ class PosApiClient {
     return json['data'] is Map
         ? Map<String, dynamic>.from(json['data'] as Map)
         : Map<String, dynamic>.from(json);
-  }
-
-  Future<List<Map<String, dynamic>>> fetchCustomerKhataLedger(String customerId) async {
-    final json = await _call(() => _dio.get('/customers/$customerId/khata/ledger'));
-    final raw = json['data'];
-    final list = raw is List
-        ? raw
-        : (raw is Map && raw['entries'] is List
-            ? raw['entries'] as List
-            : (raw is Map && raw['items'] is List ? raw['items'] as List : const []));
-    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 }

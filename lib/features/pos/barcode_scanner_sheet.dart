@@ -52,15 +52,18 @@ class PosBarcodeLookupResult {
   final String normalizedCode;
   final PosItem? item;
   final double? weightKg;
+  final int? embeddedPricePaise;
 
   const PosBarcodeLookupResult({
     required this.kind,
     required this.normalizedCode,
     this.item,
     this.weightKg,
+    this.embeddedPricePaise,
   });
 
   bool get isFound => kind != PosBarcodeMatchKind.notFound;
+  bool get isPriceEmbedded => embeddedPricePaise != null;
 }
 
 /// Pure, single-source-of-truth barcode & QR lookup shared across:
@@ -70,11 +73,14 @@ class PosBarcodeLookupResult {
 class PosBarcodeLookup {
   PosBarcodeLookup._();
 
+  static const Set<String> _gs1PricePrefixes = {'21', '22'};
+  static const Set<String> _gs1StandardScalePrefixes = {'02', '20', '21', '22'};
+
   static PosBarcodeLookupResult resolve({
     required String rawCode,
     required List<PosItem> catalog,
     bool scaleEnabled = true,
-    String scalePrefix = '20,21,22',
+    String scalePrefix = '02,20,21,22',
   }) {
     final code = rawCode.trim();
     if (code.isEmpty) {
@@ -92,45 +98,83 @@ class PosBarcodeLookup {
       );
     }
 
-    // 2. GS1 Weighing Scale EAN-13 parser (prefixes 20/21/22 + 5-digit PLU + 5-digit grams)
+    final lower = code.toLowerCase();
+
+    // 1b. Exact barcode match takes precedence (prevents false scale parsing)
+    final exactBarcode = catalog
+        .where((i) => i.barcode?.trim().toLowerCase() == lower)
+        .firstOrNull;
+    if (exactBarcode != null) {
+      return PosBarcodeLookupResult(
+        kind: PosBarcodeMatchKind.catalogItem,
+        normalizedCode: code,
+        item: exactBarcode,
+      );
+    }
+
+    // 2. GS1 Weighing Scale EAN-13 parser:
+    //    - Weight-embedded (`20` / `02` + any custom non-price prefix): [PP][5-digit PLU][5-digit grams][C]
+    //    - Price-embedded (`21` / `22`): [PP][5-digit PLU][5-digit price in paise][C]
     if (scaleEnabled && RegExp(r'^\d{13}$').hasMatch(code)) {
       final prefixes = scalePrefix
           .split(',')
           .map((e) => e.trim())
           .where((e) => e.isNotEmpty)
-          .toList();
-      if (prefixes.any((p) => code.startsWith(p))) {
+          .toSet()
+        ..addAll(_gs1StandardScalePrefixes);
+      final prefix = code.substring(0, 2);
+      if (prefixes.contains(prefix)) {
         final plu = code.substring(2, 7);
         final pluTrimmed = plu.replaceFirst(RegExp(r'^0+'), '');
-        final grams = int.tryParse(code.substring(7, 12)) ?? 0;
-        final kg = grams / 1000.0;
-        if (kg > 0) {
+        final effectivePluTrimmed = pluTrimmed.isEmpty ? '0' : pluTrimmed;
+        final rawValue = int.tryParse(code.substring(7, 12)) ?? 0;
+        if (rawValue > 0) {
           final match = catalog.where((i) {
             final itemPlu = (i.plu ?? '').trim();
+            final itemPluTrimmed = itemPlu.replaceFirst(RegExp(r'^0+'), '');
+            final skuSuffix = pluTrimmed.isEmpty ? plu : pluTrimmed;
             return (itemPlu.isNotEmpty &&
-                    (itemPlu == plu || itemPlu == pluTrimmed)) ||
+                    (itemPlu == plu ||
+                        itemPlu == effectivePluTrimmed ||
+                        (itemPluTrimmed.isNotEmpty &&
+                            itemPluTrimmed == effectivePluTrimmed))) ||
                 i.sku == plu ||
                 i.barcode == plu ||
-                i.sku.endsWith(pluTrimmed.isEmpty ? plu : pluTrimmed);
+                i.sku.endsWith(skuSuffix);
           }).firstOrNull;
           if (match != null) {
-            return PosBarcodeLookupResult(
-              kind: PosBarcodeMatchKind.weightedEan13,
-              normalizedCode: code,
-              item: match,
-              weightKg: double.parse(kg.toStringAsFixed(3)),
-            );
+            if (_gs1PricePrefixes.contains(prefix)) {
+              final rawQty = match.sellingPricePaise > 0
+                  ? rawValue / match.sellingPricePaise
+                  : 1.0;
+              final roundedQty = double.parse(rawQty.toStringAsFixed(3));
+              final qty = roundedQty > 0 ? roundedQty : 0.001;
+              return PosBarcodeLookupResult(
+                kind: PosBarcodeMatchKind.weightedEan13,
+                normalizedCode: code,
+                item: match,
+                weightKg: qty,
+                embeddedPricePaise: rawValue,
+              );
+            }
+            final kg = double.parse((rawValue / 1000.0).toStringAsFixed(3));
+            if (kg > 0) {
+              return PosBarcodeLookupResult(
+                kind: PosBarcodeMatchKind.weightedEan13,
+                normalizedCode: code,
+                item: match,
+                weightKg: kg,
+              );
+            }
           }
         }
       }
     }
 
-    // 3. Exact match by barcode, SKU, PLU, or exact name (case-insensitive)
-    final lower = code.toLowerCase();
+    // 3. Exact match by SKU, PLU, or exact name (case-insensitive)
     final exact = catalog
         .where(
           (i) =>
-              (i.barcode?.trim().toLowerCase() == lower) ||
               i.sku.trim().toLowerCase() == lower ||
               (i.plu?.trim().toLowerCase() == lower) ||
               i.name.trim().toLowerCase() == lower,

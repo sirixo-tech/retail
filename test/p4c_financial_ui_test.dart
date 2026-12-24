@@ -209,7 +209,7 @@ void main() {
   });
 
   group('Track P4-C — Checkout Safety & Balances', () {
-    testWidgets('Checkout blocks short-cash tender, blocks non-cash split overpayment, handles empty gateways & blocks offline Khata', (tester) async {
+    testWidgets('Checkout blocks short-cash tender, blocks non-cash split overpayment, handles empty gateways & shows wallet/points balances', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -230,7 +230,6 @@ void main() {
         name: 'Meera Iyer',
         phone: '+919876543210',
         loyaltyPoints: 85,
-        khataBalancePaise: 45000,
         walletBalancePaise: 12500,
       );
 
@@ -252,16 +251,16 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      // Zero restaurant Tip UI
+      // Zero restaurant Tip UI & no pay-later credit card
       expect(find.textContaining('Tip'), findsNothing);
+      expect(find.textContaining('Pay later'), findsNothing);
 
-      // Customer live balances visible
+      // Customer live balances visible (Wallet & Points only)
       expect(find.byKey(const ValueKey('checkout-customer-balances')), findsOneWidget);
       expect(find.text('Meera Iyer'), findsOneWidget);
+      expect(find.text('Wallet'), findsOneWidget);
+      expect(find.text('₹125.00'), findsOneWidget);
       expect(find.text('85 pts'), findsOneWidget);
-
-      // Khata blocked while offline
-      expect(find.text('Unavailable offline — connect to internet'), findsOneWidget);
 
       // Short cash: enter ₹50 on ₹200 due -> shortfall error + Complete button disabled
       final completeBtnFinder = find.byKey(const ValueKey('checkout-complete-btn'));
@@ -552,7 +551,7 @@ void main() {
       expect(find.text('Discounts & Coupons'), findsOneWidget);
       expect(find.text('Products'), findsOneWidget);
       expect(find.text('Orders & Returns'), findsOneWidget);
-      expect(find.text('Customers & Khata'), findsOneWidget);
+      expect(find.text('Customers'), findsOneWidget);
     });
 
     test('extractSubscriptionPlanName safely handles String plan, nested Map plan, and plan_code', () {

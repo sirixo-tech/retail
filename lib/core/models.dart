@@ -571,6 +571,97 @@ class PosDepartment {
       );
 }
 
+class PosItemBatch {
+  final String id;
+  final String batchNumber;
+  final String? manufacturingDate;
+  final String? expiryDate;
+  final double qtyRemaining;
+  final int costPaise;
+  final int? markdownPricePaise;
+  final double? markdownPct;
+  final String status;
+
+  const PosItemBatch({
+    required this.id,
+    required this.batchNumber,
+    this.manufacturingDate,
+    this.expiryDate,
+    required this.qtyRemaining,
+    this.costPaise = 0,
+    this.markdownPricePaise,
+    this.markdownPct,
+    this.status = 'active',
+  });
+
+  DateTime? get expiryDateTime {
+    final raw = expiryDate?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return DateTime.tryParse(raw);
+  }
+
+  bool get isExpired {
+    final dt = expiryDateTime;
+    if (dt == null) return false;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expDay = DateTime(dt.year, dt.month, dt.day);
+    return expDay.isBefore(today);
+  }
+
+  bool get isSelectable =>
+      status.toLowerCase() == 'active' && qtyRemaining > 0.0001 && !isExpired;
+
+  String? get shortExpiryLabel {
+    final dt = expiryDateTime;
+    if (dt == null) return null;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = dt.day.toString().padLeft(2, '0');
+    return '$day ${months[dt.month - 1]}';
+  }
+
+  String? get fullExpiryLabel {
+    final dt = expiryDateTime;
+    if (dt == null) return null;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = dt.day.toString().padLeft(2, '0');
+    return '$day ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  factory PosItemBatch.fromJson(Map<String, dynamic> j) {
+    final rawMd = j['markdown_price_paise'];
+    return PosItemBatch(
+      id: (j['id'] ?? '').toString(),
+      batchNumber: (j['batch_number'] ?? '').toString(),
+      manufacturingDate: j['manufacturing_date']?.toString(),
+      expiryDate: j['expiry_date']?.toString(),
+      qtyRemaining: _toDouble(j['qty_remaining']),
+      costPaise: _toInt(j['cost_paise']),
+      markdownPricePaise: rawMd == null ? null : _toInt(rawMd),
+      markdownPct: _toNullableDouble(j['markdown_pct']),
+      status: (j['status'] ?? 'active').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'batch_number': batchNumber,
+        'manufacturing_date': manufacturingDate,
+        'expiry_date': expiryDate,
+        'qty_remaining': qtyRemaining,
+        'cost_paise': costPaise,
+        if (markdownPricePaise != null) 'markdown_price_paise': markdownPricePaise,
+        if (markdownPct != null) 'markdown_pct': markdownPct,
+        'status': status,
+      };
+}
+
 class PosItem {
   final String id;
   final String sku;
@@ -582,6 +673,8 @@ class PosItem {
   final int gstBps;
   final int cessBps;
   final double onHand;
+  final double reserved;
+  final double? available;
   final double reorderPoint;
   final bool trackStock;
   final bool isAvailable;
@@ -601,6 +694,9 @@ class PosItem {
   final String? variantParentName;
   final String? variantLabel;
   final bool isPopular;
+  final bool enableBatchTracking;
+  final String inventoryClassification; // company_perishable | company_non_food
+  final List<PosItemBatch> batches;
 
   const PosItem({
     required this.id,
@@ -613,6 +709,8 @@ class PosItem {
     required this.gstBps,
     this.cessBps = 0,
     required this.onHand,
+    this.reserved = 0,
+    this.available,
     this.reorderPoint = 0,
     required this.trackStock,
     required this.isAvailable,
@@ -632,9 +730,41 @@ class PosItem {
     this.variantParentName,
     this.variantLabel,
     this.isPopular = false,
+    this.enableBatchTracking = false,
+    this.inventoryClassification = 'company_non_food',
+    this.batches = const [],
   });
 
-  bool get isOutOfStock => !isAvailable || (trackStock && onHand <= 0.0001);
+  /// Whether this item uses Batch/FEFO lot selection at the POS counter.
+  bool get isBatchTracked =>
+      enableBatchTracking ||
+      inventoryClassification == 'company_perishable' ||
+      batches.isNotEmpty;
+
+  /// Active, unexpired batches ordered earliest-expiry first (index 0 = FEFO Recommended).
+  List<PosItemBatch> get activeUnexpiredBatches {
+    final list = batches.where((b) => b.isSelectable).toList();
+    list.sort((a, b) {
+      final ad = a.expiryDateTime;
+      final bd = b.expiryDateTime;
+      if (ad == null && bd == null) return 0;
+      if (ad == null) return 1;
+      if (bd == null) return -1;
+      return ad.compareTo(bd);
+    });
+    return list;
+  }
+
+  /// Effective sellable stock at the POS counter.
+  /// Uses server-provided [available] when present, else `max(0, onHand - reserved)`
+  /// so reserved online/kiosk orders cannot be oversold at the counter.
+  double get effectiveAvailableStock {
+    final raw = available ?? (onHand - reserved);
+    return max(0.0, raw);
+  }
+
+  bool get isOutOfStock =>
+      !isAvailable || (trackStock && effectiveAvailableStock <= 0.0001);
   bool get isWeighable => soldBy == 'weight';
 
   String get monogram {
@@ -655,6 +785,13 @@ class PosItem {
     final mrp = _toInt(j['mrp_paise']);
     final rawImg = (j['image_url'] ?? j['image'] ?? details['image'])?.toString();
     final soldByRaw = (j['sold_by'] ?? details['sold_by'] ?? 'unit').toString().toLowerCase();
+    String? firstNonEmpty(List<dynamic> candidates) {
+      for (final c in candidates) {
+        final s = c?.toString().trim();
+        if (s != null && s.isNotEmpty) return s;
+      }
+      return null;
+    }
     return PosItem(
       id: (j['id'] ?? '').toString(),
       sku: (j['sku'] ?? '').toString(),
@@ -666,6 +803,8 @@ class PosItem {
       gstBps: _toInt(j['gst_bps']),
       cessBps: _toInt(j['cess_bps'] ?? details['cess_bps']),
       onHand: _toDouble(j['on_hand']),
+      reserved: _toDouble(j['reserved']),
+      available: _toNullableDouble(j['available']),
       reorderPoint: _toDouble(j['reorder_point']),
       trackStock: j['track_stock'] != false,
       isAvailable: j['is_available'] != false,
@@ -680,11 +819,21 @@ class PosItem {
       barcode: (j['barcode'] ?? details['predefined_barcode'] ?? details['barcode'])?.toString(),
       hsnCode: (j['hsn_code'] ?? details['hsn_code'] ?? details['hsn'])?.toString(),
       soldBy: soldByRaw == 'weight' ? 'weight' : 'unit',
-      plu: (j['plu'] ?? details['plu'] ?? details['plu_code'])?.toString(),
+      plu: firstNonEmpty([j['plu_code'], j['plu'], details['plu_code'], details['plu']]),
       variantGroupId: (j['variant_group_id'] ?? details['variant_group_id'])?.toString(),
       variantParentName: (j['variant_parent_name'] ?? details['variant_parent_name'])?.toString(),
       variantLabel: (j['variant_label'] ?? details['variant_label'])?.toString(),
       isPopular: j['is_popular'] == true || details['is_popular'] == true || details['featured'] == true,
+      enableBatchTracking: _toBool(j['enable_batch_tracking'] ?? details['enable_batch_tracking']),
+      inventoryClassification:
+          (j['inventory_classification'] ?? details['inventory_classification'] ?? 'company_non_food')
+              .toString(),
+      batches: (j['batches'] is List)
+          ? (j['batches'] as List)
+              .whereType<Map>()
+              .map((b) => PosItemBatch.fromJson(Map<String, dynamic>.from(b)))
+              .toList()
+          : const [],
     );
   }
 
@@ -699,6 +848,8 @@ class PosItem {
         'gst_bps': gstBps,
         'cess_bps': cessBps,
         'on_hand': onHand,
+        'reserved': reserved,
+        if (available != null) 'available': available,
         'reorder_point': reorderPoint,
         'track_stock': trackStock,
         'is_available': isAvailable,
@@ -714,10 +865,14 @@ class PosItem {
         'hsn_code': hsnCode,
         'sold_by': soldBy,
         'plu': plu,
+        'plu_code': plu,
         'variant_group_id': variantGroupId,
         'variant_parent_name': variantParentName,
         'variant_label': variantLabel,
         'is_popular': isPopular,
+        'enable_batch_tracking': enableBatchTracking,
+        'inventory_classification': inventoryClassification,
+        if (batches.isNotEmpty) 'batches': batches.map((b) => b.toJson()).toList(),
       };
 }
 
@@ -742,6 +897,8 @@ class PosProductCardGroup {
   int get maxPricePaise => variants.map((v) => v.sellingPricePaise).reduce((a, b) => a > b ? a : b);
 
   double get totalOnHand => variants.fold(0.0, (s, v) => s + v.onHand);
+  double get totalAvailableStock =>
+      variants.fold(0.0, (s, v) => s + v.effectiveAvailableStock);
   bool get allOutOfStock => variants.every((v) => v.isOutOfStock);
   bool get anyPopular => variants.any((v) => v.isPopular);
 }
@@ -770,6 +927,9 @@ class PosCartLine {
   final int unitPricePaise;
   final String priceTier; // retail | wholesale | custom
   final String? priceReason;
+  final String? selectedBatchId;
+  final String? selectedBatchNumber;
+  final String? selectedBatchExpiry;
 
   const PosCartLine({
     required this.item,
@@ -777,15 +937,33 @@ class PosCartLine {
     required this.unitPricePaise,
     this.priceTier = 'retail',
     this.priceReason,
+    this.selectedBatchId,
+    this.selectedBatchNumber,
+    this.selectedBatchExpiry,
   });
 
   int get lineTotalPaise => (unitPricePaise * qty).round();
+
+  String get batchChipLabel {
+    if (selectedBatchNumber == null || selectedBatchNumber!.trim().isEmpty) {
+      return 'FEFO Auto';
+    }
+    final exp = selectedBatchExpiry?.trim();
+    if (exp != null && exp.isNotEmpty) {
+      return 'Batch #$selectedBatchNumber · Exp $exp';
+    }
+    return 'Batch #$selectedBatchNumber';
+  }
 
   PosCartLine copyWith({
     double? qty,
     int? unitPricePaise,
     String? priceTier,
     String? priceReason,
+    String? selectedBatchId,
+    String? selectedBatchNumber,
+    String? selectedBatchExpiry,
+    bool clearBatch = false,
   }) =>
       PosCartLine(
         item: item,
@@ -793,6 +971,9 @@ class PosCartLine {
         unitPricePaise: unitPricePaise ?? this.unitPricePaise,
         priceTier: priceTier ?? this.priceTier,
         priceReason: priceReason ?? this.priceReason,
+        selectedBatchId: clearBatch ? null : (selectedBatchId ?? this.selectedBatchId),
+        selectedBatchNumber: clearBatch ? null : (selectedBatchNumber ?? this.selectedBatchNumber),
+        selectedBatchExpiry: clearBatch ? null : (selectedBatchExpiry ?? this.selectedBatchExpiry),
       );
 
   Map<String, dynamic> toSaleLinePayload() => {
@@ -800,6 +981,7 @@ class PosCartLine {
         'qty': qty,
         'unit_price_paise': unitPricePaise,
         if (priceReason != null && priceReason!.isNotEmpty) 'price_reason': priceReason,
+        if (selectedBatchId != null && selectedBatchId!.isNotEmpty) 'batch_id': selectedBatchId,
       };
 
   Map<String, dynamic> toJson() => {
@@ -808,6 +990,9 @@ class PosCartLine {
         'unit_price_paise': unitPricePaise,
         'price_tier': priceTier,
         'price_reason': priceReason,
+        if (selectedBatchId != null) 'selected_batch_id': selectedBatchId,
+        if (selectedBatchNumber != null) 'selected_batch_number': selectedBatchNumber,
+        if (selectedBatchExpiry != null) 'selected_batch_expiry': selectedBatchExpiry,
       };
 
   factory PosCartLine.fromJson(Map<String, dynamic> j) => PosCartLine(
@@ -816,6 +1001,9 @@ class PosCartLine {
         unitPricePaise: _toInt(j['unit_price_paise']),
         priceTier: (j['price_tier'] ?? 'retail').toString(),
         priceReason: j['price_reason']?.toString(),
+        selectedBatchId: j['selected_batch_id']?.toString(),
+        selectedBatchNumber: j['selected_batch_number']?.toString(),
+        selectedBatchExpiry: j['selected_batch_expiry']?.toString(),
       );
 }
 
@@ -1473,8 +1661,8 @@ class PosCustomer {
   final String? email;
   final String? gstin;
   final int loyaltyPoints;
-  final int khataBalancePaise;
   final int walletBalancePaise;
+  final String? priceListId;
 
   const PosCustomer({
     required this.id,
@@ -1483,12 +1671,13 @@ class PosCustomer {
     this.email,
     this.gstin,
     this.loyaltyPoints = 0,
-    this.khataBalancePaise = 0,
     this.walletBalancePaise = 0,
+    this.priceListId,
   });
 
   factory PosCustomer.fromJson(Map<String, dynamic> j) {
     final walletMap = j['wallet'] is Map ? Map<String, dynamic>.from(j['wallet'] as Map) : null;
+    final rawPl = j['price_list_id']?.toString().trim();
     return PosCustomer(
       id: (j['id'] ?? '').toString(),
       name: (j['name'] ?? 'Customer').toString(),
@@ -1496,10 +1685,10 @@ class PosCustomer {
       email: j['email']?.toString(),
       gstin: j['gstin']?.toString(),
       loyaltyPoints: _toInt(j['loyalty_points']),
-      khataBalancePaise: _toInt(j['khata_balance_paise'] ?? j['balance_paise']),
       walletBalancePaise: _toInt(
         j['wallet_balance_paise'] ?? j['wallet_paise'] ?? walletMap?['balance_paise'],
       ),
+      priceListId: (rawPl != null && rawPl.isNotEmpty) ? rawPl : null,
     );
   }
 
@@ -1510,8 +1699,61 @@ class PosCustomer {
         'email': email,
         'gstin': gstin,
         'loyalty_points': loyaltyPoints,
-        'khata_balance_paise': khataBalancePaise,
         'wallet_balance_paise': walletBalancePaise,
+        if (priceListId != null) 'price_list_id': priceListId,
+      };
+}
+
+/// Multi-Tier Price List (Channel & B2B/Bulk Only — NO VIP/Loyalty tiers).
+class PosPriceList {
+  final String id;
+  final String name;
+  final bool isDefault;
+  final String channel; // all | pos | online | wholesale | b2b
+  final int priority;
+  final bool isActive;
+  final String? description;
+  final int itemsCount;
+
+  const PosPriceList({
+    required this.id,
+    required this.name,
+    this.isDefault = false,
+    this.channel = 'all',
+    this.priority = 10,
+    this.isActive = true,
+    this.description,
+    this.itemsCount = 0,
+  });
+
+  String get channelLabel => switch (channel.toLowerCase()) {
+        'pos' => 'POS Counter',
+        'online' => 'Online',
+        'wholesale' => 'Wholesale',
+        'b2b' => 'B2B / Bulk',
+        _ => 'All Channels',
+      };
+
+  factory PosPriceList.fromJson(Map<String, dynamic> j) => PosPriceList(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? 'Price List').toString(),
+        isDefault: _toBool(j['is_default']),
+        channel: (j['channel'] ?? 'all').toString(),
+        priority: _toInt(j['priority'], fallback: 10),
+        isActive: j['is_active'] != false,
+        description: j['description']?.toString(),
+        itemsCount: _toInt(j['items_count']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'is_default': isDefault,
+        'channel': channel,
+        'priority': priority,
+        'is_active': isActive,
+        if (description != null) 'description': description,
+        'items_count': itemsCount,
       };
 }
 
@@ -1643,17 +1885,226 @@ class PosShift {
   }
 }
 
+class PosAppliedPromotion {
+  final String id;
+  final String name;
+  final String? code;
+  final String promoType; // bogo | buy_x_get_y | slab_discount | happy_hour | ...
+  final int discountPaise;
+  final bool autoApplied;
+
+  const PosAppliedPromotion({
+    required this.id,
+    required this.name,
+    this.code,
+    required this.promoType,
+    required this.discountPaise,
+    this.autoApplied = true,
+  });
+
+  factory PosAppliedPromotion.fromJson(Map<String, dynamic> j) =>
+      PosAppliedPromotion(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? 'Promotion').toString(),
+        code: j['code']?.toString(),
+        promoType: (j['promo_type'] ?? 'bogo').toString(),
+        discountPaise: _toInt(j['discount_paise']),
+        autoApplied: j['auto_applied'] != false,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        if (code != null) 'code': code,
+        'promo_type': promoType,
+        'discount_paise': discountPaise,
+        'auto_applied': autoApplied,
+      };
+}
+
+class PosFreeItem {
+  final String storeItemId;
+  final String name;
+  final double qty;
+  final String promotionId;
+  final String promotionName;
+
+  const PosFreeItem({
+    required this.storeItemId,
+    required this.name,
+    required this.qty,
+    this.promotionId = '',
+    this.promotionName = '',
+  });
+
+  factory PosFreeItem.fromJson(Map<String, dynamic> j) => PosFreeItem(
+        storeItemId: (j['store_item_id'] ?? '').toString(),
+        name: (j['name'] ?? 'Free Item').toString(),
+        qty: _toDouble(j['qty'], fallback: 1),
+        promotionId: (j['promotion_id'] ?? '').toString(),
+        promotionName: (j['promotion_name'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'store_item_id': storeItemId,
+        'name': name,
+        'qty': qty,
+        'promotion_id': promotionId,
+        'promotion_name': promotionName,
+      };
+}
+
+class PosCartQuote {
+  final int subtotalPaise;
+  final int manualDiscountPaise;
+  final int promoDiscountPaise;
+  final int couponDiscountPaise;
+  final int loyaltyDiscountPaise;
+  final int totalDiscountPaise;
+  final int shippingPaise;
+  final int taxablePaise;
+  final int cgstPaise;
+  final int sgstPaise;
+  final int igstPaise;
+  final int cessPaise;
+  final int roundOffPaise;
+  final int totalPaise;
+  final List<PosAppliedPromotion> appliedPromotions;
+  final List<PosFreeItem> freeItems;
+  final String? couponError;
+
+  const PosCartQuote({
+    this.subtotalPaise = 0,
+    this.manualDiscountPaise = 0,
+    this.promoDiscountPaise = 0,
+    this.couponDiscountPaise = 0,
+    this.loyaltyDiscountPaise = 0,
+    this.totalDiscountPaise = 0,
+    this.shippingPaise = 0,
+    this.taxablePaise = 0,
+    this.cgstPaise = 0,
+    this.sgstPaise = 0,
+    this.igstPaise = 0,
+    this.cessPaise = 0,
+    this.roundOffPaise = 0,
+    this.totalPaise = 0,
+    this.appliedPromotions = const [],
+    this.freeItems = const [],
+    this.couponError,
+  });
+
+  int get taxPaise => cgstPaise + sgstPaise + igstPaise;
+
+  factory PosCartQuote.fromJson(Map<String, dynamic> j) {
+    final promos = (j['applied_promotions'] is List)
+        ? (j['applied_promotions'] as List)
+            .whereType<Map>()
+            .map((e) => PosAppliedPromotion.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <PosAppliedPromotion>[];
+    final frees = (j['free_items'] is List)
+        ? (j['free_items'] as List)
+            .whereType<Map>()
+            .map((e) => PosFreeItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <PosFreeItem>[];
+    return PosCartQuote(
+      subtotalPaise: _toInt(j['subtotal_paise']),
+      manualDiscountPaise: _toInt(j['manual_discount_paise']),
+      promoDiscountPaise: _toInt(j['promo_discount_paise']),
+      couponDiscountPaise: _toInt(j['coupon_discount_paise']),
+      loyaltyDiscountPaise: _toInt(j['loyalty_discount_paise']),
+      totalDiscountPaise: _toInt(j['total_discount_paise']),
+      shippingPaise: _toInt(j['shipping_paise']),
+      taxablePaise: _toInt(j['taxable_paise']),
+      cgstPaise: _toInt(j['cgst_paise']),
+      sgstPaise: _toInt(j['sgst_paise']),
+      igstPaise: _toInt(j['igst_paise']),
+      cessPaise: _toInt(j['cess_paise']),
+      roundOffPaise: _toInt(j['round_off_paise']),
+      totalPaise: _toInt(j['total_paise']),
+      appliedPromotions: promos,
+      freeItems: frees,
+      couponError: j['coupon_error']?.toString(),
+    );
+  }
+}
+
+class PosGiftCardLookupResult {
+  final bool valid;
+  final String? id;
+  final String code;
+  final String status;
+  final int balancePaise;
+  final int initialAmountPaise;
+  final bool requiresPin;
+  final String? expiresAt;
+  final String? recipientName;
+  final String? error;
+
+  const PosGiftCardLookupResult({
+    required this.valid,
+    this.id,
+    required this.code,
+    this.status = 'active',
+    this.balancePaise = 0,
+    this.initialAmountPaise = 0,
+    this.requiresPin = false,
+    this.expiresAt,
+    this.recipientName,
+    this.error,
+  });
+
+  String? get formattedExpiry {
+    final raw = expiresAt?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final dt = DateTime.tryParse(raw);
+    if (dt == null) return raw;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = dt.day.toString().padLeft(2, '0');
+    return '$day ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  factory PosGiftCardLookupResult.fromJson(
+    Map<String, dynamic> j, {
+    String fallbackCode = '',
+  }) {
+    final card = j['card'] is Map
+        ? Map<String, dynamic>.from(j['card'] as Map)
+        : j;
+    return PosGiftCardLookupResult(
+      valid: j['valid'] == true,
+      id: card['id']?.toString(),
+      code: (card['code'] ?? j['code'] ?? fallbackCode).toString(),
+      status: (card['status'] ?? j['status'] ?? 'active').toString(),
+      balancePaise: _toInt(card['balance_paise'] ?? j['balance_paise']),
+      initialAmountPaise: _toInt(card['initial_amount_paise']),
+      requiresPin: _toBool(card['requires_pin'] ?? j['requires_pin']),
+      expiresAt: (card['expires_at'] ?? j['expires_at'])?.toString(),
+      recipientName: card['recipient_name']?.toString(),
+      error: j['error']?.toString(),
+    );
+  }
+}
+
 class PosAppliedCoupon {
   final String couponId;
   final String code;
   final int discountPaise;
   final String description;
+  final String? kind;
+  final List<PosFreeItem> freeItems;
 
   const PosAppliedCoupon({
     required this.couponId,
     required this.code,
     required this.discountPaise,
     required this.description,
+    this.kind,
+    this.freeItems = const [],
   });
 }
 
@@ -1806,7 +2257,7 @@ class PosPrinterConfig {
     this.scannerHidEnabled = true,
     this.scannerBeep = true,
     this.scaleEnabled = true,
-    this.scalePrefix = '20,21,22',
+    this.scalePrefix = '02,20,21,22',
     this.scaleBaudRate = 9600,
     this.scaleParity = 'none',
     this.scaleDataBits = 8,
@@ -2249,7 +2700,7 @@ class PosPrinterConfig {
         scannerHidEnabled: j['scanner_hid_enabled'] != false,
         scannerBeep: j['scanner_beep'] != false,
         scaleEnabled: j['scale_enabled'] != false,
-        scalePrefix: (j['scale_prefix'] ?? '20,21,22').toString(),
+        scalePrefix: (j['scale_prefix'] ?? '02,20,21,22').toString(),
         scaleBaudRate: _toInt(j['scale_baud_rate'], fallback: 9600),
         scaleParity: (j['scale_parity'] ?? 'none').toString(),
         scaleDataBits: _toInt(j['scale_data_bits'], fallback: 8),
@@ -2304,7 +2755,7 @@ class PosPrinterConfig {
 
 class PosCalculator {
   /// Exact 1:1 parity with backend `CompleteCashSale.php`:
-  ///  - Section 15(3) CGST Act: commercial discounts (manual cashier + coupon)
+  ///  - Section 15(3) CGST Act: commercial discounts (manual cashier + auto-applied promo + coupon)
   ///    are distributed proportionally across lines BEFORE GST & Cess.
   ///  - Per-line GST (inclusive or exclusive) + Cess on taxable value.
   ///  - FLOW-18: Loyalty redemption is applied POST-TAX (never reduces pre-tax GST base).
@@ -2312,6 +2763,7 @@ class PosCalculator {
   static CartTotals compute({
     required List<PosCartLine> lines,
     required int manualDiscountPaise,
+    int promoDiscountPaise = 0,
     required int couponDiscountPaise,
     required int loyaltyDiscountPaise,
     required bool taxInclusive,
@@ -2321,8 +2773,11 @@ class PosCalculator {
     final totalGross = lines.fold<int>(0, (s, l) => s + l.lineTotalPaise);
     final cappedManual = manualDiscountPaise.clamp(0, totalGross);
     final afterManual = (totalGross - cappedManual).clamp(0, totalGross);
-    final cappedCoupon = couponDiscountPaise.clamp(0, afterManual);
-    final commercialDiscount = (cappedManual + cappedCoupon).clamp(0, totalGross);
+    final cappedPromo = promoDiscountPaise.clamp(0, afterManual);
+    final afterPromo = (afterManual - cappedPromo).clamp(0, totalGross);
+    final cappedCoupon = couponDiscountPaise.clamp(0, afterPromo);
+    final commercialDiscount =
+        (cappedManual + cappedPromo + cappedCoupon).clamp(0, totalGross);
 
     var taxableTotal = 0;
     var taxTotal = 0;
@@ -2383,6 +2838,7 @@ class PosCalculator {
     return CartTotals(
       subtotalPaise: totalGross,
       manualDiscountPaise: cappedManual,
+      promoDiscountPaise: cappedPromo,
       couponDiscountPaise: cappedCoupon,
       loyaltyDiscountPaise: cappedLoyalty,
       taxablePaise: taxableTotal,
@@ -2399,9 +2855,10 @@ class PosCalculator {
 ///
 /// Guarantees ZERO double-discount leaks:
 ///  - `discount_paise` carries ONLY `totals.manualDiscountPaise` (manual cashier discount),
-///    NEVER adding `couponDiscountPaise` or `loyaltyDiscountPaise`, because backend
-///    `CompleteCashSale` computes and adds `coupon_code` and `loyalty_points` itself.
+///    NEVER adding `promoDiscountPaise`, `couponDiscountPaise`, or `loyaltyDiscountPaise`,
+///    because backend `CompleteCashSale` computes auto-promotions, `coupon_code`, and `loyalty_points` itself.
 ///  - `shipping_paise` is wired cleanly from cart totals.
+///  - `price_list_id` is included when selected (Channel / B2B / Bulk tier).
 ///  - No restaurant `tip_paise` is ever sent.
 class PosSalePayloadBuilder {
   static Map<String, dynamic> build({
@@ -2414,6 +2871,7 @@ class PosSalePayloadBuilder {
     required List<Map<String, dynamic>> payments,
     String? terminalId,
     String? customerId,
+    String? priceListId,
     PosAppliedCoupon? appliedCoupon,
     int loyaltyPointsApplied = 0,
     String? manualDiscountReason,
@@ -2433,6 +2891,7 @@ class PosSalePayloadBuilder {
       'shipping_paise': totals.shippingPaise,
       if (terminalId != null && terminalId.isNotEmpty) 'terminal_id': terminalId,
       if (customerId != null && customerId.isNotEmpty) 'customer_id': customerId,
+      if (priceListId != null && priceListId.isNotEmpty) 'price_list_id': priceListId,
       if (appliedCoupon != null) 'coupon_code': appliedCoupon.code,
       if (loyaltyPointsApplied > 0) 'loyalty_points': loyaltyPointsApplied,
       'lines': lines.map((l) => l.toSaleLinePayload()).toList(),
@@ -2802,6 +3261,15 @@ double _toDouble(dynamic v, {double fallback = 0}) {
   if (v is double) return v;
   if (v is num) return v.toDouble();
   return double.tryParse(v.toString()) ?? fallback;
+}
+
+double? _toNullableDouble(dynamic v) {
+  if (v == null) return null;
+  if (v is double) return v;
+  if (v is num) return v.toDouble();
+  final s = v.toString().trim();
+  if (s.isEmpty) return null;
+  return double.tryParse(s);
 }
 
 bool _toBool(dynamic v, {bool fallback = false}) {

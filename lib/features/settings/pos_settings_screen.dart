@@ -401,7 +401,7 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
                         icon: Icons.admin_panel_settings_outlined,
                         iconColor: PosTheme.heroPurple,
                         title: 'Administration',
-                        subtitle: 'Store hours, billing, coupons, catalog & khata',
+                        subtitle: 'Store hours, billing, coupons & catalog',
                         onTap: () {
                           if (widget.onOpenAdministration != null) {
                             Navigator.of(context).pop();

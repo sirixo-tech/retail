@@ -250,7 +250,7 @@ class PosMobileMoreTab extends StatelessWidget {
               icon: Icons.admin_panel_settings_outlined,
               iconColor: PosTheme.accentViolet,
               title: 'Store Administration',
-              subtitle: 'Hours, billing, coupons, popular & khata',
+              subtitle: 'Hours, billing, coupons & popular',
               onTap: actions.onOpenAdministration,
             ),
           ],

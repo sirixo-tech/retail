@@ -27,14 +27,33 @@ class CheckoutResult {
 class _SplitRow {
   String method;
   final TextEditingController ctrl;
-  _SplitRow({required this.method, String initial = ''})
-      : ctrl = TextEditingController(text: initial);
+  final TextEditingController gcCodeCtrl;
+  final TextEditingController gcPinCtrl;
+  PosGiftCardLookupResult? verifiedGiftCard;
+  bool lookingUpGc = false;
+  String? gcError;
+
+  _SplitRow({
+    required this.method,
+    String initial = '',
+    String gcCode = '',
+    String gcPin = '',
+    this.verifiedGiftCard,
+  })  : ctrl = TextEditingController(text: initial),
+        gcCodeCtrl = TextEditingController(text: gcCode),
+        gcPinCtrl = TextEditingController(text: gcPin);
+
+  void dispose() {
+    ctrl.dispose();
+    gcCodeCtrl.dispose();
+    gcPinCtrl.dispose();
+  }
 }
 
 /// Retail POS Checkout & Payment Modal:
 ///  - Left Column: Dark Navy `AMOUNT DUE` (with shipping/discount/cess summary),
-///    Attached Customer Live Balances (Khata, Wallet, Loyalty Points),
-///    `Pay later (Khata)` card (blocked while offline), and `Split Tender (Multi-Pay)` toggle
+///    Attached Customer Live Balances (Wallet, Loyalty Points),
+///    and `Split Tender (Multi-Pay)` toggle
 ///  - Right Column: `PAYMENT METHOD` 2-col grid strictly controlled by backend `payment_gateways` + `tender_flags`
 ///    (graceful fallback to Cash/Card/UPI when no online gateway is active — ZERO `.first` crash!)
 ///  - Cash Tender quick chips (`Exact`, `+5`, `+10`, `+20`, `+50`, `Clear`) + `RECEIVED ₹` + live `Change Due`
@@ -72,12 +91,19 @@ class PosCheckoutModal extends StatefulWidget {
 }
 
 class _PosCheckoutModalState extends State<PosCheckoutModal> {
-  String _method = 'cash'; // cash | card | other | upi | upi_qr | wallet | gift_voucher | khata
+  String _method = 'cash'; // cash | card | other | upi | upi_qr | wallet | gift_voucher
   bool _isSplitTender = false;
   late final TextEditingController _cashTenderCtrl;
   late bool _printReceipt;
 
   final List<_SplitRow> _splitRows = [];
+
+  // Live Gift Card Lookup State (single-tender gift_voucher mode)
+  final TextEditingController _gcCodeCtrl = TextEditingController();
+  final TextEditingController _gcPinCtrl = TextEditingController();
+  bool _lookingUpGc = false;
+  PosGiftCardLookupResult? _verifiedGiftCard;
+  String? _gcError;
 
   // Live Backend Dynamic UPI QR State
   bool _qrViewOpen = false;
@@ -112,8 +138,10 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
   void dispose() {
     _stopQrTimers();
     _cashTenderCtrl.dispose();
+    _gcCodeCtrl.dispose();
+    _gcPinCtrl.dispose();
     for (final r in _splitRows) {
-      r.ctrl.dispose();
+      r.dispose();
     }
     super.dispose();
   }
@@ -141,24 +169,35 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
   int get _changeDuePaise =>
       (_enteredCashPaise - _totalDuePaise).clamp(0, 1 << 30);
 
-  ({int cashSum, int nonCashSum, int totalSum, bool hasOfflineKhata, bool hasMissingCustomer})
-      _analyzeSplit() {
+  ({
+    int cashSum,
+    int nonCashSum,
+    int totalSum,
+    bool hasOfflineWallet,
+    bool hasMissingCustomer,
+    String? giftCardError,
+  }) _analyzeSplit() {
     var cashSum = 0;
     var nonCashSum = 0;
-    var hasOfflineKhata = false;
+    var hasOfflineWallet = false;
     var hasMissingCustomer = false;
+    String? giftCardError;
 
     for (final row in _splitRows) {
       final raw = double.tryParse(row.ctrl.text.trim()) ?? 0.0;
       if (!raw.isFinite || raw <= 0) continue;
       final paise = (raw * 100).round();
       if (paise <= 0) continue;
-      if (row.method == 'khata') {
-        if (!widget.isOnline) hasOfflineKhata = true;
+      if (row.method == 'wallet') {
+        if (!widget.isOnline) hasOfflineWallet = true;
         if (widget.customer == null) hasMissingCustomer = true;
       }
-      if (row.method == 'wallet' && widget.customer == null) {
-        hasMissingCustomer = true;
+      if (row.method == 'gift_voucher' &&
+          row.verifiedGiftCard != null &&
+          row.verifiedGiftCard!.valid &&
+          paise > row.verifiedGiftCard!.balancePaise) {
+        giftCardError =
+            'Gift card ${row.verifiedGiftCard!.code} amount (${PosFormat.inr(paise)}) exceeds balance (${PosFormat.inr(row.verifiedGiftCard!.balancePaise)}).';
       }
       if (row.method == 'cash') {
         cashSum += paise;
@@ -170,8 +209,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       cashSum: cashSum,
       nonCashSum: nonCashSum,
       totalSum: cashSum + nonCashSum,
-      hasOfflineKhata: hasOfflineKhata,
+      hasOfflineWallet: hasOfflineWallet,
       hasMissingCustomer: hasMissingCustomer,
+      giftCardError: giftCardError,
     );
   }
 
@@ -183,14 +223,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (_method == 'cash' && _enteredCashPaise < grand) {
         return 'Cash tender is short by ${PosFormat.inr(grand - _enteredCashPaise)}. Enter at least ${PosFormat.inr(grand)}.';
       }
-      if (_method == 'khata') {
-        if (!widget.isOnline) {
-          return 'Khata (Pay later) is unavailable while offline.';
-        }
-        if (widget.customer == null) {
-          return 'Attach a customer first to charge Khata.';
-        }
-      }
       if (_method == 'wallet') {
         if (widget.customer == null) {
           return 'Attach a customer first to pay via customer wallet.';
@@ -199,15 +231,25 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           return 'Wallet payment requires an online connection.';
         }
       }
+      if (_method == 'gift_voucher' &&
+          _verifiedGiftCard != null &&
+          _verifiedGiftCard!.valid &&
+          _verifiedGiftCard!.balancePaise < grand) {
+        final rem = grand - _verifiedGiftCard!.balancePaise;
+        return 'Gift card balance (${PosFormat.inr(_verifiedGiftCard!.balancePaise)}) is ${PosFormat.inr(rem)} short. Tap "Split Remaining" for partial redemption.';
+      }
       return null;
     }
 
     final split = _analyzeSplit();
-    if (split.hasOfflineKhata) {
-      return 'Khata split payment is blocked while offline.';
+    if (split.hasOfflineWallet) {
+      return 'Wallet split payment requires an online connection.';
     }
     if (split.hasMissingCustomer) {
-      return 'Attach a customer before using Khata or Wallet in split tender.';
+      return 'Attach a customer before using Wallet in split tender.';
+    }
+    if (split.giftCardError != null) {
+      return split.giftCardError;
     }
     if (split.nonCashSum > grand) {
       final over = split.nonCashSum - grand;
@@ -217,6 +259,133 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       return 'Split tender short by ${PosFormat.inr(grand - split.totalSum)}.';
     }
     return null;
+  }
+
+  Future<void> _lookupSingleGiftCard() async {
+    final code = _gcCodeCtrl.text.trim().toUpperCase();
+    if (code.isEmpty) {
+      setState(() => _gcError = 'Enter a gift card code to check balance.');
+      return;
+    }
+    if (!widget.isOnline) {
+      setState(() => _gcError = 'Gift card lookup requires an online connection.');
+      return;
+    }
+    setState(() {
+      _lookingUpGc = true;
+      _gcError = null;
+    });
+    try {
+      final res = await widget.api.lookupGiftCard(
+        code,
+        pin: _gcPinCtrl.text.trim().isNotEmpty ? _gcPinCtrl.text.trim() : null,
+      );
+      if (!mounted) return;
+      if (!res.valid) {
+        setState(() {
+          _lookingUpGc = false;
+          _verifiedGiftCard = null;
+          _gcError = res.error ?? 'Invalid gift card.';
+        });
+        return;
+      }
+      setState(() {
+        _lookingUpGc = false;
+        _verifiedGiftCard = res;
+        _gcCodeCtrl.text = res.code;
+        _gcError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lookingUpGc = false;
+        _verifiedGiftCard = null;
+        _gcError = e.toString();
+      });
+    }
+  }
+
+  void _switchToGiftCardSplit() {
+    final card = _verifiedGiftCard;
+    if (card == null || !card.valid) return;
+    final grand = _totalDuePaise;
+    final redeemable = card.balancePaise < grand ? card.balancePaise : grand;
+    final remaining = (grand - redeemable).clamp(0, grand);
+    for (final r in _splitRows) {
+      r.dispose();
+    }
+    _splitRows
+      ..clear()
+      ..addAll([
+        _SplitRow(
+          method: 'gift_voucher',
+          initial: (redeemable / 100.0).toStringAsFixed(2),
+          gcCode: card.code,
+          gcPin: _gcPinCtrl.text.trim(),
+          verifiedGiftCard: card,
+        ),
+        _SplitRow(
+          method: 'cash',
+          initial: (remaining / 100.0).toStringAsFixed(2),
+        ),
+      ]);
+    setState(() => _isSplitTender = true);
+  }
+
+  Future<void> _lookupSplitGiftCard(int rowIndex) async {
+    if (rowIndex < 0 || rowIndex >= _splitRows.length) return;
+    final row = _splitRows[rowIndex];
+    final code = row.gcCodeCtrl.text.trim().toUpperCase();
+    if (code.isEmpty) {
+      setState(() => row.gcError = 'Enter a gift card code.');
+      return;
+    }
+    if (!widget.isOnline) {
+      setState(() => row.gcError = 'Gift card lookup requires an online connection.');
+      return;
+    }
+    setState(() {
+      row.lookingUpGc = true;
+      row.gcError = null;
+    });
+    try {
+      final res = await widget.api.lookupGiftCard(
+        code,
+        pin: row.gcPinCtrl.text.trim().isNotEmpty ? row.gcPinCtrl.text.trim() : null,
+      );
+      if (!mounted) return;
+      if (!res.valid) {
+        setState(() {
+          row.lookingUpGc = false;
+          row.verifiedGiftCard = null;
+          row.gcError = res.error ?? 'Invalid gift card.';
+        });
+        return;
+      }
+      var otherSum = 0;
+      for (var j = 0; j < _splitRows.length; j++) {
+        if (j == rowIndex) continue;
+        otherSum +=
+            ((double.tryParse(_splitRows[j].ctrl.text.trim()) ?? 0) * 100).round();
+      }
+      final remainingDue = (_totalDuePaise - otherSum).clamp(0, _totalDuePaise);
+      final redeemable =
+          res.balancePaise < remainingDue ? res.balancePaise : remainingDue;
+      setState(() {
+        row.lookingUpGc = false;
+        row.verifiedGiftCard = res;
+        row.gcCodeCtrl.text = res.code;
+        row.gcError = null;
+        row.ctrl.text = (redeemable / 100.0).toStringAsFixed(2);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        row.lookingUpGc = false;
+        row.verifiedGiftCard = null;
+        row.gcError = e.toString();
+      });
+    }
   }
 
   bool get _canSubmit => !_loadingQr && _validationError == null;
@@ -363,17 +532,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         return;
       }
 
-      if (method == 'khata') {
-        if (!widget.isOnline) {
-          _showErr('Pay later (Khata) requires an online connection.');
-          return;
-        }
-        if (widget.customer == null) {
-          _showErr('Attach a customer first to use Pay later / Khata.');
-          return;
-        }
-      }
-
       if (method == 'wallet') {
         if (!widget.isOnline || widget.customer == null) {
           _showErr('Wallet tender requires an online connection and an attached customer.');
@@ -392,6 +550,33 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           changeDuePaise: (tendered - grand).clamp(0, 1 << 30),
           payments: [
             {'method': 'cash', 'amount_paise': tendered}
+          ],
+          printReceipt: _printReceipt,
+        ));
+        return;
+      }
+
+      if (method == 'gift_voucher') {
+        final gcCode = (_verifiedGiftCard?.code ?? _gcCodeCtrl.text).trim().toUpperCase();
+        final gcPin = _gcPinCtrl.text.trim();
+        if (_verifiedGiftCard != null &&
+            _verifiedGiftCard!.valid &&
+            _verifiedGiftCard!.balancePaise < grand) {
+          _showErr(
+            'Gift card balance (${PosFormat.inr(_verifiedGiftCard!.balancePaise)}) is less than Amount Due. Use Split Remaining for partial redemption.',
+          );
+          return;
+        }
+        Navigator.of(context).pop(CheckoutResult(
+          cashTenderPaise: 0,
+          payments: [
+            {
+              'method': 'gift_voucher',
+              'amount_paise': grand,
+              if (gcCode.isNotEmpty) 'gift_card_code': gcCode,
+              if (gcCode.isNotEmpty) 'reference': gcCode,
+              if (gcPin.isNotEmpty) 'gift_card_pin': gcPin,
+            }
           ],
           printReceipt: _printReceipt,
         ));
@@ -417,16 +602,33 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       if (!raw.isFinite || raw <= 0) continue;
       final paise = (raw * 100).round();
       if (paise <= 0) continue;
-      if (row.method == 'khata' && (!widget.isOnline || widget.customer == null)) {
-        _showErr('Khata split row requires an online connection and an attached customer.');
-        return;
-      }
       if (row.method == 'wallet' && (!widget.isOnline || widget.customer == null)) {
         _showErr('Wallet split row requires an online connection and an attached customer.');
         return;
       }
       final m = row.method == 'upi_qr' ? 'upi' : row.method;
-      list.add({'method': m, 'amount_paise': paise});
+      if (m == 'gift_voucher') {
+        final gcCode =
+            (row.verifiedGiftCard?.code ?? row.gcCodeCtrl.text).trim().toUpperCase();
+        final gcPin = row.gcPinCtrl.text.trim();
+        if (row.verifiedGiftCard != null &&
+            row.verifiedGiftCard!.valid &&
+            paise > row.verifiedGiftCard!.balancePaise) {
+          _showErr(
+            'Gift card ${row.verifiedGiftCard!.code} amount exceeds verified balance (${PosFormat.inr(row.verifiedGiftCard!.balancePaise)}).',
+          );
+          return;
+        }
+        list.add({
+          'method': 'gift_voucher',
+          'amount_paise': paise,
+          if (gcCode.isNotEmpty) 'gift_card_code': gcCode,
+          if (gcCode.isNotEmpty) 'reference': gcCode,
+          if (gcPin.isNotEmpty) 'gift_card_pin': gcPin,
+        });
+      } else {
+        list.add({'method': m, 'amount_paise': paise});
+      }
       if (m == 'cash') {
         cashTotal += paise;
       } else {
@@ -471,7 +673,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         if (widget.tenderFlags.walletTenderEnabled && widget.isOnline && widget.customer != null)
           'wallet',
         'other',
-        if (widget.isOnline && widget.customer != null) 'khata',
       ];
 
   @override
@@ -661,8 +862,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
   }
 
   Widget _buildLeftColumn(int grand) {
-    final canKhata = widget.isOnline && widget.customer != null;
-    final khataSelected = !_isSplitTender && _method == 'khata';
     final customer = widget.customer;
 
     return Column(
@@ -728,7 +927,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         ),
         const SizedBox(height: 14),
 
-        // Attached Customer Live Balances (Khata, Wallet, Loyalty Points)
+        // Attached Customer Live Balances (Wallet, Loyalty Points)
         if (customer != null) ...[
           Container(
             key: const ValueKey('checkout-customer-balances'),
@@ -795,14 +994,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                 Row(
                   children: [
                     _balanceChip(
-                      label: 'Khata Due',
-                      value: PosFormat.inr(customer.khataBalancePaise),
-                      color: customer.khataBalancePaise > 0
-                          ? PosTheme.amber
-                          : PosTheme.mutedInkOf(context),
-                    ),
-                    const SizedBox(width: 6),
-                    _balanceChip(
                       label: 'Wallet',
                       value: PosFormat.inr(customer.walletBalancePaise),
                       color: PosTheme.emerald,
@@ -820,96 +1011,6 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           ),
           const SizedBox(height: 14),
         ],
-
-        // Pay Later (Khata / Credit Tab) Card — Blocked while offline
-        Opacity(
-          opacity: widget.isOnline ? 1.0 : 0.6,
-          child: InkWell(
-            key: const ValueKey('checkout-khata-card'),
-            onTap: () {
-              if (!widget.isOnline) {
-                _showErr('Pay later / Khata is blocked while offline.');
-                return;
-              }
-              if (widget.customer == null) {
-                if (widget.onNeedCustomer != null) {
-                  Navigator.of(context).pop();
-                  widget.onNeedCustomer!();
-                } else {
-                  _showErr('Attach a customer first to use Pay later / Khata.');
-                }
-                return;
-              }
-              setState(() {
-                _isSplitTender = false;
-                _method = 'khata';
-              });
-            },
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: khataSelected
-                    ? (PosTheme.isDark(context)
-                        ? PosTheme.amber.withValues(alpha: 0.16)
-                        : PosTheme.amberBg)
-                    : PosTheme.surfaceOf(context),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: khataSelected ? PosTheme.amber : PosTheme.borderOf(context),
-                  width: khataSelected ? 1.8 : 1.2,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: widget.isOnline ? PosTheme.amberBg : PosTheme.roseBg,
-                    ),
-                    child: Icon(
-                      widget.isOnline ? Icons.schedule_rounded : Icons.wifi_off_rounded,
-                      size: 19,
-                      color: widget.isOnline ? PosTheme.amber : PosTheme.rose,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pay later (Khata)',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                            color: PosTheme.inkOf(context),
-                          ),
-                        ),
-                        Text(
-                          canKhata
-                              ? 'Charge credit account · Bal ${PosFormat.inr(customer?.khataBalancePaise ?? 0)}'
-                              : (!widget.isOnline
-                                  ? 'Unavailable offline — connect to internet'
-                                  : 'Attach a customer to charge Khata'),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: widget.isOnline
-                                ? PosTheme.mutedInkOf(context)
-                                : PosTheme.rose,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
 
         // Split Billing Toggle
         Padding(
@@ -1050,83 +1151,195 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: PosTheme.borderOf(context)),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        key: ValueKey('split-method-$i'),
-                        value: allowed.contains(_splitRows[i].method)
-                            ? _splitRows[i].method
-                            : allowed.first,
-                        isDense: true,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: PosTheme.inkOf(context),
-                        ),
-                        items: allowed
-                            .map(
-                              (m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m.replaceAll('_', ' ').toUpperCase()),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) setState(() => _splitRows[i].method = v);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: SizedBox(
-                        height: 36,
-                        child: TextField(
-                          key: ValueKey('split-amount-$i'),
-                          controller: _splitRows[i].ctrl,
-                          keyboardType:
-                              const TextInputType.numberWithOptions(decimal: true),
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            prefixText: '₹ ',
-                            hintText: '0.00',
+                    Row(
+                      children: [
+                        DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: ValueKey('split-method-$i'),
+                            value: allowed.contains(_splitRows[i].method)
+                                ? _splitRows[i].method
+                                : allowed.first,
                             isDense: true,
-                            contentPadding:
-                                EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: PosTheme.inkOf(context),
+                            ),
+                            items: allowed
+                                .map(
+                                  (m) => DropdownMenuItem(
+                                    value: m,
+                                    child: Text(m == 'gift_voucher'
+                                        ? 'GIFT CARD'
+                                        : m.replaceAll('_', ' ').toUpperCase()),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                setState(() => _splitRows[i].method = v);
+                              }
+                            },
                           ),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SizedBox(
+                            height: 36,
+                            child: TextField(
+                              key: ValueKey('split-amount-$i'),
+                              controller: _splitRows[i].ctrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(decimal: true),
+                              onChanged: (_) => setState(() {}),
+                              decoration: const InputDecoration(
+                                prefixText: '₹ ',
+                                hintText: '0.00',
+                                isDense: true,
+                                contentPadding:
+                                    EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          onPressed: () {
+                            var otherSum = 0;
+                            for (var j = 0; j < _splitRows.length; j++) {
+                              if (j == i) continue;
+                              otherSum +=
+                                  ((double.tryParse(_splitRows[j].ctrl.text.trim()) ?? 0) *
+                                          100)
+                                      .round();
+                            }
+                            var rem = (grand - otherSum).clamp(0, grand);
+                            if (_splitRows[i].method == 'gift_voucher' &&
+                                _splitRows[i].verifiedGiftCard != null &&
+                                _splitRows[i].verifiedGiftCard!.valid) {
+                              final bal = _splitRows[i].verifiedGiftCard!.balancePaise;
+                              if (bal < rem) rem = bal;
+                            }
+                            setState(
+                              () => _splitRows[i].ctrl.text = (rem / 100.0).toStringAsFixed(2),
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            minimumSize: Size.zero,
+                          ),
+                          child: const Text('Fill', style: TextStyle(fontSize: 11)),
+                        ),
+                        if (_splitRows.length > 1)
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            onPressed: () => setState(() {
+                              _splitRows[i].dispose();
+                              _splitRows.removeAt(i);
+                            }),
+                          ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    OutlinedButton(
-                      onPressed: () {
-                        var otherSum = 0;
-                        for (var j = 0; j < _splitRows.length; j++) {
-                          if (j == i) continue;
-                          otherSum +=
-                              ((double.tryParse(_splitRows[j].ctrl.text.trim()) ?? 0) *
-                                      100)
-                                  .round();
-                        }
-                        final rem = (grand - otherSum).clamp(0, grand);
-                        setState(
-                          () => _splitRows[i].ctrl.text = (rem / 100.0).toStringAsFixed(2),
-                        );
-                      },
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                        minimumSize: Size.zero,
+                    if (_splitRows[i].method == 'gift_voucher') ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: SizedBox(
+                              height: 34,
+                              child: TextField(
+                                key: ValueKey('split-gc-code-$i'),
+                                controller: _splitRows[i].gcCodeCtrl,
+                                textCapitalization: TextCapitalization.characters,
+                                onChanged: (_) => setState(() {
+                                  _splitRows[i].verifiedGiftCard = null;
+                                  _splitRows[i].gcError = null;
+                                }),
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                decoration: const InputDecoration(
+                                  hintText: 'Gift Card Code',
+                                  isDense: true,
+                                  contentPadding:
+                                      EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            flex: 2,
+                            child: SizedBox(
+                              height: 34,
+                              child: TextField(
+                                key: ValueKey('split-gc-pin-$i'),
+                                controller: _splitRows[i].gcPinCtrl,
+                                obscureText: true,
+                                keyboardType: TextInputType.number,
+                                style: const TextStyle(fontSize: 11.5),
+                                decoration: const InputDecoration(
+                                  hintText: 'PIN (opt)',
+                                  isDense: true,
+                                  contentPadding:
+                                      EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            height: 34,
+                            child: ElevatedButton(
+                              key: ValueKey('split-gc-check-$i'),
+                              onPressed: _splitRows[i].lookingUpGc
+                                  ? null
+                                  : () => _lookupSplitGiftCard(i),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: PosTheme.accentViolet,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                minimumSize: Size.zero,
+                              ),
+                              child: Text(
+                                _splitRows[i].lookingUpGc ? '...' : 'Check',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      child: const Text('Fill', style: TextStyle(fontSize: 11)),
-                    ),
-                    if (_splitRows.length > 1)
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 16),
-                        onPressed: () => setState(() {
-                          _splitRows[i].ctrl.dispose();
-                          _splitRows.removeAt(i);
-                        }),
-                      ),
+                      if (_splitRows[i].verifiedGiftCard != null &&
+                          _splitRows[i].verifiedGiftCard!.valid) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          'Verified Bal: ${PosFormat.inr(_splitRows[i].verifiedGiftCard!.balancePaise)}${_splitRows[i].verifiedGiftCard!.formattedExpiry != null ? ' · Exp ${_splitRows[i].verifiedGiftCard!.formattedExpiry}' : ''}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: PosTheme.emerald,
+                          ),
+                        ),
+                      ] else if (_splitRows[i].gcError != null) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          _splitRows[i].gcError!,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: PosTheme.rose,
+                          ),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
@@ -1177,8 +1390,8 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           icon: Icons.card_giftcard_rounded,
           iconBg: PosTheme.accentFaint,
           iconColor: PosTheme.accentViolet,
-          title: 'Gift voucher',
-          subtitle: 'Voucher tender',
+          title: 'Gift Card',
+          subtitle: 'Voucher & balance lookup',
         ),
       _methodTile(
         keyId: 'card',
@@ -1350,11 +1563,204 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
               ],
             ),
           ],
+        ] else if (_method == 'gift_voucher') ...[
+          const SizedBox(height: 16),
+          _buildGiftCardPanel(grand),
         ] else if (err != null) ...[
           const SizedBox(height: 12),
           _errorBanner(err),
         ],
       ],
+    );
+  }
+
+  Widget _buildGiftCardPanel(int grand) {
+    final card = _verifiedGiftCard;
+    final hasVerified = card != null && card.valid;
+    final redeemable = hasVerified
+        ? (card.balancePaise < grand ? card.balancePaise : grand)
+        : 0;
+    final remaining = hasVerified ? (grand - redeemable).clamp(0, grand) : 0;
+
+    return Container(
+      key: const ValueKey('checkout-gift-card-panel'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: PosTheme.mutedSurfaceOf(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: hasVerified ? PosTheme.emeraldBorder : PosTheme.borderOf(context),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'GIFT CARD / VOUCHER LOOKUP',
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.8,
+              color: PosTheme.mutedInkOf(context),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const ValueKey('checkout-gc-code-input'),
+            controller: _gcCodeCtrl,
+            textCapitalization: TextCapitalization.characters,
+            onChanged: (_) => setState(() {
+              _verifiedGiftCard = null;
+              _gcError = null;
+            }),
+            onSubmitted: (_) => _lookupSingleGiftCard(),
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
+            ),
+            decoration: const InputDecoration(
+              hintText: 'SXGC-XXXX-XXXX-XXXX',
+              prefixIcon: Icon(Icons.card_giftcard_rounded, size: 18),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('checkout-gc-pin-input'),
+                  controller: _gcPinCtrl,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  onSubmitted: (_) => _lookupSingleGiftCard(),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  decoration: const InputDecoration(
+                    hintText: '4-digit PIN (optional)',
+                    prefixIcon: Icon(Icons.pin_outlined, size: 17),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 44,
+                child: ElevatedButton.icon(
+                  key: const ValueKey('checkout-gc-lookup-btn'),
+                  onPressed: _lookingUpGc ? null : _lookupSingleGiftCard,
+                  icon: _lookingUpGc
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.search_rounded, size: 16, color: Colors.white),
+                  label: Text(
+                    _lookingUpGc ? 'Checking...' : 'Check Balance',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: PosTheme.accentViolet,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_gcError != null) ...[
+            const SizedBox(height: 8),
+            _errorBanner(_gcError!),
+          ],
+          if (hasVerified) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey('checkout-gc-verified-card'),
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: PosTheme.emeraldBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: PosTheme.emeraldBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.verified_rounded, size: 16, color: PosTheme.emerald),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          card.code,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: PosTheme.emerald,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'Bal ${PosFormat.inr(card.balancePaise)}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          color: PosTheme.emerald,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Redeemable now: ${PosFormat.inr(redeemable)}'
+                    '${card.formattedExpiry != null ? ' · Exp ${card.formattedExpiry}' : ''}',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: PosTheme.emerald,
+                    ),
+                  ),
+                  if (remaining > 0) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 38,
+                      child: ElevatedButton.icon(
+                        key: const ValueKey('checkout-gc-split-remaining-btn'),
+                        onPressed: _switchToGiftCardSplit,
+                        icon: const Icon(Icons.call_split_rounded, size: 15, color: Colors.white),
+                        label: Text(
+                          'Split Remaining (${PosFormat.inr(remaining)})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: PosTheme.emerald,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

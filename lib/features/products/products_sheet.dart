@@ -784,7 +784,7 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          'SKU ${item.sku} · ${item.category ?? 'Uncategorized'} · Stock: ${PosFormat.qty(item.onHand)} ${item.unitShort ?? 'pc'} · GST ${(item.gstBps / 100).toStringAsFixed(0)}%',
+                                          'SKU ${item.sku} · ${item.category ?? 'Uncategorized'} · Stock: ${PosFormat.qty(item.effectiveAvailableStock)} ${item.unitShort ?? 'pc'}${item.reserved > 0.0001 ? ' (${PosFormat.qty(item.reserved)} reserved)' : ''} · GST ${(item.gstBps / 100).toStringAsFixed(0)}%',
                                           style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(ctx)),
                                         ),
                                       ],
