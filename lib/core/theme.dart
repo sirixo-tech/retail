@@ -57,6 +57,13 @@ class DriverColors {
   static const Color infoBg = Color(0xFFEFF6FF);
   static const Color infoBgDark = Color(0xFF13223F);
   static const Color infoInkDark = Color(0xFF93C5FD);
+
+  // Hardware GPS / No-Ring Doorstep Drop (Emerald / Teal)
+  static const Color tealBg = Color(0xFFE6F7F4);
+  static const Color tealBorder = Color(0xFF0D9488);
+  static const Color tealInk = Color(0xFF0F766E);
+  static const Color tealBgDark = Color(0xFF0E2B29);
+  static const Color tealInkDark = Color(0xFF5EEAD4);
 }
 
 /// Adaptive palette helper for light and dark themes.
@@ -79,6 +86,8 @@ class DriverPalette {
     required this.dangerInk,
     required this.infoBg,
     required this.infoInk,
+    required this.tealBg,
+    required this.tealInk,
   });
 
   final bool isDark;
@@ -98,6 +107,8 @@ class DriverPalette {
   final Color dangerInk;
   final Color infoBg;
   final Color infoInk;
+  final Color tealBg;
+  final Color tealInk;
 
   static DriverPalette of(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -120,6 +131,8 @@ class DriverPalette {
         dangerInk: DriverColors.dangerInkDark,
         infoBg: DriverColors.infoBgDark,
         infoInk: DriverColors.infoInkDark,
+        tealBg: DriverColors.tealBgDark,
+        tealInk: DriverColors.tealInkDark,
       );
     }
     return const DriverPalette(
@@ -140,6 +153,8 @@ class DriverPalette {
       dangerInk: DriverColors.danger,
       infoBg: DriverColors.infoBg,
       infoInk: DriverColors.info,
+      tealBg: DriverColors.tealBg,
+      tealInk: DriverColors.tealInk,
     );
   }
 }
@@ -221,6 +236,41 @@ class DriverType {
     final dt = parseServerDateTime(iso);
     if (dt == null) return iso;
     return DateFormat('dd MMM, hh:mm a').format(dt);
+  }
+
+  static String shortTimeFromDate(DateTime? dt) {
+    if (dt == null) return '';
+    return DateFormat('hh:mm a').format(dt.toLocal());
+  }
+
+  /// Formats `deliver_by_time` strings such as `07:00`, `07:00:00`, `7:00 AM`,
+  /// `Before 7:00 AM`, or ISO timestamps into a crisp `"Before 7:00 AM"` pill label.
+  static String? deliverByLabel(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.toLowerCase().startsWith('before ')) {
+      return trimmed;
+    }
+    final clockMatch = RegExp(r'^(\d{1,2}):(\d{2})(?::\d{2})?$').firstMatch(trimmed);
+    if (clockMatch != null) {
+      final h = int.tryParse(clockMatch.group(1)!);
+      final m = int.tryParse(clockMatch.group(2)!);
+      if (h != null && m != null && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        final period = h >= 12 ? 'PM' : 'AM';
+        final h12 = h % 12 == 0 ? 12 : h % 12;
+        final mm = m.toString().padLeft(2, '0');
+        return 'Before $h12:$mm $period';
+      }
+    }
+    if (RegExp(r'^\d{1,2}:\d{2}\s*[APap][Mm]$').hasMatch(trimmed)) {
+      return 'Before ${trimmed.toUpperCase()}';
+    }
+    final dt = parseServerDateTime(trimmed);
+    if (dt != null) {
+      return 'Before ${DateFormat('h:mm a').format(dt)}';
+    }
+    return 'Before $trimmed';
   }
 }
 

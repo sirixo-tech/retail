@@ -138,6 +138,7 @@ class FakeDriverApiClient implements DriverApiClient {
 
   bool simulateOffline = false;
   String expectedDeliveryOtp = '482910';
+  Map<String, dynamic>? nextLocationResponse;
   String? lastRequestedSlug;
   String? lastUploadedPhotoUrl;
   int? lastCodCollectedPaise;
@@ -322,7 +323,12 @@ class FakeDriverApiClient implements DriverApiClient {
     _checkOnline();
     locationPostCount += 1;
     driver = driver.copyWith(driverLat: lat, driverLng: lng);
-    return {'recorded': true, 'driver_lat': lat, 'driver_lng': lng};
+    return {
+      'recorded': true,
+      'driver_lat': lat,
+      'driver_lng': lng,
+      ...?nextLocationResponse,
+    };
   }
 
   @override
@@ -371,7 +377,7 @@ class FakeDriverApiClient implements DriverApiClient {
     }
     final order = activeOrders[idx];
     if (status == 'delivered') {
-      if (otp != expectedDeliveryOtp) {
+      if (order.otpRequired && otp != expectedDeliveryOtp) {
         throw const DriverApiException(
           message: 'The customer Delivery OTP does not match.',
           code: 'validation.invalid_otp',
@@ -1646,5 +1652,265 @@ void main() {
       expect(DriverType.distance(3.46), '3.5 km');
       expect(DriverType.initials('Arjun Verma'), 'AV');
     });
+
+    testWidgets(
+      '31. Hardware GPS dual-source parsing from Profile, FleetTrip & sendLocation updates Duty Header, Account Diagnostics & Fleet Runner',
+      (tester) async {
+        // 1. Model parsing verification
+        final parsedDriver = DriverProfile.fromJson({
+          'id': 'drv-hw-1',
+          'user_id': 'usr-hw-1',
+          'name': 'Arjun Verma',
+          'store_name': 'Taza Fresh Mart',
+          'gps_source': 'hardware_primary',
+          'hardware_device_active': true,
+          'hardware_last_ping_at': '2026-12-24T05:30:00Z',
+        });
+        expect(parsedDriver.gpsSource, 'hardware_primary');
+        expect(parsedDriver.hardwareDeviceActive, isTrue);
+        expect(parsedDriver.isHardwareGpsPrimary, isTrue);
+        expect(parsedDriver.hardwareLastPingAt, isNotNull);
+
+        final parsedTrip = FleetTrip.fromJson({
+          'id': 'trip-hw-1',
+          'trip_number': 'TRP-HW-01',
+          'trip_kind': 'branch_replenishment',
+          'status': 'in_transit',
+          'gps_source': 'hardware_primary',
+          'hardware_device_active': true,
+          'hardware_last_ping_at': '2026-12-24T05:32:00Z',
+          'stops': const [],
+        });
+        expect(parsedTrip.gpsSource, 'hardware_primary');
+        expect(parsedTrip.hardwareDeviceActive, isTrue);
+        expect(parsedTrip.isHardwareGpsPrimary, isTrue);
+        expect(parsedTrip.hardwareLastPingAt, isNotNull);
+
+        // 2. Start in default phone_primary mode -> sendLocation response flips to hardware_primary
+        final api = FakeDriverApiClient(fleetTrips: [parsedTrip]);
+        final state = await _bootState(api, loggedIn: true);
+
+        // Active fleet trip reports hardware_primary -> synced on load
+        expect(state.isHardwareGpsPrimary, isTrue);
+        expect(state.gpsSourceLabel, 'Vehicle GPS Active (Hardware)');
+
+        // Render full DriverMainShell -> verify Duty Header badge
+        await tester.pumpWidget(
+          DriverApp(initialState: state, autoInitialize: false),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(find.byKey(const Key('header_gps_source_chip')), findsOneWidget);
+        expect(find.text('Vehicle GPS Active (Hardware)'), findsWidgets);
+
+        // Switch to Account tab -> verify Live GPS Diagnostics card shows Hardware GPS badge & standby explanation
+        await tester.tap(find.byKey(const Key('nav_tab_account')));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('gps_diagnostics_card')),
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(DriverAccountScreen),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        expect(find.byKey(const Key('account_gps_source_chip')), findsOneWidget);
+        expect(find.textContaining('Phone GPS standing by as automatic fallback'), findsOneWidget);
+
+        // Now sendLocation() returns phone_fallback (hardware tracker dropped offline)
+        api.nextLocationResponse = {
+          'gps_source': 'phone_fallback',
+          'hardware_device_active': false,
+          'hardware_last_ping_at': null,
+        };
+        final sent = await state.sendLocationHeartbeatNow(silent: true);
+        expect(sent, isTrue);
+        expect(state.gpsSource, 'phone_fallback');
+        expect(state.hardwareDeviceActive, isFalse);
+        expect(state.isHardwareGpsPrimary, isFalse);
+        expect(state.gpsSourceLabel, 'Phone GPS Fallback');
+
+        await tester.pumpAndSettle();
+        expect(find.text('Phone GPS Fallback'), findsWidgets);
+
+        // FleetTripRunnerScreen shows trip's Vehicle GPS Active (Hardware) badge
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DriverTheme.light(),
+            home: FleetTripRunnerScreen(state: state, tripId: 'trip-hw-1'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('fleet_trip_gps_source_chip')), findsOneWidget);
+        expect(find.text('Vehicle GPS Active (Hardware)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '32. Morning Subscription Run & No-Ring Doorstep Drop hides 6-digit OTP box and shows teal photo proof banner',
+      (tester) async {
+        final morningOrder = DeliveryOrder.fromJson({
+          'id': 'ord-sub-6am',
+          'number': 'TZ-SUB-601',
+          'status': 'arrived',
+          'delivery_status': 'arrived',
+          'customer_name': 'Priya Menon',
+          'address': '42 Indiranagar 2nd Stage',
+          'city': 'Bengaluru',
+          'pincode': '560038',
+          'total_paise': 14500,
+          'delivery_fee_paise': 0,
+          'payment_method': 'wallet',
+          'payment_status': 'paid',
+          'no_ring_doorstep_drop': true,
+          'otp_required': false,
+          'deliver_by_time': '07:00',
+        });
+
+        expect(morningOrder.otpRequired, isFalse);
+        expect(morningOrder.noRingDoorstepDrop, isTrue);
+        expect(morningOrder.deliverByTime, '07:00');
+        expect(DriverType.deliverByLabel(morningOrder.deliverByTime), 'Before 7:00 AM');
+
+        final api = FakeDriverApiClient(activeOrders: [morningOrder]);
+        final state = await _bootState(api, loggedIn: true);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DriverTheme.light(),
+            builder: (_, child) => DriverToastHost(child: child!),
+            home: OrderExecutionScreen(
+              state: state,
+              orderId: 'ord-sub-6am',
+              imagePickerHook: (_) async => (
+                bytes: Uint8List.fromList([7, 8, 9]),
+                filename: 'milk_doorstep.jpg',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Morning Run'), findsOneWidget);
+        expect(find.text('Before 7:00 AM'), findsOneWidget);
+        expect(find.text('Complete No-Ring Doorstep Drop'), findsOneWidget);
+
+        // Open Doorstep Handover Sheet
+        await tester.tap(find.byKey(const Key('open_handover_sheet_btn')));
+        await tester.pumpAndSettle();
+
+        // 6-digit OTP input MUST be hidden; teal No-Ring Doorstep Drop banner MUST show
+        expect(find.byKey(const Key('handover_otp_input')), findsNothing);
+        expect(find.text('Customer 6-Digit Delivery OTP'), findsNothing);
+        expect(find.byKey(const Key('no_ring_doorstep_banner')), findsOneWidget);
+        expect(
+          find.text('No-Ring Doorstep Drop — Capture Doorstep Photo Proof'),
+          findsOneWidget,
+        );
+
+        // Capture doorstep photo & confirm delivery WITHOUT any OTP!
+        await tester.tap(find.byKey(const Key('pod_camera_btn')));
+        await tester.pumpAndSettle();
+        expect(api.lastUploadedPhotoUrl, contains('milk_doorstep.jpg'));
+
+        await tester.tap(find.byKey(const Key('confirm_handover_btn')));
+        await tester.pumpAndSettle();
+
+        expect(state.activeOrders, isEmpty);
+        expect(state.completedOrders.length, 1);
+        expect(state.completedOrders.first.id, 'ord-sub-6am');
+      },
+    );
+
+    testWidgets(
+      '33. FleetTrip morning_subscription / subscription_run & subscription_drop render Morning Run & Before 7:00 AM pills in Queue and Runner',
+      (tester) async {
+        final subRunA = FleetTrip.fromJson({
+          'id': 'trip-sub-1',
+          'trip_number': 'TRP-AM-01',
+          'trip_kind': 'morning_subscription',
+          'status': 'in_transit',
+          'deliver_by_time': '07:00',
+          'stops': [
+            {
+              'id': 'st-sub-1',
+              'trip_id': 'trip-sub-1',
+              'sequence': 1,
+              'stop_type': 'subscription_drop',
+              'label': 'Flat 302 · Daily Milk & Bread',
+              'address': '100ft Road Indiranagar',
+              'status': 'en_route',
+              'no_ring_doorstep_drop': true,
+              'otp_required': false,
+              'deliver_by_time': '07:00',
+            },
+          ],
+        });
+        final subRunB = FleetTrip.fromJson({
+          'id': 'trip-sub-2',
+          'trip_number': 'TRP-AM-02',
+          'trip_kind': 'subscription_run',
+          'status': 'planned',
+          'stops': const [],
+        });
+
+        expect(subRunA.tripKindLabel, 'Morning Subscription Run');
+        expect(subRunB.tripKindLabel, 'Morning Subscription Run');
+        expect(subRunA.stops.first.stopTypeLabel, 'Subscription Drop');
+        expect(subRunA.stops.first.noRingDoorstepDrop, isTrue);
+        expect(subRunA.stops.first.otpRequired, isFalse);
+        expect(subRunA.stops.first.deliverByTime, '07:00');
+
+        final subOrder = DeliveryOrder.fromJson({
+          'id': 'ord-queue-am',
+          'number': 'TZ-AM-12',
+          'status': 'out_for_delivery',
+          'delivery_status': 'out_for_delivery',
+          'customer_name': 'Kiran Rao',
+          'total_paise': 9500,
+          'payment_method': 'upi',
+          'payment_status': 'captured',
+          'no_ring_doorstep_drop': true,
+          'otp_required': false,
+          'deliver_by_time': '07:00',
+        });
+
+        final api = FakeDriverApiClient(
+          activeOrders: [subOrder],
+          fleetTrips: [subRunA],
+        );
+        final state = await _bootState(api, loggedIn: true);
+
+        await tester.pumpWidget(
+          DriverApp(initialState: state, autoInitialize: false),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Orders tab -> Active list shows Morning Run & Before 7:00 AM pills
+        await tester.tap(find.byKey(const Key('nav_tab_orders')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('order_morning_run_pill_ord-queue-am')), findsOneWidget);
+        expect(find.byKey(const Key('order_deliver_by_pill_ord-queue-am')), findsOneWidget);
+        expect(find.text('Morning Run'), findsWidgets);
+        expect(find.text('Before 7:00 AM'), findsWidgets);
+
+        // Fleet Trips filter -> card shows Morning Subscription Run + Morning Run + Before 7:00 AM
+        await tester.tap(find.byKey(const Key('orders_filter_fleet')));
+        await tester.pumpAndSettle();
+        expect(find.text('Morning Subscription Run'), findsOneWidget);
+        expect(find.byKey(const Key('fleet_card_morning_run_trip-sub-1')), findsOneWidget);
+        expect(find.byKey(const Key('fleet_card_deliver_by_trip-sub-1')), findsOneWidget);
+
+        // Tap trip card -> FleetTripRunnerScreen renders SUBSCRIPTION DROP & Morning Run pills
+        await tester.tap(find.byKey(const Key('fleet_trip_card_trip-sub-1')));
+        await tester.pumpAndSettle();
+        expect(find.text('MORNING SUBSCRIPTION RUN'), findsOneWidget);
+        expect(find.text('SUBSCRIPTION DROP'), findsOneWidget);
+        expect(find.byKey(const Key('fleet_trip_morning_run_pill')), findsOneWidget);
+        expect(find.byKey(const Key('fleet_trip_deliver_by_pill')), findsOneWidget);
+      },
+    );
   });
 }

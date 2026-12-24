@@ -3,6 +3,7 @@ import '../../core/models.dart';
 import '../../core/navigation_launcher.dart';
 import '../../core/theme.dart';
 import '../../state/driver_state.dart';
+import '../../widgets/driver_badges.dart';
 import '../../widgets/driver_google_map.dart';
 
 /// Dedicated Multi-Stop Fleet Trip Runner for `fleet_trips`
@@ -39,6 +40,15 @@ class FleetTripRunnerScreen extends StatelessWidget {
                 trip.routePolyline!.isNotEmpty
             ? decodeGooglePolyline(trip.routePolyline!)
             : const <RoutePoint>[];
+        final useTripGps = trip.hardwareDeviceActive ||
+            trip.gpsSource != 'phone_primary' ||
+            trip.hardwareLastPingAt != null;
+        final effectiveGpsSource = useTripGps ? trip.gpsSource : state.gpsSource;
+        final effectiveHwActive =
+            useTripGps ? trip.hardwareDeviceActive : state.hardwareDeviceActive;
+        final effectiveHwPing =
+            useTripGps ? trip.hardwareLastPingAt : state.hardwareLastPingAt;
+        final deliverByTime = trip.effectiveDeliverByTime;
 
         return Scaffold(
           backgroundColor: p.canvas,
@@ -147,6 +157,32 @@ class FleetTripRunnerScreen extends StatelessWidget {
                           value: '${trip.totalLoadKg.toStringAsFixed(0)} kg',
                         ),
                       ],
+                    ),
+                    if (trip.isMorningSubscriptionRun || deliverByTime != null) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          if (trip.isMorningSubscriptionRun)
+                            const MorningRunPill(
+                              key: Key('fleet_trip_morning_run_pill'),
+                            ),
+                          if (deliverByTime != null)
+                            DeliverByPill(
+                              key: const Key('fleet_trip_deliver_by_pill'),
+                              deliverByTime: deliverByTime,
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    GpsSourceStatusChip(
+                      key: const Key('fleet_trip_gps_source_chip'),
+                      gpsSource: effectiveGpsSource,
+                      hardwareDeviceActive: effectiveHwActive,
+                      hardwareLastPingAt: effectiveHwPing,
+                      showSubtitle: true,
                     ),
                   ],
                 ),
@@ -317,6 +353,7 @@ class _FleetStopCard extends StatelessWidget {
       'hub_pickup' => (Icons.warehouse_rounded, DriverColors.inkLight),
       'branch_transfer' => (Icons.store_mall_directory_rounded, DriverColors.info),
       'org_indent' => (Icons.inventory_2_rounded, DriverColors.amberBorder),
+      'subscription_drop' => (Icons.wb_twilight_rounded, DriverColors.tealBorder),
       _ => (Icons.home_work_rounded, DriverColors.brand),
     };
 
@@ -396,6 +433,27 @@ class _FleetStopCard extends StatelessWidget {
           if (stop.address.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(stop.address, style: Theme.of(context).textTheme.bodyMedium),
+          ],
+          if (stop.isSubscriptionDrop ||
+              (stop.deliverByTime != null && stop.deliverByTime!.isNotEmpty)) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (stop.isSubscriptionDrop)
+                  MorningRunPill(
+                    label: stop.noRingDoorstepDrop || !stop.otpRequired
+                        ? 'No-Ring Drop'
+                        : 'Morning Run',
+                    icon: stop.noRingDoorstepDrop || !stop.otpRequired
+                        ? Icons.notifications_off_rounded
+                        : Icons.wb_twilight_rounded,
+                  ),
+                if (stop.deliverByTime != null && stop.deliverByTime!.isNotEmpty)
+                  DeliverByPill(deliverByTime: stop.deliverByTime!),
+              ],
+            ),
           ],
           const SizedBox(height: 10),
           Row(

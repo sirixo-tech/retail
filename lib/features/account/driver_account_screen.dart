@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../state/driver_state.dart';
+import '../../widgets/driver_badges.dart';
 
 /// Tab 4: Driver Account, Vehicle & License Editor, Alert & Theme Toggles,
 /// Live GPS & Offline Queue Diagnostics, Server Config, and Sign Out.
@@ -359,6 +360,23 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                 ],
               ),
               const SizedBox(height: 10),
+              GpsSourceStatusChip(
+                key: const Key('account_gps_source_chip'),
+                gpsSource: state.gpsSource,
+                hardwareDeviceActive: state.hardwareDeviceActive,
+                hardwareLastPingAt: state.hardwareLastPingAt,
+                showSubtitle: true,
+              ),
+              const SizedBox(height: 10),
+              _DiagRow(
+                label: 'GPS Source',
+                value: state.gpsSourceLabel,
+              ),
+              if (state.hardwareLastPingAt != null)
+                _DiagRow(
+                  label: 'Hardware Last Ping',
+                  value: DriverType.shortTimeFromDate(state.hardwareLastPingAt),
+                ),
               _DiagRow(
                 label: 'GPS Coordinates',
                 value: fix != null

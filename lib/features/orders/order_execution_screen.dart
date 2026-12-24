@@ -61,6 +61,27 @@ class OrderExecutionScreen extends StatelessWidget {
             children: [
               // 4-Stage Visual Stepper
               _DeliveryStageStepper(order: order),
+              if (order.isSubscriptionDrop ||
+                  (order.deliverByTime != null &&
+                      order.deliverByTime!.isNotEmpty)) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (order.isSubscriptionDrop)
+                      const MorningRunPill(
+                        key: Key('exec_morning_run_pill'),
+                      ),
+                    if (order.deliverByTime != null &&
+                        order.deliverByTime!.isNotEmpty)
+                      DeliverByPill(
+                        key: const Key('exec_deliver_by_pill'),
+                        deliverByTime: order.deliverByTime!,
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 16),
 
               // Payment / COD Alert Banner (F-05: distinguish unpaid COD, already-paid COD, and prepaid)
@@ -109,10 +130,14 @@ class OrderExecutionScreen extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             order.needsCodCollection
-                                ? 'Collect exact cash before completing OTP handover.'
+                                ? (order.otpRequired
+                                    ? 'Collect exact cash before completing OTP handover.'
+                                    : 'Collect exact cash before completing doorstep drop.')
                                 : (order.isCod
                                     ? 'Already paid (${order.paymentStatus}). Do not collect cash.'
-                                    : 'Payment verified online. Complete 6-digit OTP handover.'),
+                                    : (order.otpRequired
+                                        ? 'Payment verified online. Complete 6-digit OTP handover.'
+                                        : 'Payment verified online. No-ring doorstep drop — capture photo proof.')),
                             style: TextStyle(
                               fontFamily: DriverType.fontFamily,
                               fontSize: 12,
@@ -441,11 +466,20 @@ class OrderExecutionScreen extends StatelessWidget {
                 }
               },
         style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
-        icon: const Icon(Icons.verified_user_rounded, size: 20),
+        icon: Icon(
+          order.otpRequired
+              ? Icons.verified_user_rounded
+              : Icons.notifications_off_rounded,
+          size: 20,
+        ),
         label: Text(
-          order.needsCodCollection
-              ? 'Collect ${DriverType.money(order.totalPaise)} & Complete (OTP)'
-              : 'Complete Handover (6-Digit OTP)',
+          order.otpRequired
+              ? (order.needsCodCollection
+                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete (OTP)'
+                  : 'Complete Handover (6-Digit OTP)')
+              : (order.needsCodCollection
+                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete Drop'
+                  : 'Complete No-Ring Doorstep Drop'),
         ),
       );
     }
@@ -772,7 +806,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
     final ok = await widget.state.updateOrderStatus(
       widget.order.id,
       status: 'delivered',
-      otp: otp.isNotEmpty ? otp : null,
+      otp: widget.order.otpRequired && otp.isNotEmpty ? otp : null,
       proofPhotoUrl: _proofPhotoUrl,
       codCollectedPaise: codAmountPaise,
     );
@@ -939,20 +973,72 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                 const SizedBox(height: 16),
               ],
 
-              // 6-Digit Customer OTP
-              Text(
-                'Customer 6-Digit Delivery OTP',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              const SizedBox(height: 8),
-              SixDigitOtpField(
-                controller: _otpCtrl,
-                inputKey: const Key('handover_otp_input'),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 16),
+              // 6-Digit Customer OTP OR No-Ring Doorstep Drop Banner
+              if (widget.order.otpRequired) ...[
+                Text(
+                  'Customer 6-Digit Delivery OTP',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 8),
+                SixDigitOtpField(
+                  controller: _otpCtrl,
+                  inputKey: const Key('handover_otp_input'),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 16),
+              ] else ...[
+                Container(
+                  key: const Key('no_ring_doorstep_banner'),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: p.tealBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: DriverColors.tealBorder,
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.notifications_off_rounded,
+                        color: p.tealInk,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'No-Ring Doorstep Drop — Capture Doorstep Photo Proof',
+                              style: TextStyle(
+                                fontFamily: DriverType.fontFamily,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: p.tealInk,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'Do not ring the bell or wake the customer. Leave items safely at the doorstep and attach photo proof below.',
+                              style: TextStyle(
+                                fontFamily: DriverType.fontFamily,
+                                fontSize: 12,
+                                color: p.tealInk,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
 
-              // Optional POD Photo upload
+              // Optional / Recommended Doorstep POD Photo upload
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -979,7 +1065,9 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                           child: Text(
                             _proofPhotoUrl != null
                                 ? 'POD Photo Attached (${_proofFilename ?? 'Uploaded'})'
-                                : 'Proof of Delivery Photo (Optional)',
+                                : (widget.order.otpRequired
+                                    ? 'Proof of Delivery Photo (Optional)'
+                                    : 'Doorstep Photo Proof (Recommended)'),
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                         ),

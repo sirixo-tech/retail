@@ -205,6 +205,9 @@ class DriverState extends ChangeNotifier {
   DateTime? _lastHeartbeatAt;
   DateTime? _lastLocationSendAt;
   int _heartbeatCount = 0;
+  String _gpsSource = 'phone_primary';
+  bool _hardwareDeviceActive = false;
+  DateTime? _hardwareLastPingAt;
   bool _lastSyncOnline = true;
   DateTime? _lastFeedSyncedAt;
   String? _lastError;
@@ -313,6 +316,16 @@ class DriverState extends ChangeNotifier {
   DriverLocationFix? get lastLocationFix => _lastLocationFix;
   DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
   int get heartbeatCount => _heartbeatCount;
+  String get gpsSource => _gpsSource;
+  bool get hardwareDeviceActive => _hardwareDeviceActive;
+  DateTime? get hardwareLastPingAt => _hardwareLastPingAt;
+  bool get isHardwareGpsPrimary =>
+      _hardwareDeviceActive && _gpsSource == 'hardware_primary';
+  String get gpsSourceLabel {
+    if (isHardwareGpsPrimary) return 'Vehicle GPS Active (Hardware)';
+    if (_gpsSource == 'phone_fallback') return 'Phone GPS Fallback';
+    return 'Phone GPS Active';
+  }
   bool get lastSyncOnline => _lastSyncOnline;
   DateTime? get lastFeedSyncedAt => _lastFeedSyncedAt;
   String? get lastError => _lastError;
@@ -705,6 +718,9 @@ class DriverState extends ChangeNotifier {
       _lastHeartbeatAt = null;
       _lastLocationSendAt = null;
       _heartbeatCount = 0;
+      _gpsSource = 'phone_primary';
+      _hardwareDeviceActive = false;
+      _hardwareLastPingAt = null;
       _lastFeedSyncedAt = null;
       _lastError = null;
       _isFlushingQueue = false;
@@ -942,6 +958,7 @@ class DriverState extends ChangeNotifier {
       final feed = await apiClient.getFeed();
       if (_isLoggingOut) return;
       _driver = feed.driver;
+      _syncGpsSourceFromDriver(feed.driver);
       _incomingOffers = feed.incomingOffers;
       _activeOrders = feed.activeOrders;
       _completedOrders = feed.completedOrders;
@@ -1328,6 +1345,7 @@ class DriverState extends ChangeNotifier {
     if (!silent) _safeNotify();
     try {
       _fleetTrips = await apiClient.getFleetTrips();
+      _syncGpsSourceFromFleetTrips(_fleetTrips);
       _syncLocationTracking();
     } on DriverApiException catch (e) {
       if (!silent) DriverToast.error(e.message, title: 'Fleet Trips Error');
@@ -1531,6 +1549,75 @@ class DriverState extends ChangeNotifier {
     return _transmitLocationFix(fix, silent: silent);
   }
 
+  void _syncGpsSourceFromDriver(DriverProfile profile) {
+    _gpsSource = profile.gpsSource;
+    _hardwareDeviceActive = profile.hardwareDeviceActive;
+    if (profile.hardwareLastPingAt != null) {
+      _hardwareLastPingAt = profile.hardwareLastPingAt;
+    } else if (!profile.hardwareDeviceActive) {
+      _hardwareLastPingAt = null;
+    }
+  }
+
+  void _syncGpsSourceFromFleetTrips(List<FleetTrip> trips) {
+    for (final trip in trips) {
+      if (!trip.isActive) continue;
+      if (trip.isHardwareGpsPrimary ||
+          trip.hardwareDeviceActive ||
+          trip.gpsSource != 'phone_primary' ||
+          trip.hardwareLastPingAt != null) {
+        _gpsSource = trip.gpsSource;
+        _hardwareDeviceActive = trip.hardwareDeviceActive;
+        if (trip.hardwareLastPingAt != null) {
+          _hardwareLastPingAt = trip.hardwareLastPingAt;
+        }
+        if (_driver != null) {
+          _driver = _driver!.copyWith(
+            gpsSource: _gpsSource,
+            hardwareDeviceActive: _hardwareDeviceActive,
+            hardwareLastPingAt: _hardwareLastPingAt,
+          );
+        }
+        return;
+      }
+    }
+  }
+
+  void _applyLocationResponseGpsTelemetry(Map<String, dynamic> response) {
+    if (response.isEmpty) return;
+    final rawSource = response['gps_source']?.toString().trim();
+    final hasSource = rawSource != null && rawSource.isNotEmpty;
+    final hasHwActive = response.containsKey('hardware_device_active');
+    final hasHwPing = response.containsKey('hardware_last_ping_at');
+    if (!hasSource && !hasHwActive && !hasHwPing) return;
+
+    if (hasSource) {
+      _gpsSource = rawSource;
+    }
+    if (hasHwActive) {
+      final raw = response['hardware_device_active'];
+      if (raw is bool) {
+        _hardwareDeviceActive = raw;
+      } else if (raw is num) {
+        _hardwareDeviceActive = raw != 0;
+      } else if (raw is String) {
+        final lower = raw.trim().toLowerCase();
+        _hardwareDeviceActive =
+            lower == 'true' || lower == '1' || lower == 'yes';
+      }
+    }
+    if (hasHwPing) {
+      _hardwareLastPingAt = parseServerDateTime(response['hardware_last_ping_at']);
+    }
+    if (_driver != null) {
+      _driver = _driver!.copyWith(
+        gpsSource: _gpsSource,
+        hardwareDeviceActive: _hardwareDeviceActive,
+        hardwareLastPingAt: _hardwareLastPingAt,
+      );
+    }
+  }
+
   Future<bool> _transmitLocationFix(
     DriverLocationFix fix, {
     required bool silent,
@@ -1543,7 +1630,7 @@ class DriverState extends ChangeNotifier {
     final activeOrderId = selectedActiveOrder?.id;
 
     try {
-      await apiClient.sendLocation(
+      final response = await apiClient.sendLocation(
         lat: fix.lat,
         lng: fix.lng,
         heading: fix.heading,
@@ -1560,6 +1647,7 @@ class DriverState extends ChangeNotifier {
       if (_driver != null) {
         _driver = _driver!.copyWith(driverLat: fix.lat, driverLng: fix.lng);
       }
+      _applyLocationResponseGpsTelemetry(response);
       if (!silent) {
         DriverToast.success('Live GPS heartbeat sent');
       }
@@ -1620,7 +1708,7 @@ class DriverState extends ChangeNotifier {
         if (!isAuthenticated || _isLoggingOut) break;
         try {
           if (action.kind == 'location') {
-            await apiClient.sendLocation(
+            final response = await apiClient.sendLocation(
               lat: (action.payload['lat'] as num).toDouble(),
               lng: (action.payload['lng'] as num).toDouble(),
               heading: (action.payload['heading'] as num?)?.toDouble(),
@@ -1632,6 +1720,7 @@ class DriverState extends ChangeNotifier {
             );
             _heartbeatCount += 1;
             _lastHeartbeatAt = DateTime.now();
+            _applyLocationResponseGpsTelemetry(response);
           } else if (action.kind == 'order_status') {
             await apiClient.updateOrderStatus(
               action.payload['order_id'].toString(),

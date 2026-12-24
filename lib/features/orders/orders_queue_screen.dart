@@ -323,6 +323,25 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
                   '${trip.originStoreName ?? 'Dispatch Hub'} · ${trip.vehicleNumber ?? trip.vehicleName ?? 'Fleet Vehicle'}',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
+                if (trip.isMorningSubscriptionRun ||
+                    trip.effectiveDeliverByTime != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (trip.isMorningSubscriptionRun)
+                        MorningRunPill(
+                          key: Key('fleet_card_morning_run_${trip.id}'),
+                        ),
+                      if (trip.effectiveDeliverByTime != null)
+                        DeliverByPill(
+                          key: Key('fleet_card_deliver_by_${trip.id}'),
+                          deliverByTime: trip.effectiveDeliverByTime!,
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -477,6 +496,16 @@ class _OrderCard extends StatelessWidget {
                         ),
                       ),
                       OrderStatusPill(order: order),
+                      if (order.isSubscriptionDrop)
+                        MorningRunPill(
+                          key: Key('order_morning_run_pill_${order.id}'),
+                        ),
+                      if (order.deliverByTime != null &&
+                          order.deliverByTime!.isNotEmpty)
+                        DeliverByPill(
+                          key: Key('order_deliver_by_pill_${order.id}'),
+                          deliverByTime: order.deliverByTime!,
+                        ),
                     ],
                   ),
                 ),

@@ -223,6 +223,9 @@ class DriverProfile {
     this.storeLat,
     this.storeLng,
     this.storeHasCoordinates = false,
+    this.gpsSource = 'phone_primary',
+    this.hardwareDeviceActive = false,
+    this.hardwareLastPingAt,
   });
 
   final String id;
@@ -247,6 +250,12 @@ class DriverProfile {
   final double? storeLat;
   final double? storeLng;
   final bool storeHasCoordinates;
+  final String gpsSource;
+  final bool hardwareDeviceActive;
+  final DateTime? hardwareLastPingAt;
+
+  bool get isHardwareGpsPrimary =>
+      hardwareDeviceActive && gpsSource == 'hardware_primary';
 
   DriverProfile copyWith({
     String? name,
@@ -269,6 +278,9 @@ class DriverProfile {
     double? storeLat,
     double? storeLng,
     bool? storeHasCoordinates,
+    String? gpsSource,
+    bool? hardwareDeviceActive,
+    DateTime? hardwareLastPingAt,
   }) {
     return DriverProfile(
       id: id,
@@ -293,6 +305,9 @@ class DriverProfile {
       storeLat: storeLat ?? this.storeLat,
       storeLng: storeLng ?? this.storeLng,
       storeHasCoordinates: storeHasCoordinates ?? this.storeHasCoordinates,
+      gpsSource: gpsSource ?? this.gpsSource,
+      hardwareDeviceActive: hardwareDeviceActive ?? this.hardwareDeviceActive,
+      hardwareLastPingAt: hardwareLastPingAt ?? this.hardwareLastPingAt,
     );
   }
 
@@ -300,6 +315,7 @@ class DriverProfile {
     final vType = _asString(json['vehicle_type'], _asString(json['vehicle'], 'Motorcycle'));
     final sLat = _asDouble(json['store_lat']);
     final sLng = _asDouble(json['store_lng']);
+    final gpsMap = _asMap(json['gps']);
     return DriverProfile(
       id: _asString(json['id']),
       userId: _asString(json['user_id']),
@@ -323,6 +339,15 @@ class DriverProfile {
       storeLat: sLat,
       storeLng: sLng,
       storeHasCoordinates: _asBool(json['store_has_coordinates'], sLat != null && sLng != null),
+      gpsSource: _asNullableString(json['gps_source'] ?? gpsMap['gps_source']) ??
+          'phone_primary',
+      hardwareDeviceActive: _asBool(
+        json['hardware_device_active'] ?? gpsMap['hardware_device_active'],
+        false,
+      ),
+      hardwareLastPingAt: parseServerDateTime(
+        json['hardware_last_ping_at'] ?? gpsMap['hardware_last_ping_at'],
+      ),
     );
   }
 }
@@ -432,6 +457,7 @@ class DeliveryOrder {
     this.etaMinutes,
     this.deliverByTime,
     this.otpRequired = true,
+    this.noRingDoorstepDrop = false,
     this.proofPhotoUrl,
     this.failureNote,
     this.itemsCount = 1,
@@ -472,12 +498,16 @@ class DeliveryOrder {
   final int? etaMinutes;
   final String? deliverByTime;
   final bool otpRequired;
+  final bool noRingDoorstepDrop;
   final String? proofPhotoUrl;
   final String? failureNote;
   final double itemsCount;
   final List<DeliveryOrderLine> lines;
   final String createdAt;
   final String updatedAt;
+
+  /// True for morning subscription / no-ring doorstep drops where OTP is skipped.
+  bool get isSubscriptionDrop => noRingDoorstepDrop || !otpRequired;
 
   /// BOTH `cod` AND `pay_at_store` are cash-on-delivery orders!
   bool get isCod => paymentMethod == 'cod' || paymentMethod == 'pay_at_store';
@@ -582,6 +612,7 @@ class DeliveryOrder {
       etaMinutes: etaMinutes,
       deliverByTime: deliverByTime,
       otpRequired: otpRequired,
+      noRingDoorstepDrop: noRingDoorstepDrop,
       proofPhotoUrl: proofPhotoUrl ?? this.proofPhotoUrl,
       failureNote: failureNote ?? this.failureNote,
       itemsCount: itemsCount,
@@ -600,6 +631,10 @@ class DeliveryOrder {
         .map((e) => DeliveryOrderLine.fromJson(_asMap(e)))
         .toList();
     final fee = _asInt(json['delivery_fee_paise']);
+    final noRing = _asBool(json['no_ring_doorstep_drop'], false);
+    final otpReq = json.containsKey('otp_required')
+        ? _asBool(json['otp_required'], !noRing)
+        : !noRing;
     return DeliveryOrder(
       id: _asString(json['id']),
       number: _asString(json['number']),
@@ -632,7 +667,8 @@ class DeliveryOrder {
       distanceKm: _asDouble(json['distance_km']),
       etaMinutes: json['eta_minutes'] != null ? _asInt(json['eta_minutes']) : null,
       deliverByTime: _asNullableString(json['deliver_by_time']),
-      otpRequired: _asBool(json['otp_required'], true),
+      otpRequired: otpReq,
+      noRingDoorstepDrop: noRing,
       proofPhotoUrl: _asNullableString(json['proof_photo_url']),
       failureNote: _asNullableString(json['failure_note'] ?? json['proof_note']),
       itemsCount: _asDouble(json['items_count']) ??
@@ -995,6 +1031,9 @@ class FleetTripStop {
     this.completedAt,
     this.delayReason,
     this.podPhotoUrl,
+    this.noRingDoorstepDrop = false,
+    this.otpRequired = true,
+    this.deliverByTime,
   });
 
   final String id;
@@ -1014,9 +1053,14 @@ class FleetTripStop {
   final String? completedAt;
   final String? delayReason;
   final String? podPhotoUrl;
+  final bool noRingDoorstepDrop;
+  final bool otpRequired;
+  final String? deliverByTime;
 
   bool get hasCoordinates => lat != null && lng != null;
   bool get isDone => status == 'completed' || status == 'skipped';
+  bool get isSubscriptionDrop =>
+      stopType == 'subscription_drop' || noRingDoorstepDrop || !otpRequired;
   DateTime? get etaAtDate => parseServerDateTime(etaAt);
   DateTime? get arrivedAtDate => parseServerDateTime(arrivedAt);
   DateTime? get completedAtDate => parseServerDateTime(completedAt);
@@ -1029,6 +1073,8 @@ class FleetTripStop {
         return 'Branch Drop';
       case 'org_indent':
         return 'Org Indent';
+      case 'subscription_drop':
+        return 'Subscription Drop';
       case 'customer_order':
       default:
         return 'Customer Stop';
@@ -1041,6 +1087,9 @@ class FleetTripStop {
     String? podPhotoUrl,
     String? arrivedAt,
     String? completedAt,
+    bool? noRingDoorstepDrop,
+    bool? otpRequired,
+    String? deliverByTime,
   }) {
     return FleetTripStop(
       id: id,
@@ -1060,15 +1109,26 @@ class FleetTripStop {
       completedAt: completedAt ?? this.completedAt,
       delayReason: delayReason ?? this.delayReason,
       podPhotoUrl: podPhotoUrl ?? this.podPhotoUrl,
+      noRingDoorstepDrop: noRingDoorstepDrop ?? this.noRingDoorstepDrop,
+      otpRequired: otpRequired ?? this.otpRequired,
+      deliverByTime: deliverByTime ?? this.deliverByTime,
     );
   }
 
   factory FleetTripStop.fromJson(Map<String, dynamic> json) {
+    final stopType = _asString(json['stop_type'], 'customer_order');
+    final noRing = _asBool(
+      json['no_ring_doorstep_drop'],
+      stopType == 'subscription_drop',
+    );
+    final otpReq = json.containsKey('otp_required')
+        ? _asBool(json['otp_required'], !noRing)
+        : !noRing;
     return FleetTripStop(
       id: _asString(json['id']),
       tripId: _asString(json['trip_id']),
       sequence: _asInt(json['sequence'], 1),
-      stopType: _asString(json['stop_type'], 'customer_order'),
+      stopType: stopType,
       orderId: _asNullableString(json['order_id']),
       storeId: _asNullableString(json['store_id']),
       label: _asString(json['label'], 'Stop'),
@@ -1082,6 +1142,9 @@ class FleetTripStop {
       completedAt: _asNullableString(json['completed_at']),
       delayReason: _asNullableString(json['delay_reason']),
       podPhotoUrl: _asNullableString(json['pod_photo_url']),
+      noRingDoorstepDrop: noRing,
+      otpRequired: otpReq,
+      deliverByTime: _asNullableString(json['deliver_by_time']),
     );
   }
 }
@@ -1105,6 +1168,10 @@ class FleetTrip {
     this.routePolyline,
     this.notes,
     this.stops = const [],
+    this.gpsSource = 'phone_primary',
+    this.hardwareDeviceActive = false,
+    this.hardwareLastPingAt,
+    this.deliverByTime,
   });
 
   final String id;
@@ -1124,6 +1191,10 @@ class FleetTrip {
   final String? routePolyline;
   final String? notes;
   final List<FleetTripStop> stops;
+  final String gpsSource;
+  final bool hardwareDeviceActive;
+  final DateTime? hardwareLastPingAt;
+  final String? deliverByTime;
 
   bool get isActive =>
       status == 'planned' ||
@@ -1131,12 +1202,35 @@ class FleetTrip {
       status == 'delayed' ||
       status == 'on_hold';
 
+  bool get isHardwareGpsPrimary =>
+      hardwareDeviceActive && gpsSource == 'hardware_primary';
+
+  bool get isMorningSubscriptionRun =>
+      tripKind == 'morning_subscription' ||
+      tripKind == 'subscription_run' ||
+      stops.any((s) => s.stopType == 'subscription_drop');
+
+  String? get effectiveDeliverByTime {
+    if (deliverByTime != null && deliverByTime!.trim().isNotEmpty) {
+      return deliverByTime!.trim();
+    }
+    for (final stop in stops) {
+      if (stop.deliverByTime != null && stop.deliverByTime!.trim().isNotEmpty) {
+        return stop.deliverByTime!.trim();
+      }
+    }
+    return null;
+  }
+
   int get completedStopsCount => stops.where((s) => s.isDone).length;
 
   String get tripKindLabel {
     switch (tripKind) {
       case 'branch_replenishment':
         return 'Branch Replenishment';
+      case 'morning_subscription':
+      case 'subscription_run':
+        return 'Morning Subscription Run';
       case 'mixed':
         return 'Mixed Fleet Run';
       case 'customer_delivery':
@@ -1149,6 +1243,10 @@ class FleetTrip {
     String? status,
     List<FleetTripStop>? stops,
     double? remainingDistanceKm,
+    String? gpsSource,
+    bool? hardwareDeviceActive,
+    DateTime? hardwareLastPingAt,
+    String? deliverByTime,
   }) {
     return FleetTrip(
       id: id,
@@ -1168,12 +1266,17 @@ class FleetTrip {
       routePolyline: routePolyline,
       notes: notes,
       stops: stops ?? this.stops,
+      gpsSource: gpsSource ?? this.gpsSource,
+      hardwareDeviceActive: hardwareDeviceActive ?? this.hardwareDeviceActive,
+      hardwareLastPingAt: hardwareLastPingAt ?? this.hardwareLastPingAt,
+      deliverByTime: deliverByTime ?? this.deliverByTime,
     );
   }
 
   factory FleetTrip.fromJson(Map<String, dynamic> json) {
     final vehicle = _asMap(json['vehicle']);
     final originStore = _asMap(json['origin_store']);
+    final gpsMap = _asMap(json['gps']);
     final stopsList = _asList(json['stops'])
         .map((e) => FleetTripStop.fromJson(_asMap(e)))
         .toList()
@@ -1196,6 +1299,22 @@ class FleetTrip {
       routePolyline: _asNullableString(json['route_polyline']),
       notes: _asNullableString(json['notes']),
       stops: stopsList,
+      gpsSource: _asNullableString(
+            json['gps_source'] ?? vehicle['gps_source'] ?? gpsMap['gps_source'],
+          ) ??
+          'phone_primary',
+      hardwareDeviceActive: _asBool(
+        json['hardware_device_active'] ??
+            vehicle['hardware_device_active'] ??
+            gpsMap['hardware_device_active'],
+        false,
+      ),
+      hardwareLastPingAt: parseServerDateTime(
+        json['hardware_last_ping_at'] ??
+            vehicle['hardware_last_ping_at'] ??
+            gpsMap['hardware_last_ping_at'],
+      ),
+      deliverByTime: _asNullableString(json['deliver_by_time']),
     );
   }
 }

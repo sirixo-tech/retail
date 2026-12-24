@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../state/driver_state.dart';
+import '../../widgets/driver_badges.dart';
 import '../account/driver_account_screen.dart';
 import '../dispatch/dispatch_map_screen.dart';
 import '../earnings/earnings_cod_screen.dart';
@@ -131,7 +132,7 @@ class _DriverMainShellState extends State<DriverMainShell> {
         Scaffold(
           backgroundColor: p.canvas,
           appBar: PreferredSize(
-            preferredSize: const Size.fromHeight(68),
+            preferredSize: const Size.fromHeight(96),
             child: Container(
               decoration: BoxDecoration(
                 color: p.surface,
@@ -141,150 +142,185 @@ class _DriverMainShellState extends State<DriverMainShell> {
                 bottom: false,
                 child: Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Row(
+                      const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      // Driver Monogram Avatar
-                      Container(
-                        width: 40,
-                        height: 40,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: DriverColors.inkLight,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          DriverType.initials(driver?.name ?? 'DP'),
-                          style: const TextStyle(
-                            fontFamily: DriverType.fontFamily,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      // Driver & Store Name
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              driver?.name ?? 'Delivery Partner',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
+                      Row(
+                        children: [
+                          // Driver Monogram Avatar
+                          Container(
+                            width: 40,
+                            height: 40,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: DriverColors.inkLight,
+                              borderRadius: BorderRadius.circular(12),
                             ),
-                            Row(
+                            child: Text(
+                              DriverType.initials(driver?.name ?? 'DP'),
+                              style: const TextStyle(
+                                fontFamily: DriverType.fontFamily,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          // Driver & Store Name
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Flexible(
-                                  child: Text(
-                                    driver?.storeName ?? 'SelfX Store',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context).textTheme.bodySmall,
-                                  ),
+                                Text(
+                                  driver?.name ?? 'Delivery Partner',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleMedium,
                                 ),
-                                if (state.queuedActionsCount > 0) ...[
-                                  const SizedBox(width: 6),
-                                  InkWell(
-                                    key: const Key('header_offline_queue_badge'),
-                                    onTap: () => state.flushOfflineQueue(),
-                                    borderRadius: BorderRadius.circular(99),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: p.amberBg,
-                                        borderRadius: BorderRadius.circular(99),
-                                        border: Border.all(
-                                          color: DriverColors.amberBorder,
-                                        ),
-                                      ),
+                                Row(
+                                  children: [
+                                    Flexible(
                                       child: Text(
-                                        '${state.queuedActionsCount} queued',
-                                        style: DriverType.tabular(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
-                                          color: p.amberInk,
+                                        driver?.storeName ?? 'SelfX Store',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context).textTheme.bodySmall,
+                                      ),
+                                    ),
+                                    if (state.queuedActionsCount > 0) ...[
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        key: const Key('header_offline_queue_badge'),
+                                        onTap: () => state.flushOfflineQueue(),
+                                        borderRadius: BorderRadius.circular(99),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: p.amberBg,
+                                            borderRadius: BorderRadius.circular(99),
+                                            border: Border.all(
+                                              color: DriverColors.amberBorder,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '${state.queuedActionsCount} queued',
+                                            style: DriverType.tabular(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w800,
+                                              color: p.amberInk,
+                                            ),
+                                          ),
                                         ),
                                       ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+
+                          // Tactile Animated ONLINE / OFFLINE Pill Switch
+                          InkWell(
+                            key: const Key('duty_toggle_pill'),
+                            onTap: state.isTogglingDuty
+                                ? null
+                                : () => state.toggleDutyOnline(!state.isOnline),
+                            borderRadius: BorderRadius.circular(999),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: state.isOnline ? p.mintBg : p.surfaceSoft,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: state.isOnline
+                                      ? DriverColors.mintBorder
+                                      : p.border,
+                                  width: 1.4,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (state.isTogglingDuty)
+                                    SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: state.isOnline
+                                            ? p.mintInk
+                                            : p.muted,
+                                      ),
+                                    )
+                                  else
+                                    Container(
+                                      width: 9,
+                                      height: 9,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: state.isOnline
+                                            ? DriverColors.mintBorder
+                                            : p.subtle,
+                                      ),
+                                    ),
+                                  const SizedBox(width: 7),
+                                  Text(
+                                    state.isOnline ? 'ONLINE' : 'OFFLINE',
+                                    key: const Key('duty_status_text'),
+                                    style: TextStyle(
+                                      fontFamily: DriverType.fontFamily,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
+                                      color: state.isOnline ? p.mintInk : p.muted,
                                     ),
                                   ),
                                 ],
-                              ],
+                              ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-
-                      // Tactile Animated ONLINE / OFFLINE Pill Switch
-                      InkWell(
-                        key: const Key('duty_toggle_pill'),
-                        onTap: state.isTogglingDuty
-                            ? null
-                            : () => state.toggleDutyOnline(!state.isOnline),
-                        borderRadius: BorderRadius.circular(999),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: state.isOnline ? p.mintBg : p.surfaceSoft,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: state.isOnline
-                                  ? DriverColors.mintBorder
-                                  : p.border,
-                              width: 1.4,
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: GpsSourceStatusChip(
+                              key: const Key('header_gps_source_chip'),
+                              gpsSource: state.gpsSource,
+                              hardwareDeviceActive: state.hardwareDeviceActive,
+                              hardwareLastPingAt: state.hardwareLastPingAt,
+                              compact: true,
                             ),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (state.isTogglingDuty)
-                                SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: state.isOnline
-                                        ? p.mintInk
-                                        : p.muted,
-                                  ),
-                                )
-                              else
-                                Container(
-                                  width: 9,
-                                  height: 9,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: state.isOnline
-                                        ? DriverColors.mintBorder
-                                        : p.subtle,
-                                  ),
-                                ),
-                              const SizedBox(width: 7),
-                              Text(
-                                state.isOnline ? 'ONLINE' : 'OFFLINE',
-                                key: const Key('duty_status_text'),
+                          if (state.isHardwareGpsPrimary) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Phone GPS on standby',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontFamily: DriverType.fontFamily,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.5,
-                                  color: state.isOnline ? p.mintInk : p.muted,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.muted,
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                   ),
