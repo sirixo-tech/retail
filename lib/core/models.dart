@@ -457,14 +457,16 @@ class DeliveryOrder {
     this.etaMinutes,
     this.deliverByTime,
     this.otpRequired = true,
-    this.noRingDoorstepDrop = false,
+    this.maskedCallingEnabled = false,
+    bool? canCallCustomer,
     this.proofPhotoUrl,
     this.failureNote,
     this.itemsCount = 1,
     this.lines = const [],
     this.createdAt = '',
     this.updatedAt = '',
-  });
+  }) : canCallCustomer =
+            canCallCustomer ?? (maskedCallingEnabled || customerPhone != '');
 
   final String id;
   final String number;
@@ -498,7 +500,8 @@ class DeliveryOrder {
   final int? etaMinutes;
   final String? deliverByTime;
   final bool otpRequired;
-  final bool noRingDoorstepDrop;
+  final bool maskedCallingEnabled;
+  final bool canCallCustomer;
   final String? proofPhotoUrl;
   final String? failureNote;
   final double itemsCount;
@@ -506,8 +509,23 @@ class DeliveryOrder {
   final String createdAt;
   final String updatedAt;
 
-  /// True for morning subscription / no-ring doorstep drops where OTP is skipped.
-  bool get isSubscriptionDrop => noRingDoorstepDrop || !otpRequired;
+  /// True when calling should be routed through the masked branded calling API
+  /// rather than dialing raw customer phone digits directly.
+  bool get shouldUseMaskedCalling =>
+      maskedCallingEnabled ||
+      (canCallCustomer &&
+          (customerPhone.isEmpty || customerPhone.contains('*')));
+
+  /// Display text for the customer contact line in execution views.
+  String get customerContactDisplay {
+    if (shouldUseMaskedCalling) {
+      return 'Protected Number · Company Line';
+    }
+    if (customerPhone.isNotEmpty && !customerPhone.contains('*')) {
+      return customerPhone;
+    }
+    return 'Customer contact via chat';
+  }
 
   /// BOTH `cod` AND `pay_at_store` are cash-on-delivery orders!
   bool get isCod => paymentMethod == 'cod' || paymentMethod == 'pay_at_store';
@@ -612,7 +630,8 @@ class DeliveryOrder {
       etaMinutes: etaMinutes,
       deliverByTime: deliverByTime,
       otpRequired: otpRequired,
-      noRingDoorstepDrop: noRingDoorstepDrop,
+      maskedCallingEnabled: maskedCallingEnabled,
+      canCallCustomer: canCallCustomer,
       proofPhotoUrl: proofPhotoUrl ?? this.proofPhotoUrl,
       failureNote: failureNote ?? this.failureNote,
       itemsCount: itemsCount,
@@ -622,7 +641,10 @@ class DeliveryOrder {
     );
   }
 
-  factory DeliveryOrder.fromJson(Map<String, dynamic> json) {
+  factory DeliveryOrder.fromJson(
+    Map<String, dynamic> json, {
+    bool defaultMaskedCallingEnabled = false,
+  }) {
     final lat = _asDouble(json['latitude']);
     final lng = _asDouble(json['longitude']);
     final sLat = _asDouble(json['store_lat']);
@@ -631,20 +653,33 @@ class DeliveryOrder {
         .map((e) => DeliveryOrderLine.fromJson(_asMap(e)))
         .toList();
     final fee = _asInt(json['delivery_fee_paise']);
-    final noRing = _asBool(json['no_ring_doorstep_drop'], false);
     final otpReq = json.containsKey('otp_required')
-        ? _asBool(json['otp_required'], !noRing)
-        : !noRing;
+        ? _asBool(json['otp_required'], true)
+        : true;
+    final phone = _asString(json['customer_phone']);
+    final maskedCalling = json.containsKey('masked_calling_enabled')
+        ? _asBool(json['masked_calling_enabled'], defaultMaskedCallingEnabled)
+        : defaultMaskedCallingEnabled;
+    final rawStatus = _asString(json['status'], 'placed');
+    final rawDeliveryStatus = _asString(json['delivery_status'], 'unassigned');
+    final isCallEligibleStage = rawStatus != 'delivered' &&
+        rawDeliveryStatus != 'delivered' &&
+        rawStatus != 'delivery_failed' &&
+        rawDeliveryStatus != 'failed' &&
+        rawDeliveryStatus != 'unassigned';
+    final canCall = json.containsKey('can_call_customer')
+        ? _asBool(json['can_call_customer'], false)
+        : (maskedCalling ? isCallEligibleStage : phone.isNotEmpty);
     return DeliveryOrder(
       id: _asString(json['id']),
       number: _asString(json['number']),
-      status: _asString(json['status'], 'placed'),
-      deliveryStatus: _asString(json['delivery_status'], 'unassigned'),
+      status: rawStatus,
+      deliveryStatus: rawDeliveryStatus,
       fulfillment: _asString(json['fulfillment'], 'delivery'),
       deliveryStaffId: _asNullableString(json['delivery_staff_id']),
       deliveryStaffName: _asNullableString(json['delivery_staff_name']),
       customerName: _asString(json['customer_name'], 'Online Customer'),
-      customerPhone: _asString(json['customer_phone']),
+      customerPhone: phone,
       address: _asString(json['address']),
       city: _asString(json['city']),
       pincode: _asString(json['pincode']),
@@ -668,7 +703,8 @@ class DeliveryOrder {
       etaMinutes: json['eta_minutes'] != null ? _asInt(json['eta_minutes']) : null,
       deliverByTime: _asNullableString(json['deliver_by_time']),
       otpRequired: otpReq,
-      noRingDoorstepDrop: noRing,
+      maskedCallingEnabled: maskedCalling,
+      canCallCustomer: canCall,
       proofPhotoUrl: _asNullableString(json['proof_photo_url']),
       failureNote: _asNullableString(json['failure_note'] ?? json['proof_note']),
       itemsCount: _asDouble(json['items_count']) ??
@@ -678,6 +714,39 @@ class DeliveryOrder {
       lines: parsedLines,
       createdAt: _asString(json['created_at']),
       updatedAt: _asString(json['updated_at']),
+    );
+  }
+}
+
+class MaskedCallResult {
+  const MaskedCallResult({
+    required this.mode,
+    required this.status,
+    this.brandCallerId,
+    this.virtualNumber,
+    this.fallbackPhone,
+    this.message = '',
+  });
+
+  final String mode;
+  final String status;
+  final String? brandCallerId;
+  final String? virtualNumber;
+  final String? fallbackPhone;
+  final String message;
+
+  bool get isMaskedBridge => mode == 'masked_bridge';
+  bool get isVirtualNumber => mode == 'virtual_number';
+  bool get isDirect => mode == 'direct';
+
+  factory MaskedCallResult.fromJson(Map<String, dynamic> json) {
+    return MaskedCallResult(
+      mode: _asString(json['mode'], 'direct').toLowerCase(),
+      status: _asString(json['status'], 'ready').toLowerCase(),
+      brandCallerId: _asNullableString(json['brand_caller_id']),
+      virtualNumber: _asNullableString(json['virtual_number']),
+      fallbackPhone: _asNullableString(json['fallback_phone']),
+      message: _asString(json['message']),
     );
   }
 }
@@ -825,17 +894,38 @@ class DriverFeed {
   final DriverStatistics statistics;
 
   factory DriverFeed.fromJson(Map<String, dynamic> json) {
+    final feedMaskedCalling = _asBool(json['masked_calling_enabled'], false);
     final offers = _asList(json['incoming_offers'])
-        .map((e) => DeliveryOrder.fromJson(_asMap(e)))
+        .map(
+          (e) => DeliveryOrder.fromJson(
+            _asMap(e),
+            defaultMaskedCallingEnabled: feedMaskedCalling,
+          ),
+        )
         .toList();
     final rawActive = _asList(json['active_orders'])
-        .map((e) => DeliveryOrder.fromJson(_asMap(e)))
+        .map(
+          (e) => DeliveryOrder.fromJson(
+            _asMap(e),
+            defaultMaskedCallingEnabled: feedMaskedCalling,
+          ),
+        )
         .toList();
     final completed = _asList(json['completed_orders'])
-        .map((e) => DeliveryOrder.fromJson(_asMap(e)))
+        .map(
+          (e) => DeliveryOrder.fromJson(
+            _asMap(e),
+            defaultMaskedCallingEnabled: feedMaskedCalling,
+          ),
+        )
         .toList();
     final explicitFailed = _asList(json['failed_orders'])
-        .map((e) => DeliveryOrder.fromJson(_asMap(e)))
+        .map(
+          (e) => DeliveryOrder.fromJson(
+            _asMap(e),
+            defaultMaskedCallingEnabled: feedMaskedCalling,
+          ),
+        )
         .toList();
 
     // Separate any failed deliveries returned inside active_orders cleanly.
@@ -1031,7 +1121,6 @@ class FleetTripStop {
     this.completedAt,
     this.delayReason,
     this.podPhotoUrl,
-    this.noRingDoorstepDrop = false,
     this.otpRequired = true,
     this.deliverByTime,
   });
@@ -1053,14 +1142,11 @@ class FleetTripStop {
   final String? completedAt;
   final String? delayReason;
   final String? podPhotoUrl;
-  final bool noRingDoorstepDrop;
   final bool otpRequired;
   final String? deliverByTime;
 
   bool get hasCoordinates => lat != null && lng != null;
   bool get isDone => status == 'completed' || status == 'skipped';
-  bool get isSubscriptionDrop =>
-      stopType == 'subscription_drop' || noRingDoorstepDrop || !otpRequired;
   DateTime? get etaAtDate => parseServerDateTime(etaAt);
   DateTime? get arrivedAtDate => parseServerDateTime(arrivedAt);
   DateTime? get completedAtDate => parseServerDateTime(completedAt);
@@ -1073,8 +1159,6 @@ class FleetTripStop {
         return 'Branch Drop';
       case 'org_indent':
         return 'Org Indent';
-      case 'subscription_drop':
-        return 'Subscription Drop';
       case 'customer_order':
       default:
         return 'Customer Stop';
@@ -1087,7 +1171,6 @@ class FleetTripStop {
     String? podPhotoUrl,
     String? arrivedAt,
     String? completedAt,
-    bool? noRingDoorstepDrop,
     bool? otpRequired,
     String? deliverByTime,
   }) {
@@ -1109,7 +1192,6 @@ class FleetTripStop {
       completedAt: completedAt ?? this.completedAt,
       delayReason: delayReason ?? this.delayReason,
       podPhotoUrl: podPhotoUrl ?? this.podPhotoUrl,
-      noRingDoorstepDrop: noRingDoorstepDrop ?? this.noRingDoorstepDrop,
       otpRequired: otpRequired ?? this.otpRequired,
       deliverByTime: deliverByTime ?? this.deliverByTime,
     );
@@ -1117,13 +1199,9 @@ class FleetTripStop {
 
   factory FleetTripStop.fromJson(Map<String, dynamic> json) {
     final stopType = _asString(json['stop_type'], 'customer_order');
-    final noRing = _asBool(
-      json['no_ring_doorstep_drop'],
-      stopType == 'subscription_drop',
-    );
     final otpReq = json.containsKey('otp_required')
-        ? _asBool(json['otp_required'], !noRing)
-        : !noRing;
+        ? _asBool(json['otp_required'], true)
+        : true;
     return FleetTripStop(
       id: _asString(json['id']),
       tripId: _asString(json['trip_id']),
@@ -1142,7 +1220,6 @@ class FleetTripStop {
       completedAt: _asNullableString(json['completed_at']),
       delayReason: _asNullableString(json['delay_reason']),
       podPhotoUrl: _asNullableString(json['pod_photo_url']),
-      noRingDoorstepDrop: noRing,
       otpRequired: otpReq,
       deliverByTime: _asNullableString(json['deliver_by_time']),
     );
@@ -1205,11 +1282,6 @@ class FleetTrip {
   bool get isHardwareGpsPrimary =>
       hardwareDeviceActive && gpsSource == 'hardware_primary';
 
-  bool get isMorningSubscriptionRun =>
-      tripKind == 'morning_subscription' ||
-      tripKind == 'subscription_run' ||
-      stops.any((s) => s.stopType == 'subscription_drop');
-
   String? get effectiveDeliverByTime {
     if (deliverByTime != null && deliverByTime!.trim().isNotEmpty) {
       return deliverByTime!.trim();
@@ -1228,9 +1300,6 @@ class FleetTrip {
     switch (tripKind) {
       case 'branch_replenishment':
         return 'Branch Replenishment';
-      case 'morning_subscription':
-      case 'subscription_run':
-        return 'Morning Subscription Run';
       case 'mixed':
         return 'Mixed Fleet Run';
       case 'customer_delivery':

@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../state/driver_state.dart';
 import '../../widgets/driver_badges.dart';
 import '../../widgets/driver_google_map.dart';
+import '../../widgets/masked_call_sheet.dart';
 import '../../widgets/slide_to_confirm.dart';
 import '../chat/customer_chat_sheet.dart';
 import '../orders/order_execution_screen.dart';
@@ -376,11 +377,13 @@ class _FocusedOrderCard extends StatelessWidget {
                   key: const Key('dispatch_call_btn'),
                   icon: Icons.call_rounded,
                   label: 'Call',
-                  onTap: order.customerPhone.isEmpty
-                      ? null
-                      : () => DriverNavigationLauncher.callPhone(
-                            order.customerPhone,
-                          ),
+                  onTap: order.canCallCustomer
+                      ? () => triggerMaskedCustomerCall(
+                            context,
+                            state: state,
+                            order: order,
+                          )
+                      : null,
                 ),
               ),
               const SizedBox(width: 8),

@@ -145,6 +145,13 @@ class FakeDriverApiClient implements DriverApiClient {
   int locationPostCount = 0;
   int statusPostCount = 0;
   DriverSettingsPayload? lastSavedSettings;
+  String? lastMaskedCallOrderId;
+  MaskedCallResult nextMaskedCallResult = const MaskedCallResult(
+    mode: 'masked_bridge',
+    status: 'connecting',
+    brandCallerId: 'Super-K Delivery',
+    message: 'Connecting your call via company bridge.',
+  );
 
   String _baseUrl = 'http://localhost:8000';
   String? _token;
@@ -459,6 +466,13 @@ class FakeDriverApiClient implements DriverApiClient {
     );
     messagesByOrder[orderId] = list;
     return list;
+  }
+
+  @override
+  Future<MaskedCallResult> initiateMaskedCustomerCall(String orderId) async {
+    _checkOnline();
+    lastMaskedCallOrderId = orderId;
+    return nextMaskedCallResult;
   }
 
   @override
@@ -1749,32 +1763,42 @@ void main() {
     );
 
     testWidgets(
-      '32. Morning Subscription Run & No-Ring Doorstep Drop hides 6-digit OTP box and shows teal photo proof banner',
+      '32. Masked Branded Calling hides raw customer digits, shows connecting modal for masked_bridge, and dials virtual_number / fallback cleanly',
       (tester) async {
-        final morningOrder = DeliveryOrder.fromJson({
-          'id': 'ord-sub-6am',
-          'number': 'TZ-SUB-601',
-          'status': 'arrived',
-          'delivery_status': 'arrived',
+        final dialedUris = <Uri>[];
+        DriverNavigationLauncher.testOpener = (uri) async {
+          dialedUris.add(uri);
+          return true;
+        };
+        addTearDown(() => DriverNavigationLauncher.testOpener = null);
+
+        final maskedOrder = DeliveryOrder.fromJson({
+          'id': 'ord-masked-1',
+          'number': 'TZ-MSK-101',
+          'status': 'out_for_delivery',
+          'delivery_status': 'out_for_delivery',
           'customer_name': 'Priya Menon',
+          'customer_phone': '******4321',
           'address': '42 Indiranagar 2nd Stage',
           'city': 'Bengaluru',
           'pincode': '560038',
-          'total_paise': 14500,
-          'delivery_fee_paise': 0,
-          'payment_method': 'wallet',
-          'payment_status': 'paid',
-          'no_ring_doorstep_drop': true,
-          'otp_required': false,
-          'deliver_by_time': '07:00',
+          'total_paise': 45000,
+          'delivery_fee_paise': 4000,
+          'payment_method': 'upi',
+          'payment_status': 'captured',
+          'masked_calling_enabled': true,
+          'can_call_customer': true,
         });
 
-        expect(morningOrder.otpRequired, isFalse);
-        expect(morningOrder.noRingDoorstepDrop, isTrue);
-        expect(morningOrder.deliverByTime, '07:00');
-        expect(DriverType.deliverByLabel(morningOrder.deliverByTime), 'Before 7:00 AM');
+        expect(maskedOrder.maskedCallingEnabled, isTrue);
+        expect(maskedOrder.canCallCustomer, isTrue);
+        expect(maskedOrder.shouldUseMaskedCalling, isTrue);
+        expect(
+          maskedOrder.customerContactDisplay,
+          'Protected Number · Company Line',
+        );
 
-        final api = FakeDriverApiClient(activeOrders: [morningOrder]);
+        final api = FakeDriverApiClient(activeOrders: [maskedOrder]);
         final state = await _bootState(api, loggedIn: true);
 
         await tester.pumpWidget(
@@ -1783,133 +1807,134 @@ void main() {
             builder: (_, child) => DriverToastHost(child: child!),
             home: OrderExecutionScreen(
               state: state,
-              orderId: 'ord-sub-6am',
-              imagePickerHook: (_) async => (
-                bytes: Uint8List.fromList([7, 8, 9]),
-                filename: 'milk_doorstep.jpg',
-              ),
+              orderId: 'ord-masked-1',
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Morning Run'), findsOneWidget);
-        expect(find.text('Before 7:00 AM'), findsOneWidget);
-        expect(find.text('Complete No-Ring Doorstep Drop'), findsOneWidget);
+        // Raw/masked digits must NOT be shown; Protected Number label must render
+        expect(find.text('Protected Number · Company Line'), findsOneWidget);
+        expect(find.text('******4321'), findsNothing);
 
-        // Open Doorstep Handover Sheet
-        await tester.tap(find.byKey(const Key('open_handover_sheet_btn')));
+        // Mode 1: masked_bridge -> opens clean connecting modal with brandCallerId
+        await tester.tap(find.byKey(const Key('exec_call_btn')));
         await tester.pumpAndSettle();
-
-        // 6-digit OTP input MUST be hidden; teal No-Ring Doorstep Drop banner MUST show
-        expect(find.byKey(const Key('handover_otp_input')), findsNothing);
-        expect(find.text('Customer 6-Digit Delivery OTP'), findsNothing);
-        expect(find.byKey(const Key('no_ring_doorstep_banner')), findsOneWidget);
+        expect(api.lastMaskedCallOrderId, 'ord-masked-1');
+        expect(find.byKey(const Key('masked_call_connecting_sheet')), findsOneWidget);
         expect(
-          find.text('No-Ring Doorstep Drop — Capture Doorstep Photo Proof'),
+          find.text('Connecting via Company Delivery Line…'),
           findsOneWidget,
         );
+        expect(
+          find.textContaining(
+            'Answer the incoming call from Super-K Delivery to connect with your customer.',
+          ),
+          findsOneWidget,
+        );
+        expect(dialedUris, isEmpty);
 
-        // Capture doorstep photo & confirm delivery WITHOUT any OTP!
-        await tester.tap(find.byKey(const Key('pod_camera_btn')));
+        // Close sheet
+        await tester.tap(find.byKey(const Key('masked_call_sheet_done_btn')));
         await tester.pumpAndSettle();
-        expect(api.lastUploadedPhotoUrl, contains('milk_doorstep.jpg'));
 
-        await tester.tap(find.byKey(const Key('confirm_handover_btn')));
+        // Mode 2: virtual_number -> dials allocated ExoPhone/DID
+        api.nextMaskedCallResult = const MaskedCallResult(
+          mode: 'virtual_number',
+          status: 'ready',
+          virtualNumber: '+918045678900',
+        );
+        await tester.tap(find.byKey(const Key('exec_call_btn')));
         await tester.pumpAndSettle();
+        expect(dialedUris.length, 1);
+        expect(dialedUris.last.toString(), 'tel:+918045678900');
 
-        expect(state.activeOrders, isEmpty);
-        expect(state.completedOrders.length, 1);
-        expect(state.completedOrders.first.id, 'ord-sub-6am');
+        // Mode 3: direct fallback -> dials fallback_phone
+        api.nextMaskedCallResult = const MaskedCallResult(
+          mode: 'direct',
+          status: 'ready',
+          fallbackPhone: '+919876543210',
+        );
+        await tester.tap(find.byKey(const Key('exec_call_btn')));
+        await tester.pumpAndSettle();
+        expect(dialedUris.length, 2);
+        expect(dialedUris.last.toString(), 'tel:+919876543210');
       },
     );
 
     testWidgets(
-      '33. FleetTrip morning_subscription / subscription_run & subscription_drop render Morning Run & Before 7:00 AM pills in Queue and Runner',
+      '33. DriverFeed propagates masked_calling_enabled & disables Call button when canCallCustomer is false',
       (tester) async {
-        final subRunA = FleetTrip.fromJson({
-          'id': 'trip-sub-1',
-          'trip_number': 'TRP-AM-01',
-          'trip_kind': 'morning_subscription',
-          'status': 'in_transit',
-          'deliver_by_time': '07:00',
-          'stops': [
+        final feed = DriverFeed.fromJson({
+          'authenticated': true,
+          'masked_calling_enabled': true,
+          'driver': {'id': 'drv-1', 'name': 'Arjun'},
+          'incoming_offers': [
             {
-              'id': 'st-sub-1',
-              'trip_id': 'trip-sub-1',
-              'sequence': 1,
-              'stop_type': 'subscription_drop',
-              'label': 'Flat 302 · Daily Milk & Bread',
-              'address': '100ft Road Indiranagar',
-              'status': 'en_route',
-              'no_ring_doorstep_drop': true,
-              'otp_required': false,
-              'deliver_by_time': '07:00',
+              'id': 'ord-unassigned',
+              'number': 'TZ-UN-1',
+              'status': 'ready',
+              'delivery_status': 'unassigned',
+              'customer_name': 'Asha',
+              'customer_phone': '',
+              'total_paise': 12000,
+              'can_call_customer': false,
+            },
+          ],
+          'active_orders': [
+            {
+              'id': 'ord-active-masked',
+              'number': 'TZ-AC-2',
+              'status': 'out_for_delivery',
+              'delivery_status': 'out_for_delivery',
+              'customer_name': 'Kiran Rao',
+              'customer_phone': '',
+              'total_paise': 19500,
+              'can_call_customer': true,
+            },
+          ],
+          'completed_orders': [
+            {
+              'id': 'ord-done',
+              'number': 'TZ-DN-3',
+              'status': 'delivered',
+              'delivery_status': 'delivered',
+              'customer_name': 'Rohan',
+              'customer_phone': '',
+              'total_paise': 15000,
+              'can_call_customer': false,
             },
           ],
         });
-        final subRunB = FleetTrip.fromJson({
-          'id': 'trip-sub-2',
-          'trip_number': 'TRP-AM-02',
-          'trip_kind': 'subscription_run',
-          'status': 'planned',
-          'stops': const [],
-        });
 
-        expect(subRunA.tripKindLabel, 'Morning Subscription Run');
-        expect(subRunB.tripKindLabel, 'Morning Subscription Run');
-        expect(subRunA.stops.first.stopTypeLabel, 'Subscription Drop');
-        expect(subRunA.stops.first.noRingDoorstepDrop, isTrue);
-        expect(subRunA.stops.first.otpRequired, isFalse);
-        expect(subRunA.stops.first.deliverByTime, '07:00');
-
-        final subOrder = DeliveryOrder.fromJson({
-          'id': 'ord-queue-am',
-          'number': 'TZ-AM-12',
-          'status': 'out_for_delivery',
-          'delivery_status': 'out_for_delivery',
-          'customer_name': 'Kiran Rao',
-          'total_paise': 9500,
-          'payment_method': 'upi',
-          'payment_status': 'captured',
-          'no_ring_doorstep_drop': true,
-          'otp_required': false,
-          'deliver_by_time': '07:00',
-        });
+        expect(feed.incomingOffers.first.canCallCustomer, isFalse);
+        expect(feed.activeOrders.first.maskedCallingEnabled, isTrue);
+        expect(feed.activeOrders.first.canCallCustomer, isTrue);
+        expect(feed.completedOrders.first.canCallCustomer, isFalse);
 
         final api = FakeDriverApiClient(
-          activeOrders: [subOrder],
-          fleetTrips: [subRunA],
+          activeOrders: [feed.activeOrders.first],
+          completedOrders: [feed.completedOrders.first],
         );
         final state = await _bootState(api, loggedIn: true);
 
+        // Completed order disables Call button cleanly
         await tester.pumpWidget(
-          DriverApp(initialState: state, autoInitialize: false),
+          MaterialApp(
+            theme: DriverTheme.light(),
+            builder: (_, child) => DriverToastHost(child: child!),
+            home: OrderExecutionScreen(
+              state: state,
+              orderId: 'ord-done',
+            ),
+          ),
         );
-        await tester.pump(const Duration(milliseconds: 100));
-
-        // Orders tab -> Active list shows Morning Run & Before 7:00 AM pills
-        await tester.tap(find.byKey(const Key('nav_tab_orders')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('order_morning_run_pill_ord-queue-am')), findsOneWidget);
-        expect(find.byKey(const Key('order_deliver_by_pill_ord-queue-am')), findsOneWidget);
-        expect(find.text('Morning Run'), findsWidgets);
-        expect(find.text('Before 7:00 AM'), findsWidgets);
 
-        // Fleet Trips filter -> card shows Morning Subscription Run + Morning Run + Before 7:00 AM
-        await tester.tap(find.byKey(const Key('orders_filter_fleet')));
-        await tester.pumpAndSettle();
-        expect(find.text('Morning Subscription Run'), findsOneWidget);
-        expect(find.byKey(const Key('fleet_card_morning_run_trip-sub-1')), findsOneWidget);
-        expect(find.byKey(const Key('fleet_card_deliver_by_trip-sub-1')), findsOneWidget);
-
-        // Tap trip card -> FleetTripRunnerScreen renders SUBSCRIPTION DROP & Morning Run pills
-        await tester.tap(find.byKey(const Key('fleet_trip_card_trip-sub-1')));
-        await tester.pumpAndSettle();
-        expect(find.text('MORNING SUBSCRIPTION RUN'), findsOneWidget);
-        expect(find.text('SUBSCRIPTION DROP'), findsOneWidget);
-        expect(find.byKey(const Key('fleet_trip_morning_run_pill')), findsOneWidget);
-        expect(find.byKey(const Key('fleet_trip_deliver_by_pill')), findsOneWidget);
+        final callBtn = tester.widget<OutlinedButton>(
+          find.byKey(const Key('exec_call_btn')),
+        );
+        expect(callBtn.onPressed, isNull);
       },
     );
   });

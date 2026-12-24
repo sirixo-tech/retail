@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../state/driver_state.dart';
 import '../../widgets/driver_badges.dart';
 import '../../widgets/driver_toast.dart';
+import '../../widgets/masked_call_sheet.dart';
 import '../../widgets/slide_to_confirm.dart';
 import '../chat/customer_chat_sheet.dart';
 
@@ -61,24 +62,17 @@ class OrderExecutionScreen extends StatelessWidget {
             children: [
               // 4-Stage Visual Stepper
               _DeliveryStageStepper(order: order),
-              if (order.isSubscriptionDrop ||
-                  (order.deliverByTime != null &&
-                      order.deliverByTime!.isNotEmpty)) ...[
+              if (order.deliverByTime != null &&
+                  order.deliverByTime!.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    if (order.isSubscriptionDrop)
-                      const MorningRunPill(
-                        key: Key('exec_morning_run_pill'),
-                      ),
-                    if (order.deliverByTime != null &&
-                        order.deliverByTime!.isNotEmpty)
-                      DeliverByPill(
-                        key: const Key('exec_deliver_by_pill'),
-                        deliverByTime: order.deliverByTime!,
-                      ),
+                    DeliverByPill(
+                      key: const Key('exec_deliver_by_pill'),
+                      deliverByTime: order.deliverByTime!,
+                    ),
                   ],
                 ),
               ],
@@ -137,7 +131,7 @@ class OrderExecutionScreen extends StatelessWidget {
                                     ? 'Already paid (${order.paymentStatus}). Do not collect cash.'
                                     : (order.otpRequired
                                         ? 'Payment verified online. Complete 6-digit OTP handover.'
-                                        : 'Payment verified online. No-ring doorstep drop — capture photo proof.')),
+                                        : 'Payment verified online. Complete contactless doorstep delivery with photo proof.')),
                             style: TextStyle(
                               fontFamily: DriverType.fontFamily,
                               fontSize: 12,
@@ -200,9 +194,8 @@ class OrderExecutionScreen extends StatelessWidget {
                                 style: Theme.of(context).textTheme.titleMedium,
                               ),
                               Text(
-                                order.customerPhone.isNotEmpty
-                                    ? order.customerPhone
-                                    : 'Customer contact via chat',
+                                order.customerContactDisplay,
+                                key: const Key('exec_customer_contact_label'),
                                 style: DriverType.tabular(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w500,
@@ -235,11 +228,13 @@ class OrderExecutionScreen extends StatelessWidget {
                         Expanded(
                           child: OutlinedButton.icon(
                             key: const Key('exec_call_btn'),
-                            onPressed: order.customerPhone.isEmpty
-                                ? null
-                                : () => DriverNavigationLauncher.callPhone(
-                                      order.customerPhone,
-                                    ),
+                            onPressed: order.canCallCustomer
+                                ? () => triggerMaskedCustomerCall(
+                                      context,
+                                      state: state,
+                                      order: order,
+                                    )
+                                : null,
                             icon: const Icon(Icons.call_rounded, size: 17),
                             label: const Text('Call'),
                           ),
@@ -469,7 +464,7 @@ class OrderExecutionScreen extends StatelessWidget {
         icon: Icon(
           order.otpRequired
               ? Icons.verified_user_rounded
-              : Icons.notifications_off_rounded,
+              : Icons.check_circle_outline_rounded,
           size: 20,
         ),
         label: Text(
@@ -478,8 +473,8 @@ class OrderExecutionScreen extends StatelessWidget {
                   ? 'Collect ${DriverType.money(order.totalPaise)} & Complete (OTP)'
                   : 'Complete Handover (6-Digit OTP)')
               : (order.needsCodCollection
-                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete Drop'
-                  : 'Complete No-Ring Doorstep Drop'),
+                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete Delivery'
+                  : 'Complete Contactless Delivery'),
         ),
       );
     }
@@ -973,7 +968,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                 const SizedBox(height: 16),
               ],
 
-              // 6-Digit Customer OTP OR No-Ring Doorstep Drop Banner
+              // 6-Digit Customer OTP OR Contactless Delivery Photo Proof
               if (widget.order.otpRequired) ...[
                 Text(
                   'Customer 6-Digit Delivery OTP',
@@ -988,7 +983,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                 const SizedBox(height: 16),
               ] else ...[
                 Container(
-                  key: const Key('no_ring_doorstep_banner'),
+                  key: const Key('contactless_handover_banner'),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: p.tealBg,
@@ -1002,7 +997,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        Icons.notifications_off_rounded,
+                        Icons.photo_camera_front_rounded,
                         color: p.tealInk,
                         size: 20,
                       ),
@@ -1012,7 +1007,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'No-Ring Doorstep Drop — Capture Doorstep Photo Proof',
+                              'Contactless Delivery — Capture Doorstep Photo Proof',
                               style: TextStyle(
                                 fontFamily: DriverType.fontFamily,
                                 fontSize: 13,
@@ -1022,7 +1017,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              'Do not ring the bell or wake the customer. Leave items safely at the doorstep and attach photo proof below.',
+                              'Leave items safely at the doorstep and attach photo proof below to complete delivery.',
                               style: TextStyle(
                                 fontFamily: DriverType.fontFamily,
                                 fontSize: 12,

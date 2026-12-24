@@ -1283,6 +1283,16 @@ class DriverState extends ChangeNotifier {
     }
   }
 
+  /// Requests a masked branded call bridge/virtual number to call the customer.
+  Future<MaskedCallResult?> initiateMaskedCustomerCall(String orderId) async {
+    try {
+      return await apiClient.initiateMaskedCustomerCall(orderId);
+    } on DriverApiException catch (e) {
+      DriverToast.error(e.message, title: 'Call Failed');
+      return null;
+    }
+  }
+
   Future<void> loadLedger({
     int page = 1,
     String? type,

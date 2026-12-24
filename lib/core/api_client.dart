@@ -86,6 +86,10 @@ abstract class DriverApiClient {
   Future<List<DeliveryMessage>> getOrderMessages(String orderId);
   Future<List<DeliveryMessage>> sendOrderMessage(String orderId, String body);
 
+  /// Initiates a masked branded Click-to-Call session to reach the customer
+  /// (`POST /api/v1/driver-pwa/orders/{orderId}/call-customer`).
+  Future<MaskedCallResult> initiateMaskedCustomerCall(String orderId);
+
   Future<DriverSettingsPayload> updateSettings(DriverSettingsPayload settings);
 
   Future<void> registerPushToken({
@@ -640,6 +644,16 @@ class DioDriverApiClient implements DriverApiClient {
             .toList();
       }
       return const [];
+    });
+  }
+
+  @override
+  Future<MaskedCallResult> initiateMaskedCustomerCall(String orderId) {
+    return _guard(() async {
+      final res = await _dio.post<dynamic>(
+        '/driver-pwa/orders/$orderId/call-customer',
+      );
+      return MaskedCallResult.fromJson(_unwrapMap(res.data));
     });
   }
 

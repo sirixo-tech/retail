@@ -251,47 +251,6 @@ class GpsSourceStatusChip extends StatelessWidget {
   }
 }
 
-/// Pill highlighting Morning Subscription Runs (`Morning Run`) and cutoff deadlines (`Before 7:00 AM`).
-class MorningRunPill extends StatelessWidget {
-  const MorningRunPill({
-    super.key,
-    this.label = 'Morning Run',
-    this.icon = Icons.wb_twilight_rounded,
-  });
-
-  final String label;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DriverPalette.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: p.tealBg,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: DriverColors.tealBorder.withValues(alpha: 0.7)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: p.tealInk),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontFamily: DriverType.fontFamily,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-              color: p.tealInk,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class DeliverByPill extends StatelessWidget {
   const DeliverByPill({
     super.key,
