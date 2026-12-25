@@ -15,10 +15,13 @@ import 'package:user_app/core/user_toast.dart';
 import 'package:user_app/data/user_api_client.dart';
 import 'package:user_app/features/auth/auth_screen.dart';
 import 'package:user_app/features/cart/cart_checkout_screen.dart';
+import 'package:user_app/features/categories/categories_tab_screen.dart';
+import 'package:user_app/features/home/home_hub_screen.dart';
 import 'package:user_app/features/orders/delivered_order_detail_screen.dart';
 import 'package:user_app/features/orders/live_tracking_screen.dart';
 import 'package:user_app/features/orders/order_celebration_screen.dart';
 import 'package:user_app/features/orders/orders_hub_screen.dart';
+import 'package:user_app/features/search/global_search_screen.dart';
 import 'package:user_app/state/app_state.dart';
 import 'package:user_app/widgets/taza_filter_sort_sheet.dart';
 import 'package:user_app/widgets/taza_voice_assistant_sheet.dart';
@@ -662,6 +665,237 @@ void main() {
       expect(state.cartStore?.slug, 'bakehouse-artisanal');
       expect(state.cartItems.first.item.id, 'bake-1');
     });
+
+    testWidgets(
+      'Wave A5: gates AnimatedVoiceWaveButton across Home, Search, and Categories via isVoiceAssistantAvailable',
+      (tester) async {
+        final api = FakeUserApiClient();
+        final state = AppState(
+          api: api,
+          skipInitialLoad: true,
+          useSecureStorage: false,
+        );
+        state.seedForTest(
+          onboardingDone: true,
+          guestMode: true,
+          stores: api.stores,
+          activeStore: api.stores.first,
+          activeStoreDetail: StorefrontDetail(
+            store: api.stores.first,
+            voiceSearchEnabled: true,
+          ),
+          activeStoreItems: api.storeItems,
+        );
+
+        // 1. aiStatus == null -> hidden safely during initial load
+        expect(state.isVoiceAssistantAvailable, isFalse);
+
+        await tester.pumpWidget(_wrapTestApp(state, const HomeHubScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('home_voice_agent_btn')), findsNothing);
+
+        await tester.pumpWidget(_wrapTestApp(state, const GlobalSearchScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('search_voice_agent_btn')), findsNothing);
+
+        await tester.pumpWidget(_wrapTestApp(state, const CategoriesTabScreen()));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('categories_voice_agent_btn')),
+          findsNothing,
+        );
+
+        // 2. Super Admin Voice AI enabled + Store voiceSearchEnabled = true -> visible on all 3 screens
+        state.seedForTest(
+          aiStatus: const AiPublicStatus(ready: true, voiceAgentEnabled: true),
+        );
+        expect(state.isVoiceAssistantAvailable, isTrue);
+
+        await tester.pumpWidget(_wrapTestApp(state, const HomeHubScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('home_voice_agent_btn')), findsOneWidget);
+
+        await tester.pumpWidget(_wrapTestApp(state, const GlobalSearchScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('search_voice_agent_btn')), findsOneWidget);
+
+        await tester.pumpWidget(_wrapTestApp(state, const CategoriesTabScreen()));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('categories_voice_agent_btn')),
+          findsOneWidget,
+        );
+
+        // 3. Storefront voiceSearchEnabled = false -> hidden even when platform AI is ready
+        state.seedForTest(
+          activeStoreDetail: StorefrontDetail(
+            store: api.stores.first,
+            voiceSearchEnabled: false,
+          ),
+        );
+        expect(state.isVoiceAssistantAvailable, isFalse);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('categories_voice_agent_btn')),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(_wrapTestApp(state, const HomeHubScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('home_voice_agent_btn')), findsNothing);
+
+        await tester.pumpWidget(_wrapTestApp(state, const GlobalSearchScreen()));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('search_voice_agent_btn')), findsNothing);
+
+        // 4. Super Admin voiceAgentEnabled = false -> hidden even when store allows voice
+        state.seedForTest(
+          activeStoreDetail: StorefrontDetail(
+            store: api.stores.first,
+            voiceSearchEnabled: true,
+          ),
+          aiStatus: const AiPublicStatus(ready: true, voiceAgentEnabled: false),
+        );
+        expect(state.isVoiceAssistantAvailable, isFalse);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('search_voice_agent_btn')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Wave A5: runs add_to_cart before navigation pop and keeps TTS alive on navigation',
+      (tester) async {
+        final api = FakeUserApiClient()
+          ..nextVoiceReply = const VoiceAgentReply(
+            reply: 'Added 2 Toned Milk and opening your cart.',
+            spokenReply: 'Added two toned milk and opening your cart.',
+            actions: [
+              // Navigation action intentionally ordered BEFORE add_to_cart!
+              VoiceAction(type: 'open_cart'),
+              VoiceAction(
+                type: 'add_to_cart',
+                productId: 'item-1',
+                itemName: 'Farm Fresh Toned Milk',
+                qty: 2,
+              ),
+            ],
+            matchedProducts: [
+              VoiceMatchedProduct(
+                id: 'item-1',
+                name: 'Farm Fresh Toned Milk',
+                pricePaise: 5400,
+              ),
+            ],
+          );
+        final state = AppState(
+          api: api,
+          skipInitialLoad: true,
+          useSecureStorage: false,
+        );
+        state.seedForTest(
+          onboardingDone: true,
+          guestMode: true,
+          stores: api.stores,
+          activeStore: api.stores.first,
+          activeStoreDetail: StorefrontDetail(
+            store: api.stores.first,
+            voiceSearchEnabled: true,
+          ),
+          activeStoreItems: api.storeItems,
+          aiStatus: const AiPublicStatus(ready: true, voiceAgentEnabled: true),
+        );
+
+        final navBridge = _FakeVoiceSpeechBridge(sttAvailable: true);
+        await tester.pumpWidget(
+          _wrapTestApp(
+            state,
+            Builder(
+              builder: (ctx) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () => showTazaVoiceAssistantSheet(
+                    ctx,
+                    speechBridge: navBridge,
+                  ),
+                  child: const Text('Launch Voice'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Launch Voice'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('voice_agent_input')),
+          'Add 2 milk and open cart',
+        );
+        await tester.tap(find.byKey(const Key('voice_agent_send_btn')));
+        await tester.pumpAndSettle();
+
+        // 1. add_to_cart was NOT aborted by open_cart's Navigator.pop()
+        expect(state.cartItemCount, 2);
+        // 2. Navigation to CartCheckoutScreen still happened & sheet dismissed
+        expect(find.byKey(const Key('taza_voice_assistant_sheet')), findsNothing);
+        expect(find.byType(CartCheckoutScreen), findsOneWidget);
+        // 3. TTS was spoken, mic stopped on dispose, and TTS was NOT silenced!
+        expect(
+          navBridge.spokenTexts,
+          contains('Added two toned milk and opening your cart.'),
+        );
+        expect(navBridge.stopListeningCalls, greaterThan(0));
+        expect(navBridge.stopSpeakingCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'Wave A5: manual dismissal of voice sheet stops both mic listening and TTS playback',
+      (tester) async {
+        final api = FakeUserApiClient();
+        final state = AppState(
+          api: api,
+          skipInitialLoad: true,
+          useSecureStorage: false,
+        );
+        state.seedForTest(
+          onboardingDone: true,
+          guestMode: true,
+          stores: api.stores,
+          activeStore: api.stores.first,
+          activeStoreDetail: StorefrontDetail(
+            store: api.stores.first,
+            voiceSearchEnabled: true,
+          ),
+          activeStoreItems: api.storeItems,
+          aiStatus: const AiPublicStatus(ready: true, voiceAgentEnabled: true),
+        );
+
+        final manualBridge = _FakeVoiceSpeechBridge(sttAvailable: true);
+        await tester.pumpWidget(
+          _wrapTestApp(
+            state,
+            Builder(
+              builder: (ctx) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () => showTazaVoiceAssistantSheet(
+                    ctx,
+                    speechBridge: manualBridge,
+                  ),
+                  child: const Text('Launch Manual Voice'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Launch Manual Voice'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('voice_agent_close_btn')));
+        await tester.pumpAndSettle();
+
+        expect(manualBridge.stopListeningCalls, greaterThan(0));
+        expect(manualBridge.stopSpeakingCalls, greaterThan(0));
+      },
+    );
   });
 
   group('F-36, F-38, F-40, F-43 & F-47 — Dio Contract, 401 Wipe, Pagination & Race Tests', () {

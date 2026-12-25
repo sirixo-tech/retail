@@ -617,22 +617,24 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      AnimatedVoiceWaveButton(
-                        key: const Key('search_voice_agent_btn'),
-                        size: 46,
-                        backgroundColor: taza.highlightTile,
-                        borderColor: taza.border,
-                        barColor: taza.ink,
-                        onTap: () => showTazaVoiceAssistantSheet(
-                          context,
-                          onSearch: (q) => _submitSearch(q),
-                          onClearSearch: () {
-                            _queryCtrl.clear();
-                            _onQueryChanged('');
-                          },
+                      if (state.isVoiceAssistantAvailable) ...[
+                        const SizedBox(width: 8),
+                        AnimatedVoiceWaveButton(
+                          key: const Key('search_voice_agent_btn'),
+                          size: 46,
+                          backgroundColor: taza.highlightTile,
+                          borderColor: taza.border,
+                          barColor: taza.ink,
+                          onTap: () => showTazaVoiceAssistantSheet(
+                            context,
+                            onSearch: (q) => _submitSearch(q),
+                            onClearSearch: () {
+                              _queryCtrl.clear();
+                              _onQueryChanged('');
+                            },
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

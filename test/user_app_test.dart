@@ -3372,6 +3372,11 @@ void main() {
           pincode: '560038',
         ),
       ],
+      aiStatus: const AiPublicStatus(
+        ready: true,
+        voiceAgentEnabled: true,
+        message: 'AI features active.',
+      ),
     );
 
     await tester.pumpWidget(_wrapApp(state, const MainShell()));
@@ -3472,7 +3477,7 @@ void main() {
     await tester.tap(find.byKey(const Key('search_back_btn')));
     await tester.pumpAndSettle();
 
-    // Disabled AI status notice case
+    // Disabled AI status hides Home Voice button cleanly AND direct sheet open shows notice
     state.seedForTest(
       aiStatus: const AiPublicStatus(
         ready: false,
@@ -3482,7 +3487,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('home_voice_agent_btn')));
+    expect(find.byKey(const Key('home_voice_agent_btn')), findsNothing);
+
+    // Direct sheet launch still renders graceful disabled notice
+    final homeCtx = tester.element(find.byKey(const Key('home_search_trigger')));
+    unawaited(showTazaVoiceAssistantSheet(homeCtx));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('voice_agent_disabled_notice')), findsOneWidget);
     expect(
@@ -3772,6 +3781,10 @@ void main() {
       stores: api.stores,
       activeStore: api.stores.first,
       activeStoreItems: api.storeItems,
+      aiStatus: const AiPublicStatus(
+        ready: true,
+        voiceAgentEnabled: true,
+      ),
     );
 
     // 1. TazaProductCard strikeout MRP

@@ -632,6 +632,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                           : 'Search products...',
                       tabNames: tabNames,
                       activeTab: activeTab,
+                      showVoiceButton: state.isVoiceAssistantAvailable,
                       onSearchTap: () => _openSearch(null),
                       onVoiceTap: () =>
                           _openVoiceAssistant(activeStore, tabNames),
@@ -1082,6 +1083,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
     required this.searchHint,
     required this.tabNames,
     required this.activeTab,
+    required this.showVoiceButton,
     required this.onSearchTap,
     required this.onVoiceTap,
     required this.onSelectTab,
@@ -1090,6 +1092,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
   final String searchHint;
   final List<String> tabNames;
   final String activeTab;
+  final bool showVoiceButton;
   final VoidCallback onSearchTap;
   final VoidCallback onVoiceTap;
   final ValueChanged<String> onSelectTab;
@@ -1207,21 +1210,23 @@ class _PinnedSearchAndCategoryHeaderDelegate
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  AnimatedVoiceWaveButton(
-                    key: const Key('home_voice_agent_btn'),
-                    size: 48,
-                    backgroundColor: taza.isDark
-                        ? taza.highlightTile
-                        : Colors.white.withValues(alpha: 0.94),
-                    borderColor: pinned
-                        ? taza.border
-                        : (taza.isDark
-                            ? taza.border
-                            : Colors.white.withValues(alpha: 0.9)),
-                    barColor: taza.ink,
-                    onTap: onVoiceTap,
-                  ),
+                  if (showVoiceButton) ...[
+                    const SizedBox(width: 10),
+                    AnimatedVoiceWaveButton(
+                      key: const Key('home_voice_agent_btn'),
+                      size: 48,
+                      backgroundColor: taza.isDark
+                          ? taza.highlightTile
+                          : Colors.white.withValues(alpha: 0.94),
+                      borderColor: pinned
+                          ? taza.border
+                          : (taza.isDark
+                              ? taza.border
+                              : Colors.white.withValues(alpha: 0.9)),
+                      barColor: taza.ink,
+                      onTap: onVoiceTap,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1313,6 +1318,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
   ) {
     if (oldDelegate.searchHint != searchHint ||
         oldDelegate.activeTab != activeTab ||
+        oldDelegate.showVoiceButton != showVoiceButton ||
         oldDelegate.tabNames.length != tabNames.length) {
       return true;
     }

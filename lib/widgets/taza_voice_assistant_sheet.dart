@@ -378,6 +378,7 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
   late final bool _ownsSpeechBridge;
 
   bool _ttsEnabled = true;
+  bool _keepSpeakingOnDispose = false;
   bool _listening = false;
   bool _loading = false;
   String? _livePartialTranscript;
@@ -406,7 +407,14 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
 
   @override
   void dispose() {
-    unawaited(_ownsSpeechBridge ? _speech.dispose() : _speech.stopListening());
+    if (_keepSpeakingOnDispose) {
+      unawaited(_speech.stopListening());
+    } else if (_ownsSpeechBridge) {
+      unawaited(_speech.dispose());
+    } else {
+      unawaited(_speech.stopListening());
+      unawaited(_speech.stopSpeaking());
+    }
     _orbCtrl.dispose();
     _inputFocus.dispose();
     _inputCtrl.dispose();
@@ -574,6 +582,21 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
     return p;
   }
 
+  static bool _isNavigationAction(VoiceAction act) {
+    switch (act.type) {
+      case 'search':
+        return (act.query?.trim().isNotEmpty ?? false);
+      case 'filter_category':
+        return (act.category?.trim().isNotEmpty ?? false);
+      case 'open_cart':
+      case 'open_support':
+      case 'track_order':
+        return true;
+      default:
+        return false;
+    }
+  }
+
   Future<void> _submitCommand(String raw) async {
     final cmd = raw.trim();
     if (cmd.isEmpty) return;
@@ -582,6 +605,7 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
     await _speech.stopListening();
     if (!mounted) return;
 
+    _keepSpeakingOnDispose = false;
     setState(() {
       _loading = true;
       _listening = false;
@@ -624,47 +648,25 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
     List<VoiceAction> actions,
     List<VoiceMatchedProduct> matched,
   ) async {
+    // Partition state-mutating actions ahead of any navigation pop so
+    // `Navigator.of(context).pop()` never unmounts the sheet and aborts
+    // subsequent `add_to_cart` / `clear_search` actions.
+    final nonNavActions = <VoiceAction>[];
+    VoiceAction? finalNavAction;
     for (final act in actions) {
+      if (_isNavigationAction(act)) {
+        finalNavAction = act;
+      } else {
+        nonNavActions.add(act);
+      }
+    }
+
+    for (final act in nonNavActions) {
       if (!mounted) return;
       switch (act.type) {
-        case 'search':
-          final q = act.query?.trim();
-          if (q != null && q.isNotEmpty) {
-            Navigator.of(context).pop();
-            if (widget.onSearch != null) {
-              widget.onSearch!(q);
-            } else if (widget.parentContext.mounted) {
-              Navigator.of(widget.parentContext).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => GlobalSearchScreen(initialQuery: q),
-                ),
-              );
-            }
-          }
-          break;
-
         case 'clear_search':
           widget.onClearSearch?.call();
           UserToast.info('Showing all products');
-          break;
-
-        case 'filter_category':
-          final cat = act.category?.trim();
-          if (cat != null && cat.isNotEmpty) {
-            Navigator.of(context).pop();
-            if (widget.onFilterCategory != null) {
-              widget.onFilterCategory!(cat);
-            } else if (widget.parentContext.mounted) {
-              Navigator.of(widget.parentContext).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => StorefrontScreen(
-                    store: widget.store,
-                    initialCategory: cat,
-                  ),
-                ),
-              );
-            }
-          }
           break;
 
         case 'add_to_cart':
@@ -697,55 +699,91 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
             }
           }
           break;
-
-        case 'open_cart':
-          Navigator.of(context).pop();
-          if (widget.parentContext.mounted) {
-            Navigator.of(widget.parentContext).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const CartCheckoutScreen(isStandalone: true),
-              ),
-            );
-          }
-          break;
-
-        case 'open_support':
-          Navigator.of(context).pop();
-          if (widget.onOpenSupport != null) {
-            widget.onOpenSupport!();
-          } else {
-            state.setTabIndex(4);
-          }
-          break;
-
-        case 'track_order':
-          Navigator.of(context).pop();
-          final orderNum = act.orderNumber?.trim();
-          if (orderNum != null &&
-              orderNum.isNotEmpty &&
-              widget.parentContext.mounted) {
-            Navigator.of(widget.parentContext).push(
-              MaterialPageRoute<void>(
-                builder: (_) => LiveTrackingScreen(orderNumber: orderNum),
-              ),
-            );
-          } else if (state.activeOrder != null &&
-              widget.parentContext.mounted) {
-            final active = state.activeOrder!;
-            Navigator.of(widget.parentContext).push(
-              MaterialPageRoute<void>(
-                builder: (_) => LiveTrackingScreen(
-                  orderNumber: active.number,
-                  trackingToken: active.trackingToken,
-                  initialSummary: active,
-                ),
-              ),
-            );
-          } else {
-            state.setTabIndex(3);
-          }
-          break;
       }
+    }
+
+    if (finalNavAction == null || !mounted) return;
+
+    // Keep TTS speaking as the sheet pops into Search / Cart / Category / Tracking.
+    _keepSpeakingOnDispose = true;
+    switch (finalNavAction.type) {
+      case 'search':
+        final q = finalNavAction.query!.trim();
+        Navigator.of(context).pop();
+        if (widget.onSearch != null) {
+          widget.onSearch!(q);
+        } else if (widget.parentContext.mounted) {
+          Navigator.of(widget.parentContext).push(
+            MaterialPageRoute<void>(
+              builder: (_) => GlobalSearchScreen(initialQuery: q),
+            ),
+          );
+        }
+        break;
+
+      case 'filter_category':
+        final cat = finalNavAction.category!.trim();
+        Navigator.of(context).pop();
+        if (widget.onFilterCategory != null) {
+          widget.onFilterCategory!(cat);
+        } else if (widget.parentContext.mounted) {
+          Navigator.of(widget.parentContext).push(
+            MaterialPageRoute<void>(
+              builder: (_) => StorefrontScreen(
+                store: widget.store,
+                initialCategory: cat,
+              ),
+            ),
+          );
+        }
+        break;
+
+      case 'open_cart':
+        Navigator.of(context).pop();
+        if (widget.parentContext.mounted) {
+          Navigator.of(widget.parentContext).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const CartCheckoutScreen(isStandalone: true),
+            ),
+          );
+        }
+        break;
+
+      case 'open_support':
+        Navigator.of(context).pop();
+        if (widget.onOpenSupport != null) {
+          widget.onOpenSupport!();
+        } else {
+          state.setTabIndex(4);
+        }
+        break;
+
+      case 'track_order':
+        Navigator.of(context).pop();
+        final orderNum = finalNavAction.orderNumber?.trim();
+        if (orderNum != null &&
+            orderNum.isNotEmpty &&
+            widget.parentContext.mounted) {
+          Navigator.of(widget.parentContext).push(
+            MaterialPageRoute<void>(
+              builder: (_) => LiveTrackingScreen(orderNumber: orderNum),
+            ),
+          );
+        } else if (state.activeOrder != null && widget.parentContext.mounted) {
+          final active = state.activeOrder!;
+          Navigator.of(widget.parentContext).push(
+            MaterialPageRoute<void>(
+              builder: (_) => LiveTrackingScreen(
+                orderNumber: active.number,
+                trackingToken: active.trackingToken,
+                initialSummary: active,
+              ),
+            ),
+          );
+        } else {
+          state.setTabIndex(3);
+        }
+        break;
     }
   }
 

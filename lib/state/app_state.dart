@@ -172,6 +172,13 @@ class AppState extends ChangeNotifier {
   AiPublicStatus? _aiStatus;
   AiPublicStatus? get aiStatus => _aiStatus;
 
+  /// True only when both platform Voice AI is ready & enabled and the active
+  /// store allows voice search. Defaults to `false` until `aiStatus` loads so
+  /// disabled storefronts never flash a broken voice button.
+  bool get isVoiceAssistantAvailable =>
+      (_aiStatus?.voiceAgentReady ?? false) &&
+      (_activeStoreDetail?.voiceSearchEnabled ?? true);
+
   bool get showMrpStrike => _activeStoreDetail?.showMrpStrike ?? true;
   bool get showDiscountBadge => _activeStoreDetail?.showDiscountBadge ?? true;
   bool get taxEnabled => _activeStoreDetail?.taxEnabled ?? true;
