@@ -255,7 +255,7 @@ export function StorefrontSupportModal({
   onClose,
   slug,
   storeName,
-  primaryColor = "#C84A0A",
+  primaryColor = "var(--sf-primary-cta, var(--sf-primary))",
   palette: providedPalette,
   customerName = "",
   customerPhone = "",
@@ -264,6 +264,7 @@ export function StorefrontSupportModal({
   helpFaqs,
   generalInquiries,
   initialTab = "faqs",
+  supportAiEnabled = true,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -278,14 +279,23 @@ export function StorefrontSupportModal({
   helpFaqs?: StorefrontHelpFaq[] | null;
   generalInquiries?: unknown;
   initialTab?: "faqs" | "ai" | "raise" | "track";
+  supportAiEnabled?: boolean;
 }) {
   const palette: ThemePalette = providedPalette ?? {
     ...getThemePalette("default", false),
     primary: primaryColor,
   };
 
-  const [tab, setTab] = useState<"faqs" | "ai" | "raise" | "track">(initialTab);
+  const [tab, setTab] = useState<"faqs" | "ai" | "raise" | "track">(
+    initialTab === "ai" && !supportAiEnabled ? "faqs" : initialTab,
+  );
   const [categories, setCategories] = useState<SupportCategory[]>(FALLBACK_CATEGORIES);
+
+  useEffect(() => {
+    if (!supportAiEnabled && tab === "ai") {
+      setTab("faqs");
+    }
+  }, [supportAiEnabled, tab]);
 
   // FAQs state
   const resolvedFaqs = useMemo(
@@ -482,10 +492,12 @@ export function StorefrontSupportModal({
   };
 
   const askSupportAi = async (preset?: string) => {
+    if (!supportAiEnabled) return;
     const q = (preset ?? aiInput).trim();
     if (!q || aiLoading) return;
     if (!preset) setAiInput("");
 
+    const priorHistory = aiMessages.slice(-6).map((m) => ({ role: m.role, content: m.text }));
     const userEntry = { id: `${Date.now()}-u`, role: "user" as const, text: q };
     const nextHistory = [...aiMessages, userEntry];
     setAiMessages(nextHistory);
@@ -498,7 +510,7 @@ export function StorefrontSupportModal({
           message: q,
           order_number: (aiOrderNumber || orderNumber).trim() || undefined,
           phone: (reqPhone || customerPhone).trim() || undefined,
-          history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.text })),
+          history: priorHistory,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -603,18 +615,18 @@ export function StorefrontSupportModal({
           </button>
         </div>
 
-        {/* Clean 4-Tab Switcher: FAQs & Help | Quick Help AI | Raise Ticket | My Tickets */}
+        {/* Clean Tab Switcher: FAQs & Help | (optional Quick Help AI) | Raise Ticket | My Tickets */}
         <div
-          className="grid shrink-0 grid-cols-4 gap-1.5 border-b px-3.5 py-2.5"
+          className={`grid shrink-0 ${supportAiEnabled ? "grid-cols-4" : "grid-cols-3"} gap-1.5 border-b px-3.5 py-2.5`}
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
           {(
             [
-              { id: "faqs", label: "FAQs", icon: HelpCircle },
-              { id: "ai", label: "Quick Help", icon: Bot },
-              { id: "raise", label: "Ticket", icon: MessageSquare },
-              { id: "track", label: tickets.length > 0 ? `(${tickets.length})` : "Status", icon: Package },
-            ] as const
+              { id: "faqs" as const, label: "FAQs", icon: HelpCircle },
+              ...(supportAiEnabled ? [{ id: "ai" as const, label: "Quick Help", icon: Bot }] : []),
+              { id: "raise" as const, label: "Ticket", icon: MessageSquare },
+              { id: "track" as const, label: tickets.length > 0 ? `(${tickets.length})` : "Status", icon: Package },
+            ]
           ).map((t) => {
             const active = tab === t.id;
             const Icon = t.icon;
@@ -708,7 +720,9 @@ export function StorefrontSupportModal({
                     No matching FAQs found
                   </p>
                   <p className="text-[11.5px]" style={{ color: palette.muted }}>
-                    Ask our Quick Help assistant or raise a support ticket and we&apos;ll help right away.
+                    {supportAiEnabled
+                      ? "Ask our Quick Help assistant or raise a support ticket and we'll help right away."
+                      : "Raise a support ticket and our store team will help right away."}
                   </p>
                 </div>
               ) : (
@@ -780,20 +794,22 @@ export function StorefrontSupportModal({
                 <div className="text-[12px] font-bold" style={{ color: palette.text }}>
                   Still need help with an order?
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTab("ai")}
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-bold transition hover:opacity-90 cursor-pointer"
-                    style={{
-                      borderColor: palette.primary,
-                      backgroundColor: palette.primarySoft,
-                      color: palette.primary,
-                    }}
-                  >
-                    <Bot className="size-3.5" />
-                    <span>Ask Quick Help</span>
-                  </button>
+                <div className={`grid ${supportAiEnabled ? "grid-cols-2" : "grid-cols-1"} gap-2`}>
+                  {supportAiEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => setTab("ai")}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-bold transition hover:opacity-90 cursor-pointer"
+                      style={{
+                        borderColor: palette.primary,
+                        backgroundColor: palette.primarySoft,
+                        color: palette.primary,
+                      }}
+                    >
+                      <Bot className="size-3.5" />
+                      <span>Ask Quick Help</span>
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => {
@@ -812,7 +828,7 @@ export function StorefrontSupportModal({
                 </div>
               </div>
             </div>
-          ) : tab === "ai" ? (
+          ) : tab === "ai" && supportAiEnabled ? (
             <div className="flex h-full flex-col gap-3.5">
               {/* Compact Recent Order Strip (if customer has recent orders) */}
               {recentOrderNumbers.length > 0 ? (

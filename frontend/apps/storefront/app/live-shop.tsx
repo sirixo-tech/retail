@@ -371,9 +371,16 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [voiceDrawerOpen, setVoiceDrawerOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [aiPublicStatus, setAiPublicStatus] = useState<{
+    loaded: boolean;
     storefrontAiReady: boolean;
     voiceAgentReady: boolean;
-  }>({ storefrontAiReady: false, voiceAgentReady: false });
+    supportAiEnabled: boolean;
+  }>({
+    loaded: false,
+    storefrontAiReady: false,
+    voiceAgentReady: false,
+    supportAiEnabled: false,
+  });
 
   useEffect(() => {
     fetch("/api/v1/public/ai/status", { headers: { Accept: "application/json" } })
@@ -387,20 +394,28 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               guest_chat_enabled?: boolean;
               storefront_ai_enabled?: boolean;
               voice_agent_enabled?: boolean;
+              support_ai_enabled?: boolean;
             };
           } | null,
         ) => {
           const d = body?.data;
-          if (!d) return;
+          if (!d) {
+            setAiPublicStatus((prev) => ({ ...prev, loaded: true }));
+            return;
+          }
           const ready = Boolean(d.ready ?? d.ai_ready);
           setAiPublicStatus({
+            loaded: true,
             storefrontAiReady:
               ready && d.guest_chat_enabled !== false && d.storefront_ai_enabled !== false,
             voiceAgentReady: ready && d.voice_agent_enabled !== false,
+            supportAiEnabled: ready && d.support_ai_enabled !== false,
           });
         },
       )
-      .catch(() => {});
+      .catch(() => {
+        setAiPublicStatus((prev) => ({ ...prev, loaded: true }));
+      });
   }, []);
   const [shopReturnOrder, setShopReturnOrder] = useState<StorefrontOrderRecord | null>(null);
   const [shopReturnRequestType, setShopReturnRequestType] = useState("return_refund");
@@ -4570,6 +4585,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     activeThemeVariant === "default" &&
     defaultSubView.kind === "category_split";
 
+  const storeVoiceSearchEnabled =
+    (onlineSettings?.basics as any)?.voiceSearchEnabled !== false;
+  const canUseVoiceAgent =
+    aiPublicStatus.voiceAgentReady && storeVoiceSearchEnabled;
+
   return (
     <div
       data-sf-theme={activeThemeVariant}
@@ -4577,7 +4597,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       className={`${
         isLockedCategorySplit ? "flex h-[100dvh] flex-col overflow-hidden" : "min-h-screen pb-24 md:pb-0"
       } w-full ${darkMode ? "bg-[#0E1015] text-[#F3F5F8]" : "bg-white text-slate-900"} transition-all duration-300 ease-out ${
-        voiceDrawerOpen && aiPublicStatus.voiceAgentReady ? "pt-[118px] sm:pt-[126px]" : ""
+        voiceDrawerOpen && canUseVoiceAgent ? "pt-[118px] sm:pt-[126px]" : ""
       }`}
       style={{
         ...(pageBgStyle ?? {}),
@@ -5254,7 +5274,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onSelectFashionSize={(item) => openFashionPicker(item)}
           tryonEnabled={Boolean(tryonConfig.enabled)}
           onOpenContactModal={() => setContactModalOpen(true)}
-          onOpenVoiceAgent={aiPublicStatus.voiceAgentReady ? () => setVoiceDrawerOpen(true) : undefined}
+          onOpenVoiceAgent={canUseVoiceAgent ? () => setVoiceDrawerOpen(true) : undefined}
           onOpenAddressModal={() => {
             if (storefrontCustomer) setAddressSheetOpen(true);
             else setLocationModalOpen(true);
@@ -5329,9 +5349,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             "Milk, Atta, Rice, Snacks, Beverages"
           }
           searchPlaceholderTransition={(onlineSettings?.appearance as any)?.searchPlaceholderTransition || "fade"}
-          voiceSearchEnabled={
-            aiPublicStatus.voiceAgentReady && (onlineSettings?.basics as any)?.voiceSearchEnabled !== false
-          }
+          voiceSearchEnabled={canUseVoiceAgent}
           showCategoryImages={
             (onlineSettings?.basics as any)?.showCategoryImages ??
             onlineSettings?.themeConfig?.showCategoryImages !== false
@@ -5424,7 +5442,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onOpenOrders={openStandaloneOrdersPage}
           ordersCount={isVerifiedSignIn ? customerOrders.length : 0}
           onOpenCart={() => setCartDrawerOpen(true)}
-          onOpenVoiceAgent={aiPublicStatus.voiceAgentReady ? () => setVoiceDrawerOpen(true) : undefined}
+          onOpenVoiceAgent={canUseVoiceAgent ? () => setVoiceDrawerOpen(true) : undefined}
           tryonEnabled={Boolean(tryonConfig.enabled)}
           onOpenTryOn={(item) => setTryOnItem(item as StorefrontProduct)}
           onSelectFashionSize={(item) => openFashionPicker(item as StorefrontProduct)}
@@ -6087,6 +6105,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         slug={slug}
         theme={activeThemeVariant}
         accent={brandPrimaryColor}
+        aiPublicStatus={aiPublicStatus}
+        voiceSearchEnabled={storeVoiceSearchEnabled}
         open={aiChatOpen}
         onOpenChange={setAiChatOpen}
         hideLauncher={activeThemeVariant === "default" && showNavDock}
@@ -6106,16 +6126,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         slug={slug}
         storeName={displayStoreName}
         accent={brandPrimaryColor}
+        initialAiStatus={aiPublicStatus}
+        voiceSearchEnabled={storeVoiceSearchEnabled}
         open={voiceDrawerOpen}
         onOpenChange={setVoiceDrawerOpen}
-        hideLauncher={activeThemeVariant === "default"}
+        hideLauncher={activeThemeVariant === "default" || !canUseVoiceAgent}
         hasBottomBar={
           showNavDock ||
           Boolean(activeTrackingOrder && !trackingPillMini) ||
           (totalItemsCount > 0 &&
             (viewMode === "catalog" || (viewMode === "checkout" && checkoutStep === "details")))
         }
-        hidden={viewMode === "checkout" && checkoutStep === "payment"}
+        hidden={(viewMode === "checkout" && checkoutStep === "payment") || !canUseVoiceAgent}
         onSearch={(q) => {
           setViewMode("catalog");
           setQuery(q);
@@ -6277,6 +6299,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         recentOrderNumbers={customerOrders.map((o: any) => String(o.number || "")).filter(Boolean)}
         helpFaqs={onlineSettings?.helpFaqs}
         generalInquiries={onlineSettings?.contact?.generalInquiries}
+        supportAiEnabled={aiPublicStatus.supportAiEnabled}
       />
 
       {/* Policy & Sign In Modals */}

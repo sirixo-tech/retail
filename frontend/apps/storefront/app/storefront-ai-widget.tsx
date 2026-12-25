@@ -61,11 +61,20 @@ const THEME_ACCENTS: Record<string, string> = {
   rose: "#e11d48",
 };
 
+export type StorefrontAiPublicStatusProp = {
+  loaded?: boolean;
+  storefrontAiReady: boolean;
+  voiceAgentReady?: boolean;
+  supportAiEnabled?: boolean;
+};
+
 export function StorefrontAiWidget({
   storeName,
   slug,
   theme = "emerald",
   accent,
+  aiPublicStatus,
+  voiceSearchEnabled: _voiceSearchEnabled,
   trackerDocked = false,
   hasBottomBar = false,
   hidden = false,
@@ -78,6 +87,8 @@ export function StorefrontAiWidget({
   slug: string;
   theme?: string;
   accent?: string;
+  aiPublicStatus?: StorefrontAiPublicStatusProp;
+  voiceSearchEnabled?: boolean;
   trackerDocked?: boolean;
   hasBottomBar?: boolean;
   hidden?: boolean;
@@ -92,7 +103,10 @@ export function StorefrontAiWidget({
     if (controlledOpen === undefined) setInternalOpen(next);
     onOpenChange?.(next);
   };
-  const [guestEnabled, setGuestEnabled] = useState(true);
+  const hasPreloadedStatus = aiPublicStatus !== undefined;
+  const [fetchedGuestEnabled, setFetchedGuestEnabled] = useState(true);
+  const guestEnabled =
+    aiPublicStatus !== undefined ? aiPublicStatus.storefrontAiReady : fetchedGuestEnabled;
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [messages, setMessages] = useState<StorefrontMessage[]>([]);
@@ -102,15 +116,16 @@ export function StorefrontAiWidget({
   const primaryHex =
     accent && /^#[0-9a-f]{3,8}$/i.test(accent)
       ? accent
-      : THEME_ACCENTS[theme] ?? "#16a34a";
+      : THEME_ACCENTS[theme] ?? "var(--sf-primary)";
 
   const themeVars = {
     "--bot-a": primaryHex,
-    "--bot-tint": `color-mix(in srgb, ${primaryHex} 13%, var(--sf-tint-base, #ffffff))`,
-    "--bot-border": `color-mix(in srgb, ${primaryHex} 28%, #e2e8f0)`,
+    "--bot-tint": `color-mix(in srgb, ${primaryHex} 13%, var(--sf-tint-base, white))`,
+    "--bot-border": `color-mix(in srgb, ${primaryHex} 28%, var(--sf-border, currentColor))`,
   } as CSSProperties;
 
   useEffect(() => {
+    if (hasPreloadedStatus) return;
     fetch("/api/v1/public/ai/status", { headers: { Accept: "application/json" } })
       .then((res) => res.json())
       .then(
@@ -128,12 +143,12 @@ export function StorefrontAiWidget({
             data?.data?.guest_chat_enabled === false ||
             data?.data?.storefront_ai_enabled === false
           ) {
-            setGuestEnabled(false);
+            setFetchedGuestEnabled(false);
           }
         },
       )
       .catch(() => {});
-  }, []);
+  }, [hasPreloadedStatus]);
 
   useEffect(() => {
     if (isOpen) {
@@ -146,6 +161,10 @@ export function StorefrontAiWidget({
     if (!text || isLoading) return;
     if (!preset) setInput("");
 
+    const priorHistory = messages.slice(-8).map((m) => ({
+      role: m.sender === "user" ? "user" : "assistant",
+      content: m.text,
+    }));
     const userMsg: StorefrontMessage = {
       id: Date.now().toString(),
       sender: "user",
@@ -162,10 +181,7 @@ export function StorefrontAiWidget({
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           message: text,
-          history: nextMessages.slice(-8).map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
-          })),
+          history: priorHistory,
         }),
       });
       const json = (await res.json()) as {
