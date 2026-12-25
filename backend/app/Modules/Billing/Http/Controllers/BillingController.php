@@ -1758,9 +1758,37 @@ class BillingController
         ) {
             $merged['whatsapp']['enabled'] = true;
         }
+        $requestedDefaultCurrency = null;
+        if (isset($incoming['general']) && is_array($incoming['general']) && array_key_exists('default_currency', $incoming['general'])) {
+            $requestedDefaultCurrency = LocalizationHelper::normalizeCurrencyCode($incoming['general']['default_currency']);
+            if ($requestedDefaultCurrency !== null) {
+                $merged['general']['default_currency'] = $requestedDefaultCurrency;
+            }
+        }
+
         $merged = PlatformConfig::scrubDemo($merged);
         PlatformConfig::put($merged);
         Cache::forget('selfx_platform_maintenance_state');
+
+        // A12: Keep `platform_currencies.is_default` atomically synchronized with `general.default_currency`
+        if ($requestedDefaultCurrency !== null && Schema::hasTable('platform_currencies')) {
+            DB::transaction(function () use ($requestedDefaultCurrency): void {
+                $target = DB::table('platform_currencies')
+                    ->whereRaw('UPPER(code) = ?', [$requestedDefaultCurrency])
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($target) {
+                    $now = now();
+                    DB::table('platform_currencies')
+                        ->where('id', '!=', $target->id)
+                        ->update(['is_default' => false, 'updated_at' => $now]);
+                    DB::table('platform_currencies')
+                        ->where('id', $target->id)
+                        ->update(['is_default' => true, 'is_active' => true, 'updated_at' => $now]);
+                }
+            });
+        }
         if ($request->user() && is_array($incoming['profile'] ?? null)) {
             $profile = $incoming['profile'];
             $updates = [];

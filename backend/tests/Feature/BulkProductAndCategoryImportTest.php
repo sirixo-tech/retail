@@ -270,8 +270,8 @@ class BulkProductAndCategoryImportTest extends TestCase
         $this->assertStringContainsString('mrp', strtolower((string) $skippedByRow[6]['reason']));
         $this->assertStringContainsString('cost', strtolower((string) $skippedByRow[7]['reason']));
         $this->assertStringContainsString('opening stock', strtolower((string) $skippedByRow[8]['reason']));
-        $this->assertStringContainsString('0% and 28%', (string) $skippedByRow[9]['reason']);
-        $this->assertStringContainsString('0% and 28%', (string) $skippedByRow[10]['reason']);
+        $this->assertStringContainsString('0% and 40%', (string) $skippedByRow[9]['reason']);
+        $this->assertStringContainsString('0% and 40%', (string) $skippedByRow[10]['reason']);
         $this->assertSame(
             'SKU/Barcode looks like Excel scientific notation (e.g. 8.90E+12). Format column as Text in Excel.',
             $skippedByRow[11]['reason']

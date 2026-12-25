@@ -18,6 +18,7 @@ import {
   SimpleDonutChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 interface CustomBuilder {
   grossSales: boolean;
@@ -145,7 +146,13 @@ export default function ProfitLossPage() {
   const add = data?.additional_info ?? {};
   const cf = data?.cash_flow_summary ?? {};
   const cogsVal = builder.cogsMethod === "fifo" ? (s.cogs_fifo_paise ?? 0) : (s.cogs_avg_paise ?? 0);
+  const activeNetProfitPaise =
+    builder.cogsMethod === "fifo" ? (s.net_profit_fifo_paise ?? 0) : (s.net_profit_avg_paise ?? 0);
+  const activeNetMarginPct =
+    builder.cogsMethod === "fifo" ? (s.net_margin_fifo_pct ?? 0) : (s.net_margin_avg_pct ?? 0);
 
+  // s.gross_sales_paise is already ex-GST (tax-exclusive) from ReportsV2Controller::computePnlWindow.
+  // Toggling taxesCollected adds collected GST back for a tax-inclusive view instead of double-subtracting it.
   const customProfitPaise = useMemo(() => {
     let total = 0;
     if (builder.grossSales) total += s.gross_sales_paise ?? 0;
@@ -154,9 +161,100 @@ export default function ProfitLossPage() {
     if (builder.payroll) total -= s.payroll_paise ?? 0;
     if (builder.salesReturn) total -= s.sales_return_paise ?? 0;
     if (builder.purchasesReturn) total += add.purchases_return_paise ?? 0;
-    if (builder.taxesCollected) total -= add.taxes_collected_paise ?? 0;
+    if (builder.taxesCollected) total += add.taxes_collected_paise ?? 0;
     return total;
   }, [builder, s, add, cogsVal]);
+
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const methodLabel = builder.cogsMethod === "fifo" ? "FIFO" : "Average Cost";
+    const expenseRows: string[][] = (data.expenses_by_category ?? []).map((e: any) => [
+      `Expense — ${String(e.category ?? "Uncategorized")}`,
+      formatInr(-(Number(e.amount_paise) || 0)),
+    ]);
+    const incomeStatementRows: string[][] = [
+      [`Gross Sales (excl. GST, ${s.sales_count ?? 0} bills)`, formatInr(s.gross_sales_paise ?? 0)],
+      [`Sales Return (${s.sales_return_count ?? 0})`, formatInr(-(s.sales_return_paise ?? 0))],
+      ["Net Revenue", formatInr(s.net_revenue_paise ?? 0)],
+      [`Cost of Goods Sold (${methodLabel})`, formatInr(-cogsVal)],
+      [
+        `Gross Profit (${builder.cogsMethod === "fifo" ? (s.gross_margin_fifo_pct ?? 0) : (s.gross_margin_avg_pct ?? 0)}%)`,
+        formatInr((s.net_revenue_paise ?? 0) - cogsVal),
+      ],
+      ...expenseRows,
+      ["Total Operating Expenses", formatInr(-(s.expenses_paise ?? 0))],
+      ["Payroll", formatInr(-(s.payroll_paise ?? 0))],
+      [`Net Profit (${methodLabel} · ${activeNetMarginPct}%)`, formatInr(activeNetProfitPaise)],
+      [`Net Profit (FIFO · ${s.net_margin_fifo_pct ?? 0}%)`, formatInr(s.net_profit_fifo_paise ?? 0)],
+      [`Net Profit (Average Cost · ${s.net_margin_avg_pct ?? 0}%)`, formatInr(s.net_profit_avg_paise ?? 0)],
+      [`Custom Profit (${methodLabel})`, formatInr(customProfitPaise)],
+    ];
+
+    const sections: ReportExportPayload["sections"] = [
+      {
+        heading: "Income Statement",
+        headers: ["Line Item", "Amount"],
+        rows: incomeStatementRows,
+      },
+      {
+        heading: "Additional Tax & Commercial Information",
+        headers: ["Metric", "Amount"],
+        rows: [
+          ["Taxes Collected (Sales)", formatInr(add.taxes_collected_paise ?? 0)],
+          ["Taxes Paid (Purchases)", formatInr(add.taxes_paid_purchases_paise ?? 0)],
+          ["Discounts Given (Sales)", formatInr(add.discounts_given_paise ?? 0)],
+          ["Discounts Received (Purchases)", formatInr(add.discounts_received_paise ?? 0)],
+          ["Shipping Paid (Purchases)", formatInr(add.shipping_paid_paise ?? 0)],
+          ["Purchases Return", formatInr(add.purchases_return_paise ?? 0)],
+        ],
+      },
+      {
+        heading: "Documents Summary",
+        headers: ["Document Type", "Count", "Amount"],
+        rows: (data.documents ?? []).map((doc: any) => [
+          String(doc.label ?? ""),
+          String(doc.count ?? 0),
+          formatInr(doc.amount_paise ?? 0),
+        ]),
+      },
+      {
+        heading: "Cash Flow Snapshot",
+        headers: ["Metric", "Amount"],
+        rows: [
+          ["Net Revenue", formatInr(cf.revenue_paise ?? 0)],
+          ["Payments Received", formatInr(cf.payments_received_paise ?? 0)],
+          ["Payments Sent", formatInr(cf.payments_sent_paise ?? 0)],
+          ["Operating Expenses", formatInr(cf.expenses_paise ?? 0)],
+          ["Payroll", formatInr(cf.payroll_paise ?? 0)],
+        ],
+      },
+    ];
+
+    if (Array.isArray(data.daily_trend) && data.daily_trend.length > 0) {
+      sections.push({
+        heading: "Daily P&L Trend",
+        headers: ["Date", "Sales", "Purchases", "Returns", "Expenses"],
+        rows: data.daily_trend.map((d: any) => [
+          String(d.date ?? ""),
+          formatInr(d.sales_paise ?? 0),
+          formatInr(d.purchases_paise ?? 0),
+          formatInr(d.returns_paise ?? 0),
+          formatInr(d.expenses_paise ?? 0),
+        ]),
+      });
+    }
+
+    return {
+      filterSummary: [`COGS Valuation: ${methodLabel}`],
+      kpis: [
+        { label: `Custom Profit (${methodLabel})`, value: formatInr(customProfitPaise) },
+        { label: `Net Profit (FIFO · ${s.net_margin_fifo_pct ?? 0}%)`, value: formatInr(s.net_profit_fifo_paise ?? 0) },
+        { label: `Net Profit (Average Cost · ${s.net_margin_avg_pct ?? 0}%)`, value: formatInr(s.net_profit_avg_paise ?? 0) },
+        { label: "Net Revenue", value: formatInr(s.net_revenue_paise ?? 0) },
+      ],
+      sections,
+    };
+  }, [data, builder.cogsMethod, s, add, cf, cogsVal, activeNetProfitPaise, activeNetMarginPct, customProfitPaise]);
 
   return (
     <ReportShell
@@ -167,6 +265,7 @@ export default function ProfitLossPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
       extraActions={
         <button
           type="button"
@@ -180,7 +279,7 @@ export default function ProfitLossPage() {
     >
       {/* 3 Hero Gradient Cards (Image 8) */}
       <div className="grid gap-4 lg:grid-cols-3">
-        <div className="flex items-center gap-4 rounded-2xl bg-gradient-to-r from-[#5B21B6] to-[#7C3AED] p-5 text-white shadow-sm">
+        <div className="flex items-center gap-4 rounded-2xl bg-gradient-to-r from-violet-800 to-violet-600 p-5 text-white shadow-sm">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-white/15">
             <SlidersHorizontal className="h-6 w-6" />
           </span>
@@ -252,13 +351,13 @@ export default function ProfitLossPage() {
           <div className="space-y-2.5 lg:col-span-7">
             {(
               [
-                ["grossSales", "+", "Gross Sales", s.gross_sales_paise ?? 0],
+                ["grossSales", "+", "Gross Sales (excl. GST)", s.gross_sales_paise ?? 0],
                 ["cogs", "−", "Cost of Goods Sold", cogsVal],
                 ["expenses", "−", "Operating Expenses", s.expenses_paise ?? 0],
                 ["payroll", "−", "Payroll", s.payroll_paise ?? 0],
                 ["salesReturn", "−", "Sales Return", s.sales_return_paise ?? 0],
                 ["purchasesReturn", "+", "Purchases Return", add.purchases_return_paise ?? 0],
-                ["taxesCollected", "−", "Taxes Collected (Sales)", add.taxes_collected_paise ?? 0],
+                ["taxesCollected", "+", "Taxes Collected (add back for tax-incl.)", add.taxes_collected_paise ?? 0],
               ] as const
             ).map(([key, sign, label, val]) => (
               <div key={key} className="flex items-center justify-between gap-3 rounded-xl px-2 py-1.5 hover:bg-bg/50">
@@ -299,13 +398,13 @@ export default function ProfitLossPage() {
           <div className="rounded-2xl border border-dashed border-line bg-bg/40 p-4 lg:col-span-5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-muted">Profit Formula</p>
             <div className="mt-3 space-y-2 text-xs">
-              {builder.grossSales ? <div className="flex justify-between"><span>Gross Sales</span><span className="num font-semibold text-emerald-600">+ {formatInr(s.gross_sales_paise ?? 0)}</span></div> : null}
+              {builder.grossSales ? <div className="flex justify-between"><span>Gross Sales (excl. GST)</span><span className="num font-semibold text-emerald-600">+ {formatInr(s.gross_sales_paise ?? 0)}</span></div> : null}
               {builder.cogs ? <div className="flex justify-between"><span>Cost of Goods Sold</span><span className="num font-semibold text-rose-600">− {formatInr(cogsVal)}</span></div> : null}
               {builder.expenses ? <div className="flex justify-between"><span>Operating Expenses</span><span className="num font-semibold text-rose-600">− {formatInr(s.expenses_paise ?? 0)}</span></div> : null}
               {builder.payroll ? <div className="flex justify-between"><span>Payroll</span><span className="num font-semibold text-rose-600">− {formatInr(s.payroll_paise ?? 0)}</span></div> : null}
               {builder.salesReturn ? <div className="flex justify-between"><span>Sales Return</span><span className="num font-semibold text-rose-600">− {formatInr(s.sales_return_paise ?? 0)}</span></div> : null}
               {builder.purchasesReturn ? <div className="flex justify-between"><span>Purchases Return</span><span className="num font-semibold text-emerald-600">+ {formatInr(add.purchases_return_paise ?? 0)}</span></div> : null}
-              {builder.taxesCollected ? <div className="flex justify-between"><span>Taxes Collected</span><span className="num font-semibold text-rose-600">− {formatInr(add.taxes_collected_paise ?? 0)}</span></div> : null}
+              {builder.taxesCollected ? <div className="flex justify-between"><span>Taxes Collected (incl.)</span><span className="num font-semibold text-emerald-600">+ {formatInr(add.taxes_collected_paise ?? 0)}</span></div> : null}
             </div>
             <div className="mt-4 flex items-center justify-between border-t border-line pt-3 text-sm font-bold">
               <span className="text-ink">Custom Profit</span>
@@ -343,9 +442,11 @@ export default function ProfitLossPage() {
             <div className="flex justify-between py-1.5 font-bold"><span>Payroll</span><span className="num text-rose-600">− {formatInr(s.payroll_paise ?? 0)}</span></div>
           </div>
 
-          <div className={`mt-2 flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold ${((s.net_profit_avg_paise ?? 0) >= 0) ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200" : "bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200"}`}>
-            <span>Net Profit ({s.net_margin_avg_pct ?? 0}%)</span>
-            <span className="num">{formatInr(s.net_profit_avg_paise ?? 0)}</span>
+          <div className={`mt-2 flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold ${activeNetProfitPaise >= 0 ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200" : "bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200"}`}>
+            <span>
+              Net Profit ({builder.cogsMethod === "fifo" ? "FIFO" : "Average Cost"} · {activeNetMarginPct}%)
+            </span>
+            <span className="num">{formatInr(activeNetProfitPaise)}</span>
           </div>
         </div>
 

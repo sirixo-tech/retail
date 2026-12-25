@@ -1,6 +1,6 @@
 "use client";
 
-import { PageHeader, notify } from "@selfx/ui";
+import { PageHeader, SettingsToggleRow, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   Check,
@@ -656,32 +656,22 @@ export default function QrBuilderPage() {
             </div>
 
             {/* Toggles */}
-            <div className="space-y-3 pt-2 border-t border-line/70">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-semibold text-ink">Show store name</div>
-                  <div className="text-[11px] text-muted">Hide the name when your logo already includes branding.</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={showStoreName}
-                  onChange={(e) => setShowStoreName(e.target.checked)}
-                  className="size-4 accent-accent cursor-pointer"
-                />
-              </div>
+            <div className="space-y-2.5 pt-2 border-t border-line/70">
+              <SettingsToggleRow
+                compact
+                title="Show store name"
+                description="Hide the name when your logo already includes branding."
+                checked={showStoreName}
+                onChange={setShowStoreName}
+              />
 
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-semibold text-ink">Large centered mark</div>
-                  <div className="text-[11px] text-muted">Show a bigger brand badge centered at the top of the card.</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={largeLogo}
-                  onChange={(e) => setLargeLogo(e.target.checked)}
-                  className="size-4 accent-accent cursor-pointer"
-                />
-              </div>
+              <SettingsToggleRow
+                compact
+                title="Large centered mark"
+                description="Show a bigger brand badge centered at the top of the card."
+                checked={largeLogo}
+                onChange={setLargeLogo}
+              />
             </div>
 
             {/* Scanning Tip */}

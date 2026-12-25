@@ -399,7 +399,26 @@ class ReportsV2Controller
                 'sh.status',
             ]);
 
-        $openingCashPaise = (int) $shifts->sum('opening_cash_paise');
+        // HIGH-11: Compute opening cash float strictly from the earliest shift per (store_id, counter_id)
+        // in the reporting window instead of summing carried-over opening floats across consecutive shifts.
+        $earliestShiftRows = DB::table('shifts as sh')
+            ->where('sh.tenant_id', $ctx->tenantId)
+            ->whereBetween('sh.opened_at', [$ctx->from, $ctx->to])
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
+            ->orderBy('sh.opened_at')
+            ->orderBy('sh.id')
+            ->get(['sh.store_id', 'sh.counter_id', 'sh.opening_cash_paise']);
+
+        $seenRegisters = [];
+        $openingCashPaise = 0;
+        foreach ($earliestShiftRows as $shRow) {
+            $registerKey = ((string) ($shRow->store_id ?? '')).'|'.((string) ($shRow->counter_id ?? ''));
+            if (isset($seenRegisters[$registerKey])) {
+                continue;
+            }
+            $seenRegisters[$registerKey] = true;
+            $openingCashPaise += (int) ($shRow->opening_cash_paise ?? 0);
+        }
         $closingCashPaise = $openingCashPaise + $netCashFlow;
 
         // Payment mode breakdown (inflows vs outflows)
@@ -1761,11 +1780,12 @@ class ReportsV2Controller
         $purchaseReturnCount = (int) ($prAgg->cnt ?? 0);
         $purchaseReturnPaise = (int) ($prAgg->total ?? 0);
 
-        // Payments received vs sent (using JOIN + $storeFilter consistently, DB-36/DB-37)
+        // Payments received vs sent (using JOIN + $storeFilter consistently, DB-36/DB-37; HIGH-11 excludes non-cash tenders)
         $paymentsReceivedPaise = (int) DB::table('sale_payments as sp')
             ->join('sales as s', 's.id', '=', 'sp.sale_id')
             ->where('s.tenant_id', $tenantId)
             ->whereNotIn('s.status', ['voided', 'cancelled'])
+            ->whereNotIn(DB::raw('LOWER(sp.method)'), ['khata', 'wallet', 'gift_voucher'])
             ->whereBetween('s.created_at', [$from, $to])
             ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->selectRaw('COALESCE(SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END), 0) as total')

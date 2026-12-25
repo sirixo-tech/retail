@@ -14,6 +14,7 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Services\MaskedCallingService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
@@ -573,39 +574,7 @@ class DeliveryDeskController
                     403,
                 );
             }
-
-            $userId = (string) $existingUser->id;
-            DB::table('users')->where('id', $userId)->update([
-                'name' => trim($data['name']),
-                'phone_e164' => $phone,
-                'password' => Hash::make($data['pin']),
-                'status' => 'active',
-                'updated_at' => $now,
-            ]);
-            AuditLog::write((string) $tenantId, $request->user()?->id, 'driver.credentials_updated', $userId);
-        } else {
-            $userId = (string) Str::uuid7();
-            DB::table('users')->insert([
-                'id' => $userId,
-                'kind' => 'staff',
-                'name' => trim($data['name']),
-                'email' => $email,
-                'phone_e164' => $phone,
-                'password' => Hash::make($data['pin']),
-                'must_change_password' => false,
-                'locale' => 'en',
-                'theme' => 'light',
-                'status' => 'active',
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
-            AuditLog::write((string) $tenantId, $request->user()?->id, 'driver.created', $userId);
         }
-
-        $existingProfile = DB::table('staff_profiles')
-            ->where('tenant_id', $tenantId)
-            ->where('user_id', $userId)
-            ->first();
 
         $vehicleCols = [];
         if (Schema::hasColumn('staff_profiles', 'driver_vehicle_type')) {
@@ -618,73 +587,157 @@ class DeliveryDeskController
             $vehicleCols['driver_license_number'] = $licenseNumber;
         }
 
-        if ($existingProfile) {
-            $staffId = (string) $existingProfile->id;
-            DB::table('staff_profiles')->where('id', $staffId)->update(array_merge([
-                'display_name' => trim($data['name']),
-                'status' => 'active',
-                'pin_hash' => Hash::make($data['pin']),
-                'updated_at' => $now,
-            ], $vehicleCols));
-        } else {
-            $staffId = (string) Str::uuid7();
-            DB::table('staff_profiles')->insert(array_merge([
-                'id' => $staffId,
-                'user_id' => $userId,
-                'tenant_id' => $tenantId,
-                'display_name' => trim($data['name']),
-                'status' => 'active',
-                'pin_hash' => Hash::make($data['pin']),
-                'created_at' => $now,
-                'updated_at' => $now,
-            ], $vehicleCols));
-        }
+        $actorId = $request->user()?->id;
+        $txResult = DB::transaction(function () use (
+            $tenantId,
+            $existingUser,
+            $data,
+            $email,
+            $phone,
+            $vehicleType,
+            $cleanNote,
+            $vehicleCols,
+            $now,
+            $actorId
+        ): array {
+            DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
 
-        DB::table('delivery_partner_settings')->updateOrInsert(
-            ['user_id' => $userId],
-            [
-                'tenant_id' => $tenantId,
-                'share_phone' => true,
-                'notify_new_order' => true,
-                'notify_chat' => true,
-                'vehicle' => $vehicleType,
-                'note' => $cleanNote !== '' ? $cleanNote : null,
-                'updated_at' => $now,
-                'created_at' => $now,
-            ],
-        );
+            $existingProfile = $existingUser
+                ? DB::table('staff_profiles')
+                    ->where('tenant_id', $tenantId)
+                    ->where('user_id', (string) $existingUser->id)
+                    ->first()
+                : null;
 
-        $hasRole = DB::table('model_has_roles')
-            ->where('tenant_id', $tenantId)
-            ->where('model_id', $userId)
-            ->exists();
-        if (! $hasRole) {
-            $deliveryRoleId = DB::table('roles')
-                ->where('tenant_id', $tenantId)
-                ->where('name', 'delivery')
-                ->value('id');
-            if (! $deliveryRoleId) {
-                $deliveryRoleId = (string) Str::uuid7();
-                DB::table('roles')->insert([
-                    'id' => $deliveryRoleId,
+            if (! $existingProfile) {
+                $limit = app(Entitlement::class)->enforcedLimit((string) $tenantId, 'limit.staff');
+                if ($limit !== null) {
+                    $count = DB::table('staff_profiles')->where('tenant_id', $tenantId)->count();
+                    if ($count >= $limit) {
+                        return [
+                            'error' => 'entitlement.limit_exceeded',
+                            'message' => 'The plan has no room for another staff member.',
+                            'status' => 422,
+                            'meta' => [
+                                'feature' => 'limit.staff',
+                                'limit' => $limit,
+                            ],
+                        ];
+                    }
+                }
+            }
+
+            if ($existingUser) {
+                $userId = (string) $existingUser->id;
+                DB::table('users')->where('id', $userId)->update([
+                    'name' => trim($data['name']),
+                    'phone_e164' => $phone,
+                    'password' => Hash::make($data['pin']),
+                    'status' => 'active',
+                    'updated_at' => $now,
+                ]);
+                AuditLog::write((string) $tenantId, $actorId, 'driver.credentials_updated', $userId);
+            } else {
+                $userId = (string) Str::uuid7();
+                DB::table('users')->insert([
+                    'id' => $userId,
+                    'kind' => 'staff',
+                    'name' => trim($data['name']),
+                    'email' => $email,
+                    'phone_e164' => $phone,
+                    'password' => Hash::make($data['pin']),
+                    'must_change_password' => false,
+                    'locale' => 'en',
+                    'theme' => 'light',
+                    'status' => 'active',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                AuditLog::write((string) $tenantId, $actorId, 'driver.created', $userId);
+            }
+
+            if ($existingProfile) {
+                $staffId = (string) $existingProfile->id;
+                DB::table('staff_profiles')->where('id', $staffId)->update(array_merge([
+                    'display_name' => trim($data['name']),
+                    'status' => 'active',
+                    'pin_hash' => Hash::make($data['pin']),
+                    'updated_at' => $now,
+                ], $vehicleCols));
+            } else {
+                $staffId = (string) Str::uuid7();
+                DB::table('staff_profiles')->insert(array_merge([
+                    'id' => $staffId,
+                    'user_id' => $userId,
                     'tenant_id' => $tenantId,
-                    'name' => 'delivery',
-                    'guard_name' => 'web',
+                    'display_name' => trim($data['name']),
+                    'status' => 'active',
+                    'pin_hash' => Hash::make($data['pin']),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ], $vehicleCols));
+            }
+
+            DB::table('delivery_partner_settings')->updateOrInsert(
+                ['user_id' => $userId],
+                [
+                    'tenant_id' => $tenantId,
+                    'share_phone' => true,
+                    'notify_new_order' => true,
+                    'notify_chat' => true,
+                    'vehicle' => $vehicleType,
+                    'note' => $cleanNote !== '' ? $cleanNote : null,
+                    'updated_at' => $now,
+                    'created_at' => $now,
+                ],
+            );
+
+            $hasRole = DB::table('model_has_roles')
+                ->where('tenant_id', $tenantId)
+                ->where('model_id', $userId)
+                ->exists();
+            if (! $hasRole) {
+                $deliveryRoleId = DB::table('roles')
+                    ->where('tenant_id', $tenantId)
+                    ->where('name', 'delivery')
+                    ->value('id');
+                if (! $deliveryRoleId) {
+                    $deliveryRoleId = (string) Str::uuid7();
+                    DB::table('roles')->insert([
+                        'id' => $deliveryRoleId,
+                        'tenant_id' => $tenantId,
+                        'name' => 'delivery',
+                        'guard_name' => 'web',
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+                DB::table('model_has_roles')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'role_id' => $deliveryRoleId,
+                    'model_id' => $userId,
+                    'model_type' => User::class,
+                    'tenant_id' => $tenantId,
+                    'store_id' => null,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);
             }
-            DB::table('model_has_roles')->insert([
-                'id' => (string) Str::uuid7(),
-                'role_id' => $deliveryRoleId,
-                'model_id' => $userId,
-                'model_type' => User::class,
-                'tenant_id' => $tenantId,
-                'store_id' => null,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+
+            return ['staff_id' => $staffId, 'user_id' => $userId];
+        });
+
+        if (isset($txResult['error'])) {
+            return ApiResponse::error(
+                (string) $txResult['error'],
+                (string) $txResult['message'],
+                (int) $txResult['status'],
+                $txResult['meta'] ?? [],
+            );
         }
+
+        $staffId = (string) $txResult['staff_id'];
+        $userId = (string) $txResult['user_id'];
 
         return ApiResponse::ok([
             'id' => $staffId,
@@ -3568,12 +3621,40 @@ class DeliveryDeskController
             ->whereNotNull('delivery_staff_id')
             ->get($orderCols);
 
-        return $profiles->map(function ($p) use ($orders) {
+        $driverUserIds = $profiles->pluck('user_id')->map(static fn ($uid): string => (string) $uid)->unique()->values()->all();
+        $codInHandByUser = [];
+        if ($driverUserIds !== [] && Schema::hasTable('rider_earnings_ledger')) {
+            $ledgerAgg = DB::table('rider_earnings_ledger')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('driver_user_id', $driverUserIds)
+                ->where('status', 'posted')
+                ->whereIn('entry_type', ['cod_collected', 'cod_remitted'])
+                ->groupBy('driver_user_id', 'entry_type')
+                ->selectRaw('driver_user_id, entry_type, COALESCE(SUM(amount_paise), 0) as total_paise')
+                ->get();
+
+            $collectedMap = [];
+            $remittedMap = [];
+            foreach ($ledgerAgg as $lRow) {
+                $uid = (string) $lRow->driver_user_id;
+                if ($lRow->entry_type === 'cod_collected') {
+                    $collectedMap[$uid] = (int) $lRow->total_paise;
+                } elseif ($lRow->entry_type === 'cod_remitted') {
+                    $remittedMap[$uid] = (int) $lRow->total_paise;
+                }
+            }
+            foreach ($driverUserIds as $uid) {
+                $codInHandByUser[$uid] = max(0, ($collectedMap[$uid] ?? 0) - ($remittedMap[$uid] ?? 0));
+            }
+        }
+
+        return $profiles->map(function ($p) use ($orders, $codInHandByUser) {
             $mine = $orders->where('delivery_staff_id', $p->id);
             $activeCount = $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && $o->delivery_status !== 'delivered')->count();
             $deliveredCount = $mine->filter(fn ($o) => in_array($o->status, ['delivered', 'picked_up'], true) || $o->delivery_status === 'delivered')->count();
             $codPending = (int) $mine->filter(fn ($o) => ! in_array($o->status, ['delivered', 'picked_up', 'cancelled', 'rejected'], true) && in_array($o->payment_method, ['cod', 'pay_at_store'], true) && $o->payment_status !== 'captured')
                 ->sum(fn ($o) => $this->codDuePaise($o));
+            $codInHand = (int) ($codInHandByUser[(string) $p->user_id] ?? 0);
 
             $vehicleType = (property_exists($p, 'driver_vehicle_type') && ! empty($p->driver_vehicle_type))
                 ? (string) $p->driver_vehicle_type
@@ -3609,6 +3690,7 @@ class DeliveryDeskController
                 'active_orders_count' => $activeCount,
                 'delivered_count' => $deliveredCount,
                 'cod_pending_paise' => $codPending,
+                'cod_in_hand_paise' => $codInHand,
             ];
         })->values()->all();
     }

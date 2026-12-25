@@ -2,7 +2,7 @@
 
 import { formatInr } from "@selfx/types";
 import { Percent, Receipt, ShoppingBag, Tag, TrendingUp } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -11,6 +11,7 @@ import {
   SimpleDonutChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 export default function CompleteSalesReportPage() {
   const ctx = useReportContext();
@@ -47,6 +48,47 @@ export default function CompleteSalesReportPage() {
 
   const k = data?.kpis ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const sections: ReportExportPayload["sections"] = [
+      {
+        heading: `Grouped Breakdown (by ${groupBy})`,
+        headers: [groupBy.toUpperCase(), "Bills", "Discounts", "GST", "Total Billed"],
+        rows: (data.breakdown ?? []).map((r: any) => [
+          String(r.group ?? "—"),
+          String(r.bills ?? 0),
+          formatInr(r.discount_paise ?? 0),
+          formatInr(r.tax_paise ?? 0),
+          formatInr(r.total_paise ?? 0),
+        ]),
+      },
+      {
+        heading: "Invoices Drill-Down",
+        headers: ["Date", "Invoice #", "Channel", "Location", "Customer", "Cashier", "Total"],
+        rows: (data.invoices ?? []).map((r: any) => [
+          r.created_at ? new Date(r.created_at).toLocaleString("en-IN") : "—",
+          String(r.number ?? "—"),
+          String(r.channel ?? "—").toUpperCase(),
+          String(r.location_name ?? "—"),
+          String(r.customer_name ?? "—"),
+          String(r.cashier_name ?? "—"),
+          formatInr(r.total_paise ?? 0),
+        ]),
+      },
+    ];
+    return {
+      filterSummary: [`Channel: ${channel}`, `Group by: ${groupBy}`],
+      kpis: [
+        { label: "Total Billed", value: formatInr(k.total_billed_paise ?? 0) },
+        { label: "Net Taxable", value: formatInr(k.net_taxable_paise ?? 0) },
+        { label: "GST Collected", value: formatInr(k.total_tax_paise ?? 0) },
+        { label: "Discounts", value: formatInr(k.total_discount_paise ?? 0) },
+        { label: "Avg Basket", value: `${formatInr(k.avg_basket_paise ?? 0)} (${k.bills ?? 0} bills)` },
+      ],
+      sections,
+    };
+  }, [data, k, channel, groupBy]);
+
   return (
     <ReportShell
       title="Sales Report"
@@ -56,6 +98,7 @@ export default function CompleteSalesReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
       extraFilters={
         <div className="flex items-center gap-2">
           <select

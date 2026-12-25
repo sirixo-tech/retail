@@ -9,7 +9,9 @@ use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Support\Http\Controllers\SupportTicketController;
+use App\Modules\Tenancy\Http\Controllers\OrganizationBannerController;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Modules\Tenancy\Services\StoreAvailabilityService;
@@ -24,6 +26,7 @@ use App\Support\Tenancy\TenantScope;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -1683,16 +1686,37 @@ class PublicShopController
                 ])
                 ->values();
 
-            // Active scheduled promo banners from organization_banners
-            $now = now();
+            // Active scheduled promo banners from organization_banners (HIGH-14: evaluate UTC-midnight ends_at at org end-of-day)
+            $nowUtc = now('UTC');
+            $orgTz = OrganizationBannerController::resolveOrganizationTimezone($org);
             $banners = DB::table('organization_banners')
                 ->where('tenant_id', $org->id)
                 ->where('is_active', true)
-                ->where(fn ($q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', $now))
-                ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $now))
                 ->orderBy('sort_order')
                 ->orderByDesc('created_at')
                 ->get()
+                ->filter(function ($b) use ($nowUtc, $orgTz): bool {
+                    if (! empty($b->starts_at)) {
+                        $rawStart = trim((string) $b->starts_at);
+                        $effectiveStart = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawStart) === 1
+                            ? Carbon::createFromFormat('Y-m-d', $rawStart, $orgTz)->startOfDay()->utc()
+                            : PromotionEngineService::resolveEffectiveStartsAt(Carbon::parse($rawStart, 'UTC'), $orgTz);
+                        if ($effectiveStart !== null && $nowUtc->lt($effectiveStart)) {
+                            return false;
+                        }
+                    }
+                    if (! empty($b->ends_at)) {
+                        $rawEnd = trim((string) $b->ends_at);
+                        $effectiveEnd = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawEnd) === 1
+                            ? Carbon::createFromFormat('Y-m-d', $rawEnd, $orgTz)->endOfDay()->utc()
+                            : PromotionEngineService::resolveEffectiveEndsAt(Carbon::parse($rawEnd, 'UTC'), $orgTz);
+                        if ($effectiveEnd !== null && $nowUtc->gt($effectiveEnd)) {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                })
                 ->map(function ($b) use ($tenantById) {
                     $target = $b->target_tenant_id ? $tenantById->get($b->target_tenant_id) : null;
 

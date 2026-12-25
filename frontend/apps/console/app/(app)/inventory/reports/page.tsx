@@ -520,8 +520,13 @@ function InventoryReportsContent() {
       rows = data.purchasing.rows.map((r) => [r.supplier_name, r.po_count, r.received_count, (r.total_spend_paise / 100).toFixed(2), (r.paid_paise / 100).toFixed(2), (r.due_paise / 100).toFixed(2), r.share_pct]);
     }
 
+    const escCsv = (v: string | number | null | undefined) => {
+      const raw = String(v ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
     const csv = [headers, ...rows]
-      .map((line) => line.map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(","))
+      .map((line) => line.map(escCsv).join(","))
       .join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);

@@ -2,7 +2,7 @@
 
 import { formatInr } from "@selfx/types";
 import { ArrowDownLeft, ArrowUpRight, Landmark, Scale, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -10,6 +10,7 @@ import {
   SimpleBarChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 export default function CashFlowReportPage() {
   const ctx = useReportContext();
@@ -41,6 +42,62 @@ export default function CashFlowReportPage() {
 
   const k = data?.kpis ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const categoryRows: string[][] = [
+      ...(data.categories?.inflows ?? []).map((c: any) => [
+        "Inflow",
+        String(c.label ?? ""),
+        formatInr(c.amount_paise ?? 0),
+      ]),
+      ...(data.categories?.outflows ?? []).map((c: any) => [
+        "Outflow",
+        String(c.label ?? ""),
+        formatInr(c.amount_paise ?? 0),
+      ]),
+    ];
+    return {
+      kpis: [
+        { label: "Opening Balance", value: formatInr(k.opening_balance_paise ?? 0) },
+        { label: "Total Inflows", value: formatInr(k.total_inflows_paise ?? 0) },
+        { label: "Total Outflows", value: formatInr(k.total_outflows_paise ?? 0) },
+        { label: "Net Cash Flow", value: formatInr(k.net_cash_flow_paise ?? 0) },
+        { label: "Closing Balance", value: formatInr(k.closing_balance_paise ?? 0) },
+      ],
+      sections: [
+        {
+          heading: "Inflows vs Outflows by Category",
+          headers: ["Type", "Category", "Amount"],
+          rows: categoryRows,
+        },
+        {
+          heading: "Payment Mode Breakdown",
+          headers: ["Payment Mode", "Inflows", "Outflows", "Net Movement"],
+          rows: (data.by_mode ?? []).map((r: any) => [
+            String(r.mode ?? "—").replace(/_/g, " ").toUpperCase(),
+            formatInr(r.inflow_paise ?? 0),
+            formatInr(r.outflow_paise ?? 0),
+            formatInr(r.net_paise ?? 0),
+          ]),
+        },
+        {
+          heading: "Shift & Till Cash Reconciliation",
+          headers: ["Branch", "Cashier", "Opened", "Opening", "Expected", "Actual", "Variance", "Status"],
+          rows: (data.shifts ?? []).map((r: any) => [
+            String(r.store_name ?? "—"),
+            String(r.cashier_name ?? "—"),
+            r.opened_at ? new Date(r.opened_at).toLocaleString("en-IN") : "—",
+            formatInr(r.opening_cash_paise ?? 0),
+            r.expected_cash_paise !== null ? formatInr(r.expected_cash_paise) : "—",
+            r.actual_cash_paise !== null ? formatInr(r.actual_cash_paise) : "—",
+            r.variance_paise !== null ? formatInr(r.variance_paise) : "—",
+            String(r.status ?? "—"),
+          ]),
+        },
+      ],
+    };
+  }, [data, k]);
+
   return (
     <ReportShell
       title="Cash Flow Report"
@@ -50,6 +107,7 @@ export default function CashFlowReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
     >
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiTile label="Opening Balance" value={formatInr(k.opening_balance_paise ?? 0)} icon={<Landmark className="h-5 w-5" />} tone="blue" />

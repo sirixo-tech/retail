@@ -1921,7 +1921,7 @@ func printCLIUsage(w io.Writer) {
 Usage:
   selfx-print-agent [daemon opts]                                  Run local bridge + autonomous cloud poller + LAN relay daemon
   selfx-print-agent configure --cloud <url> --token <token> [opts] Save cloud config & verify connectivity (zero-browser)
-  selfx-print-agent pair --cloud <url> [--code <code>] [opts]      Pair with cloud via 4-digit code or token
+  selfx-print-agent pair --cloud <url> --code <handoff> [opts]     Pair with cloud via single-use handoff code or --token
   selfx-print-agent status                                         Show persisted config, local daemon & cloud status
   selfx-print-agent version                                        Print version
 
@@ -1966,7 +1966,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 
 	var cloudURL, code, token, scope, storeID, agentID string
 	fs.StringVar(&cloudURL, "cloud", "", "Cloud API URL (e.g. https://retail.sirixo.com)")
-	fs.StringVar(&code, "code", "", "4-digit pairing code")
+	fs.StringVar(&code, "code", "", "Single-use handoff code from Console /printer-setup")
 	fs.StringVar(&token, "token", "", "Printer device token (direct zero-browser pairing)")
 	fs.StringVar(&scope, "scope", "store", "Agent scope (store or printer)")
 	fs.StringVar(&storeID, "store-id", "", "Optional store ID for pairing")
@@ -1988,8 +1988,9 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 
 	localState := newAgentState()
 	resolvedAgentID := firstNonEmpty(agentID, localState.agentID)
+	_ = storeID
 
-	// Code exchange path: `pair --cloud <url> --code 4829`
+	// Handoff exchange path: `pair --cloud <url> --code <handoff_code>` -> POST /api/v1/agent/claim-handoff
 	if code != "" {
 		if cloudURL == "" {
 			return errors.New("--cloud is required when using --code")
@@ -1998,84 +1999,28 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("invalid --cloud URL %q (must start with http:// or https://)", cloudURL)
 		}
 
-		payload := map[string]string{
-			"code":              code,
-			"agent_fingerprint": localState.fingerprint,
-			"agent_id":          resolvedAgentID,
-			"scope":             scope,
-		}
-		if strings.TrimSpace(storeID) != "" {
-			payload["store_id"] = strings.TrimSpace(storeID)
-		}
-		bodyBytes, _ := json.Marshal(payload)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 
-		client := &http.Client{Timeout: 10 * time.Second}
-		req, err := http.NewRequest(http.MethodPost, cloudURL+"/api/v1/agent/pair/complete", bytes.NewReader(bodyBytes))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return fmt.Errorf("pairing request to %s failed: %w", cloudURL, err)
-		}
-		rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		claim, statusCode, claimErr := claimHandoffFromCloud(ctx, cloudURL, code, localState.fingerprint)
+		if claimErr != nil {
 			return fmt.Errorf(
-				"cloud pairing failed (HTTP %d): %s\nTip: copy the device token from Console /printers and run:\n  selfx-print-agent configure --cloud %s --token <device_token> --scope %s",
-				resp.StatusCode, strings.TrimSpace(string(rawResp)), cloudURL, scope,
+				"cloud handoff pairing failed (HTTP %d): %w\nTip: generate a fresh handoff code in Console -> Printer Setup, or copy the printer device token and run:\n  selfx-print-agent configure --cloud %s --token <device_token> --scope %s",
+				statusCode, claimErr, cloudURL, scope,
 			)
 		}
-
-		pairedToken, pairedScope := extractPairTokenResponse(rawResp)
-		if pairedToken == "" {
-			return fmt.Errorf("cloud pairing response did not include a device_token: %s", strings.TrimSpace(string(rawResp)))
+		if claim.Scope != "" {
+			scope = claim.Scope
 		}
-		if pairedScope != "" {
-			scope = pairedScope
+		if claim.AgentID != "" && strings.TrimSpace(agentID) == "" {
+			resolvedAgentID = claim.AgentID
 		}
-		return applyAndVerifyConfig(cloudURL, pairedToken, scope, resolvedAgentID, true, stdout)
+		return applyAndVerifyConfig(cloudURL, claim.DeviceToken, scope, resolvedAgentID, true, stdout)
 	}
 
-	// Start pairing flow: `pair --cloud <url>`
-	if cloudURL != "" && isValidHTTPURL(cloudURL) {
-		payload := map[string]string{
-			"agent_fingerprint": localState.fingerprint,
-			"agent_id":          resolvedAgentID,
-			"scope":             scope,
-		}
-		if strings.TrimSpace(storeID) != "" {
-			payload["store_id"] = strings.TrimSpace(storeID)
-		}
-		bodyBytes, _ := json.Marshal(payload)
-
-		client := &http.Client{Timeout: 10 * time.Second}
-		if req, err := http.NewRequest(http.MethodPost, cloudURL+"/api/v1/agent/pair/start", bytes.NewReader(bodyBytes)); err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json")
-			if resp, doErr := client.Do(req); doErr == nil && resp != nil {
-				rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-				_ = resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					if serverCode := extractPairCodeResponse(rawResp); serverCode != "" {
-						fmt.Fprintf(stdout, "Pairing Code: %s\n", serverCode)
-						fmt.Fprintf(stdout, "Enter this 4-digit code in %s -> Printers -> Pair Agent.\n", cloudURL)
-						fmt.Fprintf(stdout, "Or complete directly with a device token:\n  selfx-print-agent configure --cloud %s --token <device_token> --scope %s\n", cloudURL, scope)
-						return nil
-					}
-				}
-			}
-		}
-	}
-
-	// Fallback: generate local 4-digit pairing code + clear instructions
-	localCode := generatePairingCode()
+	// No --code or --token supplied: persist cloud/scope defaults and print clear pairing instructions.
 	cfg := loadConfigFromDisk(localState.configPath)
-	if cloudURL != "" {
+	if cloudURL != "" && isValidHTTPURL(cloudURL) {
 		cfg.CloudAPIURL = cloudURL
 	}
 	cfg.AgentScope = scope
@@ -2083,42 +2028,13 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 	_ = saveConfigToDisk(localState.configPath, cfg)
 
 	displayCloud := firstNonEmpty(cloudURL, cfg.CloudAPIURL, "https://retail.sirixo.com")
-	fmt.Fprintf(stdout, "Local Pairing Code: %s (agent_id=%s, scope=%s)\n", localCode, resolvedAgentID, scope)
-	fmt.Fprintf(stdout, "For zero-browser pairing (Safari, Linux headless, Windows, macOS), copy the printer device token from Console /printers and run:\n")
-	fmt.Fprintf(stdout, "  selfx-print-agent configure --cloud %s --token <device_token> --scope %s\n", displayCloud, scope)
+	fmt.Fprintf(stdout, "Missing --code or --token (agent_id=%s, scope=%s).\n", resolvedAgentID, scope)
+	fmt.Fprintf(stdout, "To pair this Print Agent with %s:\n", displayCloud)
+	fmt.Fprintf(stdout, "  1. Open Console -> Printer Setup -> Connect Print Agent to generate a single-use handoff code, then run:\n")
+	fmt.Fprintf(stdout, "       selfx-print-agent pair --cloud %s --code <handoff_code> --scope %s\n", displayCloud, scope)
+	fmt.Fprintf(stdout, "  2. Or copy the printer device token from Console -> Printer Setup and run:\n")
+	fmt.Fprintf(stdout, "       selfx-print-agent configure --cloud %s --token <device_token> --scope %s\n", displayCloud, scope)
 	return nil
-}
-
-func extractPairTokenResponse(raw []byte) (token string, scope string) {
-	var envelope struct {
-		DeviceToken string `json:"device_token"`
-		AgentScope  string `json:"agent_scope"`
-		Scope       string `json:"scope"`
-		Data        struct {
-			DeviceToken string `json:"device_token"`
-			AgentScope  string `json:"agent_scope"`
-			Scope       string `json:"scope"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return "", ""
-	}
-	token = firstNonEmpty(envelope.Data.DeviceToken, envelope.DeviceToken)
-	scope = firstNonEmpty(envelope.Data.AgentScope, envelope.Data.Scope, envelope.AgentScope, envelope.Scope)
-	return token, scope
-}
-
-func extractPairCodeResponse(raw []byte) string {
-	var envelope struct {
-		Code string `json:"code"`
-		Data struct {
-			Code string `json:"code"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return ""
-	}
-	return firstNonEmpty(envelope.Data.Code, envelope.Code)
 }
 
 func isValidHTTPURL(raw string) bool {

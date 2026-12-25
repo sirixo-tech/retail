@@ -290,6 +290,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [recommendationRules, setRecommendationRules] = useState<PublicRecommendationRule[]>([]);
   const [categoryIdNameMap, setCategoryIdNameMap] = useState<Record<string, string>>({});
   const [tenantSettings, setTenantSettings] = useState<TenantSettingsPayload | null>(null);
+  const [storeBrandConfig, setStoreBrandConfig] = useState<{
+    powered_by_visible?: boolean | null;
+    app_name?: string | null;
+  } | null>(null);
   const popularCarouselRef = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<StorefrontProduct[]>([]);
   const [storeCategories, setStoreCategories] = useState<string[]>([]);
@@ -2094,6 +2098,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         });
         setPopularItemsSettings((sData.data as any).popular_items_settings ?? null);
         setTenantSettings(sData.data.tenant_settings ?? null);
+        setStoreBrandConfig((sData.data as any).brand_config ?? (sData.data as any).brand ?? null);
         setTryonConfig((sData.data as any).tryon_config ?? { enabled: false });
         setOnlineStoreModuleEnabled((sData.data as any).online_store_module_enabled !== false);
 
@@ -5571,7 +5576,17 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         selectedAddress={activeDbAddress}
         guestDetails={guestDetails}
         guestCheckoutEnabled={onlineSettings?.basics?.guestCheckout !== false}
-        cancellationPolicyText={onlineSettings?.checkout?.cancellationPolicyText || (onlineSettings as any)?.policies?.refundPolicyText || null}
+        cancellationPolicyText={
+          ((onlineSettings as any)?.returns?.policyNotice &&
+            String((onlineSettings as any).returns.policyNotice).trim()) ||
+          ((onlineSettings as any)?.returns?.policy_notice &&
+            String((onlineSettings as any).returns.policy_notice).trim()) ||
+          ((onlineSettings as any)?.policies?.refundPolicyText &&
+            String((onlineSettings as any).policies.refundPolicyText).trim()) ||
+          (onlineSettings?.checkout?.cancellationPolicyText &&
+            String(onlineSettings.checkout.cancellationPolicyText).trim()) ||
+          null
+        }
         onUpdateQty={(itemId, nextQty) => updateItemQty(itemId, nextQty)}
         onRemoveUnavailableAll={(ids) => {
           setQty((prev) => {
@@ -6036,6 +6051,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             ) : null}
             <StorefrontFooter
               onlineSettings={onlineSettings}
+              brandConfig={storeBrandConfig}
               themeVariant={activeThemeVariant}
               displayStoreName={displayStoreName}
               logoUrl={logoUrl}

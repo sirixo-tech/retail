@@ -4,6 +4,7 @@ import { formatInr } from "@selfx/types";
 import { StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   ArrowRight,
+  Banknote,
   Bike,
   Car,
   Check,
@@ -51,6 +52,10 @@ type ManagedDriver = {
   active_orders_count: number;
   delivered_count: number;
   cod_pending_paise: number;
+  cod_in_hand_paise?: number;
+  cod_cash_in_hand_paise?: number;
+  cod_collected_paise?: number;
+  cod_remitted_paise?: number;
 };
 
 const DEFAULT_SETTINGS: DeliverySettings = {
@@ -91,6 +96,10 @@ function resolveVehicleNumber(d: ManagedDriver): string {
   return (d.vehicle_number || d.driver_vehicle_number || "").trim();
 }
 
+function resolveCodInHandPaise(d: ManagedDriver): number {
+  return d.cod_in_hand_paise ?? d.cod_cash_in_hand_paise ?? d.cod_pending_paise ?? 0;
+}
+
 export function DeliveryDriversSettingsPanel() {
   const [settings, setSettings] = useState<DeliverySettings>(DEFAULT_SETTINGS);
   const [initialSettings, setInitialSettings] = useState<DeliverySettings>(DEFAULT_SETTINGS);
@@ -111,6 +120,13 @@ export function DeliveryDriversSettingsPanel() {
   // Deactivate confirmation modal
   const [deactivateTarget, setDeactivateTarget] = useState<ManagedDriver | null>(null);
   const [deactivating, setDeactivating] = useState(false);
+
+  // Settle COD remittance modal
+  const [settleTarget, setSettleTarget] = useState<ManagedDriver | null>(null);
+  const [settleAmountRupees, setSettleAmountRupees] = useState<string>("");
+  const [settleReference, setSettleReference] = useState<string>("");
+  const [settleNote, setSettleNote] = useState<string>("");
+  const [settlingCod, setSettlingCod] = useState(false);
 
   async function loadDrivers() {
     setLoadingDrivers(true);
@@ -163,6 +179,91 @@ export function DeliveryDriversSettingsPanel() {
     setEditVehicleType(resolveVehicleType(driver));
     setEditVehicleNumber(resolveVehicleNumber(driver));
     setEditLicenseNumber((driver.license_number || "").trim());
+  }
+
+  function openSettleCod(driver: ManagedDriver) {
+    const inHand = resolveCodInHandPaise(driver);
+    setSettleTarget(driver);
+    setSettleAmountRupees(inHand > 0 ? (inHand / 100).toFixed(2) : "");
+    setSettleReference("");
+    setSettleNote("");
+  }
+
+  async function handleSettleCod(e: FormEvent) {
+    e.preventDefault();
+    if (!settleTarget) return;
+    const parsedRupees = Number(settleAmountRupees);
+    const amountPaise = Math.round(parsedRupees * 100);
+    if (!Number.isFinite(parsedRupees) || amountPaise < 1) {
+      notify.error("Enter a valid settlement amount greater than ₹0.00.");
+      return;
+    }
+    setSettlingCod(true);
+    try {
+      const res = await fetch(
+        `/api/v1/delivery/drivers/${encodeURIComponent(settleTarget.id)}/cod-remit`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": csrf(),
+          },
+          body: JSON.stringify({
+            amount_paise: amountPaise,
+            reference: settleReference.trim() || null,
+            note: settleNote.trim() || null,
+          }),
+        },
+      );
+      const body = (await res.json().catch(() => null)) as {
+        data?: {
+          cod_collected_paise?: number;
+          cod_remitted_paise?: number;
+          cod_cash_in_hand_paise?: number;
+          reference?: string;
+        };
+        error?: { message?: string };
+        message?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(
+          body?.error?.message || body?.message || "Could not record COD remittance.",
+        );
+      }
+      const nextInHand = body?.data?.cod_cash_in_hand_paise;
+      setDrivers((prev) =>
+        prev.map((d) =>
+          d.id === settleTarget.id
+            ? {
+                ...d,
+                cod_in_hand_paise:
+                  typeof nextInHand === "number"
+                    ? nextInHand
+                    : Math.max(0, resolveCodInHandPaise(d) - amountPaise),
+                cod_cash_in_hand_paise:
+                  typeof nextInHand === "number"
+                    ? nextInHand
+                    : Math.max(0, resolveCodInHandPaise(d) - amountPaise),
+                cod_collected_paise: body?.data?.cod_collected_paise ?? d.cod_collected_paise,
+                cod_remitted_paise: body?.data?.cod_remitted_paise ?? d.cod_remitted_paise,
+              }
+            : d,
+        ),
+      );
+      notify.success(
+        `Settled ${formatInr(amountPaise)} COD from ${settleTarget.name}${
+          body?.data?.reference ? ` (${body.data.reference})` : ""
+        }.`,
+      );
+      setSettleTarget(null);
+      void loadDrivers();
+    } catch (err: unknown) {
+      notify.error(err instanceof Error ? err.message : "Could not record COD remittance.");
+    } finally {
+      setSettlingCod(false);
+    }
   }
 
   async function handleSaveDriverVehicle(e: FormEvent) {
@@ -433,10 +534,18 @@ export function DeliveryDriversSettingsPanel() {
                         <td className="num py-3.5 px-3 text-right font-semibold text-accent">{d.active_orders_count}</td>
                         <td className="num py-3.5 px-3 text-right font-semibold text-emerald-600">{d.delivered_count}</td>
                         <td className="num py-3.5 px-3 text-right font-semibold text-amber-600">
-                          {formatInr(d.cod_pending_paise)}
+                          {formatInr(resolveCodInHandPaise(d))}
                         </td>
                         <td className="py-3.5 pl-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openSettleCod(d)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[12px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950/80 cursor-pointer"
+                            >
+                              <Banknote size={12} />
+                              <span>Settle COD</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditDriver(d)}
@@ -690,6 +799,125 @@ export function DeliveryDriversSettingsPanel() {
                 >
                   <Save size={14} />
                   <span>{savingDriver ? "Saving..." : "Save Vehicle Details"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Settle COD Cash Remittance Modal */}
+      {settleTarget ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <Banknote size={18} />
+                </div>
+                <div>
+                  <h3 className="text-[16px] font-semibold text-ink">Settle Driver COD Cash</h3>
+                  <p className="text-[13px] text-muted">
+                    {settleTarget.name} {settleTarget.phone ? `· ${settleTarget.phone}` : ""}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={settlingCod}
+                onClick={() => setSettleTarget(null)}
+                className="rounded-lg p-1.5 text-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 dark:border-amber-800/70 dark:bg-amber-950/30">
+              <div>
+                <p className="text-[11.5px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                  Current COD in hand
+                </p>
+                <p className="num mt-0.5 text-[18px] font-bold text-ink">
+                  {formatInr(resolveCodInHandPaise(settleTarget))}
+                </p>
+              </div>
+              {resolveCodInHandPaise(settleTarget) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettleAmountRupees((resolveCodInHandPaise(settleTarget) / 100).toFixed(2))
+                  }
+                  className="h-8 rounded-lg border border-amber-300 bg-surface px-3 text-[12px] font-semibold text-amber-800 hover:bg-amber-100/70 dark:border-amber-700 dark:text-amber-200 cursor-pointer"
+                >
+                  Full amount
+                </button>
+              ) : null}
+            </div>
+
+            <form onSubmit={(e) => void handleSettleCod(e)} className="space-y-4">
+              <div>
+                <label className="block text-[13px] font-semibold text-ink">
+                  Amount received (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={settleAmountRupees}
+                  onChange={(e) => setSettleAmountRupees(e.target.value)}
+                  placeholder="e.g. 1250.00"
+                  className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] font-semibold text-ink outline-none focus:border-accent"
+                />
+                <p className="mt-1 text-[11.5px] text-muted">
+                  Posts a remittance entry into the rider COD ledger and reduces cash in hand immediately.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-semibold text-ink">
+                  Reference / Receipt # (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={settleReference}
+                  onChange={(e) => setSettleReference(e.target.value)}
+                  placeholder="e.g. CASH-SHIFT-01 or UPI UTR"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[13px] text-ink outline-none focus:border-accent"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-semibold text-ink">
+                  Note (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={240}
+                  value={settleNote}
+                  onChange={(e) => setSettleNote(e.target.value)}
+                  placeholder="e.g. Handed over to store manager at closing"
+                  className="mt-1.5 w-full rounded-xl border border-line bg-surface p-3 text-[13px] text-ink outline-none focus:border-accent"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 border-t border-line pt-4">
+                <button
+                  type="button"
+                  disabled={settlingCod}
+                  onClick={() => setSettleTarget(null)}
+                  className="h-10 rounded-xl border border-line bg-surface px-4 text-[13px] font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={settlingCod}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-5 text-[13px] font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <Banknote size={14} />
+                  <span>{settlingCod ? "Recording..." : "Confirm COD Settlement"}</span>
                 </button>
               </div>
             </form>

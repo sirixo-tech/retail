@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Services;
 
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ActivityLogger;
@@ -44,6 +45,15 @@ class OpeningStockService
             return $existing;
         }
 
+        DB::table('tenants')->where('id', $targetStore->tenant_id)->lockForUpdate()->first();
+        $productLimit = app(Entitlement::class)->enforcedLimit((string) $targetStore->tenant_id, 'limit.products');
+        if ($productLimit !== null) {
+            $currentCount = StoreItem::query()->where('tenant_id', $targetStore->tenant_id)->count();
+            if ($currentCount >= $productLimit) {
+                throw new RuntimeException('entitlement.limit_exceeded:Product limit reached for this plan.');
+            }
+        }
+
         $attrs = [
             'id' => (string) Str::uuid7(),
             'tenant_id' => $targetStore->tenant_id,
@@ -56,7 +66,7 @@ class OpeningStockService
             'brand_id' => $sourceItem->brand_id,
             'unit_id' => $sourceItem->unit_id,
             'cost_paise' => $sourceItem->cost_paise ?? 0,
-            'gst_bps' => $sourceItem->gst_bps ?? 0,
+            'gst_bps' => $sourceItem->gst_bps,
             'hsn_code' => $sourceItem->hsn_code,
             'cess_bps' => $sourceItem->cess_bps ?? 0,
             'plu_code' => $sourceItem->plu_code,

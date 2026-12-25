@@ -81,6 +81,11 @@ class AddStoreItems
             }
 
             $item = DB::transaction(function () use ($store, $master, $mrp, $marginBps, $priceListId, $barcode, $line) {
+                DB::table('tenants')->where('id', $store->tenant_id)->lockForUpdate()->first();
+                if (! $this->withinProductLimit((string) $store->tenant_id, 1)) {
+                    return null;
+                }
+
                 $tenantCategoryId = null;
                 if ($master->category) {
                     $tenantCategoryId = DB::table('tenant_categories')
@@ -124,14 +129,18 @@ class AddStoreItems
                     }
                 }
 
-                $gstBps = (int) ($master->taxClass?->gst_bps ?? 0);
+                $gstBps = $master->taxClass?->gst_bps !== null ? (int) $master->taxClass->gst_bps : null;
+                $cessBps = max(0, (int) ($master->taxClass?->cess_bps ?? 0));
+                $hsnCode = $master->taxClass?->hsn !== null && trim((string) $master->taxClass->hsn) !== ''
+                    ? trim((string) $master->taxClass->hsn)
+                    : null;
                 $details = [
                     'description' => $master->description,
-                    'hsn' => $master->taxClass?->hsn,
+                    'hsn' => $hsnCode,
                     'source' => 'global_catalog',
                 ];
 
-                $item = StoreItem::query()->create([
+                $createAttrs = [
                     'tenant_id' => $store->tenant_id,
                     'store_id' => $store->id,
                     'master_product_id' => $master->id,
@@ -146,7 +155,15 @@ class AddStoreItems
                     'online_visible' => true,
                     'track_stock' => true,
                     'status' => 'active',
-                ]);
+                ];
+                if (Schema::hasColumn('store_items', 'cess_bps')) {
+                    $createAttrs['cess_bps'] = $cessBps;
+                }
+                if (Schema::hasColumn('store_items', 'hsn_code')) {
+                    $createAttrs['hsn_code'] = $hsnCode;
+                }
+
+                $item = StoreItem::query()->create($createAttrs);
 
                 DB::table('store_item_prices')->insert([
                     'id' => (string) Str::uuid7(),
@@ -215,6 +232,12 @@ class AddStoreItems
                 return $item;
             });
 
+            if (! $item) {
+                $skipped[] = ['id' => $master->id, 'reason' => 'Product limit reached for this plan.'];
+
+                continue;
+            }
+
             $added[] = $this->present($item, $master->name);
         }
 
@@ -226,94 +249,112 @@ class AddStoreItems
      */
     public function manual(Store $store, array $input): array
     {
-        if (! $this->withinProductLimit($store->tenant_id)) {
-            throw new InvalidArgumentException('limit.products');
-        }
+        return DB::transaction(function () use ($store, $input): array {
+            DB::table('tenants')->where('id', $store->tenant_id)->lockForUpdate()->first();
 
-        $variants = ! empty($input['variants']) && is_array($input['variants']) ? $input['variants'] : null;
-        if ($variants && count($variants) > 0) {
-            $groupId = (string) Str::uuid7();
-            $firstCreated = null;
-            /** @var list<StoreItem> $createdModels */
-            $createdModels = [];
-            /** @var list<array<string, mixed>> $createdPresented */
-            $createdPresented = [];
-
-            foreach ($variants as $vIndex => $v) {
-                $vSku = trim((string) ($v['sku'] ?? ''));
-                if ($vSku === '') {
-                    $vSku = trim($input['sku']).'-'.($vIndex + 1);
-                }
-                if (StoreItem::query()->where('store_id', $store->id)->where('sku', $vSku)->exists()) {
-                    continue;
-                }
-                $vSelling = (int) ($v['selling_price_paise'] ?? $input['selling_price_paise']);
-                $vMrp = (int) ($v['mrp_paise'] ?? $vSelling);
-                $vCost = (int) ($v['cost_paise'] ?? ($input['cost_paise'] ?? 0));
-                $vQty = (float) ($v['opening_qty'] ?? ($v['opening_stock'] ?? 0));
-                $vLabel = trim((string) ($v['name'] ?? ''));
-                $vName = $vLabel !== '' ? "{$input['name']} ({$vLabel})" : $input['name'];
-
-                $vDetails = isset($input['details']) && is_array($input['details']) ? $input['details'] : [];
-                $vDetails['variant_group_id'] = $groupId;
-                $vDetails['variant_label'] = $vLabel;
-                $vDetails['variant_parent_name'] = $input['name'];
-
-                $vBarcode = array_key_exists('barcode', $v)
-                    ? trim((string) ($v['barcode'] ?? ''))
-                    : ($vIndex === 0 ? trim((string) ($input['barcode'] ?? '')) : '');
-                if ($vBarcode !== '') {
-                    $vDetails['predefined_barcode'] = $vBarcode;
-                } else {
-                    unset($vDetails['predefined_barcode']);
+            $variants = ! empty($input['variants']) && is_array($input['variants']) ? $input['variants'] : null;
+            if ($variants && count($variants) > 0) {
+                // Count all new variants that will be created in this batch before creating any row (HIGH-12)
+                $pendingVariants = [];
+                $seenVariantSkus = [];
+                foreach ($variants as $vIndex => $v) {
+                    $vSku = trim((string) ($v['sku'] ?? ''));
+                    if ($vSku === '') {
+                        $vSku = trim($input['sku']).'-'.($vIndex + 1);
+                    }
+                    if (isset($seenVariantSkus[$vSku]) || StoreItem::query()->where('store_id', $store->id)->where('sku', $vSku)->exists()) {
+                        continue;
+                    }
+                    $seenVariantSkus[$vSku] = true;
+                    $pendingVariants[] = [$vIndex, $v, $vSku];
                 }
 
-                $vInput = array_merge($input, [
-                    'name' => $vName,
-                    'sku' => $vSku,
-                    'barcode' => $vBarcode !== '' ? $vBarcode : null,
-                    'selling_price_paise' => $vSelling,
-                    'mrp_paise' => $vMrp,
-                    'cost_paise' => $vCost,
-                    'opening_qty' => $vQty,
-                    'opening_stock' => $vQty,
-                    'details' => $vDetails,
-                ]);
-                unset($vInput['variants']);
+                if ($pendingVariants !== []) {
+                    if (! $this->withinProductLimit((string) $store->tenant_id, count($pendingVariants))) {
+                        throw new InvalidArgumentException('limit.products');
+                    }
 
-                $created = $this->createSingleItem($store, $vInput, $vSku, $vSelling, $vMrp);
-                $createdModels[] = $created;
-                $presented = $this->present($created, $vName);
-                $presented['variant_index'] = $vIndex;
-                $presented['barcode'] = $vBarcode !== '' ? $vBarcode : null;
-                $createdPresented[] = $presented;
-                if (! $firstCreated) {
-                    $firstCreated = $created;
+                    $groupId = (string) Str::uuid7();
+                    $firstCreated = null;
+                    /** @var list<StoreItem> $createdModels */
+                    $createdModels = [];
+                    /** @var list<array<string, mixed>> $createdPresented */
+                    $createdPresented = [];
+
+                    foreach ($pendingVariants as [$vIndex, $v, $vSku]) {
+                        $vSelling = (int) ($v['selling_price_paise'] ?? $input['selling_price_paise']);
+                        $vMrp = (int) ($v['mrp_paise'] ?? $vSelling);
+                        $vCost = (int) ($v['cost_paise'] ?? ($input['cost_paise'] ?? 0));
+                        $vQty = (float) ($v['opening_qty'] ?? ($v['opening_stock'] ?? 0));
+                        $vLabel = trim((string) ($v['name'] ?? ''));
+                        $vName = $vLabel !== '' ? "{$input['name']} ({$vLabel})" : $input['name'];
+
+                        $vDetails = isset($input['details']) && is_array($input['details']) ? $input['details'] : [];
+                        $vDetails['variant_group_id'] = $groupId;
+                        $vDetails['variant_label'] = $vLabel;
+                        $vDetails['variant_parent_name'] = $input['name'];
+
+                        $vBarcode = array_key_exists('barcode', $v)
+                            ? trim((string) ($v['barcode'] ?? ''))
+                            : ($vIndex === 0 ? trim((string) ($input['barcode'] ?? '')) : '');
+                        if ($vBarcode !== '') {
+                            $vDetails['predefined_barcode'] = $vBarcode;
+                        } else {
+                            unset($vDetails['predefined_barcode']);
+                        }
+
+                        $vInput = array_merge($input, [
+                            'name' => $vName,
+                            'sku' => $vSku,
+                            'barcode' => $vBarcode !== '' ? $vBarcode : null,
+                            'selling_price_paise' => $vSelling,
+                            'mrp_paise' => $vMrp,
+                            'cost_paise' => $vCost,
+                            'opening_qty' => $vQty,
+                            'opening_stock' => $vQty,
+                            'details' => $vDetails,
+                        ]);
+                        unset($vInput['variants']);
+
+                        $created = $this->createSingleItem($store, $vInput, $vSku, $vSelling, $vMrp);
+                        $createdModels[] = $created;
+                        $presented = $this->present($created, $vName);
+                        $presented['variant_index'] = $vIndex;
+                        $presented['barcode'] = $vBarcode !== '' ? $vBarcode : null;
+                        $createdPresented[] = $presented;
+                        if (! $firstCreated) {
+                            $firstCreated = $created;
+                        }
+                    }
+
+                    if ($firstCreated) {
+                        $primary = $this->present($firstCreated, $input['name']);
+                        $primary['created_ids'] = array_map(static fn (StoreItem $m): string => (string) $m->id, $createdModels);
+                        $primary['created_items'] = $createdPresented;
+                        $primary['variants'] = $createdPresented;
+
+                        return $primary;
+                    }
                 }
             }
 
-            if ($firstCreated) {
-                $primary = $this->present($firstCreated, $input['name']);
-                $primary['created_ids'] = array_map(static fn (StoreItem $m): string => (string) $m->id, $createdModels);
-                $primary['created_items'] = $createdPresented;
-                $primary['variants'] = $createdPresented;
-
-                return $primary;
+            if (! $this->withinProductLimit((string) $store->tenant_id, 1)) {
+                throw new InvalidArgumentException('limit.products');
             }
-        }
 
-        $sku = trim($input['sku']);
-        if (StoreItem::query()->where('store_id', $store->id)->where('sku', $sku)->exists()) {
-            throw new InvalidArgumentException('sku.taken');
-        }
-        $selling = (int) $input['selling_price_paise'];
-        $mrp = (int) ($input['mrp_paise'] ?? $selling);
-        $item = $this->createSingleItem($store, $input, $sku, $selling, $mrp);
-        $primary = $this->present($item, $input['name']);
-        $primary['created_ids'] = [(string) $item->id];
-        $primary['created_items'] = [$primary];
+            $sku = trim($input['sku']);
+            if (StoreItem::query()->where('store_id', $store->id)->where('sku', $sku)->exists()) {
+                throw new InvalidArgumentException('sku.taken');
+            }
+            $selling = (int) $input['selling_price_paise'];
+            $mrp = (int) ($input['mrp_paise'] ?? $selling);
+            $item = $this->createSingleItem($store, $input, $sku, $selling, $mrp);
+            $primary = $this->present($item, $input['name']);
+            $primary['created_ids'] = [(string) $item->id];
+            $primary['created_items'] = [$primary];
 
-        return $primary;
+            return $primary;
+        });
     }
 
     private function createSingleItem(Store $store, array $input, string $sku, int $selling, int $mrp): StoreItem
@@ -351,6 +392,13 @@ class AddStoreItems
                 ? strtolower(trim((string) $input['shelf_life_unit']))
                 : (isset($details['shelf_life_unit']) && trim((string) $details['shelf_life_unit']) !== '' ? strtolower(trim((string) $details['shelf_life_unit'])) : null);
 
+            $rawGstBps = $input['gst_bps'] ?? null;
+            $gstBps = ($rawGstBps !== null && $rawGstBps !== '' && is_numeric($rawGstBps))
+                ? (int) $rawGstBps
+                : null;
+            $rawHsn = $input['hsn_code'] ?? ($input['hsn'] ?? ($details['hsn'] ?? null));
+            $hsnCode = $rawHsn !== null && trim((string) $rawHsn) !== '' ? trim((string) $rawHsn) : null;
+
             $createPayload = [
                 'tenant_id' => $store->tenant_id,
                 'store_id' => $store->id,
@@ -369,12 +417,20 @@ class AddStoreItems
                 'brand_id' => $input['brand_id'] ?? null,
                 'unit_id' => $input['unit_id'] ?? null,
                 'cost_paise' => (int) ($input['cost_paise'] ?? 0),
-                'gst_bps' => (int) ($input['gst_bps'] ?? 0),
+                'gst_bps' => $gstBps,
                 'reorder_point' => $input['reorder_point'] ?? 0,
                 'image' => $input['image'] ?? ($details['image'] ?? null),
                 'details' => $details,
                 'translations' => isset($input['translations']) && is_array($input['translations']) ? $input['translations'] : null,
             ];
+            if (array_key_exists('cess_bps', $input) && Schema::hasColumn('store_items', 'cess_bps')) {
+                $createPayload['cess_bps'] = ($input['cess_bps'] !== null && $input['cess_bps'] !== '' && is_numeric($input['cess_bps']))
+                    ? max(0, (int) $input['cess_bps'])
+                    : 0;
+            }
+            if ($hsnCode !== null && Schema::hasColumn('store_items', 'hsn_code')) {
+                $createPayload['hsn_code'] = $hsnCode;
+            }
 
             if (Schema::hasColumn('store_items', 'inventory_classification')) {
                 $createPayload['inventory_classification'] = $inventoryClassification;
@@ -603,7 +659,7 @@ class AddStoreItems
         return (int) round($mrp - ($mrp * $marginBps / 10000));
     }
 
-    private function withinProductLimit(string $tenantId): bool
+    private function withinProductLimit(string $tenantId, int $incoming = 1): bool
     {
         $limit = $this->limit($tenantId, 'limit.products');
         if ($limit < 0) {
@@ -612,7 +668,7 @@ class AddStoreItems
 
         $count = StoreItem::query()->where('tenant_id', $tenantId)->count();
 
-        return $count < $limit;
+        return ($count + max(1, $incoming)) <= $limit;
     }
 
     private function limit(string $tenantId, string $key): int

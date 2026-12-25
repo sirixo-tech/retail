@@ -1,13 +1,14 @@
 "use client";
 
 import { CalendarDays, Clock, Timer, UserCheck, Users } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
   ReportShell,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 export default function AttendanceSummaryPage() {
   const ctx = useReportContext();
@@ -45,6 +46,50 @@ export default function AttendanceSummaryPage() {
   const heatmap: Array<{ date: string; present_count: number }> = data?.heatmap ?? [];
   const maxPresent = Math.max(1, ...heatmap.map((h) => h.present_count));
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const deptName = departmentId
+      ? (data.departments ?? []).find((d: any) => d.id === departmentId)?.name ?? departmentId
+      : null;
+    return {
+      filterSummary: deptName ? [`Department: ${deptName}`] : undefined,
+      kpis: [
+        { label: "Employees", value: String(k.employees_count ?? 0) },
+        { label: "Present Days", value: String(k.total_present_days ?? 0) },
+        { label: "Late Punches", value: String(k.total_late_days ?? 0) },
+        { label: "Hours Worked", value: `${k.total_worked_hours ?? 0}h` },
+        { label: "Overtime", value: `${k.total_overtime_hours ?? 0}h` },
+      ],
+      sections: [
+        {
+          heading: "Employee Attendance Summary",
+          headers: [
+            "Employee",
+            "Branch",
+            "Department",
+            "Present",
+            "Absent",
+            "Late",
+            "Leave",
+            "Work Duration",
+            "Overtime",
+          ],
+          rows: (data.rows ?? []).map((r: any) => [
+            String(r.employee_name ?? "—"),
+            String(r.branch_name ?? "—"),
+            String(r.department_name ?? "—"),
+            String(r.present_days ?? 0),
+            String(r.absent_days ?? 0),
+            String(r.late_days ?? 0),
+            String(r.leave_days ?? 0),
+            String(r.work_duration_formatted ?? "—"),
+            String(r.overtime_formatted ?? "—"),
+          ]),
+        },
+      ],
+    };
+  }, [data, k, departmentId]);
+
   return (
     <ReportShell
       title="Attendance Summary"
@@ -54,6 +99,7 @@ export default function AttendanceSummaryPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
       extraFilters={
         <div className="flex items-center gap-2">
           <select

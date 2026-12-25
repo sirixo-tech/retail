@@ -10,7 +10,7 @@ export function KpiCard({
   iconColor,
 }: {
   icon: LucideIcon;
-  value: string;
+  value: string | number;
   label: string;
   href?: string;
   action?: string;
@@ -35,7 +35,10 @@ export function KpiCard({
         <p className="text-[12.5px] font-medium capitalize leading-tight text-muted">
           {label}
         </p>
-        <p className="num mt-1 text-[21px] sm:text-[23px] font-semibold tracking-tight text-ink leading-tight truncate">
+        <p
+          title={typeof value === "string" || typeof value === "number" ? String(value) : undefined}
+          className="num mt-1 text-[18px] sm:text-[20px] font-semibold tracking-tight text-ink tabular-nums leading-tight break-words"
+        >
           {value}
         </p>
       </div>

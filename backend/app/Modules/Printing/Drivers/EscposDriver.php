@@ -989,7 +989,7 @@ class EscposDriver implements PrintDriver
             $candidates[] = $path;
         }
 
-        $allowedRoots = array_filter([realpath(storage_path()), realpath(public_path())]);
+        $allowedRoots = array_filter([realpath(storage_path('app/public')), realpath(public_path())]);
 
         foreach ($candidates as $candidate) {
             if (! is_file($candidate) || ! is_readable($candidate)) {

@@ -2,10 +2,10 @@
 
 namespace App\Services;
 
-use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
+use App\Support\IndianStates;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -180,10 +180,14 @@ class EInvoiceService
         }
 
         $sellerGstin = $store->gstin ?? $tenant?->gstin;
-        $sellerStateCode = app(OrderTaxCalculator::class)->normalizeStateCode(
+        $sellerStateCode = IndianStates::normalizeCode(
             (string) ($store->state_code ?? ''),
             (string) ($sellerGstin ?? '')
-        ) ?: '29';
+        );
+        $buyerStateCode = IndianStates::normalizeCode(
+            (string) ($customer?->state_code ?? ($customer?->state ?? '')),
+            (string) ($customer?->gstin ?? '')
+        );
 
         return [
             'document' => [
@@ -204,7 +208,7 @@ class EInvoiceService
                 'legal_name' => $customer?->name ?? 'B2B Client',
                 'gstin' => $customer?->gstin,
                 'address' => $customer?->address_line ?? ($customer?->address ?? null),
-                'state_code' => substr($customer?->gstin ?? '29', 0, 2),
+                'state_code' => $buyerStateCode,
             ],
             'items' => $itemList,
             'values' => [

@@ -14,6 +14,7 @@ use App\Services\BatchManagementService;
 use App\Support\ApiResponse;
 use App\Support\ApprovalGate;
 use App\Support\AuditLog;
+use App\Support\SpreadsheetSanitizer;
 use App\Support\TenantSettings;
 use App\Support\WorkflowNotifier;
 use Illuminate\Http\JsonResponse;
@@ -2532,13 +2533,13 @@ class ProjectOpsController
             ]);
             foreach ($entries as $e) {
                 fputcsv($out, [
-                    $e['date'],
-                    $e['ledger_family'],
-                    $e['document_type'],
-                    $e['document_number'],
-                    $e['document_id'],
-                    $e['location'],
-                    $e['ownership_class'],
+                    SpreadsheetSanitizer::cell($e['date']),
+                    SpreadsheetSanitizer::cell($e['ledger_family']),
+                    SpreadsheetSanitizer::cell($e['document_type']),
+                    SpreadsheetSanitizer::cell($e['document_number']),
+                    SpreadsheetSanitizer::cell($e['document_id']),
+                    SpreadsheetSanitizer::cell($e['location']),
+                    SpreadsheetSanitizer::cell($e['ownership_class']),
                     $e['gross_amount_paise'],
                     number_format($e['gross_amount_paise'] / 100, 2, '.', ''),
                     $e['tax_paise'],

@@ -56,28 +56,8 @@ class PrintAgentController extends Controller
                 return $found;
             }
 
-            // Fallback: resolve completed pairing session strictly by hashed device_token
-            $pairedSession = DB::table('pairing_sessions')
-                ->where('status', 'completed')
-                ->where('device_token', $tokenHash)
-                ->orderByDesc('completed_at')
-                ->first();
-
-            if ($pairedSession && ! empty($pairedSession->store_id) && hash_equals((string) $pairedSession->device_token, $tokenHash)) {
-                $fallbackQuery = Printer::withoutGlobalScopes()
-                    ->where('store_id', $pairedSession->store_id)
-                    ->whereNull('deleted_at')
-                    ->where('is_active', true);
-                if (Schema::hasColumn('printers', 'revoked_at')) {
-                    $fallbackQuery->whereNull('revoked_at');
-                }
-
-                return $fallbackQuery
-                    ->orderByDesc('is_default')
-                    ->orderBy('created_at')
-                    ->first();
-            }
-
+            // B-HIGH-66: Never fall back to historical completed `pairing_sessions` once a printer has
+            // been deleted, deactivated, revoked, or had its `device_token_hash` rotated/cleared.
             return null;
         });
 

@@ -88,6 +88,7 @@ class PosReportController
             .'coalesce(sum(cgst_paise), 0) as cgst_paise, '
             .'coalesce(sum(sgst_paise), 0) as sgst_paise, '
             .'coalesce(sum(igst_paise), 0) as igst_paise, '
+            .'coalesce(sum(cess_paise), 0) as cess_paise, '
             .'coalesce(sum(round_off_paise), 0) as round_off_paise, '
             .'coalesce(sum(total_paise), 0) as total_paise'
         )->first();
@@ -110,7 +111,8 @@ class PosReportController
 
         $bills = (int) ($row->bills_count ?? 0);
         $grossTotal = (int) ($row->total_paise ?? 0);
-        $taxTotal = (int) ($row->cgst_paise ?? 0) + (int) ($row->sgst_paise ?? 0) + (int) ($row->igst_paise ?? 0);
+        $cessPaise = (int) ($row->cess_paise ?? 0);
+        $taxTotal = (int) ($row->cgst_paise ?? 0) + (int) ($row->sgst_paise ?? 0) + (int) ($row->igst_paise ?? 0) + $cessPaise;
 
         return [
             'bills_count' => $bills,
@@ -121,6 +123,7 @@ class PosReportController
             'cgst_paise' => (int) ($row->cgst_paise ?? 0),
             'sgst_paise' => (int) ($row->sgst_paise ?? 0),
             'igst_paise' => (int) ($row->igst_paise ?? 0),
+            'cess_paise' => $cessPaise,
             'round_off_paise' => (int) ($row->round_off_paise ?? 0),
             'gross_sales_paise' => $grossTotal,
             'returns_paise' => $returnsPaise,
@@ -272,6 +275,7 @@ class PosReportController
                 DB::raw('sum(sale_lines.cgst_paise) as cgst_paise'),
                 DB::raw('sum(sale_lines.sgst_paise) as sgst_paise'),
                 DB::raw('sum(sale_lines.igst_paise) as igst_paise'),
+                DB::raw('coalesce(sum(sale_lines.cess_paise), 0) as cess_paise'),
             ])
             ->map(fn ($r) => [
                 'rate_percent' => round(((int) $r->gst_bps) / 100, 2),
@@ -280,13 +284,15 @@ class PosReportController
                 'cgst_paise' => (int) $r->cgst_paise,
                 'sgst_paise' => (int) $r->sgst_paise,
                 'igst_paise' => (int) $r->igst_paise,
-                'total_tax_paise' => (int) $r->cgst_paise + (int) $r->sgst_paise + (int) $r->igst_paise,
+                'cess_paise' => (int) $r->cess_paise,
+                'total_tax_paise' => (int) $r->cgst_paise + (int) $r->sgst_paise + (int) $r->igst_paise + (int) $r->cess_paise,
             ])
             ->values();
 
         return [
             'slabs' => $rows,
             'total_taxable_paise' => (int) $rows->sum('taxable_paise'),
+            'total_cess_paise' => (int) $rows->sum('cess_paise'),
             'total_tax_paise' => (int) $rows->sum('total_tax_paise'),
         ];
     }
@@ -311,7 +317,7 @@ class PosReportController
         $saleAgg = DB::table('sales')
             ->where('shift_id', $shift->id)
             ->where('status', '!=', 'voided')
-            ->selectRaw('count(*) as bills, coalesce(sum(total_paise), 0) as total_paise, coalesce(sum(discount_paise), 0) as discount_paise, coalesce(sum(cgst_paise + sgst_paise + igst_paise), 0) as tax_paise')
+            ->selectRaw('count(*) as bills, coalesce(sum(total_paise), 0) as total_paise, coalesce(sum(discount_paise), 0) as discount_paise, coalesce(sum(cgst_paise + sgst_paise + igst_paise + coalesce(cess_paise, 0)), 0) as tax_paise, coalesce(sum(cess_paise), 0) as cess_paise')
             ->first();
 
         $payments = DB::table('sale_payments')
@@ -394,6 +400,7 @@ class PosReportController
                 'total_sales_paise' => (int) ($saleAgg->total_paise ?? 0),
                 'discount_paise' => (int) ($saleAgg->discount_paise ?? 0),
                 'tax_paise' => (int) ($saleAgg->tax_paise ?? 0),
+                'cess_paise' => (int) ($saleAgg->cess_paise ?? 0),
                 'payments' => $payments,
             ],
         ];

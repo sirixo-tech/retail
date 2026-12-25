@@ -2,7 +2,7 @@
 
 import { formatInr } from "@selfx/types";
 import { DollarSign, Hash, LayoutGrid, Tag } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -10,6 +10,7 @@ import {
   SimpleBarChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 export default function ProductsReportPage() {
   const ctx = useReportContext();
@@ -41,6 +42,49 @@ export default function ProductsReportPage() {
 
   const k = data?.kpis ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const rows: string[][] = (data.rows ?? []).map((r: any) => [
+      String(r.sku ?? "—"),
+      String(r.name ?? "—"),
+      String(r.category_name ?? "—"),
+      `${r.qty_sold ?? 0} pc`,
+      formatInr(r.revenue_paise ?? 0),
+      `${r.margin_pct ?? 0}%`,
+      String(r.on_hand ?? 0),
+      `${r.sell_through_pct ?? 0}%`,
+      `${r.share_pct ?? 0}%`,
+    ]);
+    if (rows.length > 0) {
+      rows.push(["Total", "", "", String(k.units_sold ?? 0), formatInr(k.revenue_paise ?? 0), "", "", "", "100%"]);
+    }
+    return {
+      kpis: [
+        { label: "Products", value: String(k.total_products ?? 0) },
+        { label: "Products sold", value: String(k.products_sold ?? 0) },
+        { label: "Units sold", value: String(k.units_sold ?? 0) },
+        { label: "Revenue", value: formatInr(k.revenue_paise ?? 0) },
+      ],
+      sections: [
+        {
+          heading: "Products Report",
+          headers: [
+            "Code",
+            "Product Name",
+            "Category",
+            "Total Sales",
+            "Total Amount",
+            "Margin %",
+            "On Hand",
+            "Sell-Through",
+            "Share",
+          ],
+          rows,
+        },
+      ],
+    };
+  }, [data, k]);
+
   return (
     <ReportShell
       title="Products report"
@@ -50,6 +94,7 @@ export default function ProductsReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
     >
       {/* 4 KPI Tiles (Image 14) */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

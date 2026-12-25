@@ -4,7 +4,7 @@ import { formatInr } from "@selfx/types";
 import { BarChart3, CreditCard, DollarSign, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -13,6 +13,7 @@ import {
   SimpleDonutChart,
   useReportContext,
 } from "../../components/report-shell";
+import type { ReportExportPayload } from "../../report-export";
 
 const LABELS: Record<string, { title: string; party: string; doc: string; linkPrefix?: string }> = {
   purchases: { title: "Purchases", party: "Supplier", doc: "Purchase", linkPrefix: "/purchases/" },
@@ -60,6 +61,42 @@ export default function PaymentReportPage() {
   const kpis = data?.kpis ?? {};
   const rows: any[] = data?.rows ?? [];
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const tableRows: string[][] = rows.map((r: any) => [
+      r.paid_date ? new Date(r.paid_date).toLocaleDateString("en-IN") : "—",
+      String(r.reference ?? "—"),
+      String(r.document_number ?? "—"),
+      String(r.party_name ?? "—"),
+      String(r.paid_by ?? "—").replace(/_/g, " "),
+      String(r.account ?? "—"),
+      formatInr(r.amount_paise ?? 0),
+      String(r.added_by ?? "—"),
+    ]);
+    if (tableRows.length > 0) {
+      tableRows.push(["Total", "", "", "", "", "", formatInr(kpis.total_amount_paise ?? 0), ""]);
+    }
+    return {
+      filterSummary: paymentMode ? [`Payment Mode: ${paymentMode}`] : undefined,
+      kpis: [
+        { label: "Payments", value: String(kpis.payments_count ?? 0) },
+        { label: "Amount", value: formatInr(kpis.total_amount_paise ?? 0) },
+        { label: "Avg payment", value: formatInr(kpis.avg_payment_paise ?? 0) },
+        {
+          label: "Paid by",
+          value: String(kpis.top_paid_by ?? "—").replace(/_/g, " ").toUpperCase(),
+        },
+      ],
+      sections: [
+        {
+          heading: `${cfg.title} Payments`,
+          headers: ["Date", "Reference", cfg.doc, cfg.party, "Paid by", "Account", "Amount", "Added By"],
+          rows: tableRows,
+        },
+      ],
+    };
+  }, [data, rows, kpis, cfg, paymentMode]);
+
   return (
     <ReportShell
       title={cfg.title}
@@ -69,6 +106,7 @@ export default function PaymentReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
       extraFilters={
         <select
           value={paymentMode}

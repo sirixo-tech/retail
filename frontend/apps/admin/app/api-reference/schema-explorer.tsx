@@ -1,19 +1,13 @@
 "use client";
 
-import {
-  Braces,
-  ChevronDown,
-  ChevronRight,
-  Maximize2,
-  Minimize2,
-  RotateCcw,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   extractRefName,
   normalizeSchemaTypes,
   resolveSchemaRef,
   type OpenApiSchema,
+  type ResolvedParameter,
 } from "./reference-types";
 
 interface ExpandSignal {
@@ -25,30 +19,19 @@ export interface SchemaExplorerProps {
   schema: OpenApiSchema | null;
   schemas: Record<string, OpenApiSchema>;
   title?: string;
+  contentType?: string | null;
   emptyMessage?: string;
   defaultOpenDepth?: number;
 }
 
-function typePillClasses(primaryType: string): string {
-  switch (primaryType) {
-    case "string":
-      return "bg-sky-500/10 text-sky-700 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25";
-    case "integer":
-    case "number":
-      return "bg-violet-500/10 text-violet-700 border-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25";
-    case "boolean":
-      return "bg-amber-500/10 text-amber-700 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25";
-    case "array":
-      return "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25";
-    case "object":
-      return "bg-orange-500/10 text-orange-700 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/25";
-    default:
-      return "bg-surface-2 text-muted border-line";
-  }
-}
-
-/** Renders backtick-delimited spans inside schema descriptions as inline code pills. */
-export function InlineCodeText({ text, className = "" }: { text: string; className?: string }) {
+/** Renders backtick-delimited spans inside schema descriptions as inline code spans. */
+export function InlineCodeText({
+  text,
+  className = "",
+}: {
+  text: string;
+  className?: string;
+}) {
   const parts = useMemo(() => text.split(/(`[^`]+`)/g), [text]);
   return (
     <span className={className}>
@@ -57,7 +40,7 @@ export function InlineCodeText({ text, className = "" }: { text: string; classNa
           return (
             <code
               key={i}
-              className="mx-0.5 rounded-md border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[11.5px] text-ink"
+              className="mx-0.5 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11.5px] text-ink"
             >
               {part.slice(1, -1)}
             </code>
@@ -113,19 +96,19 @@ function mergeAllOf(
   };
 }
 
-function EnumPills({ values }: { values: unknown[] }) {
+function EnumList({ values }: { values: unknown[] }) {
   const [showAll, setShowAll] = useState(false);
-  const limit = 10;
+  const limit = 8;
   const visible = showAll ? values : values.slice(0, limit);
   const remaining = values.length - visible.length;
 
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1">
-      <span className="mr-0.5 text-[11px] font-medium text-faint">Allowed:</span>
+      <span className="mr-0.5 text-[11px] text-faint">Enum:</span>
       {visible.map((val, idx) => (
         <code
           key={idx}
-          className="rounded-md border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-ink"
+          className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-ink"
         >
           {typeof val === "string" ? `"${val}"` : String(val)}
         </code>
@@ -134,7 +117,7 @@ function EnumPills({ values }: { values: unknown[] }) {
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          className="rounded-md border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium text-orange-600 transition hover:bg-surface-2 dark:text-orange-400"
+          className="px-1 text-[11px] font-medium text-muted transition hover:text-ink"
         >
           +{remaining} more
         </button>
@@ -142,11 +125,88 @@ function EnumPills({ values }: { values: unknown[] }) {
         <button
           type="button"
           onClick={() => setShowAll(false)}
-          className="rounded-md border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-surface-2"
+          className="px-1 text-[11px] font-medium text-muted transition hover:text-ink"
         >
           Show less
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/** Apidog-style clean bordered parameter card for Path, Query, and Header params. */
+export function ParameterListCard({
+  title,
+  params,
+}: {
+  title: string;
+  params: ResolvedParameter[];
+}) {
+  if (params.length === 0) return null;
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-surface">
+      <div className="flex items-center justify-between gap-2 border-b border-line/70 px-4 py-2.5">
+        <span className="text-[13px] font-semibold text-ink">{title}</span>
+      </div>
+      <div className="divide-y divide-line/60">
+        {params.map((param) => {
+          const { primaryType, nullable } = normalizeSchemaTypes(param.schema);
+          const constraints = collectConstraints(param.schema);
+          const enumValues = param.schema.enum;
+          return (
+            <div key={`${param.in}:${param.name}`} className="px-4 py-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <code className="font-mono text-[13px] font-medium text-sky-600 dark:text-sky-400">
+                    {param.name}
+                  </code>
+                  <span className="font-mono text-xs text-muted">{primaryType}</span>
+                  {param.schema.format ? (
+                    <span className="font-mono text-[11px] text-faint">
+                      {param.schema.format}
+                    </span>
+                  ) : null}
+                  {nullable ? (
+                    <span className="font-mono text-[11px] text-faint">nullable</span>
+                  ) : null}
+                  {param.deprecated ? (
+                    <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      deprecated
+                    </span>
+                  ) : null}
+                </div>
+                {param.required ? (
+                  <span className="shrink-0 text-xs font-medium text-orange-600 dark:text-orange-400">
+                    required
+                  </span>
+                ) : null}
+              </div>
+
+              {param.description ? (
+                <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                  <InlineCodeText text={param.description} />
+                </p>
+              ) : null}
+
+              {constraints.length > 0 ? (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  {constraints.map((c) => (
+                    <span
+                      key={c}
+                      className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-faint"
+                    >
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              {enumValues && enumValues.length > 0 ? <EnumList values={enumValues} /> : null}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -196,7 +256,6 @@ function SchemaPropertyNode({
     [effectiveSchema],
   );
 
-  // Inspect array items if array
   const arrayItemResolved = useMemo(() => {
     if (primaryType !== "array" || !effectiveSchema?.items) return null;
     return resolveSchemaRef(effectiveSchema.items, schemas, nextVisited);
@@ -217,7 +276,6 @@ function SchemaPropertyNode({
     return "array";
   }, [primaryType, arrayItemResolved, arrayItemEffective]);
 
-  // Determine expandable children
   const objectProps = useMemo(() => {
     if (resolved.isCircular || !effectiveSchema) return null;
     if (primaryType === "object" && effectiveSchema.properties) {
@@ -248,7 +306,14 @@ function SchemaPropertyNode({
       }
     }
     return null;
-  }, [resolved.isCircular, effectiveSchema, primaryType, nextVisited, arrayItemEffective, arrayItemResolved]);
+  }, [
+    resolved.isCircular,
+    effectiveSchema,
+    primaryType,
+    nextVisited,
+    arrayItemEffective,
+    arrayItemResolved,
+  ]);
 
   const unionVariants = useMemo(() => {
     if (!effectiveSchema) return null;
@@ -267,10 +332,7 @@ function SchemaPropertyNode({
     effectiveSchema?.additionalProperties &&
     typeof effectiveSchema.additionalProperties === "object";
 
-  const isExpandable = Boolean(
-    objectProps || unionVariants || hasAdditionalSchema,
-  );
-
+  const isExpandable = Boolean(objectProps || unionVariants || hasAdditionalSchema);
   const [expanded, setExpanded] = useState<boolean>(depth < defaultOpenDepth);
 
   useEffect(() => {
@@ -292,31 +354,25 @@ function SchemaPropertyNode({
   const description = rawSchema.description || effectiveSchema?.description || "";
   const format = effectiveSchema?.format;
   const displayType = arrayItemTypeLabel ?? primaryType;
-  const directRefBadge =
+  const directRefName =
     resolved.refName ||
-    (primaryType === "array" ? arrayItemResolved?.refName ?? null : null);
+    (primaryType === "array" ? (arrayItemResolved?.refName ?? null) : null);
 
   const enumValues =
     effectiveSchema?.enum ??
     (primaryType === "array" ? arrayItemEffective?.enum : undefined);
 
   return (
-    <div className={depth > 0 ? "relative pl-4" : ""}>
-      {depth > 0 ? (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-0 left-1.5 top-0 w-px bg-line/80"
-        />
-      ) : null}
-
-      <div className="group py-2.5">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className={depth === 0 ? "px-4 py-3" : "py-2.5"}>
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
           {isExpandable ? (
             <button
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
               aria-expanded={expanded}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-transparent text-muted transition hover:border-line hover:bg-surface-2 hover:text-ink"
+              aria-label={expanded ? `Collapse ${name || "object"}` : `Expand ${name || "object"}`}
+              className="-ml-1 inline-flex h-4 w-4 shrink-0 translate-y-[2px] items-center justify-center rounded text-faint transition hover:bg-surface-muted hover:text-ink"
             >
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -324,66 +380,48 @@ function SchemaPropertyNode({
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
             </button>
-          ) : (
-            <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-line ml-1.5 mr-2" />
-          )}
+          ) : null}
 
           {name ? (
             isExpandable ? (
               <button
                 type="button"
                 onClick={() => setExpanded((prev) => !prev)}
-                className="font-mono text-[13px] font-semibold text-ink transition hover:text-orange-600 dark:hover:text-orange-400"
+                className="font-mono text-[13px] font-medium text-sky-600 transition hover:underline dark:text-sky-400"
               >
                 {name}
               </button>
             ) : (
-              <span className="font-mono text-[13px] font-semibold text-ink">
+              <code className="font-mono text-[13px] font-medium text-sky-600 dark:text-sky-400">
                 {name}
-              </span>
+              </code>
             )
           ) : null}
 
-          <span
-            className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium ${typePillClasses(primaryType)}`}
-          >
-            {displayType}
-          </span>
+          <span className="font-mono text-xs text-muted">{displayType}</span>
 
-          {directRefBadge && !displayType.includes(directRefBadge) ? (
-            <span className="inline-flex items-center rounded-md border border-orange-500/20 bg-orange-500/8 px-1.5 py-0.5 font-mono text-[11px] font-medium text-orange-700 dark:text-orange-300">
-              {directRefBadge}
-            </span>
+          {directRefName && !displayType.includes(directRefName) ? (
+            <span className="font-mono text-[11px] text-faint">{directRefName}</span>
           ) : null}
 
           {format ? (
-            <span className="inline-flex items-center rounded-md border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-              {format}
-            </span>
-          ) : null}
-
-          {required ? (
-            <span className="inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
-              required
-            </span>
+            <span className="font-mono text-[11px] text-faint">{format}</span>
           ) : null}
 
           {nullable ? (
-            <span className="inline-flex items-center rounded-md border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-faint">
-              nullable
-            </span>
+            <span className="font-mono text-[11px] text-faint">nullable</span>
           ) : null}
 
           {effectiveSchema?.deprecated ? (
-            <span className="inline-flex items-center rounded-md border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-rose-700 dark:text-rose-300">
+            <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
               deprecated
             </span>
           ) : null}
 
           {resolved.isCircular ? (
-            <span className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted">
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-faint">
               <RotateCcw className="h-3 w-3" />
-              Circular → {resolved.refName}
+              {resolved.refName}
             </span>
           ) : null}
 
@@ -391,7 +429,7 @@ function SchemaPropertyNode({
             <button
               type="button"
               onClick={() => setExpanded(true)}
-              className="text-[11px] text-faint transition hover:text-orange-600 dark:hover:text-orange-400"
+              className="text-[11px] text-faint transition hover:text-ink"
             >
               {objectProps.entries.length}{" "}
               {objectProps.entries.length === 1 ? "field" : "fields"}
@@ -399,100 +437,109 @@ function SchemaPropertyNode({
           ) : null}
         </div>
 
-        {(description || constraints.length > 0 || (enumValues && enumValues.length > 0) || (primaryType === "object" && !objectProps && effectiveSchema?.additionalProperties === true)) ? (
-          <div className="mt-1 pl-7 space-y-1">
-            {description ? (
-              <p className="text-[12.5px] leading-relaxed text-muted">
-                <InlineCodeText text={description} />
-              </p>
-            ) : null}
-
-            {primaryType === "object" &&
-            !objectProps &&
-            effectiveSchema?.additionalProperties === true ? (
-              <p className="font-mono text-[11px] text-faint">
-                Dynamic key-value map (Record&lt;string, any&gt;)
-              </p>
-            ) : null}
-
-            {constraints.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {constraints.map((c) => (
-                  <span
-                    key={c}
-                    className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-muted"
-                  >
-                    {c}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-
-            {enumValues && enumValues.length > 0 ? (
-              <EnumPills values={enumValues} />
-            ) : null}
-          </div>
+        {required ? (
+          <span className="shrink-0 text-xs font-medium text-orange-600 dark:text-orange-400">
+            required
+          </span>
         ) : null}
+      </div>
 
-        {isExpandable && expanded ? (
-          <div className="mt-1.5 pl-3">
-            {objectProps ? (
-              <div className="divide-y divide-line/60">
-                {objectProps.entries.map(([propName, propSchema]) => (
+      {description ||
+      constraints.length > 0 ||
+      (enumValues && enumValues.length > 0) ||
+      (primaryType === "object" &&
+        !objectProps &&
+        effectiveSchema?.additionalProperties === true) ? (
+        <div className={isExpandable ? "mt-1 pl-5 space-y-1" : "mt-1 space-y-1"}>
+          {description ? (
+            <p className="text-[13px] leading-relaxed text-muted">
+              <InlineCodeText text={description} />
+            </p>
+          ) : null}
+
+          {primaryType === "object" &&
+          !objectProps &&
+          effectiveSchema?.additionalProperties === true ? (
+            <p className="font-mono text-[11.5px] text-faint">
+              Key-value object (Record&lt;string, any&gt;)
+            </p>
+          ) : null}
+
+          {constraints.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {constraints.map((c) => (
+                <span
+                  key={c}
+                  className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-faint"
+                >
+                  {c}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          {enumValues && enumValues.length > 0 ? <EnumList values={enumValues} /> : null}
+        </div>
+      ) : null}
+
+      {isExpandable && expanded ? (
+        <div className="mt-2.5 ml-1.5 border-l border-line/80 pl-4">
+          {objectProps ? (
+            <div className="divide-y divide-line/50">
+              {objectProps.entries.map(([propName, propSchema]) => (
+                <SchemaPropertyNode
+                  key={propName}
+                  name={propName}
+                  rawSchema={propSchema}
+                  required={objectProps.requiredSet.has(propName)}
+                  schemas={schemas}
+                  depth={depth + 1}
+                  defaultOpenDepth={defaultOpenDepth}
+                  visited={objectProps.childVisited}
+                  expandSignal={expandSignal}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {hasAdditionalSchema &&
+          effectiveSchema?.additionalProperties &&
+          typeof effectiveSchema.additionalProperties === "object" ? (
+            <SchemaPropertyNode
+              name="[key: string]"
+              rawSchema={effectiveSchema.additionalProperties}
+              schemas={schemas}
+              depth={depth + 1}
+              defaultOpenDepth={defaultOpenDepth}
+              visited={nextVisited}
+              expandSignal={expandSignal}
+            />
+          ) : null}
+
+          {unionVariants ? (
+            <div className="space-y-2 py-1">
+              {unionVariants.options.map((variant, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-line/80 bg-bg/40 px-3 py-1.5"
+                >
+                  <div className="text-[10.5px] font-medium uppercase tracking-wider text-faint">
+                    {unionVariants.kind} · Option {idx + 1}
+                  </div>
                   <SchemaPropertyNode
-                    key={propName}
-                    name={propName}
-                    rawSchema={propSchema}
-                    required={objectProps.requiredSet.has(propName)}
+                    rawSchema={variant}
                     schemas={schemas}
                     depth={depth + 1}
                     defaultOpenDepth={defaultOpenDepth}
-                    visited={objectProps.childVisited}
+                    visited={nextVisited}
                     expandSignal={expandSignal}
                   />
-                ))}
-              </div>
-            ) : null}
-
-            {hasAdditionalSchema &&
-            effectiveSchema?.additionalProperties &&
-            typeof effectiveSchema.additionalProperties === "object" ? (
-              <SchemaPropertyNode
-                name="[key: string]"
-                rawSchema={effectiveSchema.additionalProperties}
-                schemas={schemas}
-                depth={depth + 1}
-                defaultOpenDepth={defaultOpenDepth}
-                visited={nextVisited}
-                expandSignal={expandSignal}
-              />
-            ) : null}
-
-            {unionVariants ? (
-              <div className="space-y-2 pt-1">
-                {unionVariants.options.map((variant, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-xl border border-line bg-bg/60 px-3 py-1"
-                  >
-                    <div className="pt-1 text-[10.5px] font-semibold uppercase tracking-wider text-faint">
-                      {unionVariants.kind} · Option {idx + 1}
-                    </div>
-                    <SchemaPropertyNode
-                      rawSchema={variant}
-                      schemas={schemas}
-                      depth={depth + 1}
-                      defaultOpenDepth={defaultOpenDepth}
-                      visited={nextVisited}
-                      expandSignal={expandSignal}
-                    />
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -501,8 +548,9 @@ export function SchemaExplorer({
   schema,
   schemas,
   title,
+  contentType,
   emptyMessage = "No schema properties defined.",
-  defaultOpenDepth = 2,
+  defaultOpenDepth = 1,
 }: SchemaExplorerProps) {
   const [expandSignal, setExpandSignal] = useState<ExpandSignal>({
     mode: "default",
@@ -527,124 +575,141 @@ export function SchemaExplorer({
     return s;
   }, [rootResolved.refName]);
 
+  const { primaryType, nullable } = useMemo(
+    () =>
+      rootEffective
+        ? normalizeSchemaTypes(rootEffective)
+        : { primaryType: "any", nullable: false },
+    [rootEffective],
+  );
+
+  const rootProps = useMemo(
+    () =>
+      rootEffective && primaryType === "object" && rootEffective.properties
+        ? Object.entries(rootEffective.properties)
+        : null,
+    [rootEffective, primaryType],
+  );
+
+  // Show expand/collapse controls only when nested object/array structures exist
+  const hasNestedChildren = useMemo(() => {
+    if (!rootEffective) return false;
+    if (primaryType === "array") return true;
+    if (!rootProps) return false;
+    return rootProps.some(([, propSchema]) => {
+      const r = resolveSchemaRef(propSchema, schemas, rootVisited).schema;
+      if (!r) return false;
+      const t = normalizeSchemaTypes(r).primaryType;
+      return Boolean(
+        (t === "object" && r.properties && Object.keys(r.properties).length > 0) ||
+          (t === "array" && r.items) ||
+          r.oneOf?.length ||
+          r.anyOf?.length,
+      );
+    });
+  }, [rootEffective, primaryType, rootProps, schemas, rootVisited]);
+
   if (!schema || !rootEffective) {
     return (
-      <div className="rounded-xl border border-dashed border-line bg-bg/50 px-4 py-5 text-xs text-muted">
+      <div className="rounded-xl border border-line bg-surface px-4 py-3.5 text-xs text-muted">
         {emptyMessage}
       </div>
     );
   }
 
-  const { primaryType, nullable } = normalizeSchemaTypes(rootEffective);
   const directRefName = rootResolved.refName ?? extractRefName(schema.$ref);
-  const rootProps =
-    primaryType === "object" && rootEffective.properties
-      ? Object.entries(rootEffective.properties)
-      : null;
   const rootRequired = new Set(rootEffective.required ?? []);
-  const hasNested = Boolean(
-    rootProps && rootProps.length > 0,
-  ) || primaryType === "array";
+
+  const showHeader = Boolean(title || contentType || directRefName || hasNestedChildren);
 
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
-      {/* Schema Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg/60 px-3.5 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Braces className="h-3.5 w-3.5 shrink-0 text-orange-600 dark:text-orange-400" />
-          {title ? (
-            <span className="text-xs font-semibold text-ink">{title}</span>
-          ) : null}
-          {directRefName ? (
-            <span className="truncate rounded-md border border-orange-500/20 bg-orange-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-300">
-              {directRefName}
-            </span>
-          ) : (
-            <span
-              className={`rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-medium ${typePillClasses(primaryType)}`}
-            >
-              {primaryType}
-            </span>
-          )}
-          {nullable ? (
-            <span className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-faint">
-              nullable
-            </span>
-          ) : null}
-          {rootProps ? (
-            <span className="text-[11px] text-faint">
-              {rootProps.length} {rootProps.length === 1 ? "property" : "properties"}
-            </span>
+      {showHeader ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-4 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {title ? (
+              <span className="text-[13px] font-semibold text-ink">{title}</span>
+            ) : null}
+            {contentType ? (
+              <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-muted">
+                {contentType}
+              </span>
+            ) : null}
+            {directRefName ? (
+              <span className="truncate font-mono text-[11px] text-faint">
+                {directRefName}
+              </span>
+            ) : !title && !contentType ? (
+              <span className="font-mono text-xs text-muted">{primaryType}</span>
+            ) : null}
+            {nullable ? (
+              <span className="font-mono text-[11px] text-faint">nullable</span>
+            ) : null}
+          </div>
+
+          {hasNestedChildren ? (
+            <div className="flex items-center gap-2.5 text-[11px] text-faint">
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandSignal((prev) => ({
+                    mode: "expand",
+                    version: prev.version + 1,
+                  }))
+                }
+                className="transition hover:text-ink"
+              >
+                Expand all
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandSignal((prev) => ({
+                    mode: "collapse",
+                    version: prev.version + 1,
+                  }))
+                }
+                className="transition hover:text-ink"
+              >
+                Collapse
+              </button>
+            </div>
           ) : null}
         </div>
+      ) : null}
 
-        {hasNested ? (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() =>
-                setExpandSignal((prev) => ({
-                  mode: "expand",
-                  version: prev.version + 1,
-                }))
-              }
-              className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-muted transition hover:border-line hover:bg-surface hover:text-ink"
-            >
-              <Maximize2 className="h-3 w-3" />
-              Expand all
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setExpandSignal((prev) => ({
-                  mode: "collapse",
-                  version: prev.version + 1,
-                }))
-              }
-              className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-muted transition hover:border-line hover:bg-surface hover:text-ink"
-            >
-              <Minimize2 className="h-3 w-3" />
-              Collapse all
-            </button>
-          </div>
-        ) : null}
-      </div>
+      {rootEffective.description ? (
+        <p className="border-b border-line/60 px-4 py-2.5 text-[12.5px] leading-relaxed text-muted">
+          <InlineCodeText text={rootEffective.description} />
+        </p>
+      ) : null}
 
-      {/* Schema Body */}
-      <div className="px-3.5 py-1.5">
-        {rootEffective.description ? (
-          <p className="border-b border-line/60 py-2 text-[12.5px] leading-relaxed text-muted">
-            <InlineCodeText text={rootEffective.description} />
-          </p>
-        ) : null}
-
-        {rootProps && rootProps.length > 0 ? (
-          <div className="divide-y divide-line/60">
-            {rootProps.map(([propName, propSchema]) => (
-              <SchemaPropertyNode
-                key={propName}
-                name={propName}
-                rawSchema={propSchema}
-                required={rootRequired.has(propName)}
-                schemas={schemas}
-                depth={0}
-                defaultOpenDepth={defaultOpenDepth}
-                visited={rootVisited}
-                expandSignal={expandSignal}
-              />
-            ))}
-          </div>
-        ) : (
-          <SchemaPropertyNode
-            rawSchema={schema}
-            schemas={schemas}
-            depth={0}
-            defaultOpenDepth={defaultOpenDepth}
-            visited={new Set()}
-            expandSignal={expandSignal}
-          />
-        )}
-      </div>
+      {rootProps && rootProps.length > 0 ? (
+        <div className="divide-y divide-line/60">
+          {rootProps.map(([propName, propSchema]) => (
+            <SchemaPropertyNode
+              key={propName}
+              name={propName}
+              rawSchema={propSchema}
+              required={rootRequired.has(propName)}
+              schemas={schemas}
+              depth={0}
+              defaultOpenDepth={defaultOpenDepth}
+              visited={rootVisited}
+              expandSignal={expandSignal}
+            />
+          ))}
+        </div>
+      ) : (
+        <SchemaPropertyNode
+          rawSchema={schema}
+          schemas={schemas}
+          depth={0}
+          defaultOpenDepth={defaultOpenDepth}
+          visited={new Set()}
+          expandSignal={expandSignal}
+        />
+      )}
     </div>
   );
 }

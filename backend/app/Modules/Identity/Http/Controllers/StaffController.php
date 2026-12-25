@@ -158,19 +158,7 @@ class StaffController
             'store_id' => ['nullable', 'uuid'],
         ]);
 
-        $limit = $this->staffLimit($tenantId);
-        $count = StaffProfile::query()->where('tenant_id', $tenantId)->count();
-        if ($limit >= 0 && $count >= $limit) {
-            return ApiResponse::error('entitlement.limit_exceeded', 'The plan has no room for another staff member.', 422, [
-                'feature' => 'limit.staff',
-                'limit' => $limit,
-            ]);
-        }
-
         $normalizedEmail = strtolower(trim($data['email']));
-        if (User::query()->whereRaw('LOWER(email) = ?', [$normalizedEmail])->exists()) {
-            return ApiResponse::error('validation.failed', 'That email is already used.', 422);
-        }
         $data['email'] = $normalizedEmail;
 
         $roleName = strtolower(trim($data['role']));
@@ -213,42 +201,86 @@ class StaffController
             }
         }
 
-        $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
-        if (! $roleId) {
-            if (in_array($roleName, self::ASSIGNABLE_SYSTEM_ROLES, true)) {
-                $roleId = (string) Str::uuid7();
-                DB::table('roles')->insert([
-                    'id' => $roleId,
-                    'tenant_id' => $tenantId,
-                    'name' => $roleName,
-                    'guard_name' => 'web',
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            } else {
-                return ApiResponse::error('validation.failed', 'That role is not set up for this store.', 422);
+        $normalizedPhone = $this->normalizePhoneE164($data['phone'] ?? null);
+        $actorId = $request->user()->id;
+
+        $txResult = DB::transaction(function () use ($tenantId, $data, $roleName, $validatedStores, $normalizedPhone, $actorId): array|User {
+            DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
+
+            $limit = $this->staffLimit($tenantId);
+            $count = StaffProfile::query()->where('tenant_id', $tenantId)->count();
+            if ($limit >= 0 && $count >= $limit) {
+                return [
+                    'error' => 'entitlement.limit_exceeded',
+                    'message' => 'The plan has no room for another staff member.',
+                    'status' => 422,
+                    'meta' => [
+                        'feature' => 'limit.staff',
+                        'limit' => $limit,
+                    ],
+                ];
             }
+
+            if (User::query()->whereRaw('LOWER(email) = ?', [$data['email']])->exists()) {
+                return [
+                    'error' => 'validation.failed',
+                    'message' => 'That email is already used.',
+                    'status' => 422,
+                ];
+            }
+
+            $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
+            if (! $roleId) {
+                if (in_array($roleName, self::ASSIGNABLE_SYSTEM_ROLES, true)) {
+                    $roleId = (string) Str::uuid7();
+                    DB::table('roles')->insert([
+                        'id' => $roleId,
+                        'tenant_id' => $tenantId,
+                        'name' => $roleName,
+                        'guard_name' => 'web',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    return [
+                        'error' => 'validation.failed',
+                        'message' => 'That role is not set up for this store.',
+                        'status' => 422,
+                    ];
+                }
+            }
+
+            $user = User::query()->create([
+                'kind' => 'staff',
+                'name' => $data['name'],
+                'email' => $data['email'],
+                'phone_e164' => $normalizedPhone,
+                'password' => $data['password'],
+                'must_change_password' => true,
+                'status' => 'active',
+            ]);
+            StaffProfile::query()->create([
+                'user_id' => $user->id,
+                'tenant_id' => $tenantId,
+                'display_name' => $data['name'],
+                'status' => 'active',
+            ]);
+            $this->writeRoleAssignments($tenantId, (string) $user->id, (string) $roleId, $validatedStores);
+            AuditLog::write($tenantId, $actorId, 'staff.created', $user->id);
+
+            return $user;
+        });
+
+        if (is_array($txResult)) {
+            return ApiResponse::error(
+                (string) $txResult['error'],
+                (string) $txResult['message'],
+                (int) $txResult['status'],
+                $txResult['meta'] ?? [],
+            );
         }
 
-        $normalizedPhone = $this->normalizePhoneE164($data['phone'] ?? null);
-
-        $user = User::query()->create([
-            'kind' => 'staff',
-            'name' => $data['name'],
-            'email' => $data['email'],
-            'phone_e164' => $normalizedPhone,
-            'password' => $data['password'],
-            'must_change_password' => true,
-            'status' => 'active',
-        ]);
-        StaffProfile::query()->create([
-            'user_id' => $user->id,
-            'tenant_id' => $tenantId,
-            'display_name' => $data['name'],
-            'status' => 'active',
-        ]);
-        $this->writeRoleAssignments($tenantId, (string) $user->id, (string) $roleId, $validatedStores);
-        AuditLog::write($tenantId, $request->user()->id, 'staff.created', $user->id);
+        $user = $txResult;
 
         return ApiResponse::ok([
             'id' => $user->id,

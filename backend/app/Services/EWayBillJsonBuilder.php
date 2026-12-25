@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Support\IndianStates;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -171,7 +172,7 @@ class EWayBillJsonBuilder
         $fromGstin = $this->cleanGstin($store->gstin ?? ($tenant->gstin ?? ''));
         $toGstin = $this->cleanGstin($customer->gstin ?? '');
         $fromStateCode = $this->stateCodeInt((string) ($store->state_code ?? ''), $fromGstin);
-        $toStateCode = $this->stateCodeInt('', $toGstin) ?: $fromStateCode;
+        $toStateCode = $this->stateCodeInt((string) ($customer->state_code ?? ($customer->state ?? '')), $toGstin) ?: $fromStateCode;
         $isInterstate = ((int) ($sale->igst_paise ?? 0)) > 0 || ($fromStateCode > 0 && $toStateCode > 0 && $fromStateCode !== $toStateCode);
 
         $itemList = [];
@@ -280,22 +281,9 @@ class EWayBillJsonBuilder
 
     private function stateCodeInt(string $rawState, string $gstin = ''): int
     {
-        if (strlen($gstin) >= 2 && ctype_digit(substr($gstin, 0, 2))) {
-            return (int) substr($gstin, 0, 2);
-        }
-        $digits = preg_replace('/\D+/', '', $rawState) ?? '';
-        if (strlen($digits) >= 2) {
-            return (int) substr($digits, 0, 2);
-        }
-        $map = [
-            'JK' => 1, 'HP' => 2, 'PB' => 3, 'CH' => 4, 'UK' => 5, 'HR' => 6, 'DL' => 7, 'RJ' => 8,
-            'UP' => 9, 'BR' => 10, 'SK' => 11, 'AR' => 12, 'NL' => 13, 'MN' => 14, 'MZ' => 15,
-            'TR' => 16, 'ML' => 17, 'AS' => 18, 'WB' => 19, 'JH' => 20, 'OR' => 21, 'CG' => 22,
-            'MP' => 23, 'GJ' => 24, 'MH' => 27, 'KA' => 29, 'GA' => 30, 'KL' => 32, 'TN' => 33,
-            'PY' => 34, 'TS' => 36, 'TG' => 36, 'AP' => 37, 'LA' => 38,
-        ];
+        $code = IndianStates::normalizeCode($rawState, $gstin);
 
-        return $map[strtoupper(trim($rawState))] ?? 29;
+        return $code !== '' ? (int) $code : 0;
     }
 
     private function pincodeInt(?string $raw): int

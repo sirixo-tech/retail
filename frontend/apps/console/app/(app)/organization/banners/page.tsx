@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, confirmAction, DatePicker, PageHeader, StatusBadge, notify } from "@selfx/ui";
+import { Button, confirmAction, DatePicker, PageHeader, SettingsToggleRow, StatusBadge, notify } from "@selfx/ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -479,15 +479,13 @@ export default function OrganizationBannersPage() {
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
-                <input
-                  type="checkbox"
-                  checked={isActive}
-                  onChange={(e) => setIsActive(e.target.checked)}
-                  className="h-4 w-4 cursor-pointer accent-accent"
-                />
-                Show on public organization directory immediately
-              </label>
+              <SettingsToggleRow
+                compact
+                title="Show on public organization directory immediately"
+                description="Publish this banner on the live organization storefront directory right after saving."
+                checked={isActive}
+                onChange={setIsActive}
+              />
 
               <div className="flex justify-end gap-2 border-t border-line pt-4">
                 <Button type="button" variant="secondary" onClick={() => setModalOpen(false)} className="cursor-pointer">

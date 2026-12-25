@@ -1307,7 +1307,8 @@ func TestCLIConfigurePairAndStatus(t *testing.T) {
 	var (
 		mu             sync.Mutex
 		lastHBToken    string
-		lastPairCode   string
+		lastHandoff    string
+		unexpectedHits []string
 	)
 	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1317,14 +1318,17 @@ func TestCLIConfigurePairAndStatus(t *testing.T) {
 			lastHBToken = r.Header.Get("X-Device-Token")
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"data":{"printer_id":"printer-cli-1","status":"online","managed_printers":[]}}`))
-		case "/api/v1/agent/pair/complete":
+		case "/api/v1/agent/claim-handoff":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			lastPairCode = body["code"]
+			lastHandoff = body["handoff_code"]
 			mu.Unlock()
-			_, _ = w.Write([]byte(`{"data":{"device_token":"selfx_dev_paired_4829","agent_scope":"store"}}`))
+			_, _ = w.Write([]byte(`{"data":{"device_token":"selfx_dev_paired_4829","scope":"store","store_id":"store-1"}}`))
 		default:
+			mu.Lock()
+			unexpectedHits = append(unexpectedHits, r.URL.Path)
+			mu.Unlock()
 			http.NotFound(w, r)
 		}
 	}))
@@ -1350,22 +1354,39 @@ func TestCLIConfigurePairAndStatus(t *testing.T) {
 		t.Fatalf("expected heartbeat with configured token, got %q", gotHBToken)
 	}
 
-	// 2. Test `pair --cloud ... --code 4829 --scope store`
+	// 2. Test `pair --cloud ... --code handoff_tok_4829 --scope store` -> POST /api/v1/agent/claim-handoff
 	stdout.Reset()
 	stderr.Reset()
-	err = runCLI([]string{"pair", "--cloud", cloudSrv.URL, "--code", "4829", "--scope", "store"}, &stdout, &stderr)
+	err = runCLI([]string{"pair", "--cloud", cloudSrv.URL, "--code", "handoff_tok_4829", "--scope", "store"}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("pair --code CLI failed: %v (stderr=%s)", err, stderr.String())
 	}
 	mu.Lock()
-	gotCode := lastPairCode
+	gotCode := lastHandoff
 	mu.Unlock()
-	if gotCode != "4829" {
-		t.Fatalf("expected pair code 4829, got %q", gotCode)
+	if gotCode != "handoff_tok_4829" {
+		t.Fatalf("expected handoff_code handoff_tok_4829, got %q", gotCode)
 	}
 	savedAfterPair := loadConfigFromDisk(cfgPath)
 	if savedAfterPair.DeviceToken != "selfx_dev_paired_4829" {
 		t.Fatalf("expected paired token persisted, got %+v", savedAfterPair)
+	}
+
+	// 2b. Test `pair --cloud ...` without --code prints clear guidance and never hits dead /pair/start
+	stdout.Reset()
+	stderr.Reset()
+	err = runCLI([]string{"pair", "--cloud", cloudSrv.URL}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("pair without --code failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "--code <handoff_code>") || !strings.Contains(stdout.String(), "configure --cloud") {
+		t.Fatalf("expected clear handoff & configure guidance, got:\n%s", stdout.String())
+	}
+	mu.Lock()
+	gotUnexpected := append([]string(nil), unexpectedHits...)
+	mu.Unlock()
+	if len(gotUnexpected) > 0 {
+		t.Fatalf("unexpected cloud endpoint hits: %v", gotUnexpected)
 	}
 
 	// 3. Test `status`

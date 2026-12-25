@@ -31,7 +31,10 @@ final class ThirdPartyDeliveryService
             return ['ok' => false, 'error' => "3PL provider '{$providerKey}' API URL or API key is not configured."];
         }
 
-        $address = is_string($order->address_json) ? json_decode($order->address_json, true) : (array) ($order->address_json ?? []);
+        $rawAddress = $order->address_json ?? $order->address_snapshot ?? [];
+        $address = is_string($rawAddress) ? (json_decode($rawAddress, true) ?: []) : (array) $rawAddress;
+        $giftCardDiscountPaise = max(0, (int) ($order->gift_card_discount_paise ?? 0));
+        $codDuePaise = max(0, ((int) ($order->total_paise ?? 0)) - $giftCardDiscountPaise);
         $payload = [
             'client_order_id' => (string) ($order->number ?: $order->id),
             'provider' => $providerKey,
@@ -39,7 +42,7 @@ final class ThirdPartyDeliveryService
             'drop_phone' => (string) ($order->customer_phone ?? ''),
             'drop_address' => (string) ($address['line1'] ?? $address['address'] ?? ''),
             'drop_pincode' => (string) ($address['pincode'] ?? ''),
-            'cod_amount_inr' => $order->payment_method === 'cod' ? round(((int) $order->total_paise) / 100, 2) : 0,
+            'cod_amount_inr' => $order->payment_method === 'cod' ? round($codDuePaise / 100, 2) : 0,
             'idempotency_key' => (string) Str::uuid7(),
         ];
 

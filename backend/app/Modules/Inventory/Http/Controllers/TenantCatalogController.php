@@ -2203,6 +2203,7 @@ class TenantCatalogController
                     'gst_rate',
                     'cgst_rate',
                     'sgst_rate',
+                    'cess_rate',
                     'hsn',
                     'discount_pct',
                     'opening_stock',
@@ -2241,6 +2242,7 @@ class TenantCatalogController
                         'Milk',
                         'Amul',
                         'pc',
+                        0,
                         0,
                         0,
                         0,
@@ -2284,6 +2286,7 @@ class TenantCatalogController
                         12,
                         6,
                         6,
+                        0,
                         '0405',
                         '',
                         24,
@@ -2321,6 +2324,7 @@ class TenantCatalogController
                         'Salt & Sugar',
                         'Tata',
                         'pc',
+                        0,
                         0,
                         0,
                         0,
@@ -2364,6 +2368,7 @@ class TenantCatalogController
                         18,
                         9,
                         9,
+                        0,
                         '1902',
                         '',
                         60,
@@ -2391,8 +2396,8 @@ class TenantCatalogController
                         '4-pack masala instant noodles',
                     ],
                 ],
-                // Format sku (1), barcode (2), hsn (13), fssai_license_no (22), batch_number (31) as Excel Text (@)
-                'text_columns' => [1, 2, 13, 22, 31],
+                // Format sku (1), barcode (2), hsn (14), fssai_license_no (23), batch_number (32) as Excel Text (@)
+                'text_columns' => [1, 2, 14, 23, 32],
                 'column_widths' => [
                     0 => 32,
                     1 => 18,
@@ -2407,31 +2412,32 @@ class TenantCatalogController
                     10 => 10,
                     11 => 10,
                     12 => 10,
-                    13 => 12,
+                    13 => 10,
                     14 => 12,
-                    15 => 14,
+                    15 => 12,
                     16 => 14,
-                    17 => 12,
+                    17 => 14,
                     18 => 12,
-                    19 => 22,
-                    20 => 16,
-                    21 => 22,
-                    22 => 18,
-                    23 => 12,
-                    24 => 16,
-                    25 => 14,
+                    19 => 12,
+                    20 => 22,
+                    21 => 16,
+                    22 => 22,
+                    23 => 18,
+                    24 => 12,
+                    25 => 16,
                     26 => 14,
                     27 => 14,
                     28 => 14,
                     29 => 14,
                     30 => 14,
-                    31 => 16,
+                    31 => 14,
                     32 => 16,
                     33 => 16,
-                    34 => 22,
-                    35 => 10,
-                    36 => 14,
-                    37 => 36,
+                    34 => 16,
+                    35 => 22,
+                    36 => 10,
+                    37 => 14,
+                    38 => 36,
                 ],
             ],
             [
@@ -2448,7 +2454,8 @@ class TenantCatalogController
                     ['sub_category', 'No', 'Text', 'Child subcategory automatically linked under category (parent_id).'],
                     ['brand', 'No', 'Text', 'Brand name. Auto-created if it does not exist yet.'],
                     ['unit', 'No', 'Text (pc, kg, g, ltr, box)', 'Unit of measure short code. Auto-created if missing.'],
-                    ['gst_rate / cgst_rate + sgst_rate', 'No', 'Number 0 to 28 (%)', 'Provide total gst_rate OR separate cgst_rate + sgst_rate (auto-summed into gst_bps).'],
+                    ['gst_rate / cgst_rate + sgst_rate', 'No', 'Number 0 to 40 (%)', 'Provide total gst_rate OR separate cgst_rate + sgst_rate (auto-summed into gst_bps).'],
+                    ['cess_rate', 'No', 'Number 0 to 100 (%)', 'Optional GST Compensation Cess percentage (e.g. 12 for aerated beverages, stored as cess_bps).'],
                     ['hsn', 'No', 'Text (4–8 digits)', 'HSN / SAC code for GST invoices.'],
                     ['discount_pct / discount_paise', 'No', 'Number >= 0', 'Optional discount percentage or paise off MRP.'],
                     ['opening_stock / reorder_level / max_stock / reorder_qty', 'No', 'Number >= 0', 'Stock levels, min/max caps, and preferred reorder quantity.'],
@@ -2824,21 +2831,21 @@ class TenantCatalogController
                 continue;
             }
 
-            // GST strict validation [0..28]% (0..2800 bps); supports separate cgst_rate + sgst_rate auto-summing into gst_bps
+            // GST strict validation [0..40]% (0..4000 bps); supports separate cgst_rate + sgst_rate auto-summing into gst_bps
             $hasCgstSgst = ! $cgstRateParsed['empty'] || ! $sgstRateParsed['empty'];
             $hasGst = ! $gstBpsParsed['empty'] || ! $gstRateParsed['empty'] || $hasCgstSgst;
             $gstBps = 0;
             if (! $gstBpsParsed['empty']) {
-                if (! $gstBpsParsed['valid'] || $gstBpsParsed['value'] < 0 || $gstBpsParsed['value'] > 2800) {
-                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'GST rate must be between 0% and 28%.'];
+                if (! $gstBpsParsed['valid'] || $gstBpsParsed['value'] < 0 || $gstBpsParsed['value'] > 4000) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'GST rate must be between 0% and 40%.'];
                     $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
 
                     continue;
                 }
                 $gstBps = (int) round($gstBpsParsed['value']);
             } elseif (! $gstRateParsed['empty']) {
-                if (! $gstRateParsed['valid'] || $gstRateParsed['value'] < 0 || $gstRateParsed['value'] > 28) {
-                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'GST rate must be between 0% and 28%.'];
+                if (! $gstRateParsed['valid'] || $gstRateParsed['value'] < 0 || $gstRateParsed['value'] > 40) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'GST rate must be between 0% and 40%.'];
                     $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
 
                     continue;
@@ -2852,8 +2859,8 @@ class TenantCatalogController
                     continue;
                 }
                 $totalTaxPct = ($cgstRateParsed['empty'] ? 0.0 : $cgstRateParsed['value']) + ($sgstRateParsed['empty'] ? 0.0 : $sgstRateParsed['value']);
-                if ($totalTaxPct < 0 || $totalTaxPct > 28) {
-                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Combined CGST + SGST rate must be between 0% and 28%.'];
+                if ($totalTaxPct < 0 || $totalTaxPct > 40) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Combined CGST + SGST rate must be between 0% and 40%.'];
                     $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
 
                     continue;

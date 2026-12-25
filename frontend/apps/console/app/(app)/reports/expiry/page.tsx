@@ -2,7 +2,7 @@
 
 import { formatInr } from "@selfx/types";
 import { AlertOctagon, Clock, Package, ShieldAlert } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -10,6 +10,7 @@ import {
   SimpleDonutChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 const BUCKETS = [
   ["all", "All Batches"],
@@ -54,6 +55,36 @@ export default function ExpiryReportPage() {
   const k = data?.kpis ?? {};
   const bucketMap = data?.buckets ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const bucketLabel = BUCKETS.find(([bKey]) => bKey === bucket)?.[1] ?? bucket;
+    return {
+      filterSummary: [`Expiry Bucket: ${bucketLabel}`],
+      kpis: [
+        { label: "Active Batches", value: String(k.total_batches ?? 0) },
+        { label: "Expired Batches", value: String(k.expired_count ?? 0) },
+        { label: "Expiring ≤ 30 Days", value: String(k.expiring_30d_count ?? 0) },
+        { label: "Value at Risk (≤30d)", value: formatInr(k.value_at_risk_paise ?? 0) },
+      ],
+      sections: [
+        {
+          heading: `Batch Expiry Register (${bucketLabel})`,
+          headers: ["SKU", "Product", "Batch #", "Location", "Expiry Date", "Days Left", "Qty", "Value at Risk"],
+          rows: (data.rows ?? []).map((r: any) => [
+            String(r.sku ?? "—"),
+            String(r.product_name ?? "—"),
+            String(r.batch_number ?? "—"),
+            String(r.location_name ?? "—"),
+            String(r.expiry_date ?? "—"),
+            r.days_left < 0 ? `Expired (${Math.abs(r.days_left)}d)` : `${r.days_left}d`,
+            String(r.qty_remaining ?? 0),
+            formatInr(r.value_paise ?? 0),
+          ]),
+        },
+      ],
+    };
+  }, [data, k, bucket]);
+
   return (
     <ReportShell
       title="Expiry Report"
@@ -64,6 +95,7 @@ export default function ExpiryReportPage() {
       onRefresh={() => void load()}
       ctx={ctx}
       showDateFilter={false}
+      exportPayload={exportPayload}
     >
       {/* Bucket Tabs (Image 15 Style) */}
       <div className="flex flex-wrap gap-2 border-b border-line pb-2">

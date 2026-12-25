@@ -4,6 +4,7 @@ namespace App\Modules\Reporting\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Support\ApiResponse;
+use App\Support\SpreadsheetSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -70,7 +71,7 @@ class ActivityController extends Controller
             $out = fopen('php://output', 'w');
             fputcsv($out, ['Timestamp', 'Actor', 'Module', 'Action', 'Entity Type', 'Entity', 'Status', 'Severity', 'IP Address']);
             foreach ($rows as $r) {
-                fputcsv($out, [
+                fputcsv($out, SpreadsheetSanitizer::row([
                     $r->created_at,
                     $r->actor_name ?: ($r->actor_email ?: 'System'),
                     $r->module ?? 'general',
@@ -80,7 +81,7 @@ class ActivityController extends Controller
                     $r->status ?? 'success',
                     $r->severity ?? 'info',
                     $r->ip_address ?? '',
-                ]);
+                ]));
             }
             fclose($out);
         }, 'activity-log-'.now()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv']);

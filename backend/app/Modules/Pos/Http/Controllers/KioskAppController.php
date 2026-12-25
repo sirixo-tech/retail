@@ -1850,7 +1850,7 @@ class KioskAppController extends Controller
             ->where('store_id', $ctx['store_id'])
             ->where('status', 'completed')
             ->whereBetween('created_at', [$dayStart, $dayEnd])
-            ->get(['id', 'order_id', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'total_paise']);
+            ->get(['id', 'order_id', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'total_paise']);
 
         // Active / completed store & kiosk orders today
         $orders = DB::table('orders')
@@ -1869,14 +1869,17 @@ class KioskAppController extends Controller
         $netSalesPaise = 0;
         $discountPaise = 0;
         $taxPaise = 0;
+        $cessPaise = 0;
         $byPayment = [];
         $topItemsMap = [];
         $taxSlabsMap = [];
 
         foreach ($sales as $s) {
+            $saleCess = (int) ($s->cess_paise ?? 0);
             $netSalesPaise += (int) ($s->total_paise ?? 0);
             $discountPaise += (int) ($s->discount_paise ?? 0);
-            $taxPaise += (int) ($s->cgst_paise ?? 0) + (int) ($s->sgst_paise ?? 0) + (int) ($s->igst_paise ?? 0);
+            $cessPaise += $saleCess;
+            $taxPaise += (int) ($s->cgst_paise ?? 0) + (int) ($s->sgst_paise ?? 0) + (int) ($s->igst_paise ?? 0) + $saleCess;
         }
 
         $saleIds = $sales->pluck('id')->all();
@@ -1896,7 +1899,7 @@ class KioskAppController extends Controller
 
             $saleLines = DB::table('sale_lines')
                 ->whereIn('sale_id', $saleIds)
-                ->get(['store_item_id', 'description_snapshot', 'qty', 'taxable_paise', 'gst_bps', 'cgst_paise', 'sgst_paise', 'igst_paise', 'line_total_paise']);
+                ->get(['store_item_id', 'description_snapshot', 'qty', 'taxable_paise', 'gst_bps', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'line_total_paise']);
             foreach ($saleLines as $l) {
                 $key = (string) ($l->store_item_id ?: $l->description_snapshot);
                 if (! isset($topItemsMap[$key])) {
@@ -1919,14 +1922,17 @@ class KioskAppController extends Controller
                         'cgst_paise' => 0,
                         'sgst_paise' => 0,
                         'igst_paise' => 0,
+                        'cess_paise' => 0,
                         'total_tax_paise' => 0,
                     ];
                 }
-                $lineTax = (int) ($l->cgst_paise ?? 0) + (int) ($l->sgst_paise ?? 0) + (int) ($l->igst_paise ?? 0);
+                $lineCess = (int) ($l->cess_paise ?? 0);
+                $lineTax = (int) ($l->cgst_paise ?? 0) + (int) ($l->sgst_paise ?? 0) + (int) ($l->igst_paise ?? 0) + $lineCess;
                 $taxSlabsMap[$bps]['taxable_paise'] += (int) ($l->taxable_paise ?? 0);
                 $taxSlabsMap[$bps]['cgst_paise'] += (int) ($l->cgst_paise ?? 0);
                 $taxSlabsMap[$bps]['sgst_paise'] += (int) ($l->sgst_paise ?? 0);
                 $taxSlabsMap[$bps]['igst_paise'] += (int) ($l->igst_paise ?? 0);
+                $taxSlabsMap[$bps]['cess_paise'] += $lineCess;
                 $taxSlabsMap[$bps]['total_tax_paise'] += $lineTax;
             }
         }
@@ -1939,9 +1945,12 @@ class KioskAppController extends Controller
                 : (is_array($o->address_snapshot ?? null) ? $o->address_snapshot : []);
             $cgst = (int) ($snap['cgst_paise'] ?? 0);
             $sgst = (int) ($snap['sgst_paise'] ?? 0);
-            $orderTax = $cgst + $sgst;
+            $igst = (int) ($snap['igst_paise'] ?? 0);
+            $cess = (int) ($snap['cess_paise'] ?? 0);
+            $orderTax = $cgst + $sgst + $igst + $cess;
             $netSalesPaise += (int) ($o->total_paise ?? 0);
             $discountPaise += (int) ($o->discount_paise ?? 0);
+            $cessPaise += $cess;
             $taxPaise += $orderTax;
 
             $m = strtolower((string) ($o->payment_method ?: 'upi_qr'));
@@ -1951,7 +1960,7 @@ class KioskAppController extends Controller
             $byPayment[$m]['count']++;
             $byPayment[$m]['amount_paise'] += (int) ($o->total_paise ?? 0);
 
-            $ratePct = (float) ($snap['cgst_pct'] ?? 0) + (float) ($snap['sgst_pct'] ?? 0);
+            $ratePct = (float) ($snap['cgst_pct'] ?? 0) + (float) ($snap['sgst_pct'] ?? 0) + (float) ($snap['igst_pct'] ?? 0);
             $bps = (int) round($ratePct * 100);
             if (! isset($taxSlabsMap[$bps])) {
                 $taxSlabsMap[$bps] = [
@@ -1961,12 +1970,15 @@ class KioskAppController extends Controller
                     'cgst_paise' => 0,
                     'sgst_paise' => 0,
                     'igst_paise' => 0,
+                    'cess_paise' => 0,
                     'total_tax_paise' => 0,
                 ];
             }
             $taxSlabsMap[$bps]['taxable_paise'] += max(0, (int) ($o->total_paise ?? 0) - $orderTax);
             $taxSlabsMap[$bps]['cgst_paise'] += $cgst;
             $taxSlabsMap[$bps]['sgst_paise'] += $sgst;
+            $taxSlabsMap[$bps]['igst_paise'] += $igst;
+            $taxSlabsMap[$bps]['cess_paise'] += $cess;
             $taxSlabsMap[$bps]['total_tax_paise'] += $orderTax;
         }
 
@@ -2015,6 +2027,7 @@ class KioskAppController extends Controller
             'kiosk_orders_count' => $kioskOrdersCount,
             'gross_sales_paise' => $netSalesPaise + $discountPaise,
             'tax_paise' => $taxPaise,
+            'cess_paise' => $cessPaise,
             'discount_paise' => $discountPaise,
             'discounts_paise' => $discountPaise,
             'net_sales_paise' => $netSalesPaise,

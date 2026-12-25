@@ -2763,28 +2763,42 @@ export function SettingsWorkspace({
 
               <div className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
                 <div className="grid gap-5 sm:grid-cols-2">
-                  <label className="block text-[13.5px] font-semibold text-ink-2">
-                    Place of supply (GST State Code)
-                    <select
-                      value={formatGstStateLabel(tenantCfg.stateCode)}
-                      onChange={(e) => setTenantCfg({ ...tenantCfg, stateCode: e.target.value })}
-                      className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                    >
-                      {INDIAN_GST_STATES.map((st) => (
-                        <option key={st.code} value={st.label}>
-                          {st.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="block text-[13.5px] font-semibold text-ink">
+                  <div className="rounded-xl border border-line bg-surface-muted/40 p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="settings-base-currency">Base currency</label>
+                      <span className="text-[12px] font-semibold uppercase tracking-wider text-muted">
+                        Place of supply (GST State Code)
+                      </span>
+                      <Link
+                        href="/settings/taxes"
+                        className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
+                      >
+                        Manage in Taxes &amp; GST
+                        <ArrowRight size={12} />
+                      </Link>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center rounded-lg border border-line bg-surface px-3 py-1.5 text-[13.5px] font-semibold text-ink">
+                        {formatGstStateLabel(tenantCfg.stateCode)}
+                      </span>
+                      <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                        Read-only
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11.5px] text-muted">
+                      Managed centrally under Settings &rarr; Taxes &amp; GST to prevent CGST/SGST vs IGST mismatch.
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-line bg-surface-muted/40 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold uppercase tracking-wider text-muted">
+                        Base currency
+                      </span>
                       <Link
                         href="/settings/localization"
-                        className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] font-semibold text-accent hover:underline"
+                        className="inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline"
                       >
-                        Languages &amp; Currency
+                        Manage in Languages &amp; Currency
                         <ArrowRight size={12} />
                       </Link>
                     </div>
@@ -2803,26 +2817,25 @@ export function SettingsWorkspace({
                           (c.symbol && rawCur.includes(c.symbol))
                         );
                       });
-                      const selectValue = matched
-                        ? `${matched.code} (${matched.symbol})`
+                      const displayCurrency = matched
+                        ? `${matched.code} (${matched.symbol}) — ${matched.name}`
                         : activePlatformCurrencies[0]
-                          ? `${activePlatformCurrencies[0].code} (${activePlatformCurrencies[0].symbol})`
+                          ? `${activePlatformCurrencies[0].code} (${activePlatformCurrencies[0].symbol}) — ${activePlatformCurrencies[0].name}`
                           : rawCur || "INR (₹)";
                       return (
-                        <select
-                          id="settings-base-currency"
-                          value={selectValue}
-                          onChange={(e) => setTenantCfg({ ...tenantCfg, currency: e.target.value })}
-                          className="mt-1.5 h-11 w-full cursor-pointer rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                        >
-                          {activePlatformCurrencies.map((c) => (
-                            <option key={c.code} value={`${c.code} (${c.symbol})`}>
-                              {c.code} ({c.symbol}) — {c.name}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center rounded-lg border border-line bg-surface px-3 py-1.5 text-[13.5px] font-semibold text-ink">
+                            {displayCurrency}
+                          </span>
+                          <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                            Read-only
+                          </span>
+                        </div>
                       );
                     })()}
+                    <p className="mt-2 text-[11.5px] text-muted">
+                      Managed centrally under Settings &rarr; Languages &amp; Currency across Console, POS, and Storefront.
+                    </p>
                   </div>
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Store timezone

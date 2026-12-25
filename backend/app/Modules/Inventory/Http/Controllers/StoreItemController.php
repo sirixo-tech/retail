@@ -9,6 +9,7 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\OpeningStockService;
 use App\Modules\Orders\Support\OrderTaxCalculator;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
@@ -1204,6 +1205,15 @@ class StoreItemController
                     if ($existing) {
                         $item = $existing;
                     } else {
+                        DB::table('tenants')->where('id', $model->tenant_id)->lockForUpdate()->first();
+                        $productLimit = app(Entitlement::class)->enforcedLimit((string) $model->tenant_id, 'limit.products');
+                        if ($productLimit !== null) {
+                            $currentCount = StoreItem::query()->where('tenant_id', $model->tenant_id)->count();
+                            if ($currentCount >= $productLimit) {
+                                throw new \RuntimeException('entitlement.limit_exceeded:Product limit reached for this plan.');
+                            }
+                        }
+
                         $item = StoreItem::query()->create([
                             'id' => (string) Str::uuid7(),
                             'tenant_id' => $model->tenant_id,
@@ -1351,6 +1361,11 @@ class StoreItemController
                 [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
 
                 return ApiResponse::error($code, $msg, 409);
+            }
+            if (str_starts_with($e->getMessage(), 'entitlement.')) {
+                [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+
+                return ApiResponse::error($code, $msg, 422, ['feature' => 'limit.products']);
             }
 
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);

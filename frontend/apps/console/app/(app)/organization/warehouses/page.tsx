@@ -1,6 +1,6 @@
 "use client";
 
-import { HeaderKpiChips, notify } from "@selfx/ui";
+import { HeaderKpiChips, SettingsToggleRow, notify } from "@selfx/ui";
 import {
   ArrowRight,
   Boxes,
@@ -676,17 +676,13 @@ export default function OrganizationWarehousesPage() {
                 )}
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-bg/60 p-3 text-xs font-medium text-ink">
-                <input
-                  type="checkbox"
-                  checked={whOnline}
-                  onChange={(e) => setWhOnline(e.target.checked)}
-                  className="h-4 w-4 accent-accent cursor-pointer"
-                />
-                <span>
-                  Allow <strong>Direct-to-Customer Online Fulfillment</strong> from this hub for opted-in member stores
-                </span>
-              </label>
+              <SettingsToggleRow
+                compact
+                title="Direct-to-Customer Online Fulfillment"
+                description="Allow this hub to fulfill online orders directly for opted-in member stores."
+                checked={whOnline}
+                onChange={setWhOnline}
+              />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

@@ -9,6 +9,7 @@ import {
   FilterSegmentedTabs,
   FilterSummaryBar,
   PageHeader,
+  SettingsToggleRow,
   notify,
 } from "@selfx/ui";
 import { formatInr } from "@selfx/types";
@@ -2355,22 +2356,17 @@ function CatalogIntegrationDetailView({
                   ))}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-line">
                 {(schema?.fields ?? [])
                   .filter((f) => f.type === "boolean")
                   .map((field) => (
-                    <label
+                    <SettingsToggleRow
                       key={field.key}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-800 cursor-pointer"
-                    >
-                      <span>{field.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(schemaConfig[field.key] ?? field.default ?? false)}
-                        onChange={(e) => setField(field.key, e.target.checked)}
-                        className="h-4 w-4 rounded accent-indigo-600"
-                      />
-                    </label>
+                      compact
+                      title={field.label}
+                      checked={Boolean(schemaConfig[field.key] ?? field.default ?? false)}
+                      onChange={(checked) => setField(field.key, checked)}
+                    />
                   ))}
               </div>
 

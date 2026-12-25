@@ -1416,6 +1416,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               topLeftDisplay: resolvedTopLeft,
               showStoreNameInHeader: resolvedTopLeft !== "logo_only",
               orderAutoConfirm: remoteBasics?.orderAutoConfirm === true,
+              voiceSearchEnabled: remoteBasics?.voiceSearchEnabled !== false,
               minOrderAmount: resolvedMinOrder,
             },
             contact: {
@@ -2473,11 +2474,12 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                     <SettingsToggleRow
                       title="Enable Voice Search Assistant"
                       description="Shows the microphone voice search button in the storefront search bar (when enabled globally)."
-                      checked={(config.basics as any).voiceSearchEnabled !== false}
+                      checked={config.basics.voiceSearchEnabled !== false}
                       onChange={(checked) => {
+                        const base = configRef.current;
                         const next: OnlineStoreConfig = {
-                          ...config,
-                          basics: { ...config.basics, voiceSearchEnabled: checked } as any,
+                          ...base,
+                          basics: { ...base.basics, voiceSearchEnabled: checked },
                         };
                         void persistConfigImmediately(
                           next,

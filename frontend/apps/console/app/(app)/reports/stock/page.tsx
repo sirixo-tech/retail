@@ -2,13 +2,14 @@
 
 import { formatInr } from "@selfx/types";
 import { AlertTriangle, Boxes, Package, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
   ReportShell,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 const TREEMAP_COLORS = [
   "bg-indigo-500",
@@ -58,6 +59,51 @@ export default function StockReportPage() {
   const lowPct = Math.round(((k.low_stock_count ?? 0) / totalCount) * 100);
   const outPct = Math.round(((k.out_of_stock_count ?? 0) / totalCount) * 100);
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const filters = [`Stock Health: ${stockStatus}`];
+    if (ctx.locationType !== "all") filters.push(`Location Type: ${ctx.locationType}`);
+    return {
+      filterSummary: filters,
+      kpis: [
+        { label: "Total Units On Hand", value: Number(k.total_units ?? 0).toLocaleString("en-IN") },
+        { label: "Cost Valuation", value: formatInr(k.cost_valuation_paise ?? 0) },
+        { label: "Retail Valuation", value: formatInr(k.retail_valuation_paise ?? 0) },
+        { label: "Low Stock SKUs", value: String(k.low_stock_count ?? 0) },
+        { label: "Out of Stock SKUs", value: String(k.out_of_stock_count ?? 0) },
+      ],
+      sections: [
+        {
+          heading: "Stock Report",
+          headers: [
+            "Code",
+            "Product Name",
+            "Category",
+            "Location",
+            "Opening",
+            "Received",
+            "Sold",
+            "Closing Qty",
+            "Cost Value",
+            "Retail Value",
+          ],
+          rows: (data.rows ?? []).map((r: any) => [
+            String(r.sku ?? "—"),
+            String(r.name ?? "—"),
+            String(r.category_name ?? "—"),
+            `${r.location_name ?? "—"} (${r.location_role ?? "store"})`,
+            String(r.opening_qty ?? 0),
+            String(r.received_qty ?? 0),
+            String(r.sold_qty ?? 0),
+            `${r.on_hand ?? 0} ${r.unit ?? ""}`.trim(),
+            formatInr(r.cost_valuation_paise ?? 0),
+            formatInr(r.retail_valuation_paise ?? 0),
+          ]),
+        },
+      ],
+    };
+  }, [data, k, stockStatus, ctx.locationType]);
+
   return (
     <ReportShell
       title="Stock Report"
@@ -68,6 +114,7 @@ export default function StockReportPage() {
       onRefresh={() => void load()}
       ctx={ctx}
       showLocationType
+      exportPayload={exportPayload}
       extraFilters={
         <select
           value={stockStatus}

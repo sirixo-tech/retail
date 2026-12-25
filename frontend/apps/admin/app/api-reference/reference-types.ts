@@ -7,6 +7,12 @@ export type HttpMethod =
   | "HEAD"
   | "OPTIONS";
 
+export type GettingStartedDocId =
+  | "introduction"
+  | "authentication"
+  | "pagination-errors"
+  | "idempotency-webhooks";
+
 export type QuickFilterKind = "all" | "public" | "protected" | "idempotent";
 
 export type ServerPreset = "current" | "localhost" | "custom";
@@ -820,10 +826,100 @@ export function resolveStatusTone(status: string): "ok" | "warn" | "danger" | "n
   return "neutral";
 }
 
+export function httpStatusReason(status: string): string {
+  switch (status) {
+    case "200":
+      return "OK";
+    case "201":
+      return "Created";
+    case "202":
+      return "Accepted";
+    case "204":
+      return "No Content";
+    case "301":
+      return "Moved";
+    case "302":
+      return "Found";
+    case "304":
+      return "Not Modified";
+    case "400":
+      return "Bad Request";
+    case "401":
+      return "Unauthorized";
+    case "403":
+      return "Forbidden";
+    case "404":
+      return "Not Found";
+    case "409":
+      return "Conflict";
+    case "422":
+      return "Unprocessable";
+    case "429":
+      return "Too Many Requests";
+    case "500":
+      return "Server Error";
+    case "502":
+      return "Bad Gateway";
+    case "503":
+      return "Unavailable";
+    default:
+      return "";
+  }
+}
+
 export function shortMethodLabel(method: HttpMethod): string {
   if (method === "DELETE") return "DEL";
   if (method === "OPTIONS") return "OPT";
   return method;
+}
+
+/** Right-aligned uppercase method label/pill inside the Apidog-style left sidebar. */
+export function methodNavBadgeClasses(method: HttpMethod, active: boolean): string {
+  if (active) {
+    switch (method) {
+      case "GET":
+        return "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300";
+      case "POST":
+        return "bg-orange-500/15 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300";
+      case "PUT":
+      case "PATCH":
+        return "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300";
+      case "DELETE":
+        return "bg-rose-500/15 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300";
+      default:
+        return "bg-surface-muted text-ink";
+    }
+  }
+  switch (method) {
+    case "GET":
+      return "text-emerald-600 dark:text-emerald-400";
+    case "POST":
+      return "text-orange-600 dark:text-orange-400";
+    case "PUT":
+    case "PATCH":
+      return "text-sky-600 dark:text-sky-400";
+    case "DELETE":
+      return "text-rose-600 dark:text-rose-400";
+    default:
+      return "text-faint";
+  }
+}
+
+/** Soft colored pill for the single-line endpoint URL bar. */
+export function methodEndpointPillClasses(method: HttpMethod): string {
+  switch (method) {
+    case "GET":
+      return "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300";
+    case "POST":
+      return "bg-orange-500/12 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300";
+    case "PUT":
+    case "PATCH":
+      return "bg-sky-500/12 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300";
+    case "DELETE":
+      return "bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300";
+    default:
+      return "bg-surface-muted text-muted";
+  }
 }
 
 export function methodMicroBadgeClasses(method: HttpMethod): string {
@@ -831,10 +927,10 @@ export function methodMicroBadgeClasses(method: HttpMethod): string {
     case "GET":
       return "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25";
     case "POST":
-      return "bg-violet-500/10 text-violet-700 border-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25";
+      return "bg-orange-500/10 text-orange-700 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/25";
     case "PUT":
     case "PATCH":
-      return "bg-amber-500/10 text-amber-700 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25";
+      return "bg-sky-500/10 text-sky-700 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25";
     case "DELETE":
       return "bg-rose-500/10 text-rose-700 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/25";
     default:
@@ -850,7 +946,7 @@ export function methodSolidBadgeClasses(method: HttpMethod): string {
       return "bg-orange-600 text-white dark:bg-orange-500/20 dark:text-orange-300 dark:ring-1 dark:ring-orange-500/35";
     case "PUT":
     case "PATCH":
-      return "bg-amber-600 text-white dark:bg-amber-500/20 dark:text-amber-300 dark:ring-1 dark:ring-amber-500/35";
+      return "bg-sky-600 text-white dark:bg-sky-500/20 dark:text-sky-300 dark:ring-1 dark:ring-sky-500/35";
     case "DELETE":
       return "bg-rose-600 text-white dark:bg-rose-500/20 dark:text-rose-300 dark:ring-1 dark:ring-rose-500/35";
     default:

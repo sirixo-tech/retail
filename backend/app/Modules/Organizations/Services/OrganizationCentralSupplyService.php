@@ -448,19 +448,11 @@ class OrganizationCentralSupplyService
                 $settlementSubtotal = 0;
                 $allCovered = true;
 
+                // First resolve all mapped items cleanly, then lock stock_balances in deterministic
+                // store_item_id order to prevent overselling & deadlocks during central-supply allocation.
+                $resolvedEntries = [];
                 foreach ($built as [$memberItem, $qty, $unitPrice, $itemName]) {
-                    $orgCat = DB::table('org_catalog_items')
-                        ->where('organization_id', $enr->organization_id)
-                        ->where('org_warehouse_id', $orgWh->id)
-                        ->where(function ($q) use ($memberItem): void {
-                            if ($memberItem->master_product_id) {
-                                $q->where('master_product_id', $memberItem->master_product_id);
-                            }
-                            if (! empty($memberItem->sku)) {
-                                $q->orWhereRaw('LOWER(canonical_sku) = ?', [strtolower((string) $memberItem->sku)]);
-                            }
-                        })
-                        ->first();
+                    $orgCat = $this->lookupOrgCatalogItem((string) $enr->organization_id, (string) $orgWh->id, $memberItem);
 
                     $orgItem = $orgCat
                         ? StoreItem::withoutGlobalScope(TenantScope::class)->find($orgCat->org_store_item_id)
@@ -471,19 +463,54 @@ class OrganizationCentralSupplyService
                         break;
                     }
 
-                    if ($memberItem->track_stock) {
-                        $avail = $this->resolver->availableQtyForStoreItem((string) $orgWh->id, (string) $orgItem->id);
-                        if ($avail + 0.0001 < $qty) {
-                            $allCovered = false;
-                            break;
+                    $resolvedEntries[] = [
+                        'member_item' => $memberItem,
+                        'org_cat' => $orgCat,
+                        'org_item' => $orgItem,
+                        'qty' => (float) $qty,
+                        'unit_price' => (int) $unitPrice,
+                        'item_name' => (string) $itemName,
+                    ];
+                }
+
+                if ($allCovered && $resolvedEntries !== []) {
+                    $requiredByOrgItem = [];
+                    foreach ($resolvedEntries as $entry) {
+                        if ($entry['member_item']->track_stock) {
+                            $oid = (string) $entry['org_item']->id;
+                            $requiredByOrgItem[$oid] = ($requiredByOrgItem[$oid] ?? 0.0) + $entry['qty'];
                         }
                     }
 
-                    $transferUnit = $orgCat
-                        ? $this->computeTransferPrice($orgCat, $enr)
-                        : (int) ($orgItem->cost_paise ?? $unitPrice);
-                    $settlementSubtotal += (int) round($transferUnit * $qty);
-                    $remapped[] = [$orgItem, $qty, $unitPrice, $itemName];
+                    if ($requiredByOrgItem !== []) {
+                        ksort($requiredByOrgItem);
+                        $lockedBalances = DB::table('stock_balances')
+                            ->where('store_id', (string) $orgWh->id)
+                            ->whereIn('store_item_id', array_keys($requiredByOrgItem))
+                            ->orderBy('store_item_id')
+                            ->lockForUpdate()
+                            ->get(['store_item_id', 'on_hand', 'reserved'])
+                            ->keyBy('store_item_id');
+
+                        foreach ($requiredByOrgItem as $oid => $neededQty) {
+                            $bal = $lockedBalances->get($oid);
+                            $avail = $bal ? max(0.0, (float) $bal->on_hand - (float) ($bal->reserved ?? 0)) : 0.0;
+                            if ($avail + 0.0001 < $neededQty) {
+                                $allCovered = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($allCovered) {
+                        foreach ($resolvedEntries as $entry) {
+                            $transferUnit = $entry['org_cat']
+                                ? $this->computeTransferPrice($entry['org_cat'], $enr)
+                                : (int) ($entry['org_item']->cost_paise ?? $entry['unit_price']);
+                            $settlementSubtotal += (int) round($transferUnit * $entry['qty']);
+                            $remapped[] = [$entry['org_item'], $entry['qty'], $entry['unit_price'], $entry['item_name']];
+                        }
+                    }
                 }
 
                 if ($allCovered && $remapped !== []) {
@@ -550,18 +577,7 @@ class OrganizationCentralSupplyService
 
             $bestAvail = 0.0;
             foreach ($enrollments as $enr) {
-                $orgCat = DB::table('org_catalog_items')
-                    ->where('organization_id', $enr->organization_id)
-                    ->where('org_warehouse_id', $enr->org_warehouse_id)
-                    ->where(function ($q) use ($memberItem): void {
-                        if ($memberItem->master_product_id) {
-                            $q->where('master_product_id', $memberItem->master_product_id);
-                        }
-                        if (! empty($memberItem->sku)) {
-                            $q->orWhereRaw('LOWER(canonical_sku) = ?', [strtolower((string) $memberItem->sku)]);
-                        }
-                    })
-                    ->first();
+                $orgCat = $this->lookupOrgCatalogItem((string) $enr->organization_id, (string) $enr->org_warehouse_id, $memberItem);
 
                 $orgItem = $orgCat
                     ? StoreItem::withoutGlobalScope(TenantScope::class)->find($orgCat->org_store_item_id)
@@ -579,21 +595,49 @@ class OrganizationCentralSupplyService
         });
     }
 
+    private function lookupOrgCatalogItem(string $organizationId, string $orgWarehouseId, StoreItem $memberItem): ?object
+    {
+        $masterProductId = trim((string) ($memberItem->master_product_id ?? ''));
+        $sku = trim((string) ($memberItem->sku ?? ''));
+        if ($masterProductId === '' && $sku === '') {
+            return null;
+        }
+
+        return DB::table('org_catalog_items')
+            ->where('organization_id', $organizationId)
+            ->where('org_warehouse_id', $orgWarehouseId)
+            ->where(function ($q) use ($masterProductId, $sku): void {
+                if ($masterProductId !== '') {
+                    $q->where('master_product_id', $masterProductId);
+                }
+                if ($sku !== '') {
+                    if ($masterProductId !== '') {
+                        $q->orWhereRaw('LOWER(canonical_sku) = ?', [strtolower($sku)]);
+                    } else {
+                        $q->whereRaw('LOWER(canonical_sku) = ?', [strtolower($sku)]);
+                    }
+                }
+            })
+            ->first();
+    }
+
     private function findOrgItemWithoutScope(string $orgWarehouseId, StoreItem $memberItem): ?StoreItem
     {
-        if ($memberItem->master_product_id) {
+        $masterProductId = trim((string) ($memberItem->master_product_id ?? ''));
+        if ($masterProductId !== '') {
             $byMaster = StoreItem::withoutGlobalScope(TenantScope::class)
                 ->where('store_id', $orgWarehouseId)
-                ->where('master_product_id', $memberItem->master_product_id)
+                ->where('master_product_id', $masterProductId)
                 ->first();
             if ($byMaster) {
                 return $byMaster;
             }
         }
-        if (! empty($memberItem->sku)) {
+        $sku = trim((string) ($memberItem->sku ?? ''));
+        if ($sku !== '') {
             return StoreItem::withoutGlobalScope(TenantScope::class)
                 ->where('store_id', $orgWarehouseId)
-                ->whereRaw('LOWER(sku) = ?', [strtolower((string) $memberItem->sku)])
+                ->whereRaw('LOWER(sku) = ?', [strtolower($sku)])
                 ->first();
         }
 

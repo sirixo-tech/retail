@@ -654,66 +654,68 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::post('tenant/email/test', [TenantProfileController::class, 'testSupplierEmail'])->middleware('perm:settings.manage');
 
     Route::middleware('module:organization')->group(function () {
-        Route::get('organization/overview', [TenantController::class, 'organizationOverview'])->middleware('perm:settings.view,settings.manage,reports.view');
-        Route::get('organization/settings', [TenantController::class, 'organizationSettings'])->middleware('perm:settings.view,settings.manage');
-        Route::put('organization/settings', [TenantController::class, 'updateOrganizationSettings'])->middleware('perm:settings.manage');
-        Route::get('organization/members', [TenantController::class, 'organizationMembers'])->middleware('perm:settings.view,settings.manage,branches.manage');
-        Route::post('organization/members', [TenantController::class, 'storeOrganizationMember'])->middleware('perm:settings.manage,branches.manage');
-        Route::get('organization/members/{memberTenant}', [TenantController::class, 'showOrganizationMember'])->middleware('perm:settings.view,settings.manage,branches.manage');
-        Route::put('organization/members/{memberTenant}', [TenantController::class, 'updateOrganizationMember'])->middleware('perm:settings.manage');
-        Route::put('organization/members/{memberTenant}/price-locks', [TenantController::class, 'updateOrganizationMemberPriceLocks'])->middleware('perm:settings.manage,catalog.manage');
-        Route::post('organization/members/{memberTenant}/impersonate', [TenantController::class, 'impersonateOrganizationMember'])->middleware('perm:settings.manage');
-        Route::put('organization/areas', [TenantController::class, 'saveOrganizationAreas'])->middleware('perm:settings.manage');
+        Route::middleware('entitlement:module.multi_store')->group(function () {
+            Route::get('organization/overview', [TenantController::class, 'organizationOverview'])->middleware('perm:settings.view,settings.manage,reports.view');
+            Route::get('organization/settings', [TenantController::class, 'organizationSettings'])->middleware('perm:settings.view,settings.manage');
+            Route::put('organization/settings', [TenantController::class, 'updateOrganizationSettings'])->middleware('perm:settings.manage');
+            Route::get('organization/members', [TenantController::class, 'organizationMembers'])->middleware('perm:settings.view,settings.manage,branches.manage');
+            Route::post('organization/members', [TenantController::class, 'storeOrganizationMember'])->middleware('perm:settings.manage,branches.manage');
+            Route::get('organization/members/{memberTenant}', [TenantController::class, 'showOrganizationMember'])->middleware('perm:settings.view,settings.manage,branches.manage');
+            Route::put('organization/members/{memberTenant}', [TenantController::class, 'updateOrganizationMember'])->middleware('perm:settings.manage');
+            Route::put('organization/members/{memberTenant}/price-locks', [TenantController::class, 'updateOrganizationMemberPriceLocks'])->middleware('perm:settings.manage,catalog.manage');
+            Route::post('organization/members/{memberTenant}/impersonate', [TenantController::class, 'impersonateOrganizationMember'])->middleware('perm:settings.manage');
+            Route::put('organization/areas', [TenantController::class, 'saveOrganizationAreas'])->middleware('perm:settings.manage');
 
-        // Organization Hierarchical Locations Tree
-        Route::get('organization/locations', [OrganizationLocationController::class, 'index'])->middleware('perm:settings.view,settings.manage,branches.manage');
-        Route::post('organization/locations', [OrganizationLocationController::class, 'store'])->middleware('perm:settings.manage,branches.manage');
-        Route::put('organization/locations/{locationId}', [OrganizationLocationController::class, 'update'])->middleware('perm:settings.manage,branches.manage');
-        Route::delete('organization/locations/{locationId}', [OrganizationLocationController::class, 'destroy'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/locations/reorder', [OrganizationLocationController::class, 'reorder'])->middleware('perm:settings.manage,branches.manage');
+            // Organization Hierarchical Locations Tree
+            Route::get('organization/locations', [OrganizationLocationController::class, 'index'])->middleware('perm:settings.view,settings.manage,branches.manage');
+            Route::post('organization/locations', [OrganizationLocationController::class, 'store'])->middleware('perm:settings.manage,branches.manage');
+            Route::put('organization/locations/{locationId}', [OrganizationLocationController::class, 'update'])->middleware('perm:settings.manage,branches.manage');
+            Route::delete('organization/locations/{locationId}', [OrganizationLocationController::class, 'destroy'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/locations/reorder', [OrganizationLocationController::class, 'reorder'])->middleware('perm:settings.manage,branches.manage');
 
-        // Organization Promo Banners & Media Upload
-        Route::get('organization/banners', [OrganizationBannerController::class, 'index'])->middleware('perm:settings.view,settings.manage,storefront.manage');
-        Route::post('organization/banners', [OrganizationBannerController::class, 'store'])->middleware('perm:settings.manage,storefront.manage');
-        Route::put('organization/banners/{bannerId}', [OrganizationBannerController::class, 'update'])->middleware('perm:settings.manage,storefront.manage');
-        Route::delete('organization/banners/{bannerId}', [OrganizationBannerController::class, 'destroy'])->middleware('perm:settings.manage,storefront.manage');
-        Route::post('organization/banners/reorder', [OrganizationBannerController::class, 'reorder'])->middleware('perm:settings.manage,storefront.manage');
-        Route::post('organization/media', [OrganizationBannerController::class, 'uploadMedia'])->middleware('perm:settings.manage,storefront.manage');
+            // Organization Promo Banners & Media Upload
+            Route::get('organization/banners', [OrganizationBannerController::class, 'index'])->middleware('perm:settings.view,settings.manage,storefront.manage');
+            Route::post('organization/banners', [OrganizationBannerController::class, 'store'])->middleware('perm:settings.manage,storefront.manage');
+            Route::put('organization/banners/{bannerId}', [OrganizationBannerController::class, 'update'])->middleware('perm:settings.manage,storefront.manage');
+            Route::delete('organization/banners/{bannerId}', [OrganizationBannerController::class, 'destroy'])->middleware('perm:settings.manage,storefront.manage');
+            Route::post('organization/banners/reorder', [OrganizationBannerController::class, 'reorder'])->middleware('perm:settings.manage,storefront.manage');
+            Route::post('organization/media', [OrganizationBannerController::class, 'uploadMedia'])->middleware('perm:settings.manage,storefront.manage');
 
-        // Organization Hub Kiosks & Idle Promo Slideshow (Q1 Option B)
-        Route::get('organization/kiosks', [OrganizationKioskController::class, 'index'])->middleware('perm:settings.view,settings.manage,branches.manage');
-        Route::post('organization/kiosks', [OrganizationKioskController::class, 'store'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/kiosks/slides', [OrganizationKioskController::class, 'addSlide'])->middleware('perm:settings.manage,storefront.manage');
-        Route::delete('organization/kiosks/slides/{slideId}', [OrganizationKioskController::class, 'deleteSlide'])->middleware('perm:settings.manage,storefront.manage');
-        Route::put('organization/kiosks/slideshow', [OrganizationKioskController::class, 'updateSlideshow'])->middleware('perm:settings.manage,storefront.manage');
-        Route::put('organization/kiosks/theme', [OrganizationKioskController::class, 'updateTheme'])->middleware('perm:settings.manage,storefront.manage');
-        Route::get('organization/kiosks/{kioskId}/health', [OrganizationKioskController::class, 'health'])->middleware('perm:settings.view,settings.manage,branches.manage');
-        Route::put('organization/kiosks/{kioskId}', [OrganizationKioskController::class, 'update'])->middleware('perm:settings.manage,branches.manage');
-        Route::delete('organization/kiosks/{kioskId}', [OrganizationKioskController::class, 'destroy'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/kiosks/{kioskId}/pair', [OrganizationKioskController::class, 'pairDeviceByCode'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/kiosks/{kioskId}/unpair', [OrganizationKioskController::class, 'unpairDevice'])->middleware('perm:settings.manage,branches.manage');
+            // Organization Hub Kiosks & Idle Promo Slideshow (Q1 Option B)
+            Route::get('organization/kiosks', [OrganizationKioskController::class, 'index'])->middleware('perm:settings.view,settings.manage,branches.manage');
+            Route::post('organization/kiosks', [OrganizationKioskController::class, 'store'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/kiosks/slides', [OrganizationKioskController::class, 'addSlide'])->middleware('perm:settings.manage,storefront.manage');
+            Route::delete('organization/kiosks/slides/{slideId}', [OrganizationKioskController::class, 'deleteSlide'])->middleware('perm:settings.manage,storefront.manage');
+            Route::put('organization/kiosks/slideshow', [OrganizationKioskController::class, 'updateSlideshow'])->middleware('perm:settings.manage,storefront.manage');
+            Route::put('organization/kiosks/theme', [OrganizationKioskController::class, 'updateTheme'])->middleware('perm:settings.manage,storefront.manage');
+            Route::get('organization/kiosks/{kioskId}/health', [OrganizationKioskController::class, 'health'])->middleware('perm:settings.view,settings.manage,branches.manage');
+            Route::put('organization/kiosks/{kioskId}', [OrganizationKioskController::class, 'update'])->middleware('perm:settings.manage,branches.manage');
+            Route::delete('organization/kiosks/{kioskId}', [OrganizationKioskController::class, 'destroy'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/kiosks/{kioskId}/pair', [OrganizationKioskController::class, 'pairDeviceByCode'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/kiosks/{kioskId}/unpair', [OrganizationKioskController::class, 'unpairDevice'])->middleware('perm:settings.manage,branches.manage');
 
-        // Organization Cross-Store Reports (6 Sections)
-        Route::get('organization/reports/{section}', [OrganizationReportController::class, 'show'])->middleware('perm:reports.view,settings.view,settings.manage');
+            // Organization Cross-Store Reports (6 Sections)
+            Route::get('organization/reports/{section}', [OrganizationReportController::class, 'show'])->middleware('perm:reports.view,settings.view,settings.manage');
 
-        // Organization HQ Team & Governance Roles
-        Route::get('organization/team', [OrganizationTeamController::class, 'index'])->middleware('perm:settings.view,settings.manage,staff.view,staff.manage');
-        Route::post('organization/team', [OrganizationTeamController::class, 'store'])->middleware('perm:settings.manage,staff.manage');
-        Route::put('organization/team/{staffId}', [OrganizationTeamController::class, 'update'])->middleware('perm:settings.manage,staff.manage');
-        Route::delete('organization/team/{staffId}', [OrganizationTeamController::class, 'destroy'])->middleware('perm:settings.manage,staff.manage');
+            // Organization HQ Team & Governance Roles
+            Route::get('organization/team', [OrganizationTeamController::class, 'index'])->middleware('perm:settings.view,settings.manage,staff.view,staff.manage');
+            Route::post('organization/team', [OrganizationTeamController::class, 'store'])->middleware('perm:settings.manage,staff.manage');
+            Route::put('organization/team/{staffId}', [OrganizationTeamController::class, 'update'])->middleware('perm:settings.manage,staff.manage');
+            Route::delete('organization/team/{staffId}', [OrganizationTeamController::class, 'destroy'])->middleware('perm:settings.manage,staff.manage');
 
-        // Organization Central Warehouse, Departments, Inventory, Opt-In Enrollment & Indents (Phase 1A & 1B)
-        Route::get('organization/central-supply/overview', [OrganizationCentralSupplyController::class, 'overview'])->middleware('perm:settings.view,settings.manage,branches.manage,warehouse.manage,inventory.view');
-        Route::put('organization/central-supply/toggle', [OrganizationCentralSupplyController::class, 'toggleEnabled'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/central-supply/warehouses', [OrganizationCentralSupplyController::class, 'storeWarehouse'])->middleware('perm:settings.manage,branches.manage');
-        Route::put('organization/central-supply/warehouses/{whId}', [OrganizationCentralSupplyController::class, 'updateWarehouse'])->middleware('perm:settings.manage,branches.manage');
-        Route::delete('organization/central-supply/warehouses/{whId}', [OrganizationCentralSupplyController::class, 'destroyWarehouse'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/central-supply/warehouses/{whId}/departments', [OrganizationCentralSupplyController::class, 'storeDepartment'])->middleware('perm:settings.manage,branches.manage');
-        Route::delete('organization/central-supply/warehouses/{whId}/departments/{deptId}', [OrganizationCentralSupplyController::class, 'destroyDepartment'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/central-supply/catalog', [OrganizationCentralSupplyController::class, 'storeCatalogItem'])->middleware('perm:settings.manage,branches.manage,catalog.manage');
-        Route::put('organization/central-supply/enrollments', [OrganizationCentralSupplyController::class, 'saveEnrollment'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/central-supply/indents', [OrganizationCentralSupplyController::class, 'createIndentAsOrg'])->middleware('perm:settings.manage,branches.manage');
-        Route::post('organization/central-supply/indents/{indentId}/transition', [OrganizationCentralSupplyController::class, 'transitionIndent'])->middleware('perm:settings.manage,branches.manage');
+            // Organization Central Warehouse, Departments, Inventory, Opt-In Enrollment & Indents (Phase 1A & 1B)
+            Route::get('organization/central-supply/overview', [OrganizationCentralSupplyController::class, 'overview'])->middleware('perm:settings.view,settings.manage,branches.manage,warehouse.manage,inventory.view');
+            Route::put('organization/central-supply/toggle', [OrganizationCentralSupplyController::class, 'toggleEnabled'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/central-supply/warehouses', [OrganizationCentralSupplyController::class, 'storeWarehouse'])->middleware('perm:settings.manage,branches.manage');
+            Route::put('organization/central-supply/warehouses/{whId}', [OrganizationCentralSupplyController::class, 'updateWarehouse'])->middleware('perm:settings.manage,branches.manage');
+            Route::delete('organization/central-supply/warehouses/{whId}', [OrganizationCentralSupplyController::class, 'destroyWarehouse'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/central-supply/warehouses/{whId}/departments', [OrganizationCentralSupplyController::class, 'storeDepartment'])->middleware('perm:settings.manage,branches.manage');
+            Route::delete('organization/central-supply/warehouses/{whId}/departments/{deptId}', [OrganizationCentralSupplyController::class, 'destroyDepartment'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/central-supply/catalog', [OrganizationCentralSupplyController::class, 'storeCatalogItem'])->middleware('perm:settings.manage,branches.manage,catalog.manage');
+            Route::put('organization/central-supply/enrollments', [OrganizationCentralSupplyController::class, 'saveEnrollment'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/central-supply/indents', [OrganizationCentralSupplyController::class, 'createIndentAsOrg'])->middleware('perm:settings.manage,branches.manage');
+            Route::post('organization/central-supply/indents/{indentId}/transition', [OrganizationCentralSupplyController::class, 'transitionIndent'])->middleware('perm:settings.manage,branches.manage');
+        });
 
         // Enrolled Member Store Organization Central Supply Endpoints (Visible only when enrolled!)
         Route::get('store/org-supply', [OrganizationCentralSupplyController::class, 'memberSupplyOverview'])->middleware('perm:inventory.view,inventory.transfer,warehouse.manage,purchases.view');
@@ -764,20 +766,22 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
 
     // Franchise Management & Store Owner Controls
     Route::middleware('module:franchise')->group(function () {
-        Route::get('franchises/overview', [FranchiseController::class, 'overview'])->middleware('perm:branches.manage,settings.manage');
-        Route::get('franchises/plans', [FranchiseController::class, 'plans'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/plans', [FranchiseController::class, 'storePlan'])->middleware('perm:branches.manage,settings.manage');
-        Route::put('franchises/plans/{planId}', [FranchiseController::class, 'updatePlan'])->middleware('perm:branches.manage,settings.manage');
-        Route::delete('franchises/plans/{planId}', [FranchiseController::class, 'destroyPlan'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/enroll', [FranchiseController::class, 'enroll'])->middleware('perm:branches.manage,settings.manage');
         Route::post('franchises/stop-impersonation', [FranchiseController::class, 'stopImpersonation']);
-        Route::get('franchises/{franchiseId}', [FranchiseController::class, 'show'])->middleware('perm:branches.manage,settings.manage');
-        Route::put('franchises/{franchiseId}', [FranchiseController::class, 'update'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/{franchiseId}/payments', [FranchiseController::class, 'createPayment'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/{franchiseId}/payments/{paymentId}/mark-paid', [FranchiseController::class, 'markPaymentPaid'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/{franchiseId}/maintenance', [FranchiseController::class, 'createMaintenance'])->middleware('perm:branches.manage,settings.manage');
-        Route::put('franchises/{franchiseId}/maintenance/{ticketId}', [FranchiseController::class, 'updateMaintenance'])->middleware('perm:branches.manage,settings.manage');
-        Route::post('franchises/{franchiseId}/impersonate', [FranchiseController::class, 'impersonate'])->middleware('perm:branches.manage,settings.manage');
+        Route::middleware('entitlement:module.franchise')->group(function () {
+            Route::get('franchises/overview', [FranchiseController::class, 'overview'])->middleware('perm:branches.manage,settings.manage');
+            Route::get('franchises/plans', [FranchiseController::class, 'plans'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/plans', [FranchiseController::class, 'storePlan'])->middleware('perm:branches.manage,settings.manage');
+            Route::put('franchises/plans/{planId}', [FranchiseController::class, 'updatePlan'])->middleware('perm:branches.manage,settings.manage');
+            Route::delete('franchises/plans/{planId}', [FranchiseController::class, 'destroyPlan'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/enroll', [FranchiseController::class, 'enroll'])->middleware('perm:branches.manage,settings.manage');
+            Route::get('franchises/{franchiseId}', [FranchiseController::class, 'show'])->middleware('perm:branches.manage,settings.manage');
+            Route::put('franchises/{franchiseId}', [FranchiseController::class, 'update'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/{franchiseId}/payments', [FranchiseController::class, 'createPayment'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/{franchiseId}/payments/{paymentId}/mark-paid', [FranchiseController::class, 'markPaymentPaid'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/{franchiseId}/maintenance', [FranchiseController::class, 'createMaintenance'])->middleware('perm:branches.manage,settings.manage');
+            Route::put('franchises/{franchiseId}/maintenance/{ticketId}', [FranchiseController::class, 'updateMaintenance'])->middleware('perm:branches.manage,settings.manage');
+            Route::post('franchises/{franchiseId}/impersonate', [FranchiseController::class, 'impersonate'])->middleware('perm:branches.manage,settings.manage');
+        });
     });
 
     // Marketing Suite Routes (Tenant)

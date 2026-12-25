@@ -23,6 +23,7 @@ import {
   exportReportToExcel,
   extractReportFromDom,
   printFormattedReport,
+  type ReportExportPayload,
   type ReportPrintPreferences,
 } from "../report-export";
 
@@ -141,6 +142,7 @@ export function ReportShell({
   showLocationType = false,
   extraActions,
   extraFilters,
+  exportPayload,
   children,
 }: {
   title: string;
@@ -154,12 +156,12 @@ export function ReportShell({
   showLocationType?: boolean;
   extraActions?: ReactNode;
   extraFilters?: ReactNode;
+  exportPayload?: Partial<ReportExportPayload> | null;
   children: ReactNode;
 }) {
   const printableRef = useRef<HTMLDivElement | null>(null);
 
-  function buildPayload() {
-    const extracted = extractReportFromDom(printableRef.current);
+  function buildPayload(): ReportExportPayload {
     const rangeLabel =
       ctx.fromDate || ctx.toDate
         ? `${ctx.fromDate || "Start"} to ${ctx.toDate || "Today"}`
@@ -168,12 +170,32 @@ export function ReportShell({
       ctx.storeId === "ALL"
         ? "All Locations"
         : ctx.stores.find((s) => s.id === ctx.storeId)?.name || ctx.storeId;
+    const baseFilters = [`Location: ${storeName}`];
+    if (exportPayload && ((exportPayload.sections && exportPayload.sections.length > 0) || (exportPayload.kpis && exportPayload.kpis.length > 0))) {
+      return {
+        title: exportPayload.title ?? title,
+        subtitle: exportPayload.subtitle ?? `Reports / ${breadcrumb}`,
+        slug: exportPayload.slug ?? slug,
+        dateRangeLabel: exportPayload.dateRangeLabel ?? rangeLabel,
+        filterSummary: exportPayload.filterSummary
+          ? [...baseFilters, ...exportPayload.filterSummary]
+          : baseFilters,
+        tenantName: exportPayload.tenantName ?? ctx.brand.name,
+        storeName: exportPayload.storeName ?? (ctx.storeId !== "ALL" ? storeName : undefined),
+        gstin: exportPayload.gstin ?? ctx.brand.gstin,
+        logoUrl: exportPayload.logoUrl ?? ctx.brand.logoUrl,
+        kpis: exportPayload.kpis ?? [],
+        sections: exportPayload.sections ?? [],
+        prefs: exportPayload.prefs ?? ctx.prefs,
+      };
+    }
+    const extracted = extractReportFromDom(printableRef.current);
     return {
       title,
       subtitle: `Reports / ${breadcrumb}`,
       slug,
       dateRangeLabel: rangeLabel,
-      filterSummary: [`Location: ${storeName}`],
+      filterSummary: baseFilters,
       tenantName: ctx.brand.name,
       storeName: ctx.storeId !== "ALL" ? storeName : undefined,
       gstin: ctx.brand.gstin,
@@ -486,7 +508,7 @@ export function SimpleBarChart({
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
                   <div
-                    className="h-full rounded-full bg-[#6D28D9]"
+                    className="h-full rounded-full bg-accent"
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -504,7 +526,7 @@ export function SimpleBarChart({
                   {formatVal(it.value)}
                 </span>
                 <div
-                  className="w-full max-w-[44px] rounded-t-lg bg-[#6D28D9] transition-all hover:opacity-85"
+                  className="w-full max-w-[44px] rounded-t-lg bg-accent transition-all hover:opacity-85"
                   style={{ height: `${hPct}%` }}
                   title={`${it.label}: ${formatVal(it.value)}`}
                 />

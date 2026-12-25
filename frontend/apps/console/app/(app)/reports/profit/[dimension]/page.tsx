@@ -3,7 +3,7 @@
 import { formatInr } from "@selfx/types";
 import { DollarSign, Hash, Percent, TrendingUp } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -11,6 +11,7 @@ import {
   SimpleBarChart,
   useReportContext,
 } from "../../components/report-shell";
+import type { ReportExportPayload } from "../../report-export";
 
 const DIM_META: Record<string, { title: string; colLabel: string }> = {
   category: { title: "Profit by Category", colLabel: "Category" },
@@ -51,6 +52,45 @@ export default function ProfitDimensionReportPage() {
 
   const k = data?.kpis ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const tableRows: string[][] = (data.rows ?? []).map((r: any) => [
+      String(r.label ?? "—"),
+      String(r.qty_sold ?? 0),
+      formatInr(r.revenue_paise ?? 0),
+      formatInr(r.cost_paise ?? 0),
+      formatInr(r.profit_paise ?? 0),
+      `${r.margin_pct ?? 0}%`,
+      `${r.share_pct ?? 0}%`,
+    ]);
+    if (tableRows.length > 0) {
+      tableRows.push([
+        "Total",
+        String(k.qty_sold ?? 0),
+        formatInr(k.revenue_paise ?? 0),
+        formatInr(k.cost_paise ?? 0),
+        formatInr(k.profit_paise ?? 0),
+        `${k.margin_pct ?? 0}%`,
+        "100%",
+      ]);
+    }
+    return {
+      kpis: [
+        { label: "Net Revenue", value: formatInr(k.revenue_paise ?? 0) },
+        { label: "Total Cost (COGS)", value: formatInr(k.cost_paise ?? 0) },
+        { label: "Gross Profit", value: formatInr(k.profit_paise ?? 0) },
+        { label: "Gross Margin", value: `${k.margin_pct ?? 0}% (${k.qty_sold ?? 0} units sold)` },
+      ],
+      sections: [
+        {
+          heading: cfg.title,
+          headers: [cfg.colLabel, "Quantity", "Revenue", "COGS", "Gross Profit", "Margin %", "Rev Share"],
+          rows: tableRows,
+        },
+      ],
+    };
+  }, [data, k, cfg]);
+
   return (
     <ReportShell
       title={cfg.title}
@@ -60,6 +100,7 @@ export default function ProfitDimensionReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
     >
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiTile label="Net Revenue" value={formatInr(k.revenue_paise ?? 0)} icon={<DollarSign className="h-5 w-5" />} tone="violet" />

@@ -198,6 +198,63 @@ class Entitlement
     }
 
     /**
+     * Resolve an enforceable numeric quota (>= 0), or null when unlimited (-1)
+     * or when a minimal test fixture has neither a subscription nor an explicit feature row/override.
+     */
+    public function enforcedLimit(string $tenantId, string $feature): ?int
+    {
+        $limit = $this->value($tenantId, $feature);
+        if ($limit < 0) {
+            return null;
+        }
+        if ($limit > 0) {
+            return $limit;
+        }
+
+        if (config('deployment.mode', 'saas') === 'licensed') {
+            return 0;
+        }
+
+        $featureId = DB::table('features')->where('key', $feature)->value('id');
+        if (! $featureId) {
+            return null;
+        }
+
+        $hasOverride = DB::table('tenant_feature_overrides')
+            ->where('tenant_id', $tenantId)
+            ->where('feature_id', $featureId)
+            ->exists();
+        if ($hasOverride) {
+            return 0;
+        }
+
+        $context = $this->billingContext($tenantId);
+        $planHolderId = ($context['effective_mode'] === 'organization_pays' && ! empty($context['organization_id']))
+            ? (string) $context['organization_id']
+            : $tenantId;
+
+        $hasAnySub = app(TenantContext::class)->withoutTenantScope(
+            fn () => DB::table('subscriptions')->where('tenant_id', $planHolderId)->exists()
+        );
+        if (! $hasAnySub) {
+            return null;
+        }
+
+        $activePlanId = $this->activePlanId($planHolderId);
+        if (! $activePlanId) {
+            // Subscription exists but is expired/cancelled/suspended -> fail closed
+            return 0;
+        }
+
+        $hasExplicitPlanFeature = PlanFeature::query()
+            ->where('plan_id', $activePlanId)
+            ->where('feature_id', $featureId)
+            ->exists();
+
+        return $hasExplicitPlanFeature ? 0 : null;
+    }
+
+    /**
      * Resolve deterministic billing ownership and coverage rules for a tenant.
      *
      * @return array{

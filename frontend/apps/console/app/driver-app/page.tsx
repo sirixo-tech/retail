@@ -196,6 +196,8 @@ type DriverOrder = {
   store_lng: number;
   store_has_coordinates: boolean;
   total_paise: number;
+  gift_card_discount_paise?: number;
+  cod_due_paise?: number;
   delivery_fee_paise: number;
   earning_paise: number;
   payment_method: string;
@@ -388,6 +390,12 @@ function isCodOrder(order: Pick<DriverOrder, "payment_method">): boolean {
   return method === "cod" || method === "pay_at_store";
 }
 
+function getCodCollectPaise(
+  order: Pick<DriverOrder, "cod_due_paise" | "total_paise">,
+): number {
+  return order.cod_due_paise ?? order.total_paise;
+}
+
 type DeliveryStage =
   | "unassigned"
   | "assigned"
@@ -429,7 +437,7 @@ async function dispatchBrowserOrderNotification(order: DriverOrder) {
   if (Notification.permission !== "granted") return;
 
   const paymentLabel = isCodOrder(order)
-    ? `Collect COD ${formatInr(order.total_paise)}`
+    ? `Collect COD ${formatInr(getCodCollectPaise(order))}`
     : `Prepaid ${formatInr(order.total_paise)}`;
   const title = `New Delivery Order #${order.number}`;
   const body = `${paymentLabel} • Pickup: ${order.store_name} → Drop: ${
@@ -2488,7 +2496,9 @@ export default function DriverPwaPage() {
                                 }`}
                               >
                                 <Wallet size={10} />
-                                {cod ? `Collect COD ${formatInr(offer.total_paise)}` : `Prepaid ${formatInr(offer.total_paise)}`}
+                                {cod
+                                  ? `Collect COD ${formatInr(getCodCollectPaise(offer))}`
+                                  : `Prepaid ${formatInr(offer.total_paise)}`}
                               </span>
                             </div>
                             <p className="truncate text-[11.5px] text-slate-600">
@@ -2550,7 +2560,7 @@ export default function DriverPwaPage() {
                         >
                           <Wallet size={11} />
                           {isCodOrder(focusedOrder)
-                            ? `Collect COD ${formatInr(focusedOrder.total_paise)}`
+                            ? `Collect COD ${formatInr(getCodCollectPaise(focusedOrder))}`
                             : `Prepaid ${formatInr(focusedOrder.total_paise)}`}
                         </span>
                       </div>
@@ -2872,7 +2882,7 @@ export default function DriverPwaPage() {
                                 }`}
                               >
                                 <Wallet size={10} />
-                                {cod ? `Collect COD ${formatInr(offer.total_paise)}` : "Prepaid"}
+                                {cod ? `Collect COD ${formatInr(getCodCollectPaise(offer))}` : "Prepaid"}
                               </span>
                             </div>
                             <h3 className="mt-1.5 text-lg font-semibold text-slate-900 tabular-nums">
@@ -2991,7 +3001,7 @@ export default function DriverPwaPage() {
                                   : "border-emerald-200 bg-emerald-50 text-emerald-700"
                               }`}
                             >
-                              {cod ? `Collect COD` : "Prepaid"}
+                              {cod ? `Collect COD ${formatInr(getCodCollectPaise(order))}` : "Prepaid"}
                             </span>
                           </div>
                         </div>
@@ -3527,7 +3537,7 @@ export default function DriverPwaPage() {
                   >
                     <Wallet size={11} />
                     {isCodOrder(incomingAlertOrder)
-                      ? `Collect COD ${formatInr(incomingAlertOrder.total_paise)}`
+                      ? `Collect COD ${formatInr(getCodCollectPaise(incomingAlertOrder))}`
                       : "Prepaid"}
                   </span>
                   <span className="text-[12px] text-slate-500">
@@ -3728,7 +3738,7 @@ export default function DriverPwaPage() {
                 >
                   <Wallet size={10} />
                   {isCodOrder(otpModalOrder)
-                    ? `Collect COD ${formatInr(otpModalOrder.total_paise)}`
+                    ? `Collect COD ${formatInr(getCodCollectPaise(otpModalOrder))}`
                     : "Prepaid"}
                 </span>
               </div>
@@ -3744,9 +3754,16 @@ export default function DriverPwaPage() {
                       COD Cash Collection Checklist
                     </span>
                     <span className="font-mono text-[13px] font-bold">
-                      {formatInr(otpModalOrder.total_paise)}
+                      {formatInr(getCodCollectPaise(otpModalOrder))}
                     </span>
                   </div>
+                  {(otpModalOrder.gift_card_discount_paise ?? 0) > 0 ? (
+                    <p className="text-[11px] font-medium text-amber-900">
+                      Order total {formatInr(otpModalOrder.total_paise)} − Gift Card{" "}
+                      {formatInr(otpModalOrder.gift_card_discount_paise ?? 0)} ={" "}
+                      {formatInr(getCodCollectPaise(otpModalOrder))} COD due.
+                    </p>
+                  ) : null}
                   <p className="text-[11.5px] leading-snug text-amber-800">
                     Verify exact cash or UPI payment before handing over items. Amount will be added to your COD cash-in-hand ledger.
                   </p>
@@ -3758,7 +3775,7 @@ export default function DriverPwaPage() {
                       className="mt-0.5 size-4 shrink-0 accent-amber-600"
                     />
                     <span>
-                      I have collected {formatInr(otpModalOrder.total_paise)} COD from {otpModalOrder.customer_name}
+                      I have collected {formatInr(getCodCollectPaise(otpModalOrder))} COD from {otpModalOrder.customer_name}
                     </span>
                   </label>
                 </div>

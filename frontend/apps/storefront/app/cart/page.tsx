@@ -344,7 +344,13 @@ export default function UnifiedStorefrontCartPage() {
         setCurrencySymbol(resolvedCurrency.symbol || resolvedCurrency.code || "₹");
         setGuestCheckoutEnabled(os?.basics?.guestCheckout !== false);
         setPhoneSignInEnabled(os?.basics?.phoneSignIn !== false);
-        setCancellationPolicyText(os?.policies?.refundPolicyText || null);
+        const canonicalPolicyNotice =
+          (typeof os?.returns?.policyNotice === "string" && os.returns.policyNotice.trim()) ||
+          (typeof os?.returns?.policy_notice === "string" && os.returns.policy_notice.trim()) ||
+          (typeof os?.policies?.refundPolicyText === "string" && os.policies.refundPolicyText.trim()) ||
+          (typeof os?.checkout?.cancellationPolicyText === "string" && os.checkout.cancellationPolicyText.trim()) ||
+          null;
+        setCancellationPolicyText(canonicalPolicyNotice);
         setGoogleMapsApiKey(os?.contact?.googleMapsApiKey || null);
         setHasDeliverySlots(Boolean(d.has_delivery_slots));
         setDeliveryPromise((d.delivery_promise as DeliveryPromiseInfo) || null);

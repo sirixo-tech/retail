@@ -379,8 +379,9 @@ class MaskedCallingService
 
     /**
      * Determine whether masked delivery calling is active for a given store's settings array.
-     * True when tenant integration `voice_calling.enabled` is true AND store's `delivery_preferences.masked_calling_enabled`
-     * is not explicitly `false`, OR store explicitly enabled `masked_calling_enabled` when tenant credentials are active.
+     * Respects the tenant-level master kill-switch `voice_calling.enabled`: when false, masked
+     * calling is strictly disabled for every store (a store-level flag can never override tenant disable).
+     * When tenant `voice_calling.enabled` is true, masked calling is active unless the store explicitly sets `false`.
      *
      * @param  array<string, mixed>  $storeSettings
      * @param  array<string, mixed>|null  $prefetchedConfig
@@ -389,17 +390,17 @@ class MaskedCallingService
     {
         $cfg = $prefetchedConfig ?? $this->getConfig($tenantId);
         $tenantEnabled = (bool) ($cfg['enabled'] ?? false);
+        if (! $tenantEnabled) {
+            return false;
+        }
+
         $prefs = is_array($storeSettings['delivery_preferences'] ?? null)
             ? $storeSettings['delivery_preferences']
             : [];
         $hasStoreFlag = array_key_exists('masked_calling_enabled', $prefs) && $prefs['masked_calling_enabled'] !== null;
         $storeFlag = $hasStoreFlag ? (bool) $prefs['masked_calling_enabled'] : null;
 
-        if ($tenantEnabled) {
-            return $storeFlag !== false;
-        }
-
-        return $storeFlag === true && $this->hasConfiguredCredentials($cfg);
+        return $storeFlag !== false;
     }
 
     /**

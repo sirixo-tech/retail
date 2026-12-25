@@ -10,8 +10,8 @@ use Throwable;
 
 /**
  * Resolves the merchant UPI VPA for a store across:
- *   1. `stores.settings.printer.upiVpa` (explicit override in /printer-setup)
- *   2. Decrypted active `payment_gateways.credentials_ciphertext` (`upi_vpa` / `vpa`)
+ *   1. Decrypted active `payment_gateways.credentials_ciphertext` (`upi_vpa` / `vpa`) — authoritative payment-admin SSOT
+ *   2. `stores.settings.printer.upiVpa` (fallback in /printer-setup only when no active payment gateway VPA is configured)
  *   3. `stores.settings.gateway_configs.{upi_qr,phonepe,paytm}.upi_vpa`
  *   4. `stores.settings.online_store.payments.{upiQr,phonepe}.upi_vpa`
  */
@@ -22,18 +22,20 @@ class UpiVpaResolver
         $settings = is_array($brandStore->settings) ? $brandStore->settings : [];
         $printerCfg = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
 
-        // 1. Explicit override in printer setup
-        $direct = trim((string) ($printerCfg['upiVpa'] ?? $printerCfg['upi_vpa'] ?? ''));
-        if ($direct !== '') {
-            return $direct;
-        }
-
-        // 2. Active payment_gateways.credentials_ciphertext (store-scoped first, then tenant-wide fallback)
+        // 1. Active payment_gateways.credentials_ciphertext (store-scoped first, then tenant-wide fallback)
+        // B-HIGH-62: Authoritative payment gateway VPA takes strict precedence so lower-privilege `settings.printer`
+        // cannot hijack customer UPI QR payments.
         if (Schema::hasTable('payment_gateways')) {
             $vpaFromGateway = $this->resolveFromPaymentGateways((string) $brandStore->id, (string) $brandStore->tenant_id);
             if ($vpaFromGateway !== '') {
                 return $vpaFromGateway;
             }
+        }
+
+        // 2. Explicit fallback in printer setup when no active payment gateway VPA is configured
+        $direct = trim((string) ($printerCfg['upiVpa'] ?? $printerCfg['upi_vpa'] ?? ''));
+        if ($direct !== '') {
+            return $direct;
         }
 
         // 3. Legacy / mirrored gateway_configs in stores.settings

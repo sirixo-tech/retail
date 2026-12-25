@@ -223,6 +223,7 @@ export function ProductWorkspace({
   const [prodWholesale, setProdWholesale] = useState("");
   const [prodMinPrice, setProdMinPrice] = useState("");
   const [prodGst, setProdGst] = useState("0");
+  const [prodCess, setProdCess] = useState("");
   const [storeDefaultGstPct, setStoreDefaultGstPct] = useState("0");
   const prodGstTouchedRef = useRef(false);
   const [prodDiscountType, setProdDiscountType] = useState("Fixed");
@@ -1665,6 +1666,7 @@ export function ProductWorkspace({
     setProdMinPrice("");
     setProdDiscountType("Fixed");
     setProdDiscount("0");
+    setProdCess("");
     setProdHsn("");
     setOpeningQtyByLoc({});
     setProdAlertQty("5");
@@ -1778,6 +1780,11 @@ export function ProductWorkspace({
     setProdGst(gstPctStr);
     setProdCustomGstMode(
       !GST_STANDARD_SLABS.includes(gstPctStr as (typeof GST_STANDARD_SLABS)[number]),
+    );
+    setProdCess(
+      item.cess_bps && item.cess_bps > 0
+        ? String(Number((item.cess_bps / 100).toFixed(2)))
+        : "",
     );
     setProdDiscountType(String(d.discount_type || "Fixed"));
     setProdDiscount(String(d.discount ?? "0"));
@@ -2274,7 +2281,8 @@ export function ProductWorkspace({
       mrp_paise: mrpPaise,
       effective_from: priceEffectiveFrom || null,
       cost_paise: costPaise,
-      gst_bps: Math.round(Number(prodGst || 0) * 100),
+      gst_bps: Math.round(Math.min(40, Math.max(0, Number(prodGst || 0) || 0)) * 100),
+      cess_bps: Math.round(Math.min(100, Math.max(0, Number(prodCess || 0) || 0)) * 100),
       hsn_code: prodHsn.trim() || null,
       barcode: isVariableCreate ? undefined : (prodBarcode.trim() || prodSku.trim()),
       barcode_symbology: prodSymbology,
@@ -3756,6 +3764,7 @@ export function ProductWorkspace({
                         </span>
                         {(() => {
                           const gstRate = Math.max(0, Number(prodGst || 0) || 0);
+                          const cessRate = Math.min(100, Math.max(0, Number(prodCess || 0) || 0));
                           const half = Number((gstRate / 2).toFixed(3));
                           return (
                             <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
@@ -3766,8 +3775,16 @@ export function ProductWorkspace({
                               <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300">
                                 SGST {half}%
                               </span>
+                              {cessRate > 0 ? (
+                                <>
+                                  <span className="text-[11px] font-bold text-ink-3">+</span>
+                                  <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300">
+                                    Cess {cessRate}%
+                                  </span>
+                                </>
+                              ) : null}
                               <span className="text-[10.5px] text-ink-3">
-                                (Inter-state IGST {gstRate}%)
+                                (Inter-state IGST {gstRate}%{cessRate > 0 ? ` + ${cessRate}% Cess` : ""})
                               </span>
                             </div>
                           );
@@ -3826,6 +3843,29 @@ export function ProductWorkspace({
 
                       <div className="grid gap-3 sm:grid-cols-2 sm:items-end">
                         <label className="block text-[12px] font-semibold text-ink">
+                          GST Cess (%) <span className="font-normal text-muted">(Optional, 0–100%)</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="100"
+                            value={prodCess}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === "") {
+                                setProdCess("");
+                                return;
+                              }
+                              const num = Number(raw);
+                              if (!Number.isFinite(num)) return;
+                              setProdCess(num > 100 ? "100" : num < 0 ? "0" : raw);
+                            }}
+                            placeholder="0 (e.g. 12 for aerated drinks)"
+                            className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+
+                        <label className="block text-[12px] font-semibold text-ink">
                           HSN / SAC Code (4–8 digits)
                           <input
                             value={prodHsn}
@@ -3834,14 +3874,14 @@ export function ProductWorkspace({
                             className="num mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
                           />
                         </label>
+                      </div>
 
-                        <div className="rounded-xl border border-line bg-surface-muted/45 px-3 py-2 text-[11.5px] leading-snug text-muted">
-                          GST pricing mode (Inclusive vs Exclusive) is configured store-wide in{" "}
-                          <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
-                            Settings &rarr; Taxes &amp; GST
-                          </Link>
-                          .
-                        </div>
+                      <div className="rounded-xl border border-line bg-surface-muted/45 px-3 py-2 text-[11.5px] leading-snug text-muted">
+                        GST pricing mode (Inclusive vs Exclusive) is configured store-wide in{" "}
+                        <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
+                          Settings &rarr; Taxes &amp; GST
+                        </Link>
+                        .
                       </div>
                     </div>
 

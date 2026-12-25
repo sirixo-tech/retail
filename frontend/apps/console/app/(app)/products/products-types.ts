@@ -32,6 +32,7 @@ export type Item = {
   wholesale_paise?: number;
   min_price_paise?: number;
   gst_bps?: number;
+  cess_bps?: number;
   hsn_code?: string;
   barcode?: string | null;
   on_hand: string;

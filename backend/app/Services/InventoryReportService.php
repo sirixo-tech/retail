@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Modules\Reporting\Http\Controllers\SalesReportController;
 use App\Support\TenantSettings;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -49,13 +50,13 @@ class InventoryReportService
      * Compute true FIFO batch-layer valuation (in paise) for a set of store_items.
      *
      * Priority:
-     *  1. Active unexpired `stock_batches` layers (oldest created_at / expiry first) valued at `batch.cost_paise`.
+     *  1. Active unexpired `stock_batches` layers (newest created_at first = true FIFO-consumed remaining valuation) valued at `batch.cost_paise`.
      *  2. If `on_hand` exceeds tracked batch qty (or item has no batches), reconstruct remaining layers
      *     from latest positive `stock_ledger_entries` (GRN / opening / purchase receipts) in LIFO-remaining (= FIFO-consumed) order.
      *  3. Any remaining unlayered units fall back to `store_items.cost_paise`.
      *
      * @param  iterable<object|array<string, mixed>>  $items  Each item provides id, on_hand, cost_paise
-     * @return array<string, int>  Map of store_item_id => fifo_value_paise
+     * @return array<string, int> Map of store_item_id => fifo_value_paise
      */
     public static function computeFifoValues(string $tenantId, iterable $items): array
     {
@@ -88,7 +89,8 @@ class InventoryReportService
                     ->where(function ($q) use ($today): void {
                         $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $today);
                     })
-                    ->orderBy('created_at')
+                    ->orderByDesc('created_at')
+                    ->orderByDesc('id')
                     ->get(['store_item_id', 'qty_remaining', 'cost_paise']);
 
                 foreach ($rows as $row) {
@@ -247,11 +249,7 @@ class InventoryReportService
             ->get();
 
         $prefs = TenantSettings::forTenant($tenantId)['report_preferences'] ?? [];
-        $rawBuckets = array_values(array_filter(
-            array_map('intval', explode(',', (string) ($prefs['aging_buckets'] ?? '30,60,90'))),
-            fn (int $v) => $v > 0
-        ));
-        sort($rawBuckets);
+        $rawBuckets = SalesReportController::parseAgingBuckets($prefs['aging_buckets'] ?? '30,60,90');
         $b1 = $rawBuckets[0] ?? 30;
         $b2 = $rawBuckets[1] ?? max($b1 + 30, 60);
         $b3 = $rawBuckets[2] ?? max($b2 + 30, 90);

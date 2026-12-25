@@ -578,12 +578,49 @@ class FleetController
         $vehicleId = (string) $model->id;
         $vehicleCode = (string) $model->code;
 
-        DB::transaction(function () use ($model): void {
-            $model->assigned_driver_id = null;
-            $model->status = 'inactive';
-            $model->save();
-            $model->delete();
+        $activeTrip = DB::transaction(function () use ($tenantId, $model): ?FleetTrip {
+            $locked = FleetVehicle::query()
+                ->where('tenant_id', $tenantId)
+                ->where('id', $model->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $locked) {
+                return null;
+            }
+
+            // B-HIGH-33: Reject deletion while vehicle is assigned to any planned or in-transit trip
+            $blockingTrip = FleetTrip::query()
+                ->where('tenant_id', $tenantId)
+                ->where('vehicle_id', $locked->id)
+                ->whereIn('status', ['planned', 'in_transit'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($blockingTrip) {
+                return $blockingTrip;
+            }
+
+            $locked->assigned_driver_id = null;
+            $locked->status = 'inactive';
+            $locked->save();
+            $locked->delete();
+
+            return null;
         });
+
+        if ($activeTrip) {
+            return ApiResponse::error(
+                'conflict.vehicle_on_active_trip',
+                'Cannot delete a vehicle while it is assigned to an active (planned or in-transit) trip.',
+                409,
+                [
+                    'trip_id' => (string) $activeTrip->id,
+                    'trip_number' => (string) ($activeTrip->trip_number ?? ''),
+                    'trip_status' => (string) $activeTrip->status,
+                ],
+            );
+        }
 
         AuditLog::write($tenantId, $request->user()?->id, 'fleet.vehicle_deleted', $vehicleId, [
             'code' => $vehicleCode,

@@ -618,13 +618,14 @@ export default function GstAndTallyHubPage() {
                 <h2 className="text-sm font-semibold text-ink">
                   Table 6.1 — Net GST Payable (Output Tax − Eligible ITC)
                 </h2>
-                <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7">
                   {[
                     { label: "Output Tax", val: gstr3b.net_tax_payable.output_tax_paise },
                     { label: "Eligible ITC", val: gstr3b.net_tax_payable.eligible_itc_paise },
                     { label: "Net IGST", val: gstr3b.net_tax_payable.igst_paise },
                     { label: "Net CGST", val: gstr3b.net_tax_payable.cgst_paise },
                     { label: "Net SGST", val: gstr3b.net_tax_payable.sgst_paise },
+                    { label: "Net Cess", val: gstr3b.net_tax_payable.cess_paise ?? 0 },
                     { label: "Net Cash Payable", val: gstr3b.net_tax_payable.total_payable_paise, highlight: true },
                   ].map((item) => (
                     <div

@@ -114,6 +114,8 @@ type BranchRow = {
   id: string;
   name: string;
   is_default?: boolean;
+  lat?: number | string | null;
+  lng?: number | string | null;
 };
 
 type StatusBucket =
@@ -534,6 +536,7 @@ export default function OnlineStoreDeliveryMapPage() {
         activeStoreId = meBody.data?.store?.id ?? null;
       }
 
+      let activeBranchRow: BranchRow | null = null;
       if (storesRes.ok) {
         const sBody = (await storesRes.json()) as {
           data?: { stores?: BranchRow[]; stats?: { active_location_id?: string } };
@@ -547,9 +550,29 @@ export default function OnlineStoreDeliveryMapPage() {
             branchList[0]?.id ??
             null;
         }
+        activeBranchRow =
+          branchList.find((b) => b.id === activeStoreId) ??
+          branchList.find((b) => b.is_default) ??
+          branchList[0] ??
+          null;
       }
 
-      if (activeStoreId) {
+      const canonicalLat =
+        activeBranchRow?.lat !== undefined && activeBranchRow?.lat !== null && activeBranchRow.lat !== ""
+          ? Number(activeBranchRow.lat)
+          : NaN;
+      const canonicalLng =
+        activeBranchRow?.lng !== undefined && activeBranchRow?.lng !== null && activeBranchRow.lng !== ""
+          ? Number(activeBranchRow.lng)
+          : NaN;
+      const hasCanonicalStoreGps =
+        Number.isFinite(canonicalLat) &&
+        Number.isFinite(canonicalLng) &&
+        !(canonicalLat === 0 && canonicalLng === 0);
+
+      if (hasCanonicalStoreGps) {
+        setStoreCoords({ lat: canonicalLat, lng: canonicalLng });
+      } else if (activeStoreId) {
         const receiptRes = await fetch(`/api/v1/stores/${activeStoreId}/receipt`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -571,7 +594,7 @@ export default function OnlineStoreDeliveryMapPage() {
             contact?.storeLongitude !== undefined && contact?.storeLongitude !== null
               ? Number(contact.storeLongitude)
               : NaN;
-          if (Number.isFinite(latNum) && Number.isFinite(lngNum)) {
+          if (Number.isFinite(latNum) && Number.isFinite(lngNum) && !(latNum === 0 && lngNum === 0)) {
             setStoreCoords({ lat: latNum, lng: lngNum });
           }
         }

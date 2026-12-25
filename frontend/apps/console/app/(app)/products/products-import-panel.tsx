@@ -570,10 +570,10 @@ export function BulkProductImportPanel({
           <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px] font-semibold uppercase tracking-wider text-ink">
-                Supported 33-Field Product Master Columns
+                Supported 34-Field Product Master Columns
               </span>
               <span className="text-[11px] text-muted">
-                All optional columns degrade gracefully; CGST + SGST auto-sum to GST %
+                All optional columns degrade gracefully; GST supports 0–40% (CGST + SGST auto-sum) plus optional cess_rate (0–100%)
               </span>
             </div>
             <div className="grid gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
@@ -590,9 +590,9 @@ export function BulkProductImportPanel({
                 </p>
               </div>
               <div className="rounded-lg border border-line/70 bg-surface p-2">
-                <p className="font-semibold text-ink">Pricing &amp; GST</p>
+                <p className="font-semibold text-ink">Pricing &amp; GST (0–40%)</p>
                 <p className="mt-1 font-mono leading-relaxed text-muted">
-                  selling_price, mrp, cost, gst_rate, cgst_rate, sgst_rate, hsn
+                  selling_price, mrp, cost, gst_rate, cess_rate (optional), cgst_rate, sgst_rate, hsn
                 </p>
               </div>
               <div className="rounded-lg border border-line/70 bg-surface p-2">

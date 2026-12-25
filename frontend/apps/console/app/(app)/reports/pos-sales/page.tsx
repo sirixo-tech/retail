@@ -2,7 +2,7 @@
 
 import { formatInr } from "@selfx/types";
 import { CloudOff, DollarSign, Info, ShoppingCart, Users, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KpiTile,
   ReportDataTable,
@@ -11,6 +11,7 @@ import {
   SimpleDonutChart,
   useReportContext,
 } from "../components/report-shell";
+import type { ReportExportPayload } from "../report-export";
 
 export default function PosSalesReportPage() {
   const ctx = useReportContext();
@@ -49,6 +50,78 @@ export default function PosSalesReportPage() {
 
   const k = data?.kpis ?? {};
 
+  const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
+    if (!data) return null;
+    const sections: ReportExportPayload["sections"] = [
+      {
+        heading: "Totals by Seller",
+        headers: ["Seller", "Sales", "Total", "Paid", "Due"],
+        rows: (data.by_seller ?? []).map((s: any) => [
+          String(s.cashier_name ?? "—"),
+          String(s.sales_count ?? 0),
+          formatInr(s.total_paise ?? 0),
+          formatInr(s.paid_paise ?? 0),
+          formatInr(s.due_paise ?? 0),
+        ]),
+      },
+      {
+        heading: "POS Sales Transactions",
+        headers: [
+          "Date",
+          "Reference",
+          "Offline Synced",
+          "Cashier",
+          "Terminal",
+          "Customer",
+          "Location",
+          "Total",
+          "Paid",
+          "Due",
+          "Payments",
+        ],
+        rows: (data.rows ?? []).map((r: any) => [
+          String(r.date ?? "—"),
+          String(r.reference ?? "—"),
+          r.is_offline_synced ? "Yes" : "No",
+          String(r.cashier_name ?? "—"),
+          String(r.terminal_name ?? "—"),
+          String(r.customer_name ?? "—"),
+          String(r.warehouse_name ?? "—"),
+          formatInr(r.total_paise ?? 0),
+          formatInr(r.paid_paise ?? 0),
+          formatInr(r.due_paise ?? 0),
+          (r.payments ?? [])
+            .map((p: any) => `${String(p.method ?? "").toUpperCase()} ${formatInr(p.amount_paise ?? 0)}`)
+            .join("; "),
+        ]),
+      },
+    ];
+    if (subTab === "hourly" && Array.isArray(data.by_hour) && data.by_hour.length > 0) {
+      sections.unshift({
+        heading: "POS Sales by Hour",
+        headers: ["Hour", "Sales Count", "Total"],
+        rows: data.by_hour.map((h: any) => [
+          String(h.label ?? `${h.hour}:00`),
+          String(h.sales_count ?? 0),
+          formatInr(h.total_paise ?? 0),
+        ]),
+      });
+    }
+    const filterSummary = [`Tab: ${subTab}`];
+    if (paymentMode) filterSummary.push(`Payment Mode: ${paymentMode}`);
+    if (selectedCashier) filterSummary.push(`Cashier: ${selectedCashier}`);
+    return {
+      filterSummary,
+      kpis: [
+        { label: "Sales", value: String(k.sales_count ?? 0) },
+        { label: "Total Sales", value: formatInr(k.total_sales_paise ?? 0) },
+        { label: "Total Paid", value: formatInr(k.total_paid_paise ?? 0) },
+        { label: "Sellers", value: `${k.sellers_count ?? 0} (${k.offline_synced_count ?? 0} offline synced)` },
+      ],
+      sections,
+    };
+  }, [data, k, subTab, paymentMode, selectedCashier]);
+
   return (
     <ReportShell
       title="POS Sales Report"
@@ -58,6 +131,7 @@ export default function PosSalesReportPage() {
       error={error}
       onRefresh={() => void load()}
       ctx={ctx}
+      exportPayload={exportPayload}
       extraFilters={
         <select
           value={paymentMode}

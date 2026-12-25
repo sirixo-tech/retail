@@ -68,6 +68,12 @@ class OpeningStockController extends Controller
 
             return ApiResponse::ok($result, 201);
         } catch (RuntimeException $e) {
+            if (str_starts_with($e->getMessage(), 'entitlement.')) {
+                [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+
+                return ApiResponse::error($code, $msg, 422, ['feature' => 'limit.products']);
+            }
+
             return ApiResponse::error('opening_stock.failed', $e->getMessage(), 422);
         }
     }

@@ -6,6 +6,7 @@ namespace App\Modules\Tenancy\Http\Controllers;
 
 use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -84,47 +85,90 @@ class OrganizationTeamController
         }
 
         $email = strtolower(trim($data['email']));
-        if (User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
-            return ApiResponse::error('validation.failed', 'That email address is already registered.', 422);
+        $actorId = $request->user()?->id;
+
+        $txResult = DB::transaction(function () use ($org, $data, $email, $actorId): array {
+            DB::table('tenants')->where('id', $org->id)->lockForUpdate()->first();
+
+            $limit = app(Entitlement::class)->enforcedLimit((string) $org->id, 'limit.staff');
+            if ($limit !== null) {
+                $count = StaffProfile::query()->where('tenant_id', $org->id)->count();
+                if ($count >= $limit) {
+                    return [
+                        'error' => 'entitlement.limit_exceeded',
+                        'message' => 'The plan has no room for another staff member.',
+                        'status' => 422,
+                        'meta' => [
+                            'feature' => 'limit.staff',
+                            'limit' => $limit,
+                        ],
+                    ];
+                }
+            }
+
+            if (User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
+                return [
+                    'error' => 'validation.failed',
+                    'message' => 'That email address is already registered.',
+                    'status' => 422,
+                ];
+            }
+
+            $userId = (string) Str::uuid7();
+            $user = new User;
+            $user->id = $userId;
+            $user->name = trim($data['name']);
+            $user->email = $email;
+            $user->phone_e164 = ! empty($data['phone']) ? trim((string) $data['phone']) : null;
+            $user->password = Hash::make($data['password']);
+            $user->kind = 'staff';
+            $user->status = 'active';
+            $user->must_change_password = false;
+            $user->save();
+
+            $profileId = (string) Str::uuid7();
+            $roleMeta = self::ORG_ROLES[$data['role']];
+
+            DB::table('staff_profiles')->insert([
+                'id' => $profileId,
+                'tenant_id' => $org->id,
+                'user_id' => $userId,
+                'display_name' => $roleMeta['label'],
+                'status' => 'active',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $this->assignRoleToUser($org->id, $userId, $data['role']);
+
+            // Persist explicit org role key on org settings map so custom governance roles always display cleanly
+            $freshOrg = Tenant::query()->find($org->id);
+            $settings = is_array($freshOrg?->settings) ? $freshOrg->settings : (is_array($org->settings) ? $org->settings : []);
+            $settings['hq_roles'][$userId] = $data['role'];
+            if ($freshOrg) {
+                $freshOrg->settings = $settings;
+                $freshOrg->save();
+            } else {
+                $org->settings = $settings;
+                $org->save();
+            }
+
+            AuditLog::write($org->id, $actorId, 'organization.team_member_added', $userId, ['role' => $data['role']]);
+
+            return ['profile_id' => $profileId];
+        });
+
+        if (isset($txResult['error'])) {
+            return ApiResponse::error(
+                (string) $txResult['error'],
+                (string) $txResult['message'],
+                (int) $txResult['status'],
+                $txResult['meta'] ?? [],
+            );
         }
 
-        $userId = (string) Str::uuid7();
-        $user = new User;
-        $user->id = $userId;
-        $user->name = trim($data['name']);
-        $user->email = $email;
-        $user->phone_e164 = ! empty($data['phone']) ? trim((string) $data['phone']) : null;
-        $user->password = Hash::make($data['password']);
-        $user->kind = 'staff';
-        $user->status = 'active';
-        $user->must_change_password = false;
-        $user->save();
-
-        $profileId = (string) Str::uuid7();
-        $roleMeta = self::ORG_ROLES[$data['role']];
-
-        DB::table('staff_profiles')->insert([
-            'id' => $profileId,
-            'tenant_id' => $org->id,
-            'user_id' => $userId,
-            'display_name' => $roleMeta['label'],
-            'status' => 'active',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $this->assignRoleToUser($org->id, $userId, $data['role']);
-
-        // Persist explicit org role key on org settings map so custom governance roles always display cleanly
-        $settings = is_array($org->settings) ? $org->settings : [];
-        $settings['hq_roles'][$userId] = $data['role'];
-        $org->settings = $settings;
-        $org->save();
-
-        AuditLog::write($org->id, $request->user()?->id, 'organization.team_member_added', $userId, ['role' => $data['role']]);
-
         $payload = $this->buildPayload($org->fresh());
-        $payload['created_id'] = $profileId;
+        $payload['created_id'] = (string) $txResult['profile_id'];
 
         return ApiResponse::ok($payload, 201);
     }

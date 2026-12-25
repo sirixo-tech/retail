@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -863,24 +863,19 @@ export function OrganizationStoresManager({
                         {group.items.map((perm) => {
                           const checked = draftPerms.includes(perm.key);
                           return (
-                            <label
+                            <SettingsToggleRow
                               key={perm.key}
-                              className="flex items-center gap-2.5 rounded-lg border border-line/80 bg-surface px-3 py-2 text-xs font-medium text-ink cursor-pointer hover:bg-bg"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setDraftPerms((p) => Array.from(new Set([...p, perm.key])));
-                                  } else {
-                                    setDraftPerms((p) => p.filter((k) => k !== perm.key));
-                                  }
-                                }}
-                                className="h-4 w-4 rounded accent-[var(--accent)]"
-                              />
-                              <span>{perm.label}</span>
-                            </label>
+                              compact
+                              title={perm.label}
+                              checked={checked}
+                              onChange={(nextChecked) => {
+                                if (nextChecked) {
+                                  setDraftPerms((p) => Array.from(new Set([...p, perm.key])));
+                                } else {
+                                  setDraftPerms((p) => p.filter((k) => k !== perm.key));
+                                }
+                              }}
+                            />
                           );
                         })}
                       </div>
@@ -940,33 +935,28 @@ export function OrganizationStoresManager({
                     const expanded = Boolean(expandedCatIds[cat.id]);
                     return (
                       <div key={cat.id} className="rounded-xl border border-line bg-surface overflow-hidden">
-                        <div className="flex items-center justify-between px-4 py-3">
-                          <label className="flex items-center gap-3 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={catLocked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setDraftLockedCats((p) => Array.from(new Set([...p, cat.id])));
-                                } else {
-                                  setDraftLockedCats((p) => p.filter((c) => c !== cat.id));
-                                }
-                              }}
-                              className="h-4 w-4 rounded accent-[var(--accent)]"
-                            />
-                            <div>
-                              <p className="text-[13px] font-semibold text-ink">{cat.name}</p>
-                              <p className="text-xs text-muted">
-                                Lock all items in this category ({catItems.length})
-                              </p>
-                            </div>
-                          </label>
+                        <div className="flex items-center justify-between gap-2 pr-3">
+                          <SettingsToggleRow
+                            compact
+                            title={cat.name}
+                            description={`Lock all items in this category (${catItems.length})`}
+                            checked={catLocked}
+                            onChange={(nextChecked) => {
+                              if (nextChecked) {
+                                setDraftLockedCats((p) => Array.from(new Set([...p, cat.id])));
+                              } else {
+                                setDraftLockedCats((p) => p.filter((c) => c !== cat.id));
+                              }
+                            }}
+                            className="border-0 rounded-none bg-transparent flex-1"
+                          />
                           <button
                             type="button"
                             onClick={() =>
                               setExpandedCatIds((p) => ({ ...p, [cat.id]: !p[cat.id] }))
                             }
-                            className="rounded-lg p-1 text-muted hover:bg-bg cursor-pointer"
+                            aria-label={expanded ? `Collapse ${cat.name}` : `Expand ${cat.name}`}
+                            className="rounded-lg p-1.5 text-muted hover:bg-bg cursor-pointer shrink-0"
                           >
                             <ChevronDown
                               size={16}
@@ -980,35 +970,35 @@ export function OrganizationStoresManager({
                             {catItems.map((it) => {
                               const itemLocked = catLocked || draftLockedItems.includes(it.id);
                               return (
-                                <label
+                                <SettingsToggleRow
                                   key={it.id}
-                                  className="flex items-center justify-between px-5 py-2.5 text-xs cursor-pointer hover:bg-bg/70"
-                                >
-                                  <div className="flex items-center gap-2.5">
-                                    <input
-                                      type="checkbox"
-                                      disabled={catLocked}
-                                      checked={itemLocked}
-                                      onChange={(e) => {
-                                        if (e.target.checked) {
-                                          setDraftLockedItems((p) =>
-                                            Array.from(new Set([...p, it.id])),
-                                          );
-                                        } else {
-                                          setDraftLockedItems((p) =>
-                                            p.filter((id) => id !== it.id),
-                                          );
-                                        }
-                                      }}
-                                      className="h-4 w-4 rounded accent-[var(--accent)]"
-                                    />
-                                    <span className="font-medium text-ink">{it.name}</span>
-                                    <span className="font-mono text-[11px] text-muted">{it.sku}</span>
-                                  </div>
-                                  <span className="num font-semibold text-ink">
-                                    {formatInr(it.selling_price_paise)}
-                                  </span>
-                                </label>
+                                  compact
+                                  disabled={catLocked}
+                                  title={
+                                    <span className="inline-flex flex-wrap items-center gap-2 text-xs">
+                                      <span className="font-medium text-ink">{it.name}</span>
+                                      <span className="font-mono text-[11px] text-muted">{it.sku}</span>
+                                    </span>
+                                  }
+                                  badge={
+                                    <span className="num text-xs font-semibold text-ink">
+                                      {formatInr(it.selling_price_paise)}
+                                    </span>
+                                  }
+                                  checked={itemLocked}
+                                  onChange={(nextChecked) => {
+                                    if (nextChecked) {
+                                      setDraftLockedItems((p) =>
+                                        Array.from(new Set([...p, it.id])),
+                                      );
+                                    } else {
+                                      setDraftLockedItems((p) =>
+                                        p.filter((id) => id !== it.id),
+                                      );
+                                    }
+                                  }}
+                                  className="border-0 rounded-none bg-transparent pl-5"
+                                />
                               );
                             })}
                           </div>
@@ -1034,29 +1024,25 @@ export function OrganizationStoresManager({
                           {uncatItems.map((it) => {
                             const locked = draftLockedItems.includes(it.id);
                             return (
-                              <label
+                              <SettingsToggleRow
                                 key={it.id}
-                                className="flex items-center justify-between px-4 py-2.5 text-xs cursor-pointer hover:bg-bg/50"
-                              >
-                                <div className="flex items-center gap-2.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={locked}
-                                    onChange={(e) => {
-                                      if (e.target.checked) {
-                                        setDraftLockedItems((p) => Array.from(new Set([...p, it.id])));
-                                      } else {
-                                        setDraftLockedItems((p) => p.filter((id) => id !== it.id));
-                                      }
-                                    }}
-                                    className="h-4 w-4 rounded accent-[var(--accent)]"
-                                  />
-                                  <span className="font-medium text-ink">{it.name}</span>
-                                </div>
-                                <span className="num font-semibold text-ink">
-                                  {formatInr(it.selling_price_paise)}
-                                </span>
-                              </label>
+                                compact
+                                title={<span className="text-xs font-medium text-ink">{it.name}</span>}
+                                badge={
+                                  <span className="num text-xs font-semibold text-ink">
+                                    {formatInr(it.selling_price_paise)}
+                                  </span>
+                                }
+                                checked={locked}
+                                onChange={(nextChecked) => {
+                                  if (nextChecked) {
+                                    setDraftLockedItems((p) => Array.from(new Set([...p, it.id])));
+                                  } else {
+                                    setDraftLockedItems((p) => p.filter((id) => id !== it.id));
+                                  }
+                                }}
+                                className="border-0 rounded-none bg-transparent"
+                              />
                             );
                           })}
                         </div>

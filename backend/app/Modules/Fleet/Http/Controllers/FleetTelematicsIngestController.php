@@ -256,6 +256,16 @@ class FleetTelematicsIngestController
                 return ApiResponse::error('telematics.unauthorized', 'Invalid or disabled GPS device token.', 401);
             }
 
+            // B-HIGH-32: Strictly enforce configured device auth_mode (fail-closed)
+            $deviceAuthMode = strtolower(trim((string) ($device->auth_mode ?: 'device_token')));
+            if ($deviceAuthMode !== 'device_token') {
+                return ApiResponse::error(
+                    'telematics.auth_mode_mismatch',
+                    "This GPS device is configured for '{$deviceAuthMode}' authentication and rejects device token requests.",
+                    401,
+                );
+            }
+
             // IMEI whitelist check when payload provides an IMEI
             if ($imei !== '' && strcasecmp($imei, (string) $device->imei) !== 0) {
                 return ApiResponse::error('telematics.imei_mismatch', 'Device IMEI does not match the presented device token.', 403);
@@ -281,7 +291,7 @@ class FleetTelematicsIngestController
             $rawBody = (string) $request->getContent();
             $signedBase = "{$tsHeader}.{$rawBody}";
 
-            // Try device-level secret first if IMEI matches a registered device
+            // Resolve registered device by IMEI (scoped to tenant header when supplied)
             $device = null;
             if ($imei !== '') {
                 $device = $this->tenantContext->withoutTenantScope(static function () use ($imei, $tenantHeader): ?FleetGpsDevice {
@@ -296,33 +306,57 @@ class FleetTelematicsIngestController
                 });
             }
 
-            if ($device && ! empty($device->webhook_secret_encrypted)) {
-                try {
-                    $deviceSecret = Crypt::decryptString((string) $device->webhook_secret_encrypted);
-                    if ($this->verifyHmac($sigHeader, $signedBase, $deviceSecret)) {
-                        $res = $this->tenantContext->actingAsTenant((string) $device->tenant_id, function () use ($device, $ping, $request): array {
-                            return $this->processor->processHardwarePing($device, $ping, $request->ip());
-                        });
+            // B-HIGH-32: When IMEI belongs to a registered device, enforce its configured auth_mode strictly (fail-closed)
+            if ($device) {
+                $deviceAuthMode = strtolower(trim((string) ($device->auth_mode ?: 'device_token')));
 
-                        return ApiResponse::ok($res);
+                if ($deviceAuthMode === 'hmac_sha256') {
+                    if (empty($device->webhook_secret_encrypted)) {
+                        return ApiResponse::error('telematics.invalid_signature', 'Device HMAC secret is not configured.', 401);
                     }
-                } catch (\Throwable) {
-                    // Fall through to tenant-level secret check
+                    try {
+                        $deviceSecret = Crypt::decryptString((string) $device->webhook_secret_encrypted);
+                    } catch (\Throwable) {
+                        return ApiResponse::error('telematics.invalid_signature', 'Unable to verify device HMAC secret.', 401);
+                    }
+                    if (! $this->verifyHmac($sigHeader, $signedBase, $deviceSecret)) {
+                        return ApiResponse::error('telematics.invalid_signature', 'Invalid HMAC-SHA256 telematics signature.', 401);
+                    }
+
+                    $res = $this->tenantContext->actingAsTenant((string) $device->tenant_id, function () use ($device, $ping, $request): array {
+                        return $this->processor->processHardwarePing($device, $ping, $request->ip());
+                    });
+
+                    return ApiResponse::ok($res);
                 }
+
+                if ($deviceAuthMode === 'tenant_webhook_imei') {
+                    if ($tenantHeader === '' || ! Str::isUuid($tenantHeader) || (string) $device->tenant_id !== $tenantHeader) {
+                        return ApiResponse::error('telematics.invalid_signature', 'Valid X-SelfX-Tenant header is required for tenant webhook authentication.', 401);
+                    }
+                    $tenantSecret = $this->resolveTenantWebhookSecret($tenantHeader);
+                    if ($tenantSecret === null || ! $this->verifyHmac($sigHeader, $signedBase, $tenantSecret)) {
+                        return ApiResponse::error('telematics.invalid_signature', 'Invalid HMAC-SHA256 telematics signature.', 401);
+                    }
+
+                    $res = $this->tenantContext->actingAsTenant($tenantHeader, function () use ($device, $ping, $request): array {
+                        return $this->processor->processHardwarePing($device, $ping, $request->ip());
+                    });
+
+                    return ApiResponse::ok($res);
+                }
+
+                return ApiResponse::error(
+                    'telematics.auth_mode_mismatch',
+                    "This GPS device is configured for '{$deviceAuthMode}' authentication and rejects HMAC requests.",
+                    401,
+                );
             }
 
-            // Tenant-level HMAC webhook secret (enables auto-detection of unpaired IMEIs!)
+            // Unpaired device path: Tenant-level HMAC webhook secret enables auto-detection of unpaired IMEIs
             if ($tenantHeader !== '' && Str::isUuid($tenantHeader)) {
                 $tenantSecret = $this->resolveTenantWebhookSecret($tenantHeader);
                 if ($tenantSecret !== null && $this->verifyHmac($sigHeader, $signedBase, $tenantSecret)) {
-                    if ($device && (string) $device->tenant_id === $tenantHeader) {
-                        $res = $this->tenantContext->actingAsTenant($tenantHeader, function () use ($device, $ping, $request): array {
-                            return $this->processor->processHardwarePing($device, $ping, $request->ip());
-                        });
-
-                        return ApiResponse::ok($res);
-                    }
-
                     if ($imei === '') {
                         return ApiResponse::error('telematics.missing_imei', 'IMEI is required for tenant-level telematics ingestion.', 422);
                     }

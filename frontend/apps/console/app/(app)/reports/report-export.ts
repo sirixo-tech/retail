@@ -95,8 +95,19 @@ function escapeXml(raw: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function csvCell(val: string): string {
+const FORMULA_INJECTION_RE = /^[=+\-@\t\r]/;
+
+/**
+ * Neutralizes spreadsheet formula injection (CSV & Excel SpreadsheetML)
+ * by prefixing cells beginning with =, +, -, @, tab, or CR with a single quote.
+ */
+export function sanitizeSpreadsheetCell(val: string | number | null | undefined): string {
   const s = String(val ?? "");
+  return FORMULA_INJECTION_RE.test(s) ? `'${s}` : s;
+}
+
+function csvCell(val: string): string {
+  const s = sanitizeSpreadsheetCell(val);
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -292,7 +303,7 @@ export function exportReportToExcel(payload: ReportExportPayload): boolean {
       .map((c) => {
         const num = c.numeric ? parseRawNumber(c.value) : null;
         const type = num !== null ? "Number" : "String";
-        const data = num !== null ? String(num) : escapeXml(c.value);
+        const data = num !== null ? String(num) : escapeXml(sanitizeSpreadsheetCell(c.value));
         const styleAttr = c.style ? ` ss:StyleID="${c.style}"` : "";
         return `<Cell${styleAttr}><Data ss:Type="${type}">${data}</Data></Cell>`;
       })

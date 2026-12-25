@@ -1,5 +1,6 @@
 "use client";
 
+import { useBrandConfig } from "@selfx/ui";
 import { CheckCircle2, Mail, MessageSquare, Phone, Store } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -210,6 +211,7 @@ function SocialIconsStrip({
 
 export interface StorefrontFooterProps {
   onlineSettings?: Record<string, any> | null;
+  brandConfig?: { powered_by_visible?: boolean | null; app_name?: string | null } | null;
   themeVariant: "default" | "technova" | "freshmart" | "littlejoy";
   displayStoreName: string;
   logoUrl?: string;
@@ -229,6 +231,7 @@ export interface StorefrontFooterProps {
 
 export function StorefrontFooter({
   onlineSettings,
+  brandConfig,
   themeVariant,
   displayStoreName,
   logoUrl,
@@ -245,9 +248,16 @@ export function StorefrontFooter({
   onOpenSupport,
   onOpenPolicy,
 }: StorefrontFooterProps) {
+  const globalBrand = useBrandConfig();
   const tf = (onlineSettings?.topbarFooter ?? {}) as Record<string, any>;
   // Strictly hide footer across ALL 4 themes when showFooter === false
   if (tf.showFooter === false) return null;
+
+  const whiteLabelPoweredByHidden =
+    brandConfig?.powered_by_visible === false ||
+    (onlineSettings as any)?.brand_config?.powered_by_visible === false ||
+    globalBrand.powered_by_visible === false;
+  const showPoweredBy = !whiteLabelPoweredByHidden && tf.showPoweredBy !== false;
 
   const contact = (onlineSettings?.contact ?? {}) as Record<string, any>;
   const socialRaw = (onlineSettings?.social ?? onlineSettings?.socialLinks ?? null) as StorefrontSocialLinks | null;
@@ -651,7 +661,7 @@ export function StorefrontFooter({
               {tf.footerCopyrightText ||
                 `© ${new Date().getFullYear()} ${displayStoreName}. All rights reserved.`}
             </p>
-            {tf.showPoweredBy !== false ? (
+            {showPoweredBy ? (
               <p className="text-[11px]">
                 {tf.poweredByText || "Powered by Selfx Retail Enterprise Engine"}
               </p>

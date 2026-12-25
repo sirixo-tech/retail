@@ -1,7 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -24,7 +24,6 @@ import {
   Search,
   ShieldAlert,
   Sliders,
-  Sparkles,
   Tag,
   Trash2,
   Usb,
@@ -1378,7 +1377,7 @@ export default function BarcodesAndLabelsStudioPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-muted">
-              <Sparkles className="size-4 text-accent" />
+              <Wand2 className="size-4 text-accent" />
               <span>GS1 Server Generator</span>
             </div>
 
@@ -1628,16 +1627,13 @@ export default function BarcodesAndLabelsStudioPage() {
             </div>
 
             {/* Content Toggles */}
-            <div className="border-t border-line pt-3.5 space-y-3 text-[12.5px]">
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-ink">Store Name Header</span>
-                <input
-                  type="checkbox"
-                  checked={showStoreName}
-                  onChange={(e) => setShowStoreName(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+            <div className="border-t border-line pt-3.5 space-y-2.5 text-[12.5px]">
+              <SettingsToggleRow
+                compact
+                title="Store Name Header"
+                checked={showStoreName}
+                onChange={setShowStoreName}
+              />
               {showStoreName ? (
                 <input
                   type="text"
@@ -1648,35 +1644,26 @@ export default function BarcodesAndLabelsStudioPage() {
                 />
               ) : null}
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-ink">MRP &amp; Selling Price</span>
-                <input
-                  type="checkbox"
-                  checked={showMrp}
-                  onChange={(e) => setShowMrp(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+              <SettingsToggleRow
+                compact
+                title="MRP & Selling Price"
+                checked={showMrp}
+                onChange={setShowMrp}
+              />
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-ink">&ldquo;SAVE ₹X&rdquo; Savings Badge</span>
-                <input
-                  type="checkbox"
-                  checked={showDiscount}
-                  onChange={(e) => setShowDiscount(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+              <SettingsToggleRow
+                compact
+                title="“SAVE ₹X” Savings Badge"
+                checked={showDiscount}
+                onChange={setShowDiscount}
+              />
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-ink">Packed Date (PKD)</span>
-                <input
-                  type="checkbox"
-                  checked={showPackedDate}
-                  onChange={(e) => setShowPackedDate(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+              <SettingsToggleRow
+                compact
+                title="Packed Date (PKD)"
+                checked={showPackedDate}
+                onChange={setShowPackedDate}
+              />
               {showPackedDate ? (
                 <input
                   type="date"
@@ -1686,18 +1673,17 @@ export default function BarcodesAndLabelsStudioPage() {
                 />
               ) : null}
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                  <Calendar className="size-3.5 text-muted" />
-                  Batch # / Mfg / Expiry Date
-                </span>
-                <input
-                  type="checkbox"
-                  checked={showBatchExpiry}
-                  onChange={(e) => setShowBatchExpiry(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+              <SettingsToggleRow
+                compact
+                title={
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="size-3.5 text-muted" />
+                    <span>Batch # / Mfg / Expiry Date</span>
+                  </span>
+                }
+                checked={showBatchExpiry}
+                onChange={setShowBatchExpiry}
+              />
               {showBatchExpiry ? (
                 <div className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-bg/50 p-2.5">
                   <label className="space-y-1">
@@ -1731,15 +1717,12 @@ export default function BarcodesAndLabelsStudioPage() {
                 </div>
               ) : null}
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-ink">FSSAI License Number</span>
-                <input
-                  type="checkbox"
-                  checked={showFssai}
-                  onChange={(e) => setShowFssai(e.target.checked)}
-                  className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                />
-              </label>
+              <SettingsToggleRow
+                compact
+                title="FSSAI License Number"
+                checked={showFssai}
+                onChange={setShowFssai}
+              />
               {showFssai ? (
                 <input
                   type="text"

@@ -10,6 +10,7 @@ use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -61,6 +62,9 @@ class OrganizationBannerController
 
         $maxOrder = (int) DB::table('organization_banners')->where('tenant_id', $org->id)->max('sort_order');
         $id = (string) Str::uuid7();
+        $orgTz = self::resolveOrganizationTimezone($org);
+        $startsAt = self::normalizeScheduleBoundary($data['starts_at'] ?? null, $orgTz, false);
+        $endsAt = self::normalizeScheduleBoundary($data['ends_at'] ?? null, $orgTz, true);
 
         DB::table('organization_banners')->insert([
             'id' => $id,
@@ -72,8 +76,8 @@ class OrganizationBannerController
             'cta_url' => isset($data['cta_url']) ? (trim((string) $data['cta_url']) ?: null) : null,
             'target_tenant_id' => $targetTenantId,
             'sort_order' => $maxOrder + 1,
-            'starts_at' => $data['starts_at'] ?? null,
-            'ends_at' => $data['ends_at'] ?? null,
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
             'is_active' => (bool) ($data['is_active'] ?? true),
             'created_at' => now(),
             'updated_at' => now(),
@@ -128,6 +132,18 @@ class OrganizationBannerController
             }
         }
 
+        $orgTz = self::resolveOrganizationTimezone($org);
+        $startsAt = array_key_exists('starts_at', $data)
+            ? self::normalizeScheduleBoundary($data['starts_at'], $orgTz, false)
+            : $existing->starts_at;
+        $endsAt = array_key_exists('ends_at', $data)
+            ? self::normalizeScheduleBoundary($data['ends_at'], $orgTz, true)
+            : $existing->ends_at;
+
+        if ($startsAt !== null && $endsAt !== null && Carbon::parse($endsAt, 'UTC')->lt(Carbon::parse($startsAt, 'UTC'))) {
+            return ApiResponse::error('validation.failed', 'The end date must be on or after the start date.', 422);
+        }
+
         DB::table('organization_banners')
             ->where('tenant_id', $org->id)
             ->where('id', $bannerId)
@@ -138,8 +154,8 @@ class OrganizationBannerController
                 'cta_label' => array_key_exists('cta_label', $data) ? (trim((string) ($data['cta_label'] ?? '')) ?: null) : $existing->cta_label,
                 'cta_url' => array_key_exists('cta_url', $data) ? (trim((string) ($data['cta_url'] ?? '')) ?: null) : $existing->cta_url,
                 'target_tenant_id' => $targetTenantId,
-                'starts_at' => array_key_exists('starts_at', $data) ? $data['starts_at'] : $existing->starts_at,
-                'ends_at' => array_key_exists('ends_at', $data) ? $data['ends_at'] : $existing->ends_at,
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
                 'is_active' => array_key_exists('is_active', $data) ? (bool) $data['is_active'] : (bool) $existing->is_active,
                 'updated_at' => now(),
             ]);
@@ -293,6 +309,55 @@ class OrganizationBannerController
                 'slug' => (string) $m->slug,
             ])->values(),
         ];
+    }
+
+    public static function resolveOrganizationTimezone(Tenant $org): string
+    {
+        $settings = is_array($org->settings) ? $org->settings : [];
+        $candidates = [
+            $settings['timezone'] ?? null,
+            $settings['general']['timezone'] ?? null,
+            $settings['tenant']['timezone'] ?? null,
+            $settings['storefront']['timezone'] ?? null,
+        ];
+
+        $validTimezones = timezone_identifiers_list();
+        foreach ($candidates as $candidate) {
+            $tz = trim((string) ($candidate ?? ''));
+            if ($tz !== '' && in_array($tz, $validTimezones, true)) {
+                return $tz;
+            }
+        }
+
+        $storeTz = trim((string) (DB::table('stores')->where('tenant_id', $org->id)->value('timezone') ?? ''));
+        if ($storeTz !== '' && in_array($storeTz, $validTimezones, true)) {
+            return $storeTz;
+        }
+
+        return 'Asia/Kolkata';
+    }
+
+    public static function normalizeScheduleBoundary(mixed $raw, string $tz, bool $isEnd): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $clean = trim((string) $raw);
+        if ($clean === '') {
+            return null;
+        }
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $clean) === 1) {
+            $dt = Carbon::createFromFormat('Y-m-d', $clean, $tz);
+
+            return ($isEnd ? $dt->endOfDay() : $dt->startOfDay())->utc()->toDateTimeString();
+        }
+
+        if (preg_match('/(Z|[+-]\d{2}:?\d{2})$/i', $clean) === 1) {
+            return Carbon::parse($clean)->utc()->toDateTimeString();
+        }
+
+        return Carbon::parse($clean, $tz)->utc()->toDateTimeString();
     }
 
     private function resolveOrg(Request $request): Tenant|JsonResponse
