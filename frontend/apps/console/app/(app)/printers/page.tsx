@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, PageHeader, confirmAction, useToast } from "@selfx/ui";
+import { Button, PageHeader, SettingsToggleRow, confirmAction, resolveBrandOrigin, useBrandConfig, useToast } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowRight,
@@ -213,6 +213,7 @@ function transportLabel(transport?: string): string {
 }
 
 export default function PrintersPage() {
+  const brand = useBrandConfig();
   const { showToast } = useToast();
   const [storeId, setStoreId] = useState<string | null>(null);
   const [storeName, setStoreName] = useState("");
@@ -1010,7 +1011,7 @@ export default function PrintersPage() {
     return () => clearInterval(timer);
   }, [storeId, effectiveAgentPaired, refreshAgent]);
 
-  const originForCli = domainOrigin || "https://your-store.selfx.in";
+  const originForCli = domainOrigin || resolveBrandOrigin(brand) || "https://retail.sirixo.com";
   const tokenForCli = storedDeviceToken || "<device_token>";
   const cliConfigureCmd = `selfx-print-agent configure --cloud ${originForCli} --token ${tokenForCli} --scope store`;
   const macPkgBuildCmd = `bash print-agent/installers/build-macos-pkg.sh --relay-addr 127.0.0.1:19100`;
@@ -2232,42 +2233,29 @@ export default function PrintersPage() {
                   <span>Options</span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-bg/50 px-3 py-2.5 text-xs font-semibold text-ink">
-                    <input
-                      type="checkbox"
-                      checked={active}
-                      onChange={() => setActive((v) => !v)}
-                      className="size-4 cursor-pointer rounded border-line accent-accent"
-                    />
-                    <span>Active</span>
-                  </label>
+                <SettingsToggleRow
+                  compact
+                  title="Printer Active"
+                  description="Enable this printer to receive print jobs from Print Agent and connected terminals."
+                  checked={active}
+                  onChange={setActive}
+                />
 
-                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-bg/50 px-3 py-2.5 text-xs font-semibold text-ink">
-                    <input
-                      type="checkbox"
-                      checked={isDefault}
-                      onChange={() => setIsDefault((v) => !v)}
-                      className="size-4 cursor-pointer rounded border-line accent-accent"
-                    />
-                    <span>Default printer</span>
-                  </label>
-                </div>
+                <SettingsToggleRow
+                  compact
+                  title="Branch Default Receipt Printer"
+                  description="Use this device automatically for terminals that have no dedicated printer assigned."
+                  checked={isDefault}
+                  onChange={setIsDefault}
+                />
 
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-bg/50 px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    checked={posReceipt}
-                    onChange={() => setPosReceipt((v) => !v)}
-                    className="mt-0.5 size-4 cursor-pointer rounded border-line accent-accent"
-                  />
-                  <div>
-                    <div className="text-xs font-semibold text-ink">POS &amp; Kiosk customer receipts</div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-muted">
-                      Assign POS counters and Kiosks below so each terminal prints to this device. Unassigned terminals use the branch default receipt printer.
-                    </p>
-                  </div>
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Enable Customer Receipt Printing"
+                  description="Allow POS registers and Kiosk stations to route customer receipts to this printer."
+                  checked={posReceipt}
+                  onChange={setPosReceipt}
+                />
               </section>
 
               {/* Assignments: BOTH POS & Kiosk Terminals + Warehouse Departments */}
@@ -2293,57 +2281,50 @@ export default function PrintersPage() {
                       No POS or Kiosk terminals configured yet.
                     </div>
                   ) : (
-                    <div className="divide-y divide-line rounded-xl border border-line">
+                    <div className="space-y-2">
                       {terminals.map((t) => {
                         const checked = assignedTerminals.includes(t.id);
                         const onOther = t.receipt_printer_id && (!editing || t.receipt_printer_id !== editing.id);
                         const isKiosk = t.kind === "kiosk";
                         return (
-                          <label
+                          <SettingsToggleRow
                             key={t.id}
-                            className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs transition ${
-                              checked ? "bg-accent-soft/40" : "hover:bg-bg/50"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setAssignedTerminals((curr) =>
-                                    checked ? curr.filter((id) => id !== t.id) : [...curr, t.id],
-                                  )
-                                }
-                                className="size-4 cursor-pointer rounded border-line accent-accent"
-                              />
-                              <span className="truncate font-semibold text-ink">{t.name}</span>
-                              <span
-                                className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
-                                  isKiosk
-                                    ? "bg-accent-soft text-accent-strong"
-                                    : "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                                }`}
-                              >
-                                {isKiosk ? "Kiosk" : "POS"}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <span className="font-mono text-[11px] text-muted">{t.code}</span>
-                              {checked ? (
-                                <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                  Assigned
+                            compact
+                            title={t.name}
+                            description={`Code ${t.code} · Route customer receipts from this terminal directly to this printer.`}
+                            badge={
+                              <>
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                                    isKiosk
+                                      ? "bg-accent-soft text-accent-strong"
+                                      : "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
+                                  }`}
+                                >
+                                  {isKiosk ? "Kiosk" : "POS"}
                                 </span>
-                              ) : onOther ? (
-                                <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                                  On {t.receipt_printer?.name || "other"}
-                                </span>
-                              ) : (
-                                <span className="rounded-md bg-bg px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-                                  Default
-                                </span>
-                              )}
-                            </div>
-                          </label>
+                                {checked ? (
+                                  <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                    Assigned
+                                  </span>
+                                ) : onOther ? (
+                                  <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                    On {t.receipt_printer?.name || "other"}
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-bg px-2 py-0.5 text-[10.5px] font-semibold text-muted">
+                                    Default
+                                  </span>
+                                )}
+                              </>
+                            }
+                            checked={checked}
+                            onChange={(nextChecked) =>
+                              setAssignedTerminals((curr) =>
+                                nextChecked ? Array.from(new Set([...curr, t.id])) : curr.filter((id) => id !== t.id),
+                              )
+                            }
+                          />
                         );
                       })}
                     </div>
@@ -2361,61 +2342,54 @@ export default function PrintersPage() {
                       No warehouse departments yet.
                     </div>
                   ) : (
-                    <div className="divide-y divide-line rounded-xl border border-line">
+                    <div className="space-y-2">
                       {departments.map((d) => {
                         const checked = assignedDepartments.includes(d.id);
                         const onOther = d.printer_id && (!editing || d.printer_id !== editing.id);
                         return (
-                          <label
+                          <SettingsToggleRow
                             key={d.id}
-                            className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs transition ${
-                              checked ? "bg-sky-50/60 dark:bg-sky-950/25" : "hover:bg-bg/50"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setAssignedDepartments((curr) =>
-                                    checked ? curr.filter((id) => id !== d.id) : [...curr, d.id],
-                                  )
-                                }
-                                className="size-4 cursor-pointer rounded border-line accent-accent"
-                              />
-                              <div className="min-w-0">
-                                <div className="truncate font-semibold text-ink">{d.counter_name}</div>
-                                {d.name !== d.counter_name ? (
-                                  <div className="truncate text-[10.5px] text-muted">{d.name}</div>
+                            compact
+                            title={d.counter_name}
+                            description={
+                              d.name !== d.counter_name
+                                ? `${d.name} · Print fulfillment & packing tickets for this department on this printer.`
+                                : "Print fulfillment & packing tickets for this department on this printer."
+                            }
+                            badge={
+                              <>
+                                {!d.is_active ? (
+                                  <span className="rounded-md bg-bg px-1.5 py-0.5 text-[10px] text-muted">
+                                    Inactive
+                                  </span>
                                 ) : null}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {!d.is_active ? (
-                                <span className="rounded-md bg-bg px-1.5 py-0.5 text-[10px] text-muted">
-                                  Inactive
-                                </span>
-                              ) : null}
-                              {editing && d.backup_printer_id === editing.id && !checked ? (
-                                <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
-                                  Backup
-                                </span>
-                              ) : null}
-                              {checked ? (
-                                <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                  Assigned
-                                </span>
-                              ) : onOther ? (
-                                <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                                  On {d.printer?.name || "other"}
-                                </span>
-                              ) : (
-                                <span className="rounded-md bg-bg px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-                                  Idle
-                                </span>
-                              )}
-                            </div>
-                          </label>
+                                {editing && d.backup_printer_id === editing.id && !checked ? (
+                                  <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                                    Backup
+                                  </span>
+                                ) : null}
+                                {checked ? (
+                                  <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                    Assigned
+                                  </span>
+                                ) : onOther ? (
+                                  <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                    On {d.printer?.name || "other"}
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-bg px-2 py-0.5 text-[10.5px] font-semibold text-muted">
+                                    Idle
+                                  </span>
+                                )}
+                              </>
+                            }
+                            checked={checked}
+                            onChange={(nextChecked) =>
+                              setAssignedDepartments((curr) =>
+                                nextChecked ? Array.from(new Set([...curr, d.id])) : curr.filter((id) => id !== d.id),
+                              )
+                            }
+                          />
                         );
                       })}
                     </div>

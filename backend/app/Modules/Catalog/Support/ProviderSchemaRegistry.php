@@ -2,6 +2,8 @@
 
 namespace App\Modules\Catalog\Support;
 
+use App\Support\UrlResolver;
+
 class ProviderSchemaRegistry
 {
     /**
@@ -62,7 +64,7 @@ class ProviderSchemaRegistry
                 'rate_limit_note' => 'Wikimedia Robot Policy: descriptive User-Agent with contact URL/email required (~1 req/s).',
                 'notice' => null,
                 'fields' => [
-                    ['key' => 'user_agent', 'label' => 'User-Agent (with contact URL/email)', 'type' => 'text', 'required' => true, 'placeholder' => 'SelfX-RetailCatalog/2.0 (https://selfx.in; ops@selfx.in)'],
+                    ['key' => 'user_agent', 'label' => 'User-Agent (with contact URL/email)', 'type' => 'text', 'required' => true, 'placeholder' => self::defaultUserAgentPlaceholder(true)],
                     ['key' => 'language', 'label' => 'Label Language (ISO 639-1)', 'type' => 'text', 'default' => 'en', 'placeholder' => 'en'],
                     ['key' => 'batch_chunk_size', 'label' => 'Items per Pull (10–100)', 'type' => 'select', 'options' => ['10', '25', '50', '100'], 'default' => '25'],
                     ['key' => 'require_image', 'label' => 'Only import items with Wikimedia image', 'type' => 'boolean', 'default' => false],
@@ -179,7 +181,7 @@ class ProviderSchemaRegistry
         bool $includeIngredients,
     ): array {
         $fields = [
-            ['key' => 'user_agent', 'label' => 'User-Agent (with contact email)', 'type' => 'text', 'required' => true, 'placeholder' => 'SelfX-RetailCatalog/2.0 (ops@selfx.in)'],
+            ['key' => 'user_agent', 'label' => 'User-Agent (with contact email)', 'type' => 'text', 'required' => true, 'placeholder' => self::defaultUserAgentPlaceholder(false)],
             ['key' => 'country_tag', 'label' => 'Country / Market Filter', 'type' => 'select', 'options' => ['', 'en:india', 'en:united-states', 'en:united-kingdom', 'en:france', 'en:germany'], 'default' => 'en:india'],
             ['key' => 'category_tag', 'label' => 'Category Tag Filter (optional)', 'type' => 'text', 'default' => '', 'placeholder' => 'e.g. en:beverages, en:snacks'],
             ['key' => 'sort_by', 'label' => 'Sort Order', 'type' => 'select', 'options' => ['unique_scans_n', 'last_modified_t', 'popularity_key'], 'default' => 'unique_scans_n'],
@@ -216,5 +218,18 @@ class ProviderSchemaRegistry
             'notice' => null,
             'fields' => $fields,
         ];
+    }
+
+    private static function defaultUserAgentPlaceholder(bool $includeOrigin): string
+    {
+        $short = preg_replace('/[^A-Za-z0-9_-]/', '', (string) config('brand.short_name', 'SelfX')) ?: 'SelfX';
+        $email = trim((string) config('brand.support_email', 'support@sirixo.com')) ?: 'support@sirixo.com';
+        if ($includeOrigin) {
+            $origin = UrlResolver::canonicalPublicOrigin();
+
+            return "{$short}-RetailCatalog/2.0 ({$origin}; {$email})";
+        }
+
+        return "{$short}-RetailCatalog/2.0 ({$email})";
     }
 }

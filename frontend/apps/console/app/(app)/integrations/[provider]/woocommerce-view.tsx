@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 
 export interface WooIntegrationData {
   store?: { id: string; name: string; code: string };
@@ -677,26 +677,22 @@ export function WooCommerceIntegrationView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-slate-700">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoCreateProducts}
-                    onChange={(e) => setAutoCreateProducts(e.target.checked)}
-                    className="rounded border-slate-300 text-[#7c3aed]"
-                  />
-                  <span>Auto-create missing products in store catalog when pulling from WooCommerce</span>
-                </label>
+              <div className="space-y-2.5 pt-1">
+                <SettingsToggleRow
+                  compact
+                  title="Auto-Create Missing Store Products"
+                  description="Automatically create missing SKUs in your local store catalog when pulling products from WooCommerce."
+                  checked={autoCreateProducts}
+                  onChange={setAutoCreateProducts}
+                />
 
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={attachWpMedia}
-                    onChange={(e) => setAttachWpMedia(e.target.checked)}
-                    className="rounded border-slate-300 text-[#7c3aed]"
-                  />
-                  <span>Attach product images via WordPress Media Library API</span>
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Attach WordPress Media Library Images"
+                  description="Import and link product photos automatically via the WordPress Media Library API."
+                  checked={attachWpMedia}
+                  onChange={setAttachWpMedia}
+                />
               </div>
 
               <div>

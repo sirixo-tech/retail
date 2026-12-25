@@ -47,6 +47,7 @@ use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1808,6 +1809,12 @@ class SaleController
                 if (str_starts_with($e->getMessage(), 'gift_card.')) {
                     return ApiResponse::error($e->getMessage(), 'Gift card validation or redemption failed.', 422);
                 }
+                if (str_starts_with($e->getMessage(), 'validation.cod_min_order:')) {
+                    return ApiResponse::error('validation.cod_min_order', substr($e->getMessage(), strlen('validation.cod_min_order:')), 422);
+                }
+                if (str_starts_with($e->getMessage(), 'validation.cod_max_order:')) {
+                    return ApiResponse::error('validation.cod_max_order', substr($e->getMessage(), strlen('validation.cod_max_order:')), 422);
+                }
 
                 return ApiResponse::error('validation.failed', $e->getMessage(), 422);
             }
@@ -2030,7 +2037,8 @@ class SaleController
 
     private function safeStorefrontReturnUrl(Request $request, Store $store, string $slug, string $orderId, string $orderNumber): string
     {
-        $fallback = url("/{$slug}?payment_order_id={$orderId}&order_number=".rawurlencode($orderNumber));
+        $fallback = UrlResolver::storePublicUrl($slug, (string) $store->tenant_id)
+            .'?payment_order_id='.rawurlencode($orderId).'&order_number='.rawurlencode($orderNumber);
         $clientReturn = trim((string) $request->input('return_url', ''));
         if ($clientReturn === '' || ! preg_match('#^https?://#i', $clientReturn)) {
             return $fallback;
@@ -2040,30 +2048,38 @@ class SaleController
             return $fallback;
         }
 
-        $allowedHosts = array_filter([
-            strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST)),
+        $primaryDomain = UrlResolver::primaryDomain();
+        $storefrontDomain = UrlResolver::normalizeHost((string) config('brand.storefront_domain', $primaryDomain));
+        $allowedHosts = array_values(array_unique(array_filter([
+            strtolower((string) parse_url(UrlResolver::primaryOrigin(), PHP_URL_HOST)),
+            strtolower((string) parse_url(UrlResolver::storefrontUrl('', (string) $store->tenant_id), PHP_URL_HOST)),
+            $primaryDomain,
+            $storefrontDomain,
             strtolower((string) $request->getHost()),
-            'localhost',
-            '127.0.0.1',
-            'retail.sirixo.com',
-        ]);
+        ])));
+        if (app()->environment(['local', 'testing'])) {
+            $allowedHosts[] = 'localhost';
+            $allowedHosts[] = '127.0.0.1';
+        }
         $customDomainQuery = DB::table('tenants')->where('id', $store->tenant_id);
         if (Schema::hasColumn('tenants', 'custom_domain_verified_at')) {
             $customDomainQuery->whereNotNull('custom_domain_verified_at');
         }
         $customDomain = $customDomainQuery->value('custom_domain');
         if (is_string($customDomain) && trim($customDomain) !== '') {
-            $allowedHosts[] = strtolower(trim($customDomain));
+            $allowedHosts[] = UrlResolver::normalizeHost($customDomain);
         }
 
-        $isAllowed = in_array($parsedHost, $allowedHosts, true) || str_ends_with($parsedHost, '.sirixo.com');
+        $isAllowed = in_array($parsedHost, $allowedHosts, true)
+            || ($primaryDomain !== '' && str_ends_with($parsedHost, '.'.$primaryDomain))
+            || ($storefrontDomain !== '' && str_ends_with($parsedHost, '.'.$storefrontDomain));
         if (! $isAllowed) {
             return $fallback;
         }
 
         $join = str_contains($clientReturn, '?') ? '&' : '?';
 
-        return $clientReturn.$join.'payment_order_id='.$orderId.'&order_number='.rawurlencode($orderNumber);
+        return $clientReturn.$join.'payment_order_id='.rawurlencode($orderId).'&order_number='.rawurlencode($orderNumber);
     }
 
     private function authorizePublicOrderAccess(Request $request, string $orderId): ?JsonResponse
@@ -4885,8 +4901,26 @@ class SaleController
             $deliveryRow = Schema::hasTable('deliveries')
                 ? DB::table('deliveries')->where('order_id', $orderId)->first()
                 : null;
-            $otpEnabled = ($storeSettings['online_store']['delivery']['requireOtp'] ?? ($storeSettings['delivery']['require_otp'] ?? true)) !== false
-                || ($deliveryRow && ! empty($deliveryRow->otp_hash));
+            $onlineDeliveryCfg = is_array($storeSettings['online_store']['delivery'] ?? null)
+                ? $storeSettings['online_store']['delivery']
+                : [];
+            $legacyDeliveryCfg = is_array($storeSettings['delivery'] ?? null)
+                ? $storeSettings['delivery']
+                : [];
+            $legacyCodCfg = is_array($storeSettings['gateway_configs']['cod'] ?? null)
+                ? $storeSettings['gateway_configs']['cod']
+                : [];
+            // D3 / CRIT-30: Canonical online_store.delivery.requireOtp first, falling back non-destructively
+            // to legacy delivery.require_otp / gateway_configs.cod.require_otp when canonical key is unset.
+            if (array_key_exists('requireOtp', $onlineDeliveryCfg) && $onlineDeliveryCfg['requireOtp'] !== null) {
+                $otpEnabled = (bool) $onlineDeliveryCfg['requireOtp'];
+            } elseif (array_key_exists('require_otp', $legacyDeliveryCfg) && $legacyDeliveryCfg['require_otp'] !== null) {
+                $otpEnabled = (bool) $legacyDeliveryCfg['require_otp'];
+            } elseif (array_key_exists('require_otp', $legacyCodCfg) && $legacyCodCfg['require_otp'] !== null) {
+                $otpEnabled = (bool) $legacyCodCfg['require_otp'];
+            } else {
+                $otpEnabled = true;
+            }
 
             if ($otpEnabled) {
                 if ($providedOtp === '') {

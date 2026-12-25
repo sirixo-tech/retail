@@ -7,7 +7,7 @@
     },
     "servers": [
         {
-            "url": "http://localhost"
+            "url": "https://retail.sirixo.com"
         }
     ],
     "components": {
@@ -53428,7 +53428,7 @@
                                     },
                                     "credits_per_store": {
                                         "type": "integer",
-                                        "minimum": 10,
+                                        "minimum": -1,
                                         "maximum": 100000
                                     },
                                     "monthly_token_budget": {
@@ -88389,8 +88389,7 @@
                                         "maximum": 730
                                     },
                                     "aging_buckets": {
-                                        "type": "string",
-                                        "maxLength": 120
+                                        "type": "string"
                                     },
                                     "cost_valuation_method": {
                                         "type": "string"

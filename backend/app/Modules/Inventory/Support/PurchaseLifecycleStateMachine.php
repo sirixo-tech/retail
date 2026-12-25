@@ -5,6 +5,7 @@ namespace App\Modules\Inventory\Support;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Tenancy\Http\Controllers\TenantProfileController;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -278,7 +279,7 @@ class PurchaseLifecycleStateMachine
             $toggles = $matrix[$eventKey] ?? ['email' => true, 'sms' => true, 'whatsapp' => true];
 
             $notifySupplier = in_array($stage, ['po_created', 'quotation_accepted', 'payment_clearance', 'cancelled'], true);
-            $appUrl = rtrim((string) config('app.url', 'https://console.selfx.in'), '/');
+            $appUrl = UrlResolver::consoleUrl('', $tenantId);
             $poNum = (string) ($po->number ?? $po->id);
 
             $supplier = ! empty($po->supplier_id)

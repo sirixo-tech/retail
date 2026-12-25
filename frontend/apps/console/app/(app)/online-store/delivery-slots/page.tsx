@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, DatePicker, PageHeader, StatusBadge, TimePicker, notify } from "@selfx/ui";
+import { Button, DatePicker, PageHeader, SettingsToggleRow, StatusBadge, TimePicker, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   Calendar,
@@ -674,15 +674,12 @@ export default function OnlineStoreDeliverySlotsPage() {
                 />
               </div>
               <div className="sm:col-span-2 lg:col-span-4">
-                <label className="inline-flex items-center gap-2.5 text-[13px] font-medium text-ink/80 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={promiseExcludeWeekends}
-                    onChange={(e) => setPromiseExcludeWeekends(e.target.checked)}
-                    className="size-4 rounded border-line accent-accent cursor-pointer"
-                  />
-                  <span>Skip Saturdays &amp; Sundays when calculating estimated delivery dates</span>
-                </label>
+                <SettingsToggleRow
+                  title="Exclude Weekends from Delivery Estimates"
+                  description="Skip Saturdays and Sundays when computing day-based delivery promise dates on the storefront."
+                  checked={promiseExcludeWeekends}
+                  onChange={setPromiseExcludeWeekends}
+                />
               </div>
             </div>
           )}
@@ -1213,15 +1210,13 @@ export default function OnlineStoreDeliverySlotsPage() {
                 </strong>.
               </div>
 
-              <label className="inline-flex items-center gap-2.5 text-[13px] font-semibold text-ink cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={dIsActive}
-                  onChange={(e) => setDIsActive(e.target.checked)}
-                  className="size-4 rounded border-line accent-accent cursor-pointer"
-                />
-                <span>Slot is active and bookable by customers</span>
-              </label>
+              <SettingsToggleRow
+                compact
+                title="Delivery Slot Active"
+                description="Make this scheduled delivery window visible and bookable in the storefront cart schedule picker."
+                checked={dIsActive}
+                onChange={setDIsActive}
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2.5 border-t border-line bg-surface-muted/50 px-5 py-3.5">

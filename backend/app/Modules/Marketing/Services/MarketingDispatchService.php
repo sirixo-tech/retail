@@ -6,6 +6,7 @@ namespace App\Modules\Marketing\Services;
 
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -32,30 +33,19 @@ class MarketingDispatchService
             ->first();
 
         $storeName = trim((string) ($store?->name ?? $tenant?->name ?? 'Our Store'));
-        $slug = trim((string) ($store?->slug ?? $tenant?->slug ?? 'store'));
-        $primaryDomain = trim((string) config('brand.primary_domain', 'retail.sirixo.com'));
-        $scheme = str_contains($primaryDomain, 'localhost') ? 'http' : 'https';
+        $slug = trim((string) ($store?->public_slug ?? $store?->slug ?? $tenant?->slug ?? 'store'));
 
-        $settings = is_string($tenant?->settings ?? null)
-            ? (json_decode((string) $tenant->settings, true) ?: [])
-            : (is_array($tenant?->settings ?? null) ? $tenant->settings : []);
-        $domainCfg = is_array($settings['domains'] ?? null) ? $settings['domains'] : [];
-        $accessMethod = (string) ($domainCfg['access_method'] ?? 'subfolder');
-
-        if ($accessMethod === 'custom_domain' && ! empty($domainCfg['custom_domain'])) {
-            $url = 'https://'.trim((string) $domainCfg['custom_domain']).'/';
-        } elseif ($accessMethod === 'subdomain' && ! empty($domainCfg['subdomain'])) {
-            $url = "{$scheme}://".trim((string) $domainCfg['subdomain']).".{$primaryDomain}/";
-        } else {
-            $url = "{$scheme}://{$primaryDomain}/store/{$slug}";
-        }
+        $tenantOrigin = UrlResolver::resolveTenantOrigin($tenantId, 'storefront');
+        $url = $tenantOrigin !== null
+            ? rtrim($tenantOrigin, '/').'/'
+            : UrlResolver::storePublicUrl($slug, $tenantId);
 
         return [
             'store_name' => $storeName,
             'store_url' => $url,
             'slug' => $slug,
             'store_id' => $store?->id ? (string) $store->id : null,
-            'api_base' => "{$scheme}://{$primaryDomain}",
+            'api_base' => UrlResolver::apiOrigin(),
         ];
     }
 

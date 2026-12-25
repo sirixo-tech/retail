@@ -253,7 +253,7 @@ final class OpenApiGenerator
                 'description' => 'Typed OpenAPI 3.1.0 contract frozen across Super Admin, Tenant Console, Flutter POS App, Flutter Kiosk App, Customer App, Driver App, Supplier App, Fleet Dispatch, and Storefront.',
             ],
             'servers' => [
-                ['url' => rtrim((string) config('app.url'), '/')],
+                ['url' => UrlResolver::primaryOrigin()],
             ],
             'components' => [
                 'securitySchemes' => $this->securitySchemes(),

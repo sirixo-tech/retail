@@ -66,7 +66,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { StickySettingsSaveBar, notify } from "@selfx/ui";
+import { SettingsToggleRow, StickySettingsSaveBar, notify } from "@selfx/ui";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import {
   BannerStudio,
@@ -496,6 +496,9 @@ export interface OnlineStoreConfig {
     enablePackagingFee: boolean;
     minOrderAmount: number;
   };
+  delivery?: {
+    requireOtp: boolean;
+  };
   shippingMethods: {
     id: string;
     name: string;
@@ -849,6 +852,9 @@ const DEFAULT_ONLINE_STORE_CONFIG: OnlineStoreConfig = {
   },
   notifications: DEFAULT_STOREFRONT_NOTIFICATIONS,
   returns: DEFAULT_RETURNS_POLICY,
+  delivery: {
+    requireOtp: true,
+  },
   popularItems: {
     showInStorefront: true,
     showInPos: true,
@@ -1469,6 +1475,9 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               ...(remoteSettings?.shipping ?? {}),
               minOrderAmount: resolvedMinOrder,
             },
+            delivery: {
+              requireOtp: remoteSettings?.delivery?.requireOtp !== false,
+            },
             shippingMethods: [],
             payments: prev.payments,
             notifications: mergeNotificationsConfig(remoteSettings?.notifications),
@@ -1651,6 +1660,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               payments: _pm,
               taxSettings: _ts,
               taxRates: _tr,
+              loyalty: _loyalty,
               ...cleanOnline
             } = nextConfig as OnlineStoreConfig & { taxSettings?: unknown; taxRates?: unknown };
             const {
@@ -1663,7 +1673,13 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
             const { showLanguageSwitcher: _showLanguageSwitcher, ...cleanTopbarFooter } = cleanOnline.topbarFooter;
             return {
               ...cleanOnline,
-              basics: cleanBasics,
+              basics: {
+                ...cleanBasics,
+                minOrderAmount: cleanOnline.shipping?.minOrderAmount ?? 0,
+              },
+              delivery: {
+                requireOtp: cleanOnline.delivery?.requireOtp !== false,
+              },
               topbarFooter: cleanTopbarFooter,
             };
           })(),
@@ -1887,7 +1903,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   <span>Hours &amp; availability</span>
                 </Link>
                 <Link
-                  href="/settings?tab=receipt"
+                  href="/printer-setup"
                   className="flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                 >
                   <Printer className="size-3.5 text-slate-400" />
@@ -2088,7 +2104,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       <p className="mt-0.5 text-[11.5px] text-slate-500">
                         Store floor vs. warehouse dispatch is configured centrally in Store Settings.
                       </p>
-                      <Link href="/settings#online-routing" className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline">
+                      <Link href="/settings/ordering" className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-semibold text-accent hover:underline">
                         Manage Fulfillment Routing <ChevronRight className="size-3.5" />
                       </Link>
                     </div>
@@ -2436,34 +2452,39 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       </button>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3.5">
-                      <div>
-                        <div className="text-[13px] font-semibold text-slate-900">Enable Voice Search Assistant</div>
-                        <p className="mt-0.5 text-[12px] text-slate-500">
-                          Shows the microphone voice search button in the storefront search bar (when enabled globally).
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={(config.basics as any).voiceSearchEnabled !== false}
-                        onClick={() =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            basics: { ...prev.basics, voiceSearchEnabled: !((prev.basics as any).voiceSearchEnabled !== false) } as any,
-                          }))
-                        }
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                          (config.basics as any).voiceSearchEnabled !== false ? "bg-violet-600" : "bg-slate-200"
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition ${
-                            (config.basics as any).voiceSearchEnabled !== false ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                    </div>
+                    <SettingsToggleRow
+                      title="Require Delivery Verification OTP"
+                      description="Require delivery partners to verify a 6-digit customer OTP before marking any online order (prepaid or COD) as delivered."
+                      checked={config.delivery?.requireOtp !== false}
+                      onChange={(checked) => {
+                        const next: OnlineStoreConfig = {
+                          ...config,
+                          delivery: { ...(config.delivery ?? { requireOtp: true }), requireOtp: checked },
+                        };
+                        void persistConfigImmediately(
+                          next,
+                          checked
+                            ? "Delivery verification OTP enabled for all online deliveries."
+                            : "Delivery verification OTP disabled.",
+                        );
+                      }}
+                    />
+
+                    <SettingsToggleRow
+                      title="Enable Voice Search Assistant"
+                      description="Shows the microphone voice search button in the storefront search bar (when enabled globally)."
+                      checked={(config.basics as any).voiceSearchEnabled !== false}
+                      onChange={(checked) => {
+                        const next: OnlineStoreConfig = {
+                          ...config,
+                          basics: { ...config.basics, voiceSearchEnabled: checked } as any,
+                        };
+                        void persistConfigImmediately(
+                          next,
+                          checked ? "Voice search assistant enabled." : "Voice search assistant disabled.",
+                        );
+                      }}
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -2557,47 +2578,38 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-amber-200/90 bg-amber-50/45 p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-white text-amber-600">
-                        <Wrench size={16} />
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-semibold text-slate-900">Storefront Maintenance Mode</div>
-                        <p className="text-[12.5px] text-slate-600">
-                          Show a temporary notice to customers while updating prices or restocking inventory.
-                        </p>
-                      </div>
-                    </div>
-                    <label className="inline-flex items-center gap-2 text-[13px] font-semibold text-amber-900 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={config.basics.maintenanceMode}
-                        onChange={(e) =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            basics: { ...prev.basics, maintenanceMode: e.target.checked },
-                          }))
-                        }
-                        className="h-4 w-4 rounded accent-amber-600"
-                      />
-                      {config.basics.maintenanceMode ? "Maintenance Active" : "Enable Maintenance Mode"}
-                    </label>
-                  </div>
+                <div className="space-y-3 rounded-2xl border border-amber-200/90 bg-amber-50/45 p-5 dark:border-amber-900/50 dark:bg-amber-950/20">
+                  <SettingsToggleRow
+                    title="Storefront Maintenance Mode"
+                    description="Temporarily pause online ordering and show your maintenance notice while updating prices or inventory."
+                    checked={Boolean(config.basics.maintenanceMode)}
+                    onChange={(checked) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        basics: { ...prev.basics, maintenanceMode: checked },
+                      }))
+                    }
+                    badge={
+                      config.basics.maintenanceMode ? (
+                        <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          Active
+                        </span>
+                      ) : undefined
+                    }
+                  />
                   {config.basics.maintenanceMode && (
-                    <div className="mt-3.5">
+                    <div>
                       <input
                         type="text"
                         placeholder="We are restocking fresh inventory and will be back online shortly!"
-                        value={config.basics.maintenanceMessage}
+                        value={config.basics.maintenanceMessage ?? ""}
                         onChange={(e) =>
                           setConfig((prev) => ({
                             ...prev,
                             basics: { ...prev.basics, maintenanceMessage: e.target.value },
                           }))
                         }
-                        className="h-10 w-full rounded-xl border border-amber-200 bg-white px-3.5 text-[13px] text-slate-900 outline-none focus:border-amber-500"
+                        className="h-10 w-full rounded-xl border border-amber-200 bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-amber-500"
                       />
                     </div>
                   )}
@@ -3510,24 +3522,31 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       </div>
 
                       {/* Interface Controls Toggles */}
-                      <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-3">
+                      <div className="space-y-2.5 pt-2">
                         {[
-                          { key: "showSearchBar" as const, label: "Show search bar" },
-                          { key: "showSortDropdown" as const, label: "Show sort control" },
-                          { key: "enableDarkModeToggle" as const, label: "Show dark mode button" },
+                          {
+                            key: "showSearchBar" as const,
+                            title: "Show Storefront Search Bar",
+                            desc: "Display the product search bar in your online store header so shoppers can find items quickly.",
+                          },
+                          {
+                            key: "showSortDropdown" as const,
+                            title: "Show Product Sort Dropdown",
+                            desc: "Allow customers to sort catalog listings by price, popularity, or newest arrivals.",
+                          },
+                          {
+                            key: "enableDarkModeToggle" as const,
+                            title: "Allow Shopper Dark Mode Toggle",
+                            desc: "Show a light/dark theme switcher in the storefront header for customer viewing comfort.",
+                          },
                         ].map((item) => (
-                          <label
+                          <SettingsToggleRow
                             key={item.key}
-                            className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/40 px-3.5 py-2.5 text-[13px] font-medium text-slate-800 cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={app[item.key]}
-                              onChange={(e) => updateApp(item.key, e.target.checked)}
-                              className="h-4 w-4 rounded accent-[var(--accent)]"
-                            />
-                            {item.label}
-                          </label>
+                            title={item.title}
+                            description={item.desc}
+                            checked={Boolean(app[item.key])}
+                            onChange={(checked) => updateApp(item.key, checked)}
+                          />
                         ))}
                       </div>
                     </div>
@@ -3614,31 +3633,46 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+                    <div className="space-y-2.5">
                       {[
-                        { key: "showMrpStrike", label: "Show Strikethrough MRP" },
-                        { key: "showDiscountPercentageBadge", label: "Show % OFF Savings Badge" },
-                        { key: "showQuickViewModal", label: "Enable Product Quick-View Modal" },
-                        { key: "showAddToWishlist", label: "Enable Wishlist Heart Button" },
-                        { key: "stickyCartBarMobile", label: "Floating Bottom Cart Bar on Mobile" },
+                        {
+                          key: "showMrpStrike" as const,
+                          title: "Show Strikethrough MRP",
+                          desc: "Display the original Maximum Retail Price crossed out next to discounted selling prices.",
+                        },
+                        {
+                          key: "showDiscountPercentageBadge" as const,
+                          title: "Show Percentage Savings Badge",
+                          desc: 'Highlight discount percentages (e.g. "20% OFF") on product cards when selling price is below MRP.',
+                        },
+                        {
+                          key: "showQuickViewModal" as const,
+                          title: "Product Quick-View Modal",
+                          desc: "Let shoppers preview product details and add items to cart without leaving the catalog grid.",
+                        },
+                        {
+                          key: "showAddToWishlist" as const,
+                          title: "Customer Wishlist Button",
+                          desc: "Display a heart icon on product cards so logged-in shoppers can save favorite items.",
+                        },
+                        {
+                          key: "stickyCartBarMobile" as const,
+                          title: "Floating Mobile Cart Bar",
+                          desc: "Pin a persistent checkout summary bar at the bottom of mobile screens whenever items are in the cart.",
+                        },
                       ].map((toggle) => (
-                        <label
+                        <SettingsToggleRow
                           key={toggle.key}
-                          className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-[13px] font-medium text-slate-800 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={Boolean(config.themeConfig[toggle.key as keyof typeof config.themeConfig])}
-                            onChange={(e) =>
-                              setConfig((p) => ({
-                                ...p,
-                                themeConfig: { ...p.themeConfig, [toggle.key]: e.target.checked },
-                              }))
-                            }
-                            className="h-4 w-4 rounded accent-[var(--accent)]"
-                          />
-                          {toggle.label}
-                        </label>
+                          title={toggle.title}
+                          description={toggle.desc}
+                          checked={Boolean(config.themeConfig[toggle.key])}
+                          onChange={(checked) =>
+                            setConfig((p) => ({
+                              ...p,
+                              themeConfig: { ...p.themeConfig, [toggle.key]: checked },
+                            }))
+                          }
+                        />
                       ))}
                     </div>
 
@@ -3727,10 +3761,23 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                     <input
                       type="text"
                       placeholder="G-XXXXXXXXXX"
-                      value={config.seo.googleAnalyticsId}
-                      onChange={(e) => setConfig((p) => ({ ...p, seo: { ...p.seo, googleAnalyticsId: e.target.value } }))}
-                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-[14px] text-slate-900 outline-none focus:border-accent"
+                      value={config.seo.googleAnalyticsId ?? ""}
+                      onChange={(e) =>
+                        setConfig((p) => ({ ...p, seo: { ...p.seo, googleAnalyticsId: e.target.value.trim() } }))
+                      }
+                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-[13.5px] text-slate-900 outline-none focus:border-accent"
                     />
+                    {config.seo.googleAnalyticsId?.trim() &&
+                    !/^G-[A-Z0-9]{6,16}$/i.test(config.seo.googleAnalyticsId.trim()) ? (
+                      <p className="mt-1 text-[11.5px] font-medium text-amber-600">
+                        Expected GA4 format starting with <code className="font-mono">G-</code> (e.g.{" "}
+                        <code className="font-mono">G-ABC1234567</code>).
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11.5px] text-slate-500">
+                        Format: <code className="font-mono">G-XXXXXXXXXX</code> — injected live into your storefront head.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-[13.5px] font-semibold text-slate-700">
@@ -3738,11 +3785,48 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       placeholder="123456789012345"
-                      value={config.seo.metaPixelId}
-                      onChange={(e) => setConfig((p) => ({ ...p, seo: { ...p.seo, metaPixelId: e.target.value } }))}
-                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-[14px] text-slate-900 outline-none focus:border-accent"
+                      value={config.seo.metaPixelId ?? ""}
+                      onChange={(e) =>
+                        setConfig((p) => ({ ...p, seo: { ...p.seo, metaPixelId: e.target.value.trim() } }))
+                      }
+                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-[13.5px] text-slate-900 outline-none focus:border-accent"
                     />
+                    {config.seo.metaPixelId?.trim() && !/^\d{10,20}$/.test(config.seo.metaPixelId.trim()) ? (
+                      <p className="mt-1 text-[11.5px] font-medium text-amber-600">
+                        Meta Pixel ID should contain digits only (typically 15–16 digits).
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11.5px] text-slate-500">
+                        Numeric Pixel ID from Meta Events Manager (e.g. <code className="font-mono">123456789012345</code>).
+                      </p>
+                    )}
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[13.5px] font-semibold text-slate-700">
+                      Google Tag Manager container ID
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="GTM-XXXXXXX"
+                      value={config.seo.googleTagManagerId ?? ""}
+                      onChange={(e) =>
+                        setConfig((p) => ({ ...p, seo: { ...p.seo, googleTagManagerId: e.target.value.trim() } }))
+                      }
+                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-[13.5px] text-slate-900 outline-none focus:border-accent"
+                    />
+                    {config.seo.googleTagManagerId?.trim() &&
+                    !/^GTM-[A-Z0-9]{4,12}$/i.test(config.seo.googleTagManagerId.trim()) ? (
+                      <p className="mt-1 text-[11.5px] font-medium text-amber-600">
+                        Expected GTM container format starting with <code className="font-mono">GTM-</code> (e.g.{" "}
+                        <code className="font-mono">GTM-ABCD123</code>).
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11.5px] text-slate-500">
+                        Format: <code className="font-mono">GTM-XXXXXXX</code> — loads your GTM container on storefront pages.
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -3925,27 +4009,29 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                             className="mt-1.5 w-full rounded-xl border border-slate-200 p-3.5 text-[14px] text-slate-900 outline-none focus:border-accent"
                           />
                         </div>
-                        <div>
-                          <label className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 px-4 py-3 text-[13.5px] font-medium text-slate-700 cursor-pointer">
-                            <span>Show store opening hours in footer</span>
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showStoreTimingsInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showStoreTimingsInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                          </label>
-                        </div>
-                        <div>
-                          <label className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 px-4 py-3 text-[13.5px] font-medium text-slate-700 cursor-pointer">
-                            <span>Show newsletter email subscription</span>
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showNewsletterInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showNewsletterInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                          </label>
+                        <div className="md:col-span-2 space-y-2.5">
+                          <SettingsToggleRow
+                            title="Display Store Hours in Footer"
+                            description="Show your store opening hours inside the storefront footer column."
+                            checked={config.topbarFooter.showStoreTimingsInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showStoreTimingsInFooter: checked },
+                              }))
+                            }
+                          />
+                          <SettingsToggleRow
+                            title="Footer Newsletter Signup Box"
+                            description="Display an email signup box in the footer to collect deal and launch subscribers."
+                            checked={config.topbarFooter.showNewsletterInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showNewsletterInFooter: checked },
+                              }))
+                            }
+                          />
                         </div>
                         {config.topbarFooter.showNewsletterInFooter !== false && (
                           <div className="md:col-span-2">
@@ -3976,52 +4062,62 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                             className="h-9 w-48 rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-semibold text-slate-800 outline-none focus:border-accent"
                           />
                         </div>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-                          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13px] font-medium text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showPhoneInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showPhoneInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show phone number
-                          </label>
-                          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13px] font-medium text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showEmailInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showEmailInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show email address
-                          </label>
-                          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13px] font-medium text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showAddressInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showAddressInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show store address
-                          </label>
-                          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13px] font-medium text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showInquiryInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showInquiryInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show &quot;Send support inquiry&quot;
-                          </label>
-                          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13px] font-medium text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showOrderTrackingLink !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showOrderTrackingLink: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show &quot;Track your order →&quot;
-                          </label>
+                        <div className="space-y-2.5">
+                          <SettingsToggleRow
+                            title="Show Support Phone Number"
+                            description="Display your clickable customer support phone number in the footer support column."
+                            checked={config.topbarFooter.showPhoneInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showPhoneInFooter: checked },
+                              }))
+                            }
+                          />
+                          <SettingsToggleRow
+                            title="Show Support Email Address"
+                            description="Display your customer support email address in the footer support column."
+                            checked={config.topbarFooter.showEmailInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showEmailInFooter: checked },
+                              }))
+                            }
+                          />
+                          <SettingsToggleRow
+                            title="Show Store Street Address"
+                            description="Display your physical store address in the footer for local discovery and pickup visits."
+                            checked={config.topbarFooter.showAddressInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showAddressInFooter: checked },
+                              }))
+                            }
+                          />
+                          <SettingsToggleRow
+                            title="Show Support Inquiry Link"
+                            description='Include a "Send support inquiry" contact action inside the storefront footer.'
+                            checked={config.topbarFooter.showInquiryInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showInquiryInFooter: checked },
+                              }))
+                            }
+                          />
+                          <SettingsToggleRow
+                            title="Show Order Tracking Link"
+                            description="Display a direct link for shoppers to track live order status from the header and footer."
+                            checked={config.topbarFooter.showOrderTrackingLink !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showOrderTrackingLink: checked },
+                              }))
+                            }
+                          />
                         </div>
                       </div>
 
@@ -4079,15 +4175,17 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
 
                         {/* Payment Badges */}
                         <div className="pt-3 border-t border-slate-200/70 space-y-2.5">
-                          <label className="flex items-center gap-2.5 text-[13.5px] font-semibold text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={config.topbarFooter.showPaymentIconsInFooter !== false}
-                              onChange={(e) => setConfig((p) => ({ ...p, topbarFooter: { ...p.topbarFooter, showPaymentIconsInFooter: e.target.checked } }))}
-                              className="size-4 rounded accent-[var(--accent)]"
-                            />
-                            Show payment badges in footer (e.g. UPI, Visa, COD)
-                          </label>
+                          <SettingsToggleRow
+                            title="Show Accepted Payment Badges"
+                            description="Display trust badges for your supported payment methods (UPI, cards, wallets, COD) in the footer."
+                            checked={config.topbarFooter.showPaymentIconsInFooter !== false}
+                            onChange={(checked) =>
+                              setConfig((p) => ({
+                                ...p,
+                                topbarFooter: { ...p.topbarFooter, showPaymentIconsInFooter: checked },
+                              }))
+                            }
+                          />
                           {config.topbarFooter.showPaymentIconsInFooter !== false && (
                             <div>
                               <label className="block text-[12.5px] font-medium text-slate-500 mb-1.5">
@@ -6172,23 +6270,31 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       pickerFilteredItems.map((item) => {
                         const checked = pickerSelectedIds.includes(item.id);
                         return (
-                          <label
+                          <button
                             key={item.id}
-                            className="flex cursor-pointer items-center justify-between gap-3 py-3 hover:bg-surface-muted/30 px-2 -mx-2 rounded-xl"
+                            type="button"
+                            role="option"
+                            aria-selected={checked}
+                            onClick={() => {
+                              setPickerSelectedIds((prev) =>
+                                !checked
+                                  ? Array.from(new Set([...prev, item.id]))
+                                  : prev.filter((id) => id !== item.id),
+                              );
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 py-3 text-left hover:bg-surface-muted/30 px-2 -mx-2 rounded-xl"
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  setPickerSelectedIds((prev) =>
-                                    e.target.checked
-                                      ? Array.from(new Set([...prev, item.id]))
-                                      : prev.filter((id) => id !== item.id),
-                                  );
-                                }}
-                                className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                              />
+                              <span
+                                aria-hidden="true"
+                                className={`grid size-5 shrink-0 place-items-center rounded-md border transition-colors ${
+                                  checked
+                                    ? "border-accent bg-accent text-accent-ink"
+                                    : "border-line-strong bg-surface text-transparent"
+                                }`}
+                              >
+                                <Check className="size-3.5" />
+                              </span>
                               <div className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line bg-bg">
                                 {item.image ? (
                                   // eslint-disable-next-line @next/next/no-img-element
@@ -6215,7 +6321,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                                 ? `₹${(item.selling_price_paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                                 : "—"}
                             </div>
-                          </label>
+                          </button>
                         );
                       })
                     )}
@@ -6476,7 +6582,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 Storewide Delivery Charges (Applied at Checkout)
               </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
                   <label className="block text-[12.5px] font-semibold text-ink">Standard Delivery Fee (₹)</label>
                   <input
@@ -6512,37 +6618,6 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                 </div>
 
                 <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[12.5px] font-semibold text-ink">Packaging Fee (₹)</label>
-                    <input
-                      type="checkbox"
-                      checked={config.shipping.enablePackagingFee}
-                      onChange={(e) =>
-                        setConfig((p) => ({
-                          ...p,
-                          shipping: { ...p.shipping, enablePackagingFee: e.target.checked },
-                        }))
-                      }
-                      className="size-4 rounded accent-[var(--accent)] cursor-pointer"
-                    />
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    disabled={!config.shipping.enablePackagingFee}
-                    value={config.shipping.packagingFee}
-                    onChange={(e) =>
-                      setConfig((p) => ({
-                        ...p,
-                        shipping: { ...p.shipping, packagingFee: Number(e.target.value) || 0 },
-                      }))
-                    }
-                    className="mt-2 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15 disabled:opacity-50"
-                  />
-                  <p className="mt-1.5 text-[11.5px] text-muted">Bag and safety tamper packaging charge</p>
-                </div>
-
-                <div className="rounded-2xl border border-line bg-surface-muted/40 p-4">
                   <label className="block text-[12.5px] font-semibold text-ink">Minimum Order Amount (₹)</label>
                   <input
                     type="number"
@@ -6559,6 +6634,38 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   />
                   <p className="mt-1.5 text-[11.5px] text-muted">Cart must reach this subtotal to checkout (0 = any)</p>
                 </div>
+              </div>
+
+              <div className="space-y-3">
+                <SettingsToggleRow
+                  title="Charge Order Packaging Fee"
+                  description="Add a fixed bag and tamper-evident packaging fee to every online delivery order at checkout."
+                  checked={Boolean(config.shipping.enablePackagingFee)}
+                  onChange={(checked) =>
+                    setConfig((p) => ({
+                      ...p,
+                      shipping: { ...p.shipping, enablePackagingFee: checked },
+                    }))
+                  }
+                />
+                {config.shipping.enablePackagingFee ? (
+                  <div className="max-w-xs rounded-2xl border border-line bg-surface-muted/40 p-4">
+                    <label className="block text-[12.5px] font-semibold text-ink">Packaging Fee (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={config.shipping.packagingFee}
+                      onChange={(e) =>
+                        setConfig((p) => ({
+                          ...p,
+                          shipping: { ...p.shipping, packagingFee: Number(e.target.value) || 0 },
+                        }))
+                      }
+                      className="mt-2 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
+                    />
+                    <p className="mt-1.5 text-[11.5px] text-muted">Bag and safety tamper packaging charge</p>
+                  </div>
+                ) : null}
               </div>
             </div>
 
@@ -6586,7 +6693,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                   </span>
                 </div>
                 <Link
-                  href="/settings#online-routing"
+                  href="/settings/ordering"
                   className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-line bg-surface px-3.5 text-xs font-semibold text-ink transition hover:bg-surface-muted"
                 >
                   Open Routing

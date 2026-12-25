@@ -53,6 +53,7 @@ class StorefrontCartQuoteAction
         ?string $fulfillmentType = null,
         ?string $giftCardCode = null,
         ?string $giftCardPin = null,
+        ?string $paymentMethod = null,
     ): array {
         if (app()->bound('request')) {
             if ($pincode === null) {
@@ -107,6 +108,12 @@ class StorefrontCartQuoteAction
                 $reqGcPin = trim((string) (request()->input('gift_card_pin') ?? ''));
                 if ($reqGcPin !== '') {
                     $giftCardPin = $reqGcPin;
+                }
+            }
+            if ($paymentMethod === null) {
+                $reqPaymentMethod = trim((string) (request()->input('payment_method') ?? ''));
+                if ($reqPaymentMethod !== '') {
+                    $paymentMethod = $reqPaymentMethod;
                 }
             }
         }
@@ -670,17 +677,56 @@ class StorefrontCartQuoteAction
         $resolvedTipPaise = ($isPickup || $availableLines === [])
             ? 0
             : max(0, min(50000, $tipPaise));
-        $grandTotalPaise = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscountPaise) + $resolvedTipPaise;
+        $baseGrandTotalPaise = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscountPaise) + $resolvedTipPaise;
 
-        $minOrderPaise = max(0, (int) round(((float) ($basics['minOrderAmount'] ?? ($shipping['minOrderAmount'] ?? 0))) * 100));
+        // HIGH-01: Unified minOrderAmount SSOT — read canonical online_store.shipping.minOrderAmount first,
+        // falling back non-destructively to legacy online_store.basics.minOrderAmount when unset/null.
+        $rawMinOrder = (array_key_exists('minOrderAmount', $shipping) && $shipping['minOrderAmount'] !== null && $shipping['minOrderAmount'] !== '')
+            ? $shipping['minOrderAmount']
+            : ($basics['minOrderAmount'] ?? 0);
+        $minOrderPaise = max(0, (int) round(((float) $rawMinOrder) * 100));
         $maxOrderPaise = max(0, (int) round(((float) ($basics['maxOrderAmount'] ?? 0)) * 100));
         $meetsMinOrder = $minOrderPaise <= 0 || $subtotalPaise >= $minOrderPaise;
-        $exceedsMaxOrder = $maxOrderPaise > 0 && $grandTotalPaise > $maxOrderPaise;
+        $exceedsMaxOrder = $maxOrderPaise > 0 && $baseGrandTotalPaise > $maxOrderPaise;
+
+        // D3 / CRIT-30: Enforce store COD gateway rules (min_order_rupees, max_order_rupees, cod_fee_rupees, cod_instructions)
+        $resolvedPaymentMethod = $paymentMethod !== null && trim($paymentMethod) !== ''
+            ? strtolower(trim($paymentMethod))
+            : null;
+        $codCfg = is_array($store->settings['gateway_configs']['cod'] ?? null)
+            ? $store->settings['gateway_configs']['cod']
+            : [];
+        $codMinPaise = max(0, (int) round(((float) ($codCfg['min_order_rupees'] ?? 0)) * 100));
+        $codMaxPaise = max(0, (int) round(((float) ($codCfg['max_order_rupees'] ?? 0)) * 100));
+        $codFeeConfigPaise = max(0, (int) round(((float) ($codCfg['cod_fee_rupees'] ?? 0)) * 100));
+        $codInstructions = trim((string) ($codCfg['cod_instructions'] ?? ($codCfg['instructions'] ?? '')));
+
+        $codEligible = true;
+        $codReason = null;
+        if ($availableLines !== []) {
+            if ($codMinPaise > 0 && $subtotalPaise < $codMinPaise) {
+                $codEligible = false;
+                $minLabel = number_format($codMinPaise / 100, $codMinPaise % 100 === 0 ? 0 : 2);
+                $codReason = "Cash on Delivery requires a minimum order of ₹{$minLabel}.";
+            } elseif ($codMaxPaise > 0 && $baseGrandTotalPaise > $codMaxPaise) {
+                $codEligible = false;
+                $maxLabel = number_format($codMaxPaise / 100, $codMaxPaise % 100 === 0 ? 0 : 2);
+                $codReason = "Cash on Delivery is available only for orders up to ₹{$maxLabel}. Please pay online.";
+            }
+        }
+
+        $isCodSelected = $resolvedPaymentMethod === 'cod';
+        $codFeePaise = ($isCodSelected && $codEligible && $availableLines !== [] && $codFeeConfigPaise > 0)
+            ? $codFeeConfigPaise
+            : 0;
+        $grandTotalPaise = $baseGrandTotalPaise + $codFeePaise;
+
         $canCheckout = $availableLines !== []
             && $unavailableLines === []
             && $canFulfillFromSingleNode
             && $meetsMinOrder
-            && ! $exceedsMaxOrder;
+            && ! $exceedsMaxOrder
+            && (! $isCodSelected || $codEligible);
 
         $mrpSavingsPaise = max(0, $mrpTotalPaise - $subtotalPaise);
         $totalSavingsPaise = $mrpSavingsPaise + $totalDiscountPaise + ($freeDeliveryAbovePaise > 0 && $subtotalPaise >= $freeDeliveryAbovePaise ? max(0, $standardFeePaise) : 0);
@@ -732,6 +778,14 @@ class StorefrontCartQuoteAction
             'free_delivery_above_paise' => $freeDeliveryAbovePaise,
             'free_delivery_gap_paise' => $freeDeliveryGapPaise,
             'packaging_fee_paise' => $packagingFeePaise,
+            'cod_fee_paise' => $codFeePaise,
+            'cod_fee_config_paise' => $codFeeConfigPaise,
+            'cod_min_order_paise' => $codMinPaise,
+            'cod_max_order_paise' => $codMaxPaise,
+            'cod_eligible' => $codEligible,
+            'cod_reason' => $codReason,
+            'cod_instructions' => $codInstructions !== '' ? $codInstructions : null,
+            'payment_method' => $resolvedPaymentMethod,
             'tip_paise' => $resolvedTipPaise,
             'cgst_paise' => $cgstPaise,
             'sgst_paise' => $sgstPaise,

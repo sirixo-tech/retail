@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, StickySettingsSaveBar, useToast } from "@selfx/ui";
+import { Button, SettingsToggleRow, StickySettingsSaveBar, useToast } from "@selfx/ui";
 import {
   AlertTriangle,
   ArrowDown,
@@ -2976,93 +2976,96 @@ export default function PrinterSetupPage() {
               </div>
             </div>
 
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[460px] text-left text-[12.5px]">
-              <thead>
-                <tr className="border-b border-line text-[10.5px] font-semibold uppercase tracking-wider text-muted">
-                  <th className="py-2">Channel</th>
-                  <th className="py-2 text-center text-accent-strong">Customer receipt</th>
-                  <th className="py-2 text-center text-sky-600 dark:text-sky-400">Store copy / SDS</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {(
-                  [
-                    ["pos", "POS", "Counter & register thermal printers"],
-                    ["kiosk", "Kiosk", "2-stage: Kiosk QR slip → Counter scan handover"],
-                    ["online", "Online", "Storefront / web delivery & pickup"],
-                  ] as const
-                ).map(([id, label, hint]) => {
-                  const channel = state.channels[id];
-                  const storeOn =
-                    id === "kiosk"
-                      ? Boolean(channel.validation_receipt_on_scan || channel.auto_counter_on_order)
-                      : Boolean(channel.store_copy ?? channel.counter_receipt ?? channel.auto_counter_on_order);
-                  const setCopy = (customer: boolean | null, store: boolean | null) =>
-                    setState((current) => ({
-                      ...current,
-                      channels: {
-                        ...current.channels,
-                        [id]: {
-                          ...current.channels[id],
-                          ...(customer === null ? {} : { customer_receipt: customer }),
-                          ...(store === null
-                            ? {}
-                            : id === "kiosk"
-                              ? {
-                                  validation_receipt_on_scan: store,
-                                  auto_counter_on_order: false,
-                                  store_copy: false,
-                                  print_validation_qr: store || current.channels[id].print_validation_qr,
-                                }
-                              : {
-                                  store_copy: store,
-                                  counter_receipt: store,
-                                  auto_counter_on_order: store,
-                                  print_validation_qr: store || current.channels[id].print_validation_qr,
-                                }),
-                        },
+            <div className="mt-3 space-y-3">
+              {(
+                [
+                  ["pos", "POS", "Counter & register thermal printers"],
+                  ["kiosk", "Kiosk", "2-stage: Kiosk QR slip → Counter scan handover"],
+                  ["online", "Online", "Storefront / web delivery & pickup"],
+                ] as const
+              ).map(([id, label, hint]) => {
+                const channel = state.channels[id];
+                const storeOn =
+                  id === "kiosk"
+                    ? Boolean(channel.validation_receipt_on_scan || channel.auto_counter_on_order)
+                    : Boolean(channel.store_copy ?? channel.counter_receipt ?? channel.auto_counter_on_order);
+                const setCopy = (customer: boolean | null, store: boolean | null) =>
+                  setState((current) => ({
+                    ...current,
+                    channels: {
+                      ...current.channels,
+                      [id]: {
+                        ...current.channels[id],
+                        ...(customer === null ? {} : { customer_receipt: customer }),
+                        ...(store === null
+                          ? {}
+                          : id === "kiosk"
+                            ? {
+                                validation_receipt_on_scan: store,
+                                auto_counter_on_order: false,
+                                store_copy: false,
+                                print_validation_qr: store || current.channels[id].print_validation_qr,
+                              }
+                            : {
+                                store_copy: store,
+                                counter_receipt: store,
+                                auto_counter_on_order: store,
+                                print_validation_qr: store || current.channels[id].print_validation_qr,
+                              }),
                       },
-                    }));
-                  return (
-                    <tr key={id}>
-                      <td className="py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewChannel(id)}
-                          className="cursor-pointer text-left"
-                        >
-                          <span className={`block text-[13px] font-semibold ${previewChannel === id ? "text-accent-strong" : "text-ink"}`}>
-                            {label}
-                          </span>
-                          <span className="block text-[11px] text-muted">{hint}</span>
-                        </button>
-                      </td>
-                      {[channel.customer_receipt, storeOn].map((on, index) => (
-                        <td key={index} className="py-2.5 text-center">
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={on}
-                            aria-label={`${label} ${index === 0 ? "customer receipt" : "store copy"}`}
-                            onClick={() => setCopy(index === 0 ? !on : null, index === 1 ? !on : null)}
-                            className={`inline-grid size-5.5 cursor-pointer place-items-center rounded-md border transition ${
-                              on
-                                ? index === 0
-                                  ? "border-accent bg-accent text-accent-ink"
-                                  : "border-sky-600 bg-sky-600 text-white dark:border-sky-500 dark:bg-sky-500"
-                                : "border-line bg-surface text-transparent hover:border-muted"
-                            }`}
-                          >
-                            <Check size={13} strokeWidth={3} />
-                          </button>
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })}
-              </tbody>
-              </table>
+                    },
+                  }));
+                return (
+                  <div
+                    key={id}
+                    className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                      previewChannel === id
+                        ? "border-accent/40 bg-accent-soft/15"
+                        : "border-line bg-surface"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewChannel(id)}
+                        className="cursor-pointer text-left"
+                      >
+                        <span className={`block text-[13px] font-semibold ${previewChannel === id ? "text-accent-strong" : "text-ink"}`}>
+                          {label}
+                        </span>
+                        <span className="block text-[11px] text-muted">{hint}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewChannel(id)}
+                        className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 text-[10.5px] font-semibold text-muted hover:text-ink"
+                      >
+                        {previewChannel === id ? "Previewing" : "Preview"}
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      <SettingsToggleRow
+                        compact
+                        title={`${label} — Print Customer Receipt`}
+                        description={`Print a customer bill or slip for ${label.toLowerCase()} orders.`}
+                        checked={Boolean(channel.customer_receipt)}
+                        onChange={(checked) => setCopy(checked, null)}
+                      />
+                      <SettingsToggleRow
+                        compact
+                        title={`${label} — Print Store / Counter Copy`}
+                        description={
+                          id === "kiosk"
+                            ? "Print a second counter handover receipt when staff scan the kiosk validation QR."
+                            : `Print a store / counter copy for ${label.toLowerCase()} fulfillment & packing.`
+                        }
+                        checked={storeOn}
+                        onChange={(checked) => setCopy(null, checked)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

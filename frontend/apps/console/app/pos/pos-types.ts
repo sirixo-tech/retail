@@ -24,7 +24,6 @@ export type PosSettings = {
   defaultPayMethod: "cash" | "upi" | "card";
   gridColumns: 3 | 4 | 5;
   pageSize: number;
-  keyboardShortcuts: boolean;
   cartPosition: "right" | "left";
   themeMode: "light" | "dark";
   weighingScale?: WeighingScaleConfig;
@@ -48,7 +47,6 @@ export const defaultPosSettings: PosSettings = {
   defaultPayMethod: "cash",
   gridColumns: 4,
   pageSize: 12,
-  keyboardShortcuts: true,
   cartPosition: "right",
   themeMode: "light",
   weighingScale: defaultWeighingScaleConfig,

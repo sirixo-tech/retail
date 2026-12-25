@@ -11,7 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, warmCsrf } from "../../lib/api";
+import { api, resolveConsolePath, warmCsrf } from "../../lib/api";
 import { AdminPageHeader } from "../admin-ui";
 
 const BRAND_NAME = DEFAULT_BRAND_CONFIG.app_name;
@@ -483,10 +483,11 @@ export function LandingCmsEditor({ sectionId }: { sectionId?: TabId }) {
     }
   }
 
-  const previewUrl =
-    typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:3002/welcome?preview=1`
-      : "/welcome?preview=1";
+  const [previewUrl, setPreviewUrl] = useState("/welcome?preview=1");
+
+  useEffect(() => {
+    setPreviewUrl(resolveConsolePath("/welcome?preview=1"));
+  }, []);
 
   return (
     <div className="space-y-6 pb-16">

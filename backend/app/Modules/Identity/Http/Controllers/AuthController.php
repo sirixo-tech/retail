@@ -20,6 +20,7 @@ use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -203,7 +204,7 @@ class AuthController
             $tenant->update(['status' => 'pending_approval']);
         }
 
-        $consoleBaseUrl = $this->resolveConsoleBaseUrl($request);
+        $consoleBaseUrl = $this->resolveConsoleBaseUrl($request, (string) $tenant->id);
         $adminBaseUrl = $this->resolveAdminBaseUrl($request);
 
         if ($signup['require_email_verification'] && $ownerUser) {
@@ -934,7 +935,7 @@ class AuthController
             try {
                 // FLOW-01: Apply configured Platform SMTP credentials & link to the Console frontend URL
                 app(PlatformMailer::class)->applyConfig();
-                $consoleBase = $this->resolveConsoleBaseUrl($request);
+                $consoleBase = $this->resolveConsoleBaseUrl($request, $this->tenantIdFor($user));
                 $resetUrl = $consoleBase.'/reset-password?token='.urlencode($plainToken).'&email='.urlencode($email);
                 Mail::raw(
                     "Use this link to reset your password (expires in 30 minutes):\n\n{$resetUrl}",
@@ -1322,29 +1323,14 @@ class AuthController
         }
     }
 
-    private function resolveConsoleBaseUrl(Request $request): string
+    private function resolveConsoleBaseUrl(Request $request, ?string $tenantId = null): string
     {
-        $configured = trim((string) (config('app.frontend_url') ?: config('brand.console_url') ?: ''));
-        if ($configured !== '' && preg_match('#^https?://#i', $configured)) {
-            return rtrim($configured, '/');
-        }
-        $brand = app(BrandConfig::class)->resolve($request);
-        $domain = trim((string) ($brand['domain'] ?? ''));
-        if ($domain !== '' && ! in_array($domain, ['localhost', '127.0.0.1'], true)) {
-            return 'https://'.rtrim($domain, '/');
-        }
-
-        return rtrim((string) config('app.url'), '/');
+        return UrlResolver::consoleUrl('', $tenantId);
     }
 
     private function resolveAdminBaseUrl(Request $request): string
     {
-        $configured = trim((string) (config('brand.admin_url') ?: ''));
-        if ($configured !== '' && preg_match('#^https?://#i', $configured)) {
-            return rtrim($configured, '/');
-        }
-
-        return $this->resolveConsoleBaseUrl($request);
+        return UrlResolver::adminUrl();
     }
 
     private function tenantIdFor(User $user): ?string

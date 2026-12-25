@@ -1,6 +1,7 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
+import { SettingsToggleRow } from "@selfx/ui";
 import { Minus, Moon, Plus, Printer, Sun, Volume2, X } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { saveWeighingScaleConfig, type WeighingScaleConfig } from "../lib/weighing-scale";
@@ -379,55 +380,48 @@ export function PosSettingsPanel({
         </section>
 
         {/* Sound & Audio Section */}
-        <section className="rounded-[12px] border border-[#e6e4f5] bg-[#faf9ff] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-                <Volume2 size={16} className="text-accent" />
-                Sound on Product Tap
-              </h3>
-              <p className="mt-0.5 text-xs text-muted">
-                Play an instant audio feedback tone whenever products or buttons are tapped.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => playPosSound(settings.soundTone, settings.soundVolume)}
-                className="h-8 cursor-pointer rounded-[8px] border border-accent/30 bg-white px-3 text-xs font-semibold text-accent hover:bg-[#efeefe]"
-              >
-                Test Sound
-              </button>
-              <input
-                type="checkbox"
-                checked={settings.tapSound}
-                onChange={() => {
-                  const nextVal = !settings.tapSound;
-                  updateSettings({ tapSound: nextVal });
-                  if (nextVal) playPosSound(settings.soundTone, settings.soundVolume);
-                }}
-                className="size-4 accent-accent"
-              />
-            </div>
-          </div>
+        <section className="space-y-4 rounded-xl border border-line bg-surface-muted/40 p-4">
+          <SettingsToggleRow
+            title={
+              <span className="inline-flex items-center gap-2">
+                <Volume2 size={15} className="text-accent" />
+                POS Tap Sound Effects
+              </span>
+            }
+            description="Play an audible confirmation tone when scanning barcodes, tapping items, or completing bills."
+            checked={Boolean(settings.tapSound)}
+            onChange={(checked) => {
+              updateSettings({ tapSound: checked });
+              if (checked) playPosSound(settings.soundTone, settings.soundVolume);
+            }}
+          />
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-muted">
               Sound Tone Profile
-              <select
-                value={settings.soundTone}
-                onChange={(e) => {
-                  const tone = e.target.value as SoundTone;
-                  updateSettings({ soundTone: tone });
-                  playPosSound(tone, settings.soundVolume);
-                }}
-                className="mt-1 h-9 w-full rounded-[8px] border border-[#eceef3] bg-white px-3 text-sm text-ink"
-              >
-                <option value="beep">Classic POS Beep</option>
-                <option value="click">Crisp Mechanical Click</option>
-                <option value="chime">Soft Dual Chime</option>
-                <option value="pop">Modern Pop</option>
-              </select>
+              <div className="mt-1 flex items-center gap-2">
+                <select
+                  value={settings.soundTone}
+                  onChange={(e) => {
+                    const tone = e.target.value as SoundTone;
+                    updateSettings({ soundTone: tone });
+                    playPosSound(tone, settings.soundVolume);
+                  }}
+                  className="h-9 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink outline-none focus:border-accent"
+                >
+                  <option value="beep">Classic POS Beep</option>
+                  <option value="click">Crisp Mechanical Click</option>
+                  <option value="chime">Soft Dual Chime</option>
+                  <option value="pop">Modern Pop</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => playPosSound(settings.soundTone, settings.soundVolume)}
+                  className="h-9 shrink-0 cursor-pointer rounded-lg border border-accent/30 bg-surface px-3 text-xs font-semibold text-accent hover:bg-accent-soft"
+                >
+                  Test Sound
+                </button>
+              </div>
             </label>
             <label className="block text-xs font-medium text-muted">
               Sound Volume ({Math.round(settings.soundVolume * 100)}%)
@@ -448,108 +442,97 @@ export function PosSettingsPanel({
           </div>
         </section>
 
-        {/* Toggle switches grid */}
+        {/* Toggle switches list */}
         <div>
           <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">
             Counter &amp; Billing Options
           </h3>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-2.5">
             {(
               [
                 [
                   "tapCardToAdd",
-                  "Tap anywhere on product card",
-                  "Tap the entire product card to add to cart immediately.",
+                  "Tap Product Card to Add",
+                  "Add items to the cart immediately when tapping anywhere on a product tile instead of only the + button.",
                 ],
                 [
                   "holdSales",
-                  "Hold / Draft sales",
-                  "Park a bill and recall it later from Drafts.",
+                  "Hold & Recall Draft Bills",
+                  "Allow cashiers to park an in-progress bill and recall it later without losing cart items.",
                 ],
                 [
                   "points",
-                  "Customer loyalty points",
-                  "Show loyalty points redemption box in the cart.",
+                  "Loyalty Points Redemption at Counter",
+                  "Show the customer loyalty balance and point redemption control inside the POS cart.",
                 ],
                 [
                   "enableDiscount",
-                  "Cart discount & reason",
-                  "Allow applying bill discounts directly on the counter.",
+                  "Allow Counter Bill Discounts",
+                  "Let cashiers apply manual bill-level discounts with a reason code at checkout.",
                 ],
                 [
                   "quickAdd",
-                  "Quick add customer",
-                  "Create a new customer directly inside the POS customer dialog.",
+                  "Quick-Create Customer in POS",
+                  "Enable creating a new customer record directly inside the POS billing dialog.",
                 ],
                 [
                   "showImages",
-                  "Show product images",
-                  "Display product photos on the POS product grid.",
+                  "Show Product Photos on Grid",
+                  "Display product thumbnails on POS catalog cards. Turn off for faster scanning on compact screens.",
                 ],
                 [
                   "showStock",
-                  "Show stock quantity",
-                  "Display current on-hand stock badge on product cards.",
+                  "Show On-Hand Stock Badges",
+                  "Display live available stock quantities on each POS catalog tile.",
                 ],
                 [
                   "showSku",
-                  "Show product SKU code",
-                  "Display barcode / SKU number under product title.",
+                  "Show Product SKU / Barcode",
+                  "Display the item SKU or barcode below the product title in the POS grid.",
                 ],
                 [
                   "showCategories",
-                  "Show category filter",
-                  "Display category filter dropdown in the POS top bar.",
+                  "Show Category Filter Bar",
+                  "Display the category selector dropdown in the POS catalog toolbar.",
                 ],
                 [
                   "showBrands",
-                  "Show brand filter",
-                  "Display brand filter dropdown in the POS top bar.",
+                  "Show Brand Filter Bar",
+                  "Display the brand selector dropdown in the POS catalog toolbar.",
                 ],
               ] as const
             ).map(([key, title, detail]) => (
-              <label
+              <SettingsToggleRow
                 key={key}
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-[10px] border border-[#eceef3] bg-white p-3 text-sm transition-colors hover:border-accent/40"
-              >
-                <span>
-                  <span className="font-medium text-ink">{title}</span>
-                  <span className="mt-0.5 block text-[12px] text-muted">{detail}</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings[key])}
-                  onChange={() => updateSettings({ [key]: !settings[key] })}
-                  className="mt-0.5 size-4 accent-accent"
-                />
-              </label>
+                compact
+                title={title}
+                description={detail}
+                checked={Boolean(settings[key])}
+                onChange={(checked) => updateSettings({ [key]: checked })}
+              />
             ))}
-            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-[10px] border border-[#eceef3] bg-white p-3 text-sm transition-colors hover:border-accent/40 sm:col-span-2">
-              <span>
-                <span className="font-medium text-ink">Enable weighing scale &amp; labels</span>
-                <span className="mt-0.5 block text-[12px] text-muted">
-                  Shows the Weighing Station button in POS and decodes external Essae / TVS
-                  variable-weight scale barcodes.{" "}
+            <SettingsToggleRow
+              compact
+              title="Enable Weighing Scale & Weight Barcodes"
+              description={
+                <>
+                  Show the Weighing Station button in POS and decode external Essae / TVS variable-weight scale barcodes.{" "}
                   <a
-                    href="/settings?tab=pos"
-                    className="font-semibold text-[#ea580c] hover:underline"
+                    href="/settings/pos"
+                    className="font-semibold text-accent hover:underline"
                   >
                     Configure barcode format →
                   </a>
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={scaleConfig.enabled}
-                onChange={() => {
-                  const nextScale = { ...scaleConfig, enabled: !scaleConfig.enabled };
-                  setScaleConfig(nextScale);
-                  saveWeighingScaleConfig(nextScale);
-                  updateSettings({ weighingScale: nextScale });
-                }}
-                className="mt-0.5 size-4 accent-accent"
-              />
-            </label>
+                </>
+              }
+              checked={Boolean(scaleConfig.enabled)}
+              onChange={(checked) => {
+                const nextScale = { ...scaleConfig, enabled: checked };
+                setScaleConfig(nextScale);
+                saveWeighingScaleConfig(nextScale);
+                updateSettings({ weighingScale: nextScale });
+              }}
+            />
           </div>
         </div>
 

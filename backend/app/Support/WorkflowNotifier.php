@@ -152,7 +152,7 @@ class WorkflowNotifier
         }
         $profile = $profile ?? TenantSettings::forTenant($tenantId);
         $pref = (string) ($supplier->preferred_notify_channel ?? 'both');
-        $portalLink = rtrim((string) config('app.url'), '/').'/login';
+        $portalLink = UrlResolver::consoleUrl('/login', $tenantId);
 
         if (in_array($pref, ['email', 'both'], true) && ! empty($supplier->email)) {
             $channels[] = 'email';
@@ -189,7 +189,7 @@ class WorkflowNotifier
         if (! $supplier) {
             return;
         }
-        $portalLink = rtrim((string) config('app.url'), '/').'/login';
+        $portalLink = UrlResolver::consoleUrl('/login', $tenantId);
         if (! empty($supplier->email)) {
             self::sendEmail(
                 $tenantId,

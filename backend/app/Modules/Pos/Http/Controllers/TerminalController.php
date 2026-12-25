@@ -9,6 +9,7 @@ use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -1277,12 +1278,11 @@ class TerminalController
     {
         $isPaired = ! empty($row->paired_at);
         $kind = $row->kind ?? 'pos';
-        $host = request()->header('x-forwarded-host') ?: request()->getHost();
-        if ($host === '127.0.0.1' || $host === 'localhost' || empty($host) || str_starts_with($host, '127.0.0.1') || str_starts_with($host, 'localhost')) {
-            $host = 'retail.sirixo.com';
-        }
-        $scheme = (request()->secure() || request()->header('x-forwarded-proto') === 'https' || ! str_contains($host, ':')) ? 'https://' : 'http://';
-        $slugOrCode = urlencode($store->public_slug ?: $store->code);
+        $customerDisplayUrl = UrlResolver::customerDisplayUrl(
+            (string) $row->code,
+            (string) ($store->public_slug ?: $store->code),
+            (string) $store->tenant_id,
+        );
 
         $receiptPrinterId = ! empty($row->receipt_printer_id) ? (string) $row->receipt_printer_id : null;
         $printerRow = ($receiptPrinterId && $printersById) ? $printersById->get($receiptPrinterId) : null;
@@ -1318,7 +1318,7 @@ class TerminalController
             'device_name' => $row->device_name ?: ($isPaired ? ($kind === 'kiosk' ? 'Paired Kiosk Display' : 'Paired POS Tablet') : null),
             'pairing_code' => $row->pairing_code,
             'pairing_expires_at' => $row->pairing_expires_at,
-            'customer_display_url' => "{$scheme}{$host}/customer-display?terminal=".urlencode($row->code).'&store='.$slugOrCode,
+            'customer_display_url' => $customerDisplayUrl,
             'kiosk_url' => null,
             'pairing_mode' => ($row->kind ?? 'pos') === 'kiosk' ? 'native_app_sanctum' : 'pos_terminal',
             'created_at' => $row->created_at,

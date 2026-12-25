@@ -839,9 +839,20 @@ export default function AiSettingsPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-bg/50 px-4 py-3.5">
               <div>
-                <p className="text-[14px] font-semibold text-ink">Monthly allowance per store</p>
-                <p className="text-[12.5px] text-muted">
-                  Or manage per-tier allowances inside{" "}
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-[14px] font-semibold text-ink">Monthly allowance per store</p>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      creditsPerStore === 0
+                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        : "bg-surface-muted text-muted"
+                    }`}
+                  >
+                    {creditsPerStore === 0 ? "0 = Unlimited" : `${creditsPerStore.toLocaleString("en-IN")} / mo`}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-muted">
+                  Enter <strong className="font-semibold text-ink">0 = Unlimited</strong> (no monthly store cap), or manage per-tier allowances inside{" "}
                   <Link href="/plans" className="font-semibold text-accent hover:underline">
                     Subscription Plans
                   </Link>
@@ -851,11 +862,18 @@ export default function AiSettingsPage() {
               <div className="flex items-center gap-2">
                 <input
                   type="number"
+                  min={0}
+                  max={100000}
                   value={creditsPerStore}
-                  onChange={(e) => setCreditsPerStore(parseInt(e.target.value, 10) || 0)}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setCreditsPerStore(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+                  }}
                   className="h-10 w-28 rounded-xl border border-line bg-surface px-3 text-center font-mono text-[14px] font-semibold text-ink outline-none focus:border-accent"
                 />
-                <span className="text-[13px] text-muted">credits</span>
+                <span className="text-[13px] text-muted">
+                  {creditsPerStore === 0 ? "unlimited" : "credits"}
+                </span>
               </div>
             </div>
           </section>

@@ -96,6 +96,7 @@ class BrandConfig
                     'legal_name' => $legalName,
                     'domain' => $host,
                     'storefront_domain' => $host,
+                    'cname_target' => $isCustom ? null : (string) config('brand.cname_target', config('brand.primary_domain', 'retail.sirixo.com')),
                     'support_email' => $supportEmail,
                     'support_url' => trim((string) ($cfg['support_url'] ?? '')) ?: ('https://'.$host.'/support'),
                     'accent_hex' => $this->safeHex($cfg['accent_hex'] ?? null, '#7C3AED'),
@@ -125,7 +126,10 @@ class BrandConfig
         // 2. Licensed single-client edition overlay
         if ($mode === 'licensed') {
             $stored = $this->readPlatformBrandOverlay();
-            $primaryDomain = trim((string) ($stored['domain'] ?? config('brand.primary_domain', $host ?: 'localhost')));
+            $primaryDomain = trim((string) ($stored['domain'] ?? config('brand.primary_domain', $host ?: UrlResolver::primaryDomain())));
+            if ($primaryDomain === '' || (app()->environment('production') && in_array(strtolower($primaryDomain), ['localhost', '127.0.0.1'], true))) {
+                $primaryDomain = UrlResolver::primaryDomain();
+            }
             $appName = trim((string) ($stored['app_name'] ?? config('brand.app_name', 'Retail Platform')));
             $shortName = trim((string) ($stored['short_name'] ?? config('brand.short_name', $appName)));
 
@@ -135,6 +139,7 @@ class BrandConfig
                 'legal_name' => trim((string) ($stored['legal_name'] ?? config('brand.legal_name', $appName))),
                 'domain' => $primaryDomain,
                 'storefront_domain' => trim((string) ($stored['storefront_domain'] ?? $primaryDomain)),
+                'cname_target' => trim((string) ($stored['cname_target'] ?? config('brand.cname_target', $primaryDomain))),
                 'support_email' => trim((string) ($stored['support_email'] ?? config('brand.support_email', 'support@'.$primaryDomain))),
                 'support_url' => trim((string) ($stored['support_url'] ?? ('https://'.$primaryDomain.'/support'))),
                 'accent_hex' => $this->safeHex($stored['accent_hex'] ?? config('brand.accent_hex'), '#7C3AED'),
@@ -166,8 +171,9 @@ class BrandConfig
             'legal_name' => (string) config('brand.legal_name', 'SelfX Retail Technologies'),
             'domain' => $primary,
             'storefront_domain' => (string) config('brand.storefront_domain', $primary),
+            'cname_target' => (string) config('brand.cname_target', $primary),
             'support_email' => (string) config('brand.support_email', 'support@sirixo.com'),
-            'support_url' => (string) config('brand.support_url', 'https://retail.sirixo.com/support'),
+            'support_url' => (string) config('brand.support_url', 'https://'.$primary.'/support'),
             'accent_hex' => $this->safeHex(config('brand.accent_hex'), '#7C3AED'),
             'admin_accent_hex' => $this->safeHex(config('brand.admin_accent_hex'), '#F26B21'),
             'font_family' => (string) config('brand.font_family', 'Plus Jakarta Sans'),

@@ -43,7 +43,7 @@ return [
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),
-            'url' => rtrim(env('APP_URL', 'http://localhost'), '/').'/storage',
+            'url' => rtrim((string) env('APP_URL', 'https://retail.sirixo.com'), '/').'/storage',
             'visibility' => 'public',
             'throw' => false,
             'report' => false,

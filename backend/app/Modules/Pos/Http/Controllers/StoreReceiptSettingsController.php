@@ -11,10 +11,12 @@ use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
 use App\Modules\Tenancy\Models\Store;
+use App\Modules\Tenancy\Models\Tenant;
 use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Support\ApiResponse;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -95,6 +97,7 @@ class StoreReceiptSettingsController
 
         $receiptOnlineCfg = is_array($model->settings['online_store'] ?? null) ? $model->settings['online_store'] : [];
         unset($receiptOnlineCfg['taxSettings'], $receiptOnlineCfg['taxRates']);
+        $receiptOnlineCfg = $this->reconcileMinOrderAmount($receiptOnlineCfg);
         $receiptOnlineCfg['returns'] = app(OnlineReturnPolicyService::class)->forStore($model);
         $resolvedLoc = LocalizationHelper::resolveStoreLocalization($model);
 
@@ -152,7 +155,7 @@ class StoreReceiptSettingsController
             'store_profile' => [
                 'name' => $model->name,
                 'address' => trim(implode(', ', array_filter([$model->address_line, $model->city, $model->pincode]))),
-                'phone' => $model->settings['contact_phone'] ?? ($model->settings['tenant']['phone'] ?? null),
+                'phone' => $model->phone ?: ($model->settings['contact_phone'] ?? ($model->settings['tenant']['supportPhone'] ?? ($model->settings['tenant']['phone'] ?? null))),
                 'gstin' => $model->gstin ?: ($model->settings['tenant']['gstin'] ?? null),
                 'upi_vpa' => $upiVpa,
                 'payee_name' => $payeeName !== '' ? $payeeName : $model->name,
@@ -276,6 +279,7 @@ class StoreReceiptSettingsController
         }
 
         $settings = $model->settings ?? [];
+        $slugSyncPlan = null;
         if (array_key_exists('receipt_footer', $data)) {
             $settings['receipt_footer'] = trim((string) ($data['receipt_footer'] ?? ''));
         }
@@ -409,6 +413,7 @@ class StoreReceiptSettingsController
             }
 
             $mergedOnline = PlatformConfig::stripTenantMaps(array_merge($existingOnline, $incoming));
+            $mergedOnline = $this->reconcileMinOrderAmount($mergedOnline, $incoming);
 
             if ($hasHelpFaqs) {
                 $contactCfg = is_array($mergedOnline['contact'] ?? null) ? $mergedOnline['contact'] : [];
@@ -431,11 +436,99 @@ class StoreReceiptSettingsController
             if ($customName !== '') {
                 $model->name = $customName;
             }
-            $customSlug = trim((string) ($settings['online_store']['basics']['storeUrlPath'] ?? ''));
-            if ($customSlug !== '') {
-                $taken = Store::query()->where('public_slug', $customSlug)->where('id', '!=', $model->id)->exists();
-                if (! $taken) {
-                    $model->public_slug = $customSlug;
+
+            // D4 / CRIT-15: Atomic slug sync (stores.public_slug <-> tenants.slug for primary store) + slug_aliases preservation.
+            $incomingBasics = is_array($incoming['basics'] ?? null) ? $incoming['basics'] : [];
+            $incomingSlugRaw = null;
+            if (array_key_exists('storeUrlPath', $incomingBasics) && trim((string) ($incomingBasics['storeUrlPath'] ?? '')) !== '') {
+                $incomingSlugRaw = (string) $incomingBasics['storeUrlPath'];
+            } elseif (array_key_exists('slug', $incomingBasics) && trim((string) ($incomingBasics['slug'] ?? '')) !== '') {
+                $incomingSlugRaw = (string) $incomingBasics['slug'];
+            }
+            if ($incomingSlugRaw !== null) {
+                $candidateSlug = strtolower(trim($incomingSlugRaw));
+                if (! preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $candidateSlug) || strlen($candidateSlug) > 40) {
+                    return ApiResponse::error(
+                        'validation.failed',
+                        'Storefront slug may only contain lowercase letters, numbers, and hyphens (max 40 chars).',
+                        422,
+                    );
+                }
+
+                $isPrimaryStore = $this->isPrimaryStoreForTenant($model);
+                $currentStoreSlug = strtolower(trim((string) ($model->public_slug ?? '')));
+                $currentTenantSlug = $isPrimaryStore
+                    ? strtolower(trim((string) (DB::table('tenants')->where('id', $model->tenant_id)->value('slug') ?? '')))
+                    : '';
+
+                $slugChanged = $candidateSlug !== $currentStoreSlug
+                    || ($isPrimaryStore && $candidateSlug !== $currentTenantSlug);
+
+                if ($slugChanged) {
+                    $taken = app(TenantContext::class)->withoutTenantScope(function () use ($candidateSlug, $model, $isPrimaryStore): bool {
+                        if (Store::query()
+                            ->whereRaw('LOWER(public_slug) = ?', [$candidateSlug])
+                            ->where('id', '!=', $model->id)
+                            ->exists()) {
+                            return true;
+                        }
+                        if ($isPrimaryStore && Tenant::withTrashed()
+                            ->whereRaw('LOWER(slug) = ?', [$candidateSlug])
+                            ->where('id', '!=', $model->tenant_id)
+                            ->exists()) {
+                            return true;
+                        }
+
+                        return false;
+                    }) || (Schema::hasTable('reserved_slugs') && DB::table('reserved_slugs')->whereRaw('LOWER(slug) = ?', [$candidateSlug])->exists());
+
+                    if ($taken) {
+                        return ApiResponse::error(
+                            'conflict',
+                            "The storefront path '{$candidateSlug}' is already taken or reserved.",
+                            409,
+                        );
+                    }
+
+                    $oldCustomSlug = strtolower(trim((string) ($existingOnline['basics']['storeUrlPath'] ?? '')));
+                    $oldBasicsSlug = strtolower(trim((string) ($existingOnline['basics']['slug'] ?? '')));
+                    $aliases = is_array($settings['slug_aliases'] ?? null)
+                        ? array_values(array_filter(array_map(
+                            static fn ($a): string => is_string($a) ? strtolower(trim($a)) : '',
+                            $settings['slug_aliases']
+                        )))
+                        : [];
+                    foreach ([$currentStoreSlug, $currentTenantSlug, $oldCustomSlug, $oldBasicsSlug] as $prevSlug) {
+                        if ($prevSlug !== '' && $prevSlug !== $candidateSlug) {
+                            $aliases[] = $prevSlug;
+                        }
+                    }
+                    $aliases = array_values(array_unique(array_filter(
+                        $aliases,
+                        static fn (string $a): bool => $a !== '' && $a !== $candidateSlug
+                    )));
+                    if (count($aliases) > 10) {
+                        $aliases = array_slice($aliases, -10);
+                    }
+
+                    $settings['slug_aliases'] = $aliases;
+                    $settings['online_store']['basics']['storeUrlPath'] = $candidateSlug;
+                    $settings['online_store']['basics']['slug'] = $candidateSlug;
+                    $model->public_slug = $candidateSlug;
+                    $slugSyncPlan = [
+                        'new_slug' => $candidateSlug,
+                        'is_primary' => $isPrimaryStore,
+                        'flush_slugs' => array_values(array_unique(array_filter([
+                            $currentStoreSlug,
+                            $currentTenantSlug,
+                            $oldCustomSlug,
+                            $oldBasicsSlug,
+                            $candidateSlug,
+                        ]))),
+                    ];
+                } else {
+                    $settings['online_store']['basics']['storeUrlPath'] = $candidateSlug;
+                    $settings['online_store']['basics']['slug'] = $candidateSlug;
                 }
             }
             // Sync storeLatitude/storeLongitude into stores.lat & stores.lng columns
@@ -482,14 +575,14 @@ class StoreReceiptSettingsController
             if (array_key_exists('supportEmail', $data['tenant_settings']) && Schema::hasColumn('stores', 'email')) {
                 $model->email = trim((string) ($tCfg['supportEmail'] ?? '')) ?: null;
             }
+            $sanitizedTimezone = null;
             if (array_key_exists('timezone', $data['tenant_settings']) && trim((string) ($tCfg['timezone'] ?? '')) !== '' && Schema::hasColumn('stores', 'timezone')) {
-                // UI sends display labels like "Asia/Kolkata (IST +05:30)" — persist only the valid IANA id.
+                // HIGH-02: UI sends display labels like "Asia/Kolkata (IST +05:30)" — persist ONLY the valid IANA id.
                 $cleanTz = OrderNumberGenerator::sanitizeTimezone((string) $tCfg['timezone']);
                 if ($cleanTz !== null) {
+                    $sanitizedTimezone = $cleanTz;
                     $model->timezone = $cleanTz;
-                    if (Schema::hasColumn('tenants', 'timezone') && ! empty($model->tenant_id)) {
-                        DB::table('tenants')->where('id', $model->tenant_id)->update(['timezone' => $cleanTz]);
-                    }
+                    $settings['tenant']['timezone'] = $cleanTz;
                 }
             }
             if (array_key_exists('gstin', $data['tenant_settings'])) {
@@ -588,14 +681,13 @@ class StoreReceiptSettingsController
             if (! empty($tCfg['businessName']) && Schema::hasColumn('tenants', 'legal_name')) {
                 $tenantUpdates['legal_name'] = trim((string) $tCfg['businessName']);
             }
-            if (! empty($tCfg['gstin']) && Schema::hasColumn('tenants', 'gstin')) {
-                $tenantUpdates['gstin'] = strtoupper(trim((string) $tCfg['gstin']));
-            }
+            // HIGH-10: Do NOT overwrite tenants.gstin when editing a branch's stores.gstin (multi-state branches have independent GSTINs).
             if (! empty($tCfg['pan']) && Schema::hasColumn('tenants', 'pan')) {
                 $tenantUpdates['pan'] = strtoupper(trim((string) $tCfg['pan']));
             }
-            if (! empty($tCfg['timezone']) && Schema::hasColumn('tenants', 'timezone')) {
-                $tenantUpdates['timezone'] = trim((string) $tCfg['timezone']);
+            // HIGH-02: Persist ONLY the sanitized IANA timezone to tenants.timezone — never raw display labels like "Asia/Kolkata (IST +05:30)".
+            if ($sanitizedTimezone !== null && Schema::hasColumn('tenants', 'timezone')) {
+                $tenantUpdates['timezone'] = $sanitizedTimezone;
             }
             if (array_key_exists('currency', $data['tenant_settings'])) {
                 $normCurr = LocalizationHelper::normalizeCurrencyCode($data['tenant_settings']['currency']);
@@ -731,8 +823,33 @@ class StoreReceiptSettingsController
             $settings['gateway_configs'] = array_merge(is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [], $data['gateway_configs']);
         }
         $model->settings = $settings;
-        $model->save();
-        $model->touch();
+        DB::transaction(function () use ($model, $slugSyncPlan): void {
+            $model->save();
+            $model->touch();
+
+            if (is_array($slugSyncPlan) && ! empty($slugSyncPlan['is_primary'])) {
+                $newSlug = (string) $slugSyncPlan['new_slug'];
+                $tenantRow = DB::table('tenants')->where('id', $model->tenant_id)->first(['settings']);
+                $tenantSettingsJson = is_string($tenantRow?->settings ?? null)
+                    ? (json_decode((string) $tenantRow->settings, true) ?: [])
+                    : (is_array($tenantRow?->settings ?? null) ? $tenantRow->settings : []);
+                $tenantSettingsJson['storefront'] = is_array($tenantSettingsJson['storefront'] ?? null)
+                    ? $tenantSettingsJson['storefront']
+                    : [];
+                $tenantSettingsJson['storefront']['slug'] = $newSlug;
+
+                DB::table('tenants')->where('id', $model->tenant_id)->update([
+                    'slug' => $newSlug,
+                    'settings' => json_encode($tenantSettingsJson),
+                    'updated_at' => now(),
+                ]);
+            }
+        });
+        if (is_array($slugSyncPlan)) {
+            foreach ($slugSyncPlan['flush_slugs'] as $cacheSlug) {
+                Store::forgetPublicCache($model, (string) $cacheSlug);
+            }
+        }
         $resolvedLoc = LocalizationHelper::resolveStoreLocalization($model);
 
         return ApiResponse::ok([
@@ -934,8 +1051,82 @@ class StoreReceiptSettingsController
         if (Schema::hasColumn('stores', 'drug_license_number') && $model->drug_license_number !== null && trim((string) $model->drug_license_number) !== '') {
             $hydrated['drugLicense'] = trim((string) $model->drug_license_number);
         }
+        if (Schema::hasColumn('stores', 'timezone') && $model->timezone !== null && trim((string) $model->timezone) !== '') {
+            $hydrated['timezone'] = OrderNumberGenerator::sanitizeTimezone((string) $model->timezone) ?? 'Asia/Kolkata';
+        }
 
         return $hydrated !== [] ? $hydrated : null;
+    }
+
+    /**
+     * HIGH-01: Keep `online_store.shipping.minOrderAmount` as the canonical SSOT and mirror it
+     * to legacy `online_store.basics.minOrderAmount` so all readers and UI surfaces agree 100%.
+     *
+     * @param  array<string, mixed>  $onlineStore
+     * @param  array<string, mixed>|null  $incoming
+     * @return array<string, mixed>
+     */
+    private function reconcileMinOrderAmount(array $onlineStore, ?array $incoming = null): array
+    {
+        $shipping = is_array($onlineStore['shipping'] ?? null) ? $onlineStore['shipping'] : [];
+        $basics = is_array($onlineStore['basics'] ?? null) ? $onlineStore['basics'] : [];
+
+        $incomingShipping = is_array($incoming['shipping'] ?? null) ? $incoming['shipping'] : [];
+        $incomingBasics = is_array($incoming['basics'] ?? null) ? $incoming['basics'] : [];
+
+        $hasIncomingShipping = array_key_exists('minOrderAmount', $incomingShipping)
+            && $incomingShipping['minOrderAmount'] !== null
+            && $incomingShipping['minOrderAmount'] !== '';
+        $hasIncomingBasics = array_key_exists('minOrderAmount', $incomingBasics)
+            && $incomingBasics['minOrderAmount'] !== null
+            && $incomingBasics['minOrderAmount'] !== '';
+
+        $resolved = null;
+        if ($hasIncomingShipping) {
+            $resolved = max(0.0, (float) $incomingShipping['minOrderAmount']);
+        } elseif ($hasIncomingBasics) {
+            $resolved = max(0.0, (float) $incomingBasics['minOrderAmount']);
+        } elseif (array_key_exists('minOrderAmount', $shipping) && $shipping['minOrderAmount'] !== null && $shipping['minOrderAmount'] !== '') {
+            $resolved = max(0.0, (float) $shipping['minOrderAmount']);
+        } elseif (array_key_exists('minOrderAmount', $basics) && $basics['minOrderAmount'] !== null && $basics['minOrderAmount'] !== '') {
+            $resolved = max(0.0, (float) $basics['minOrderAmount']);
+        }
+
+        if ($resolved !== null) {
+            $normalized = (fmod($resolved, 1.0) === 0.0) ? (int) $resolved : round($resolved, 2);
+            $shipping['minOrderAmount'] = $normalized;
+            $basics['minOrderAmount'] = $normalized;
+            $onlineStore['shipping'] = $shipping;
+            $onlineStore['basics'] = $basics;
+        }
+
+        return $onlineStore;
+    }
+
+    private function isPrimaryStoreForTenant(Store $model): bool
+    {
+        if ((bool) $model->is_default) {
+            return true;
+        }
+
+        $primaryId = Store::query()
+            ->where('tenant_id', $model->tenant_id)
+            ->where(function ($q): void {
+                $q->whereNull('location_role')->orWhere('location_role', 'store');
+            })
+            ->orderByDesc('is_default')
+            ->orderBy('created_at')
+            ->value('id');
+
+        if ($primaryId === null) {
+            $primaryId = Store::query()
+                ->where('tenant_id', $model->tenant_id)
+                ->orderByDesc('is_default')
+                ->orderBy('created_at')
+                ->value('id');
+        }
+
+        return (string) $primaryId === (string) $model->id;
     }
 
     /**

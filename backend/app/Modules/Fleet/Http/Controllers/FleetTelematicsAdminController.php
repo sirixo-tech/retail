@@ -14,9 +14,11 @@ use App\Modules\Fleet\Services\FleetGoogleMapsService;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
@@ -60,9 +62,9 @@ class FleetTelematicsAdminController
             'devices' => $devices,
             'has_tenant_webhook_secret' => $hasWebhookSecret,
             'ingest_endpoints' => [
-                'traccar' => url('/api/v1/telematics/ingest/traccar'),
-                'osmand' => url('/api/v1/telematics/ingest/osmand'),
-                'webhook' => url('/api/v1/telematics/ingest/webhook/{provider}'),
+                'traccar' => UrlResolver::webhookUrl('/api/v1/telematics/ingest/traccar'),
+                'osmand' => UrlResolver::webhookUrl('/api/v1/telematics/ingest/osmand'),
+                'webhook' => UrlResolver::webhookUrl('/api/v1/telematics/ingest/webhook/{provider}'),
             ],
         ]);
     }
@@ -742,7 +744,7 @@ class FleetTelematicsAdminController
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, FleetTelemetryLog>  $points
+     * @param  Collection<int, FleetTelemetryLog>  $points
      * @return array<string, mixed>
      */
     private function computeBreadcrumbStats($points): array

@@ -13,6 +13,7 @@ use App\Modules\Inventory\Support\PurchaseLifecycleStateMachine;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -2670,7 +2671,7 @@ class PurchaseController
             'supplier' => $supplier,
             'store' => $store,
             'lines' => $lines,
-            'grn_pdf_url' => url("/api/v1/purchases/{$po->id}/grn/pdf"),
+            'grn_pdf_url' => UrlResolver::apiUrl("/api/v1/purchases/{$po->id}/grn/pdf"),
         ]);
     }
 

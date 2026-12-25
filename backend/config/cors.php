@@ -16,10 +16,20 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_values(array_filter(array_map(
-        'trim',
-        explode(',', (string) env('CORS_ALLOWED_ORIGINS', 'https://retail.sirixo.com,https://admin.retail.sirixo.com,https://shop.retail.sirixo.com'))
-    ))),
+    'allowed_origins' => (static function (): array {
+        $primaryDomain = strtolower(trim((string) env('BRAND_PRIMARY_DOMAIN', 'retail.sirixo.com'), ". \t\n\r\0\x0B"));
+        $primaryDomain = $primaryDomain !== '' ? $primaryDomain : 'retail.sirixo.com';
+        $defaultOrigins = implode(',', [
+            'https://'.$primaryDomain,
+            'https://admin.'.$primaryDomain,
+            'https://shop.'.$primaryDomain,
+        ]);
+
+        return array_values(array_unique(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('CORS_ALLOWED_ORIGINS', $defaultOrigins))
+        ))));
+    })(),
 
     'allowed_origins_patterns' => array_values(array_filter(array_merge(
         in_array(env('APP_ENV', 'production'), ['local', 'testing'], true)

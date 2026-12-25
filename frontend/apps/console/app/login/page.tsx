@@ -65,12 +65,13 @@ type BranchOption = {
 };
 
 function resolveSuperAdminHomeUrl(): string {
+  const configuredAdminUrl = (process.env.NEXT_PUBLIC_ADMIN_URL || "").trim().replace(/\/+$/, "");
+  if (configuredAdminUrl) {
+    return `${configuredAdminUrl}/`;
+  }
   const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
   if (isLocal) {
     return `${window.location.protocol}//${window.location.hostname}:3001/superadmin/`;
-  }
-  if (window.location.origin.includes("app.")) {
-    return window.location.origin.replace("app.", "admin.") + "/";
   }
   return "/superadmin/";
 }
@@ -2038,7 +2039,9 @@ export default function LoginPage() {
                           className={styles.input}
                           style={{ fontFamily: "var(--font-login-mono), monospace", fontSize: "13px" }}
                         />
-                        <span className={styles.subdomainSuffix}>.retail.selfx.in</span>
+                        <span className={styles.subdomainSuffix}>
+                          .{brand.storefront_domain || brand.domain || "retail.sirixo.com"}
+                        </span>
                       </div>
                     </div>
 

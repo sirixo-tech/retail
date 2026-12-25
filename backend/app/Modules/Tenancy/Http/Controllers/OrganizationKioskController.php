@@ -17,6 +17,7 @@ use App\Support\AuditLog;
 use App\Support\Tenancy\OrganizationScope;
 use App\Support\Tenancy\TenantContext;
 use App\Support\Tenancy\TenantScope;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -1396,10 +1397,9 @@ class OrganizationKioskController
 
         $pairedCount = $devices->where('paired', true)->count();
         $openNowCount = $storesPreview->where('open_now', true)->count();
-        $primaryDomain = (string) config('brand.primary_domain', 'retail.sirixo.com');
 
         return [
-            'server_address' => 'https://'.$primaryDomain,
+            'server_address' => UrlResolver::primaryOrigin(),
             'stats' => [
                 'devices' => $devices->count(),
                 'paired' => $pairedCount,

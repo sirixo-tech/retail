@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Platform\Support;
 
 use App\Support\OpenApiGenerator;
+use App\Support\UrlResolver;
 
 /**
  * Super Admin Developer Hub registry.
@@ -29,7 +30,7 @@ final class DeveloperGuidesRegistry
     {
         $cleanBaseUrl = rtrim($baseUrl, '/');
         if ($cleanBaseUrl === '') {
-            $cleanBaseUrl = rtrim((string) config('app.url', 'http://localhost:8000'), '/');
+            $cleanBaseUrl = UrlResolver::primaryOrigin();
         }
 
         $spec = $this->openApiGenerator->generate();

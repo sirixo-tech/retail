@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, PageHeader, StatusBadge, notify } from "@selfx/ui";
+import { Button, PageHeader, SettingsToggleRow, StatusBadge, notify } from "@selfx/ui";
 import { formatInr } from "@selfx/types";
 import {
   ArrowLeft,
@@ -592,26 +592,24 @@ function MemberStoresContent() {
 
             {manageTab === "governance" ? (
               <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+                <div className="space-y-3 border-b border-line pb-4">
                   <div>
                     <h2 className="text-sm font-semibold text-ink">Organization Permission Ceiling</h2>
                     <p className="text-xs text-muted">
                       Restrict what actions this member store owner and staff can perform inside their console.
                     </p>
                   </div>
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-bg px-3 py-2 text-xs font-semibold text-ink">
-                    <input
-                      type="checkbox"
-                      checked={mAllowAll}
-                      onChange={(e) => setMAllowAll(e.target.checked)}
-                      className="h-4 w-4 cursor-pointer accent-accent"
-                    />
-                    Allow all standard store permissions
-                  </label>
+                  <SettingsToggleRow
+                    compact
+                    title="Full Store Autonomy (All Standard Permissions)"
+                    description="Allow this member store owner and staff to access all standard permissions without an organization ceiling."
+                    checked={mAllowAll}
+                    onChange={setMAllowAll}
+                  />
                 </div>
 
                 {!mAllowAll ? (
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-4">
                     {detail.permission_catalog.map((grp) => (
                       <div key={grp.group} className="rounded-xl border border-line bg-bg/50 p-4">
                         <h3 className="text-xs font-bold uppercase tracking-wide text-muted">{grp.group}</h3>
@@ -619,19 +617,20 @@ function MemberStoresContent() {
                           {grp.items.map((it) => {
                             const checked = mAllowedPerms.includes(it.key);
                             return (
-                              <label key={it.key} className="flex cursor-pointer items-center gap-2 text-xs text-ink">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() =>
-                                    setMAllowedPerms((prev) =>
-                                      checked ? prev.filter((k) => k !== it.key) : [...prev, it.key],
-                                    )
-                                  }
-                                  className="h-3.5 w-3.5 cursor-pointer accent-accent"
-                                />
-                                <span>{it.label}</span>
-                              </label>
+                              <SettingsToggleRow
+                                key={it.key}
+                                compact
+                                title={it.label}
+                                description={`Permit store staff to use ${it.label.toLowerCase()} under this organization policy.`}
+                                checked={checked}
+                                onChange={(nextChecked) =>
+                                  setMAllowedPerms((prev) =>
+                                    nextChecked
+                                      ? Array.from(new Set([...prev, it.key]))
+                                      : prev.filter((k) => k !== it.key),
+                                  )
+                                }
+                              />
                             );
                           })}
                         </div>
@@ -640,7 +639,7 @@ function MemberStoresContent() {
                   </div>
                 ) : (
                   <p className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
-                    Full store autonomy enabled. Uncheck the toggle above to enforce a strict organization permission ceiling.
+                    Full store autonomy enabled. Turn off the toggle above to enforce a strict organization permission ceiling.
                   </p>
                 )}
 

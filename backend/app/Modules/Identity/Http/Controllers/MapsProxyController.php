@@ -9,6 +9,7 @@ use App\Modules\Fleet\Services\FleetGoogleMapsService;
 use App\Support\ApiResponse;
 use App\Support\PlatformConfig;
 use App\Support\SafeHttpClient;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -32,7 +33,12 @@ final class MapsProxyController extends Controller
 
     private const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
 
-    private const NOMINATIM_USER_AGENT = 'SelfXRetail/1.0 (+https://selfx.in)';
+    private function nominatimUserAgent(): string
+    {
+        $short = preg_replace('/[^A-Za-z0-9_-]/', '', (string) config('brand.short_name', 'SelfX')) ?: 'SelfX';
+
+        return $short.'Retail/1.0 (+'.UrlResolver::canonicalPublicOrigin().')';
+    }
 
     public function autocomplete(Request $request): JsonResponse
     {
@@ -302,7 +308,7 @@ final class MapsProxyController extends Controller
 
         try {
             $response = SafeHttpClient::client(self::NOMINATIM_SEARCH_URL, 8, true)
-                ->withHeaders(['User-Agent' => self::NOMINATIM_USER_AGENT])
+                ->withHeaders(['User-Agent' => $this->nominatimUserAgent()])
                 ->acceptJson()
                 ->get(self::NOMINATIM_SEARCH_URL, $params);
             if (! $response->successful()) {
@@ -457,7 +463,7 @@ final class MapsProxyController extends Controller
     {
         try {
             $response = SafeHttpClient::client(self::NOMINATIM_REVERSE_URL, 8, true)
-                ->withHeaders(['User-Agent' => self::NOMINATIM_USER_AGENT])
+                ->withHeaders(['User-Agent' => $this->nominatimUserAgent()])
                 ->acceptJson()
                 ->get(self::NOMINATIM_REVERSE_URL, [
                     'lat' => sprintf('%.6f', $lat),

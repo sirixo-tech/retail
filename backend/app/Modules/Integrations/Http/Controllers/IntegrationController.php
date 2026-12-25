@@ -12,6 +12,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\SafeHttpClient;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -1718,8 +1719,9 @@ class IntegrationController
             'last_error' => $record['last_error'] ?? null,
             'remote' => is_array($record['remote'] ?? null) ? $record['remote'] : [],
             'inbound_url' => match ($provider) {
-                'woocommerce' => url('/api/v1/public/integrations/woocommerce/'.$store->id),
-                'shopify' => url('/api/v1/public/integrations/shopify/'.$store->id),
+                'woocommerce' => UrlResolver::webhookUrl('/api/v1/public/integrations/woocommerce/'.$store->id),
+                'shopify' => UrlResolver::webhookUrl('/api/v1/public/integrations/shopify/'.$store->id),
+                'whatsapp' => UrlResolver::webhookUrl('/api/v1/public/integrations/whatsapp/'.$store->tenant_id.'/webhook'),
                 default => null,
             },
         ];

@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 import type { WooIntegrationData } from "./woocommerce-view";
 
 export type ChannelProviderId = "telegram" | "whatsapp" | "email" | "sms" | "webhooks" | "google_sheets";
@@ -1598,104 +1598,60 @@ export function ChannelIntegrationView({
                 Choose which real-time store events automatically trigger this integration
               </p>
 
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+              <div className="mt-4 space-y-4">
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Webhook Event Triggers
+                  </div>
+                  <SettingsToggleRow
+                    compact
+                    title="New Order Placed"
+                    description="Trigger immediately when a POS or Online Store order is created."
                     checked={eventOrderPlaced}
-                    onChange={(e) => setEventOrderPlaced(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setEventOrderPlaced}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">New Order Placed</div>
-                    <div className="text-[11px] text-slate-500">
-                      Trigger immediately when a POS or Online Store order is created
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+                  <SettingsToggleRow
+                    compact
+                    title="Order Status / Fulfillment Change"
+                    description="Trigger when an order moves to Confirmed, Out for Delivery, or Completed."
                     checked={eventOrderStatus}
-                    onChange={(e) => setEventOrderStatus(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setEventOrderStatus}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Order Status / Fulfillment Change
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Trigger when an order moves to Confirmed, Out for Delivery, or Completed
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+                  <SettingsToggleRow
+                    compact
+                    title="Low Stock Threshold"
+                    description="Alert when a store product balance drops below its reorder level."
                     checked={eventLowStock}
-                    onChange={(e) => setEventLowStock(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setEventLowStock}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">Low Stock Threshold</div>
-                    <div className="text-[11px] text-slate-500">
-                      Alert when a store product balance drops below reorder level
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+                  <SettingsToggleRow
+                    compact
+                    title="Catalog & Price Updates"
+                    description="Sync when new items are added or selling prices change."
                     checked={eventProductUpdated}
-                    onChange={(e) => setEventProductUpdated(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setEventProductUpdated}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Catalog & Price Updates
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Sync when new items are added or selling prices change
-                    </div>
-                  </div>
-                </label>
+                </div>
 
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Payload Privacy &amp; Detail
+                  </div>
+                  <SettingsToggleRow
+                    compact
+                    title="Include Itemized Line Details"
+                    description="Attach SKUs, quantities, and unit prices to order payloads."
                     checked={includeLineItems}
-                    onChange={(e) => setIncludeLineItems(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setIncludeLineItems}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Include Itemized Line Details
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Attach SKUs, quantities, and unit prices to order payloads
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3.5 hover:bg-slate-50/60">
-                  <input
-                    type="checkbox"
+                  <SettingsToggleRow
+                    compact
+                    title="Include Customer Contact Info"
+                    description="Include customer name, phone number, and delivery address in webhook payloads."
                     checked={includeCustomerPii}
-                    onChange={(e) => setIncludeCustomerPii(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#7c3aed]"
+                    onChange={setIncludeCustomerPii}
                   />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Include Customer Contact Info
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Include customer name, phone number, and delivery address
-                    </div>
-                  </div>
-                </label>
+                </div>
               </div>
 
               <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-5">

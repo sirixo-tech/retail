@@ -5,6 +5,7 @@ namespace App\Modules\Notifications;
 use App\Modules\Billing\Http\Controllers\BillingController;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Support\PlatformConfig;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -287,7 +288,7 @@ class PlatformMailer
         $escStatus = htmlspecialchars((string) ($variables['status'] ?? 'Confirmed'), ENT_QUOTES, 'UTF-8');
         $escTotal = htmlspecialchars((string) ($variables['total'] ?? $variables['total_amount'] ?? ''), ENT_QUOTES, 'UTF-8');
         $escFooter = htmlspecialchars($footerLine, ENT_QUOTES, 'UTF-8');
-        $trackingUrl = htmlspecialchars((string) ($variables['tracking_url'] ?? 'https://retail.sirixo.com/track'), ENT_QUOTES, 'UTF-8');
+        $trackingUrl = htmlspecialchars((string) ($variables['tracking_url'] ?? UrlResolver::storefrontUrl('/track')), ENT_QUOTES, 'UTF-8');
 
         $introHtml = '';
         foreach (preg_split('/\r?\n/', trim($introText)) ?: [] as $line) {

@@ -9,6 +9,7 @@ use App\Support\AuditLog;
 use App\Support\BrandConfig;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -963,7 +964,10 @@ class PaymentLinkController
         $accentHex = (string) ($brand['admin_accent_hex'] ?? '#EA580C');
         $currencyMeta = LocalizationHelper::resolveCurrency((string) ($link->currency ?? 'INR'));
         $formattedAmount = LocalizationHelper::formatAmount((int) $link->amount_paise, $currencyMeta);
-        $payUrl = rtrim((string) config('app.url', 'http://localhost'), '/').'/pay/'.$link->token;
+        $payUrl = UrlResolver::paymentLinkUrl(
+            (string) $link->token,
+            isset($tenant->id) ? (string) $tenant->id : (isset($link->tenant_id) ? (string) $link->tenant_id : null),
+        );
         $expiryText = ! empty($link->expires_at)
             ? Carbon::parse((string) $link->expires_at)->format('d M Y, h:i A')
             : 'No expiry';

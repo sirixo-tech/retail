@@ -85,6 +85,7 @@ import {
   type FirebaseConfirmationResult,
 } from "./lib/firebase-phone";
 import { StorefrontAiWidget } from "./storefront-ai-widget";
+import { AnalyticsScripts } from "../components/analytics-scripts";
 import { StorefrontThemedCatalog } from "./theme-layouts";
 import { TryOnStudioModal } from "./components/tryon-studio-modal";
 import {
@@ -274,6 +275,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const storeClosedMessage = availabilityInfo?.closed_message?.trim() || null;
   const allowScheduledWhenClosed = availabilityInfo?.allow_scheduled_orders_when_closed === true;
   const [onlineSettings, setOnlineSettings] = useState<OnlineStoreSettingsPayload | null>(null);
+  const [analyticsConfig, setAnalyticsConfig] = useState<{
+    ga4_id?: string | null;
+    meta_pixel_id?: string | null;
+    gtm_id?: string | null;
+  } | null>(null);
   const [popularItemsSettings, setPopularItemsSettings] = useState<{
     show_in_storefront?: boolean;
     show_in_pos?: boolean;
@@ -1956,10 +1962,20 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             currency?: StorefrontCurrencyMeta | string | null;
             online_store_settings?: OnlineStoreSettingsPayload | null;
             tenant_settings?: TenantSettingsPayload | null;
+            canonical_slug?: string | null;
+            resolved_via_alias?: boolean;
+            analytics?: {
+              ga4_id?: string | null;
+              meta_pixel_id?: string | null;
+              gtm_id?: string | null;
+            } | null;
+            ga4_id?: string | null;
+            meta_pixel_id?: string | null;
+            gtm_id?: string | null;
           };
         };
 
-        const resolvedSlug = sData.data.slug || cleanSlug;
+        const resolvedSlug = sData.data.canonical_slug || sData.data.slug || cleanSlug;
         lastCatalogLocationKeyRef.current = `${resolvedSlug}::::`;
         setSlug(resolvedSlug);
         saveActiveStoreSlug(resolvedSlug);
@@ -2047,6 +2063,23 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         setStoreLocalization(loadedLocalization);
         setStoreCurrencyRaw(sData.data.currency ?? null);
         setOnlineSettings(loadedSettings);
+        setAnalyticsConfig({
+          ga4_id:
+            sData.data.analytics?.ga4_id ??
+            sData.data.ga4_id ??
+            loadedSettings?.seo?.googleAnalyticsId ??
+            null,
+          meta_pixel_id:
+            sData.data.analytics?.meta_pixel_id ??
+            sData.data.meta_pixel_id ??
+            loadedSettings?.seo?.metaPixelId ??
+            null,
+          gtm_id:
+            sData.data.analytics?.gtm_id ??
+            sData.data.gtm_id ??
+            loadedSettings?.seo?.googleTagManagerId ??
+            null,
+        });
         setPopularItemsSettings((sData.data as any).popular_items_settings ?? null);
         setTenantSettings(sData.data.tenant_settings ?? null);
         setTryonConfig((sData.data as any).tryon_config ?? { enabled: false });
@@ -5995,6 +6028,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             />
           </>
         )}
+
+      {/* Storefront Analytics (GA4, Meta Pixel, GTM — strict allowlist validated) */}
+      <AnalyticsScripts
+        ga4Id={analyticsConfig?.ga4_id ?? onlineSettings?.seo?.googleAnalyticsId ?? null}
+        metaPixelId={analyticsConfig?.meta_pixel_id ?? onlineSettings?.seo?.metaPixelId ?? null}
+        gtmId={analyticsConfig?.gtm_id ?? onlineSettings?.seo?.googleTagManagerId ?? null}
+      />
 
       {/* Floating AI Assistant Widget (Docked in Bottom Nav Bar on Default Theme) */}
       <StorefrontAiWidget

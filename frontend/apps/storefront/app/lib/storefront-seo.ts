@@ -1,3 +1,5 @@
+import { headers } from "next/headers";
+
 const INTERNAL_API_ORIGIN = (
   process.env.INTERNAL_API_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
@@ -16,12 +18,36 @@ const PUBLIC_SITE_ORIGIN = (
     ? /^https?:\/\//i.test(CONFIGURED_STOREFRONT_DOMAIN)
       ? CONFIGURED_STOREFRONT_DOMAIN
       : `https://${CONFIGURED_STOREFRONT_DOMAIN}`
-    : "http://localhost:3003")
+    : process.env.NODE_ENV === "development"
+      ? "http://localhost:3003"
+      : "https://retail.sirixo.com")
 ).replace(/\/+$/, "");
 
 const SEO_FETCH_TIMEOUT_MS = 2500;
 
 export function getStorefrontOrigin(): string {
+  return PUBLIC_SITE_ORIGIN;
+}
+
+async function resolveRequestSiteOrigin(): Promise<string> {
+  try {
+    const hdrs = await headers();
+    const rawHost = (hdrs.get("x-forwarded-host") || hdrs.get("host") || "").split(",")[0]?.trim() || "";
+    const hostOnly = rawHost.replace(/:\d+$/, "").toLowerCase();
+    const isInternal =
+      !hostOnly ||
+      hostOnly === "localhost" ||
+      hostOnly === "127.0.0.1" ||
+      hostOnly === "0.0.0.0" ||
+      hostOnly === "storefront" ||
+      hostOnly.endsWith(".local");
+    if (!isInternal) {
+      const proto = (hdrs.get("x-forwarded-proto") || "https").split(",")[0]?.trim() || "https";
+      return `${proto}://${rawHost}`.replace(/\/+$/, "");
+    }
+  } catch {
+    // Static generation / non-request context
+  }
   return PUBLIC_SITE_ORIGIN;
 }
 
@@ -74,17 +100,18 @@ export interface OrgSeoSummary {
   canonicalUrl: string;
 }
 
-function absoluteMediaUrl(raw?: string | null): string | null {
+function absoluteMediaUrl(raw?: string | null, siteOrigin = PUBLIC_SITE_ORIGIN): string | null {
   if (!raw || typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("/")) return `${PUBLIC_SITE_ORIGIN}${trimmed}`;
-  return `${PUBLIC_SITE_ORIGIN}/${trimmed}`;
+  if (trimmed.startsWith("/")) return `${siteOrigin}${trimmed}`;
+  return `${siteOrigin}/${trimmed}`;
 }
 
 export async function fetchStoreSeo(slug: string): Promise<StoreSeoSummary | null> {
   if (!slug) return null;
+  const siteOrigin = await resolveRequestSiteOrigin();
   try {
     const res = await fetch(`${INTERNAL_API_ORIGIN}/api/v1/public/stores/${encodeURIComponent(slug)}`, {
       headers: { Accept: "application/json" },
@@ -113,8 +140,9 @@ export async function fetchStoreSeo(slug: string): Promise<StoreSeoSummary | nul
 
     const ogImage = absoluteMediaUrl(
       seo.ogImageUrl || online.hero?.bannerImageUrl || branding.logoUrl || d.logo_url || null,
+      siteOrigin,
     );
-    const logoUrl = absoluteMediaUrl(branding.logoUrl || d.logo_url || null);
+    const logoUrl = absoluteMediaUrl(branding.logoUrl || d.logo_url || null, siteOrigin);
     const currency = String(
       basics.displayCurrency || basics.currency || d.currency?.code || "INR",
     ).toUpperCase();
@@ -133,7 +161,7 @@ export async function fetchStoreSeo(slug: string): Promise<StoreSeoSummary | nul
       email: contact.supportEmail || null,
       currency,
       robotsIndex: seo.robotsIndex !== false,
-      canonicalUrl: String(seo.canonicalUrl || `${PUBLIC_SITE_ORIGIN}/store/${encodeURIComponent(slug)}`),
+      canonicalUrl: String(seo.canonicalUrl || `${siteOrigin}/store/${encodeURIComponent(slug)}`),
       structuredDataEnabled: seo.structuredDataJsonLd !== false,
     };
   } catch {
@@ -146,6 +174,7 @@ export async function fetchStoreProductSeo(
   productSlug: string,
 ): Promise<ProductSeoSummary | null> {
   if (!storeSlug || !productSlug) return null;
+  const siteOrigin = await resolveRequestSiteOrigin();
   try {
     const res = await fetch(
       `${INTERNAL_API_ORIGIN}/api/v1/public/stores/${encodeURIComponent(storeSlug)}/items`,
@@ -179,7 +208,7 @@ export async function fetchStoreProductSeo(
         found.description ||
           `Buy ${found.name || "this product"} online with fast doorstep delivery.`,
       ).trim(),
-      imageUrl: absoluteMediaUrl(found.image_url || found.image || null),
+      imageUrl: absoluteMediaUrl(found.image_url || found.image || null, siteOrigin),
       pricePaise,
       mrpPaise,
       sku: found.sku ? String(found.sku) : null,
@@ -194,6 +223,7 @@ export async function fetchStoreProductSeo(
 
 export async function fetchOrgSeo(slug: string): Promise<OrgSeoSummary | null> {
   if (!slug) return null;
+  const siteOrigin = await resolveRequestSiteOrigin();
   try {
     const res = await fetch(
       `${INTERNAL_API_ORIGIN}/api/v1/public/organizations/${encodeURIComponent(slug)}`,
@@ -217,13 +247,13 @@ export async function fetchOrgSeo(slug: string): Promise<OrgSeoSummary | null> {
           org.tagline ||
           `Explore participating stores and shop online at ${name}.`,
       ).trim(),
-      logoUrl: absoluteMediaUrl(org.logo_url || null),
-      bannerUrl: absoluteMediaUrl(org.banner_url || null),
+      logoUrl: absoluteMediaUrl(org.logo_url || null, siteOrigin),
+      bannerUrl: absoluteMediaUrl(org.banner_url || null, siteOrigin),
       address: org.address || null,
       city: org.city || null,
       phone: org.contact_phone || null,
       email: org.contact_email || null,
-      canonicalUrl: `${PUBLIC_SITE_ORIGIN}/org/${encodeURIComponent(slug)}`,
+      canonicalUrl: `${siteOrigin}/org/${encodeURIComponent(slug)}`,
     };
   } catch {
     return null;

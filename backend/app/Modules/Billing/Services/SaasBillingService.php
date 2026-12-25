@@ -4,6 +4,7 @@ namespace App\Modules\Billing\Services;
 
 use App\Modules\Notifications\PlatformMailer;
 use App\Support\LocalizationHelper;
+use App\Support\UrlResolver;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -724,7 +725,7 @@ class SaasBillingService
             'tenant_name' => (string) ($tenant->name ?? 'Merchant'),
             'owner_name' => (string) ($tenant->legal_name ?? ($tenant->name ?? 'Merchant')),
             'owner_email' => $recipient,
-            'console_url' => rtrim((string) config('app.frontend_url', config('app.url', 'http://localhost:3000')), '/'),
+            'console_url' => UrlResolver::consoleUrl('', $tenantId),
         ], $variables);
 
         if ($recipient === '') {

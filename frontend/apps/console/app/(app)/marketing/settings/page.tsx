@@ -4,6 +4,7 @@ import {
   Button,
   ErrorStateBanner,
   InfoTooltip,
+  SettingsToggleRow,
   StatusBadge,
   StickySettingsSaveBar,
   TimePicker,
@@ -434,32 +435,23 @@ export default function MarketingSettingsPage() {
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Quiet Hours Card */}
             <div className="space-y-4 rounded-2xl border border-line bg-bg p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5">
+              <SettingsToggleRow
+                title={
+                  <span className="inline-flex items-center gap-1.5">
                     <Clock className="h-4 w-4 text-accent" />
-                    <h3 className="text-sm font-bold text-ink">Quiet Hours (DND Window)</h3>
+                    Quiet Hours (DND Window)
                     <InfoTooltip
                       title="Quiet Hours"
                       content="Prevent promotional broadcasts from disturbing customers during late night or early morning hours."
                     />
-                  </div>
-                  <p className="mt-0.5 text-xs text-muted">
-                    Pause automated promotional outreach between start and end times.
-                  </p>
-                </div>
-                <label className="relative inline-flex cursor-pointer items-center">
-                  <input
-                    type="checkbox"
-                    checked={guardrails.quiet_hours_enabled}
-                    onChange={(e) =>
-                      setGuardrails((g) => ({ ...g, quiet_hours_enabled: e.target.checked }))
-                    }
-                    className="peer sr-only"
-                  />
-                  <span className="h-6 w-11 rounded-full bg-surface-muted transition peer-checked:bg-accent-btn after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-xs after:transition-all peer-checked:after:translate-x-5" />
-                </label>
-              </div>
+                  </span>
+                }
+                description="Pause automated promotional outreach between start and end times."
+                checked={Boolean(guardrails.quiet_hours_enabled)}
+                onChange={(checked) =>
+                  setGuardrails((g) => ({ ...g, quiet_hours_enabled: checked }))
+                }
+              />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -541,52 +533,42 @@ export default function MarketingSettingsPage() {
                 </div>
               </div>
 
-              <div className="space-y-3 border-t border-line pt-4">
-                <label className="flex cursor-pointer items-center justify-between gap-3">
-                  <div>
-                    <span className="flex items-center text-xs font-bold text-ink">
-                      Auto-append Opt-out Footer
+              <div className="space-y-2.5 border-t border-line pt-4">
+                <SettingsToggleRow
+                  compact
+                  title={
+                    <span className="inline-flex items-center gap-1">
+                      Auto-Append Opt-Out Footer
                       <InfoTooltip
                         title="Opt-out Compliance"
                         content="Appends 'Reply STOP to opt out.' to SMS and WhatsApp promotional broadcasts when not already present."
                       />
                     </span>
-                    <span className="text-[11px] text-muted">
-                      Helps maintain high WhatsApp quality ratings and DLT compliance.
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={guardrails.auto_append_optout}
-                    onChange={(e) =>
-                      setGuardrails((g) => ({ ...g, auto_append_optout: e.target.checked }))
-                    }
-                    className="h-4 w-4 cursor-pointer accent-accent"
-                  />
-                </label>
+                  }
+                  description='Automatically append "Reply STOP to opt out." to SMS and WhatsApp promotional campaigns for DLT compliance.'
+                  checked={Boolean(guardrails.auto_append_optout)}
+                  onChange={(checked) =>
+                    setGuardrails((g) => ({ ...g, auto_append_optout: checked }))
+                  }
+                />
 
-                <label className="flex cursor-pointer items-center justify-between gap-3">
-                  <div>
-                    <span className="flex items-center text-xs font-bold text-ink">
+                <SettingsToggleRow
+                  compact
+                  title={
+                    <span className="inline-flex items-center gap-1">
                       Track Storefront Link Clicks
                       <InfoTooltip
                         title="Click Tracking"
                         content="Replaces {{store_url}} with a safe, store-owned tracking redirect so CTR and conversion rates appear in Analytics."
                       />
                     </span>
-                    <span className="text-[11px] text-muted">
-                      Records verified shopper clicks and UTM attribution parameters.
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={guardrails.track_clicks}
-                    onChange={(e) =>
-                      setGuardrails((g) => ({ ...g, track_clicks: e.target.checked }))
-                    }
-                    className="h-4 w-4 cursor-pointer accent-accent"
-                  />
-                </label>
+                  }
+                  description="Wrap {{store_url}} in a store-owned tracking link to measure campaign CTR and order attribution."
+                  checked={Boolean(guardrails.track_clicks)}
+                  onChange={(checked) =>
+                    setGuardrails((g) => ({ ...g, track_clicks: checked }))
+                  }
+                />
               </div>
             </div>
           </div>
@@ -649,45 +631,36 @@ export default function MarketingSettingsPage() {
                   className="rounded-2xl border border-line bg-surface p-6 shadow-2xs"
                 >
                   {/* Header */}
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
-                    <div className="flex items-start gap-3">
-                      <div className="rounded-xl bg-accent-soft p-2.5 text-accent">
-                        <Zap className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-bold text-ink">{auto.name}</h3>
-                          <StatusBadge
-                            status={auto.is_enabled ? "active" : "off"}
-                            label={auto.is_enabled ? "Enabled" : "Paused"}
-                          />
-                        </div>
-                        <p className="mt-0.5 text-xs text-muted">{helper}</p>
-                        <p className="mt-1 text-[11px] text-faint">
-                          {auto.sent_count.toLocaleString("en-IN")} messages sent · Last run:{" "}
-                          {formatDateTime(auto.last_run_at)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <label className="inline-flex cursor-pointer items-center gap-2.5">
-                      <span className="text-xs font-semibold text-muted">
-                        {auto.is_enabled ? "Active" : "Disabled"}
-                      </span>
-                      <span className="relative inline-flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(auto.is_enabled)}
-                          onChange={(e) =>
-                            updateLocalAutomation(auto.trigger_key, {
-                              is_enabled: e.target.checked,
-                            })
-                          }
-                          className="peer sr-only"
+                  <div className="border-b border-line pb-4">
+                    <SettingsToggleRow
+                      title={
+                        <span className="inline-flex items-center gap-2">
+                          <Zap className="h-4 w-4 text-accent" />
+                          <span>{auto.name}</span>
+                        </span>
+                      }
+                      badge={
+                        <StatusBadge
+                          status={auto.is_enabled ? "active" : "off"}
+                          label={auto.is_enabled ? "Enabled" : "Paused"}
                         />
-                        <span className="h-6 w-11 rounded-full bg-surface-muted transition peer-checked:bg-accent-btn after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-xs after:transition-all peer-checked:after:translate-x-5" />
-                      </span>
-                    </label>
+                      }
+                      description={
+                        <>
+                          <span>{helper}</span>
+                          <span className="mt-0.5 block text-[11px] text-faint">
+                            {auto.sent_count.toLocaleString("en-IN")} messages sent · Last run:{" "}
+                            {formatDateTime(auto.last_run_at)}
+                          </span>
+                        </>
+                      }
+                      checked={Boolean(auto.is_enabled)}
+                      onChange={(checked) =>
+                        updateLocalAutomation(auto.trigger_key, {
+                          is_enabled: checked,
+                        })
+                      }
+                    />
                   </div>
 
                   {/* Controls */}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, PageHeader, StatusBadge, StickySettingsSaveBar, notify } from "@selfx/ui";
+import { Button, PageHeader, SettingsToggleRow, StatusBadge, StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   Building2,
   CreditCard,
@@ -472,20 +472,18 @@ export function OrganizationSettingsWorkspace() {
       {!loading && tab === "general" ? (
         <div className="space-y-5">
           <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
-            <div className="flex items-center justify-between border-b border-line pb-3.5">
+            <div className="space-y-3 border-b border-line pb-4">
               <div>
-                <h2 className="text-sm font-bold text-ink">Organization Profile & Hub Details</h2>
+                <h2 className="text-sm font-bold text-ink">Organization Profile &amp; Hub Details</h2>
                 <p className="text-xs text-muted">Core legal details, contact address, and Directions link for your directory.</p>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
-                <input
-                  type="checkbox"
-                  checked={sfEnabled}
-                  onChange={(e) => setSfEnabled(e.target.checked)}
-                  className="h-4 w-4 cursor-pointer accent-accent"
-                />
-                Public directory enabled
-              </label>
+              <SettingsToggleRow
+                compact
+                title="Enable Public Organization Directory"
+                description="Publish your organization directory hub so customers can discover and order from participating member stores."
+                checked={sfEnabled}
+                onChange={setSfEnabled}
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -694,25 +692,18 @@ export function OrganizationSettingsWorkspace() {
             {(payload?.member_stores ?? []).length === 0 ? (
               <p className="text-xs text-muted">No member stores added yet.</p>
             ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-2.5">
                 {(payload?.member_stores ?? []).map((ms) => {
                   const vis = storeVisibility[ms.id] ?? ms.visible_on_hub;
                   return (
-                    <label
+                    <SettingsToggleRow
                       key={ms.id}
-                      className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-line bg-bg/50 px-3.5 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-ink">{ms.name}</p>
-                        <p className="truncate text-[11px] text-muted">{ms.city || `/${ms.slug}`}</p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={vis}
-                        onChange={(e) => setStoreVisibility((prev) => ({ ...prev, [ms.id]: e.target.checked }))}
-                        className="h-4 w-4 cursor-pointer accent-accent"
-                      />
-                    </label>
+                      compact
+                      title={ms.name}
+                      description={`${ms.city || `/${ms.slug}`} · Show this member store on your public organization directory.`}
+                      checked={Boolean(vis)}
+                      onChange={(checked) => setStoreVisibility((prev) => ({ ...prev, [ms.id]: checked }))}
+                    />
                   );
                 })}
               </div>
@@ -911,45 +902,35 @@ export function OrganizationSettingsWorkspace() {
           </div>
 
           {billingMode !== "organization_pays" ? (
-            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-bg/50 px-4 py-3">
-              <div>
-                <p className="text-xs font-semibold text-ink">Allow member stores to switch plans independently</p>
-                <p className="text-[11px] text-muted">When disabled, only Super Admin or Organization Billing can change store plans.</p>
-              </div>
-              <input
-                type="checkbox"
-                checked={allowVendorSwitch}
-                onChange={(e) => setAllowVendorSwitch(e.target.checked)}
-                className="h-4 w-4 cursor-pointer accent-accent"
-              />
-            </label>
+            <SettingsToggleRow
+              title="Allow Stores to Switch Plans Independently"
+              description="When disabled, only Super Admin or Organization Billing can change member store subscription plans."
+              checked={allowVendorSwitch}
+              onChange={setAllowVendorSwitch}
+            />
           ) : null}
 
           {billingMode === "hybrid" && (payload?.member_stores ?? []).length > 0 ? (
             <div className="space-y-3 border-t border-line pt-4">
               <p className="text-xs font-bold uppercase tracking-wide text-muted">
-                Covered Member Stores (leave all unchecked to cover every store)
+                Covered Member Stores (turn all off to cover every store)
               </p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-2">
                 {(payload?.member_stores ?? []).map((ms) => {
                   const checked = coveredTenantIds.includes(ms.id);
                   return (
-                    <label
+                    <SettingsToggleRow
                       key={ms.id}
-                      className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-line bg-bg/50 px-3 py-2.5 text-xs"
-                    >
-                      <span className="truncate font-semibold text-ink">{ms.name}</span>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setCoveredTenantIds((prev) =>
-                            checked ? prev.filter((id) => id !== ms.id) : [...prev, ms.id],
-                          )
-                        }
-                        className="h-4 w-4 cursor-pointer accent-accent"
-                      />
-                    </label>
+                      compact
+                      title={ms.name}
+                      description="Cover this store's core subscription under the organization billing plan."
+                      checked={checked}
+                      onChange={(nextChecked) =>
+                        setCoveredTenantIds((prev) =>
+                          nextChecked ? Array.from(new Set([...prev, ms.id])) : prev.filter((id) => id !== ms.id),
+                        )
+                      }
+                    />
                   );
                 })}
               </div>

@@ -3353,7 +3353,7 @@ class SalesReportController
             'include_cancelled_orders' => false,
             'include_zero_stock' => false,
             'dead_stock_days' => 90,
-            'aging_buckets' => '0-30, 31-60, 61-90, 90+',
+            'aging_buckets' => '30, 60, 90',
             'cost_valuation_method' => $profile['valuation_method'] ?? 'weighted_average',
             'scheduled_digest_email' => '',
             'scheduled_digest_frequency' => 'weekly',
@@ -3376,6 +3376,9 @@ class SalesReportController
         ];
         $saved = is_array($profile['report_preferences'] ?? null) ? $profile['report_preferences'] : [];
         $mergedPrefs = array_merge($defaults, $saved);
+        $parsedCutoffs = self::parseAgingBuckets($mergedPrefs['aging_buckets'] ?? '30, 60, 90');
+        $mergedPrefs['aging_buckets'] = implode(', ', $parsedCutoffs);
+        $mergedPrefs['aging_bucket_cutoffs'] = $parsedCutoffs;
         if (($mergedPrefs['cost_valuation_method'] ?? '') === 'lifo') {
             $mergedPrefs['cost_valuation_method'] = 'weighted_avg';
         }
@@ -3396,7 +3399,26 @@ class SalesReportController
             'include_cancelled_orders' => ['sometimes', 'boolean'],
             'include_zero_stock' => ['sometimes', 'boolean'],
             'dead_stock_days' => ['sometimes', 'integer', 'min:7', 'max:730'],
-            'aging_buckets' => ['sometimes', 'string', 'max:120'],
+            'aging_buckets' => [
+                'sometimes',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (is_string($value)) {
+                        if (mb_strlen($value) > 120) {
+                            $fail('The aging buckets string must not exceed 120 characters.');
+                        }
+
+                        return;
+                    }
+                    if (is_array($value)) {
+                        if (count($value) === 0 || count($value) > 10) {
+                            $fail('The aging buckets array must contain between 1 and 10 entries.');
+                        }
+
+                        return;
+                    }
+                    $fail('The aging buckets must be a comma-separated string or array of day boundaries.');
+                },
+            ],
             'cost_valuation_method' => ['sometimes', 'string', Rule::in(['weighted_avg', 'weighted_average', 'fifo'])],
             'scheduled_digest_email' => ['sometimes', 'nullable', 'email', 'max:160'],
             'scheduled_digest_frequency' => ['sometimes', 'string', Rule::in(['off', 'daily', 'weekly', 'monthly'])],
@@ -3414,9 +3436,20 @@ class SalesReportController
             'visible_reports.*' => ['string', 'max:60'],
         ]);
 
+        if (array_key_exists('aging_buckets', $data)) {
+            $parsedCutoffs = self::parseAgingBuckets($data['aging_buckets']);
+            $data['aging_buckets'] = implode(', ', $parsedCutoffs);
+            $data['aging_bucket_cutoffs'] = $parsedCutoffs;
+        }
+
         $profile = TenantSettings::forTenant($tenantId);
         $current = is_array($profile['report_preferences'] ?? null) ? $profile['report_preferences'] : [];
         $merged = array_merge($current, $data);
+        if (! isset($merged['aging_bucket_cutoffs'])) {
+            $parsedCutoffs = self::parseAgingBuckets($merged['aging_buckets'] ?? '30, 60, 90');
+            $merged['aging_buckets'] = implode(', ', $parsedCutoffs);
+            $merged['aging_bucket_cutoffs'] = $parsedCutoffs;
+        }
 
         $patch = ['report_preferences' => $merged];
         if (isset($data['cost_valuation_method'])) {
@@ -3456,6 +3489,69 @@ class SalesReportController
         }
 
         return ApiResponse::ok($merged);
+    }
+
+    /**
+     * Parse aging bucket definitions from range strings ("0-30, 31-60, 61-90, 90+"),
+     * numeric CSV ("30, 60, 90"), or numeric arrays ([30, 60, 90]) into clean ascending
+     * upper-bound day cutoffs without intval() off-by-one mangling.
+     *
+     * @return list<int>
+     */
+    public static function parseAgingBuckets(mixed $raw): array
+    {
+        $tokens = is_array($raw)
+            ? $raw
+            : (is_string($raw) ? explode(',', $raw) : []);
+
+        $cutoffs = [];
+        foreach ($tokens as $token) {
+            if (is_int($token) || is_float($token)) {
+                $v = (int) round((float) $token);
+                if ($v > 0 && $v <= 3650) {
+                    $cutoffs[] = $v;
+                }
+
+                continue;
+            }
+            if (! is_string($token)) {
+                continue;
+            }
+            $clean = trim($token);
+            if ($clean === '') {
+                continue;
+            }
+            // Match range like "0-30", "31 - 60", "61–90" -> extract upper bound
+            if (preg_match('/^\d+\s*[-–—]\s*(\d+)$/u', $clean, $m) === 1) {
+                $v = (int) $m[1];
+                if ($v > 0 && $v <= 3650) {
+                    $cutoffs[] = $v;
+                }
+
+                continue;
+            }
+            // Match open-ended tail like "90+" -> extract threshold (deduplicates cleanly with 61-90)
+            if (preg_match('/^(\d+)\s*\+$/', $clean, $m) === 1) {
+                $v = (int) $m[1];
+                if ($v > 0 && $v <= 3650) {
+                    $cutoffs[] = $v;
+                }
+
+                continue;
+            }
+            // Plain positive integer string like "30" or "60 days"
+            if (preg_match('/^(\d+)(?:\s*days?)?$/i', $clean, $m) === 1) {
+                $v = (int) $m[1];
+                if ($v > 0 && $v <= 3650) {
+                    $cutoffs[] = $v;
+                }
+            }
+        }
+
+        $cutoffs = array_values(array_unique($cutoffs));
+        sort($cutoffs);
+
+        return $cutoffs !== [] ? $cutoffs : [30, 60, 90];
     }
 
     public function ownershipSales(Request $request): JsonResponse

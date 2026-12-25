@@ -134,6 +134,10 @@ export {
   type StickySettingsSaveBarProps,
 } from "./sticky-settings-save-bar";
 export {
+  SettingsToggleRow,
+  type SettingsToggleRowProps,
+} from "./settings-toggle-row";
+export {
   ConfirmDialog,
   GlobalConfirmHost,
   confirmAction,

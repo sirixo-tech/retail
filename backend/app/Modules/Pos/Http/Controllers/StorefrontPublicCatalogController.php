@@ -21,6 +21,7 @@ use App\Support\BusinessModules;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\ProductMedia;
+use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -35,7 +36,7 @@ class StorefrontPublicCatalogController
 
     public function publicItems(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -608,7 +609,7 @@ class StorefrontPublicCatalogController
 
     public function favourites(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -637,7 +638,7 @@ class StorefrontPublicCatalogController
 
     public function publicLoyalty(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -659,7 +660,7 @@ class StorefrontPublicCatalogController
 
     public function saveFavourite(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -698,7 +699,7 @@ class StorefrontPublicCatalogController
 
     public function removeFavourite(Request $request, string $slug, string $storeItemId): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -726,7 +727,7 @@ class StorefrontPublicCatalogController
 
     public function syncFavourites(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -782,7 +783,11 @@ class StorefrontPublicCatalogController
 
     public function publicStore(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        [
+            'store' => $store,
+            'matched_via_alias' => $matchedViaAlias,
+            'canonical_slug' => $canonicalSlug,
+        ] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -895,9 +900,37 @@ class StorefrontPublicCatalogController
                 continue;
             }
             // Strip any sensitive credentials; only expose safe public client configuration
-            $sanitizedConfigs[$provider] = array_intersect_key($cfg, array_flip([
+            $safeProviderCfg = array_intersect_key($cfg, array_flip([
                 'payee_name', 'merchant_name', 'key_id', 'key_id_hint', 'mode',
             ]));
+            if ((string) $provider === 'cod') {
+                $minCodRupees = max(0.0, (float) ($cfg['min_order_rupees'] ?? 0));
+                $maxCodRupees = max(0.0, (float) ($cfg['max_order_rupees'] ?? 0));
+                $codFeeRupees = max(0.0, (float) ($cfg['cod_fee_rupees'] ?? 0));
+                $codInstructions = trim((string) ($cfg['cod_instructions'] ?? ($cfg['instructions'] ?? '')));
+                $safeProviderCfg = array_merge($safeProviderCfg, [
+                    'min_order_rupees' => $minCodRupees,
+                    'max_order_rupees' => $maxCodRupees,
+                    'cod_fee_rupees' => $codFeeRupees,
+                    'cod_instructions' => $codInstructions,
+                ]);
+            }
+            $sanitizedConfigs[$provider] = $safeProviderCfg;
+        }
+
+        // Resolve delivery OTP requirement: canonical online_store.delivery.requireOtp -> delivery.require_otp -> legacy gateway_configs.cod.require_otp -> true
+        $storeSettingsAll = is_array($store->settings) ? $store->settings : [];
+        $onlineDeliveryCfg = is_array($storeSettingsAll['online_store']['delivery'] ?? null) ? $storeSettingsAll['online_store']['delivery'] : [];
+        $legacyDeliveryCfg = is_array($storeSettingsAll['delivery'] ?? null) ? $storeSettingsAll['delivery'] : [];
+        $legacyCodCfg = is_array($rawConfigs['cod'] ?? null) ? $rawConfigs['cod'] : [];
+        if (array_key_exists('requireOtp', $onlineDeliveryCfg) && $onlineDeliveryCfg['requireOtp'] !== null) {
+            $requireDeliveryOtp = (bool) $onlineDeliveryCfg['requireOtp'];
+        } elseif (array_key_exists('require_otp', $legacyDeliveryCfg) && $legacyDeliveryCfg['require_otp'] !== null) {
+            $requireDeliveryOtp = (bool) $legacyDeliveryCfg['require_otp'];
+        } elseif (array_key_exists('require_otp', $legacyCodCfg) && $legacyCodCfg['require_otp'] !== null) {
+            $requireDeliveryOtp = (bool) $legacyCodCfg['require_otp'];
+        } else {
+            $requireDeliveryOtp = true;
         }
 
         $integrations = is_array($store->settings['integrations'] ?? null) ? $store->settings['integrations'] : [];
@@ -939,6 +972,12 @@ class StorefrontPublicCatalogController
         }
         $rawOnline['returns'] = app(OnlineReturnPolicyService::class)->forStore($store);
         $rawOnline['loyalty'] = app(LoyaltyProgramService::class)->effectiveOnlineProgram($store);
+        $analytics = $this->sanitizeAnalyticsIds($rawOnline);
+        if (is_array($rawOnline['seo'] ?? null)) {
+            $rawOnline['seo']['googleAnalyticsId'] = $analytics['ga4_id'] ?? '';
+            $rawOnline['seo']['metaPixelId'] = $analytics['meta_pixel_id'] ?? '';
+            $rawOnline['seo']['googleTagManagerId'] = $analytics['gtm_id'] ?? '';
+        }
         $themeConfig = is_array($rawOnline['themeConfig'] ?? null) ? $rawOnline['themeConfig'] : [];
         $safeOnlineSettings = PlatformConfig::injectMaps($rawOnline);
 
@@ -973,9 +1012,13 @@ class StorefrontPublicCatalogController
         $safeTenantSettings['currency'] = $resolvedLoc['currency_code'];
         $showLiveMap = (bool) (TenantSettings::forTenant((string) $store->tenant_id)['show_tracking_live_map'] ?? true);
 
+        $resolvedCanonicalSlug = $canonicalSlug ?: (string) $store->public_slug;
+
         return ApiResponse::ok([
             'name' => is_string($displayName) && trim($displayName) !== '' ? $displayName : $store->name,
-            'slug' => $store->public_slug,
+            'slug' => $resolvedCanonicalSlug,
+            'canonical_slug' => $resolvedCanonicalSlug,
+            'resolved_via_alias' => $matchedViaAlias,
             'currency' => $resolvedLoc['currency'],
             'localization' => [
                 'currency' => $resolvedLoc['currency'],
@@ -1009,6 +1052,11 @@ class StorefrontPublicCatalogController
             'active_payment_gateways' => $activeGateways,
             'payment_gateways_status' => $gatewayStatuses,
             'gateway_configs' => $sanitizedConfigs,
+            'require_delivery_otp' => $requireDeliveryOtp,
+            'analytics' => $analytics,
+            'ga4_id' => $analytics['ga4_id'],
+            'meta_pixel_id' => $analytics['meta_pixel_id'],
+            'gtm_id' => $analytics['gtm_id'],
             'online_store_module_enabled' => BusinessModules::isEnabledForTenant($store->tenant_id, 'online_store'),
             'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
             'gst_pricing_mode' => $store->gst_pricing_mode === 'exclusive' ? 'exclusive' : 'inclusive',
@@ -1046,5 +1094,125 @@ class StorefrontPublicCatalogController
                 : [],
             'tenant_settings' => $safeTenantSettings !== [] ? $safeTenantSettings : null,
         ]);
+    }
+
+    /**
+     * Resolve an active public store by canonical slug first, falling back to `stores.settings.slug_aliases`
+     * so shared links to previous slugs never break with 404.
+     *
+     * @return array{store: ?Store, matched_via_alias: bool, canonical_slug: ?string}
+     */
+    private function resolveStoreWithAlias(string $slug): array
+    {
+        $clean = trim($slug);
+        if ($clean === '') {
+            return ['store' => null, 'matched_via_alias' => false, 'canonical_slug' => null];
+        }
+
+        $direct = Store::resolvePublic($clean);
+        if ($direct) {
+            return [
+                'store' => $direct,
+                'matched_via_alias' => false,
+                'canonical_slug' => $this->canonicalSlugForStore($direct),
+            ];
+        }
+
+        $lower = mb_strtolower($clean);
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $lower);
+        $likePattern = '%'.$escaped.'%';
+        $driver = DB::getDriverName();
+
+        $aliasMatch = app(TenantContext::class)->withoutTenantScope(function () use ($driver, $likePattern, $lower): ?Store {
+            $query = Store::query()
+                ->where('status', 'active')
+                ->whereNotNull('settings');
+
+            if ($driver === 'pgsql') {
+                $query->whereRaw('LOWER(CAST(settings AS text)) LIKE ?', [$likePattern]);
+            } else {
+                $query->whereRaw('LOWER(settings) LIKE ?', [$likePattern]);
+            }
+
+            foreach ($query->limit(50)->get() as $candidate) {
+                $aliases = is_array($candidate->settings['slug_aliases'] ?? null)
+                    ? $candidate->settings['slug_aliases']
+                    : [];
+                foreach ($aliases as $alias) {
+                    if (is_string($alias) && mb_strtolower(trim($alias)) === $lower) {
+                        return $candidate;
+                    }
+                }
+            }
+
+            return null;
+        });
+
+        if (! $aliasMatch) {
+            return ['store' => null, 'matched_via_alias' => false, 'canonical_slug' => null];
+        }
+
+        app(TenantContext::class)->setTenantId((string) $aliasMatch->tenant_id);
+
+        return [
+            'store' => $aliasMatch,
+            'matched_via_alias' => true,
+            'canonical_slug' => $this->canonicalSlugForStore($aliasMatch),
+        ];
+    }
+
+    private function canonicalSlugForStore(Store $store): string
+    {
+        $custom = trim((string) ($store->settings['online_store']['basics']['storeUrlPath'] ?? ''));
+        if ($custom !== '') {
+            return $custom;
+        }
+        $basicsSlug = trim((string) ($store->settings['online_store']['basics']['slug'] ?? ''));
+        if ($basicsSlug !== '') {
+            return $basicsSlug;
+        }
+
+        return (string) $store->public_slug;
+    }
+
+    /**
+     * Extract and strictly validate GA4, Meta Pixel, and GTM IDs against regex allowlists
+     * so arbitrary strings or XSS payloads are never exposed to the public storefront.
+     *
+     * @param  array<string, mixed>  $rawOnline
+     * @return array{ga4_id: ?string, meta_pixel_id: ?string, gtm_id: ?string}
+     */
+    private function sanitizeAnalyticsIds(array $rawOnline): array
+    {
+        $seo = is_array($rawOnline['seo'] ?? null) ? $rawOnline['seo'] : [];
+        $marketing = is_array($rawOnline['marketing'] ?? null) ? $rawOnline['marketing'] : [];
+
+        $rawGa4 = strtoupper(trim((string) (
+            $seo['googleAnalyticsId']
+            ?? $seo['ga4_id']
+            ?? $marketing['googleAnalyticsId']
+            ?? $marketing['ga4_id']
+            ?? ''
+        )));
+        $rawMeta = trim((string) (
+            $seo['metaPixelId']
+            ?? $seo['meta_pixel_id']
+            ?? $marketing['metaPixelId']
+            ?? $marketing['meta_pixel_id']
+            ?? ''
+        ));
+        $rawGtm = strtoupper(trim((string) (
+            $seo['googleTagManagerId']
+            ?? $seo['gtm_id']
+            ?? $marketing['googleTagManagerId']
+            ?? $marketing['gtm_id']
+            ?? ''
+        )));
+
+        return [
+            'ga4_id' => preg_match('/^G-[A-Z0-9]{4,20}$/', $rawGa4) === 1 ? $rawGa4 : null,
+            'meta_pixel_id' => preg_match('/^[0-9]{10,20}$/', $rawMeta) === 1 ? $rawMeta : null,
+            'gtm_id' => preg_match('/^GTM-[A-Z0-9]{4,16}$/', $rawGtm) === 1 ? $rawGtm : null,
+        ];
     }
 }

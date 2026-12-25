@@ -14,6 +14,7 @@ use App\Modules\Catalog\Support\ProviderSchemaRegistry;
 use App\Modules\Catalog\Support\SourceEndpoint;
 use App\Modules\Inventory\Actions\AddStoreItems;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -398,7 +399,7 @@ class CatalogIngestor
         SourceEndpoint::assertAllowed($source->provider, $endpoint);
         $ua = trim((string) ($source->config['user_agent'] ?? ''));
         if ($ua === '') {
-            $ua = 'SelfX-RetailCatalog/2.0 (https://selfx.in; ops@selfx.in)';
+            $ua = $this->defaultUserAgent();
         }
         $response = Http::timeout(20)->withHeaders([
             'Accept' => 'application/sparql-results+json',
@@ -956,8 +957,17 @@ class CatalogIngestor
         $ua = trim((string) ($source->config['user_agent'] ?? ''));
 
         return [
-            'User-Agent' => $ua !== '' ? $ua : 'SelfX-RetailCatalog/2.0 (https://selfx.in; ops@selfx.in)',
+            'User-Agent' => $ua !== '' ? $ua : $this->defaultUserAgent(),
             'Accept' => 'application/json',
         ];
+    }
+
+    private function defaultUserAgent(): string
+    {
+        $short = preg_replace('/[^A-Za-z0-9_-]/', '', (string) config('brand.short_name', 'SelfX')) ?: 'SelfX';
+        $origin = UrlResolver::canonicalPublicOrigin();
+        $email = trim((string) config('brand.support_email', 'support@sirixo.com')) ?: 'support@sirixo.com';
+
+        return "{$short}-RetailCatalog/2.0 ({$origin}; {$email})";
     }
 }

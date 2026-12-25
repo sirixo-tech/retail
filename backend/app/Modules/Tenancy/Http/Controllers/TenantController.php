@@ -25,6 +25,7 @@ use App\Support\LocalizationHelper;
 use App\Support\Tenancy\OrganizationScope;
 use App\Support\Tenancy\TenantContext;
 use App\Support\Tenancy\TenantScope;
+use App\Support\UrlResolver;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1340,7 +1341,7 @@ class TenantController
             'plan_code' => $tenant->subscription?->plan?->code,
             'stores_count' => $tenant->stores?->count() ?? 0,
             'created_at' => $tenant->created_at?->toIso8601String(),
-            'domain' => $tenant->slug.'.retail.selfx.in',
+            'domain' => UrlResolver::tenantDomain((string) $tenant->slug, (string) $tenant->id),
         ];
     }
 

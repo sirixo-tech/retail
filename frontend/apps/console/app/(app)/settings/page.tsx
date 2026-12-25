@@ -5,6 +5,7 @@ import {
   HeaderKpiChips,
   InfoTooltip,
   PageHeader,
+  SettingsToggleRow,
   StickySettingsSaveBar,
   confirmAction,
   notify,
@@ -108,11 +109,6 @@ type GatewayMeta = {
     required?: boolean;
     helper?: string;
   }[];
-  toggles: {
-    name: string;
-    label: string;
-    defaultChecked: boolean;
-  }[];
 };
 
 const GATEWAY_CATALOG: GatewayMeta[] = [
@@ -171,16 +167,6 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         placeholder: "e.g. merchant@ybl",
         helper: "Optional fallback VPA if DQR service is unreachable.",
       },
-      {
-        name: "callback_url",
-        label: "Webhook Callback URL",
-        placeholder: "https://api.yourstore.com/api/v1/public/webhooks/phonepe",
-      },
-    ],
-    toggles: [
-      { name: "dynamic_qr", label: "Generate Dynamic UPI QR on POS & Online Checkout", defaultChecked: true },
-      { name: "upi_intent", label: "Enable Mobile UPI Intent Flow (PhonePe / GPay / Paytm)", defaultChecked: true },
-      { name: "auto_verify", label: "Auto-poll payment status every 3 seconds", defaultChecked: true },
     ],
   },
   {
@@ -196,7 +182,7 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
       {
         name: "key_id",
         label: "Paytm Merchant ID (MID)",
-        placeholder: "e.g.DIY12386817555501617",
+        placeholder: "e.g. DIY12386817555501617",
         required: true,
       },
       {
@@ -213,28 +199,6 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         type: "select",
         options: ["WEBSTAGING", "DEFAULT", "APPSTAGING"],
       },
-      {
-        name: "industry_type",
-        label: "Industry Type ID",
-        placeholder: "Retail",
-        type: "select",
-        options: ["Retail", "Grocery", "ECommerce", "FoodAndBeverages"],
-      },
-      {
-        name: "channel_id",
-        label: "Channel ID",
-        placeholder: "WEB",
-        type: "select",
-        options: ["WEB", "WAP", "POS"],
-      },
-      {
-        name: "pos_tid",
-        label: "Paytm Soundbox / EDC Terminal ID",
-        placeholder: "PTM-SB-001",
-      },
-    ],
-    toggles: [
-      { name: "dynamic_qr", label: "Enable Dynamic QR Code on Checkout & Thermal Receipt", defaultChecked: true },
     ],
   },
   {
@@ -267,27 +231,6 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         placeholder: "whsec_...",
         type: "password",
       },
-      {
-        name: "merchant_label",
-        label: "Checkout Brand Name",
-        placeholder: "Your store name",
-      },
-      {
-        name: "theme_color",
-        label: "Checkout Theme Color",
-        placeholder: "#6366f1",
-      },
-      {
-        name: "settlement_speed",
-        label: "Settlement Mode",
-        placeholder: "Standard T+2",
-        type: "select",
-        options: ["Standard (T+2)", "Instant Settlement", "Same-Day Settlement"],
-      },
-    ],
-    toggles: [
-      { name: "accept_upi", label: "Enable UPI & BharatQR on Razorpay Checkout", defaultChecked: true },
-      { name: "accept_cards", label: "Enable Credit / Debit Cards & EMI", defaultChecked: true },
     ],
   },
   {
@@ -319,28 +262,6 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         placeholder: "whsec_...",
         type: "password",
       },
-      {
-        name: "currency",
-        label: "Settlement Currency",
-        placeholder: "INR",
-        type: "select",
-        options: ["INR (₹)", "USD ($)", "EUR (€)", "GBP (£)", "AED (د.إ)"],
-      },
-      {
-        name: "statement_descriptor",
-        label: "Bank Statement Descriptor",
-        placeholder: "ANNAPURNA STORE",
-      },
-      {
-        name: "capture_method",
-        label: "Capture Strategy",
-        placeholder: "Automatic",
-        type: "select",
-        options: ["Automatic", "Manual (Authorize first)"],
-      },
-    ],
-    toggles: [
-      { name: "stripe_link", label: "Enable Stripe Link 1-click autofill", defaultChecked: true },
     ],
   },
   {
@@ -358,28 +279,28 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         label: "Minimum Order Amount for COD (₹)",
         placeholder: "99",
         type: "number",
+        helper: "Orders below this subtotal cannot select Cash on Delivery. Leave 0 for no minimum.",
       },
       {
         name: "max_order_rupees",
         label: "Maximum Order Amount for COD (₹)",
         placeholder: "5000",
         type: "number",
+        helper: "Orders above this subtotal require prepaid online payment. Leave 0 for no maximum.",
       },
       {
         name: "cod_fee_rupees",
         label: "COD Handling Fee (₹)",
         placeholder: "0",
         type: "number",
+        helper: "Optional doorstep collection handling fee added automatically to COD orders.",
       },
       {
-        name: "instructions",
+        name: "cod_instructions",
         label: "Customer Checkout Instructions",
         placeholder: "Please keep exact change or scan rider UPI QR on delivery.",
+        helper: "Displayed to shoppers on storefront checkout when Cash on Delivery is selected.",
       },
-    ],
-    toggles: [
-      { name: "allow_doorstep_upi", label: "Allow customer to scan rider's UPI QR at doorstep", defaultChecked: true },
-      { name: "require_otp", label: "Require delivery OTP verification before handover", defaultChecked: true },
     ],
   },
 ];
@@ -415,17 +336,11 @@ type TenantSettings = {
   themeMode?: "light" | "dark";
   themeAccent?: string;
   supplierDeliveryQrEnabled: boolean;
-  loyaltyEarnPer100: string;
-  loyaltyPointValueRupees: string;
-  minRedeemPoints: string;
   requirePinForVoid: boolean;
   requirePinForDiscount: boolean;
   maxCashierDiscountPercent: string;
   autoLockMinutes: string;
   whatsappEnabled: boolean;
-  whatsappSenderNumber: string;
-  smsDltEntityId: string;
-  smsSenderHeader: string;
   emailReceiptsEnabled: boolean;
   lowStockEmailAlerts: boolean;
   logoUrl: string;
@@ -447,7 +362,7 @@ const defaultTenantSettings: TenantSettings = {
   registeredAddress: "",
   stateCode: "29 - Karnataka",
   currency: "INR (₹)",
-  timezone: "Asia/Kolkata (IST +05:30)",
+  timezone: "Asia/Kolkata",
   fiscalYearStart: "April 1",
   orderPrefix: "ORD",
   invoicePrefix: "INV-",
@@ -465,17 +380,11 @@ const defaultTenantSettings: TenantSettings = {
   themeMode: "light",
   themeAccent: "orange",
   supplierDeliveryQrEnabled: true,
-  loyaltyEarnPer100: "2",
-  loyaltyPointValueRupees: "1",
-  minRedeemPoints: "25",
   requirePinForVoid: true,
   requirePinForDiscount: false,
   maxCashierDiscountPercent: "15",
   autoLockMinutes: "30",
   whatsappEnabled: true,
-  whatsappSenderNumber: "",
-  smsDltEntityId: "",
-  smsSenderHeader: "",
   emailReceiptsEnabled: true,
   lowStockEmailAlerts: true,
   logoUrl: "",
@@ -1237,11 +1146,12 @@ export function PaymentGatewaysSection({
 
                 currentMeta.fields.forEach((f) => {
                   if (f.name !== "key_id" && f.name !== "key_secret") {
-                    extraConfig[f.name] = String(formData.get(f.name) ?? "");
+                    const val = String(formData.get(f.name) ?? "");
+                    extraConfig[f.name] = val;
+                    if (currentMeta.provider === "cod" && f.name === "cod_instructions") {
+                      extraConfig.instructions = val;
+                    }
                   }
-                });
-                currentMeta.toggles.forEach((t) => {
-                  extraConfig[t.name] = formData.get(t.name) === "on";
                 });
                 if (currentMeta.isPrepaid) {
                   extraConfig.gateway_mode = drawerEnvMode;
@@ -1375,7 +1285,9 @@ export function PaymentGatewaysSection({
                           ? ""
                           : field.name === "key_id"
                             ? String(currentRow?.key_id ?? currentSavedCfg.key_id ?? "")
-                            : String(currentSavedCfg[field.name] ?? "");
+                            : field.name === "cod_instructions"
+                              ? String(currentSavedCfg.cod_instructions ?? currentSavedCfg.instructions ?? "")
+                              : String(currentSavedCfg[field.name] ?? "");
                       const isSecret =
                         field.type === "password" ||
                         field.name === "key_secret" ||
@@ -1389,6 +1301,7 @@ export function PaymentGatewaysSection({
                             field.name === "callback_url" ||
                             field.name === "webhook_url" ||
                             field.name === "instructions" ||
+                            field.name === "cod_instructions" ||
                             field.name === "pickup_instructions"
                               ? "sm:col-span-2"
                               : ""
@@ -1450,35 +1363,22 @@ export function PaymentGatewaysSection({
                   </div>
                 </div>
 
-                {/* Checkout Capabilities & Feature Toggles */}
-                {currentMeta.toggles.length > 0 ? (
-                  <div className="rounded-xl border border-line bg-surface-muted/25 p-4 space-y-2.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      Checkout Capabilities &amp; Rules
+                {/* Delivery OTP Cross-Link (COD) */}
+                {currentMeta.provider === "cod" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/30 p-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[12.5px] font-semibold text-ink">Delivery Verification OTP</p>
+                      <p className="mt-0.5 text-[11.5px] text-muted">
+                        6-digit handover OTP applies across all online deliveries (prepaid &amp; COD) and is managed in Online Store Settings.
+                      </p>
                     </div>
-                    <div className="space-y-2">
-                      {currentMeta.toggles.map((t) => {
-                        const checked =
-                          currentSavedCfg[t.name] !== undefined
-                            ? Boolean(currentSavedCfg[t.name])
-                            : t.defaultChecked;
-
-                        return (
-                          <label
-                            key={t.name}
-                            className="flex items-center gap-2.5 text-[12.5px] font-medium text-ink cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              name={t.name}
-                              defaultChecked={checked}
-                              className="h-4 w-4 rounded border-line accent-accent cursor-pointer"
-                            />
-                            <span>{t.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                    <Link
+                      href="/online-store/settings"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-[11.5px] font-semibold text-ink hover:border-accent/40 hover:text-accent"
+                    >
+                      Configure OTP
+                      <ArrowRight size={12} />
+                    </Link>
                   </div>
                 ) : null}
 
@@ -1549,7 +1449,6 @@ export type ConsolePosSettings = {
   defaultPayMethod: "cash" | "upi" | "card";
   gridColumns: 3 | 4 | 5;
   pageSize: number;
-  keyboardShortcuts: boolean;
   cartPosition: "right" | "left";
   themeMode: "light" | "dark";
   weighingScale?: WeighingScaleConfig;
@@ -1573,7 +1472,6 @@ export const defaultConsolePosSettings: ConsolePosSettings = {
   defaultPayMethod: "cash",
   gridColumns: 4,
   pageSize: 12,
-  keyboardShortcuts: true,
   cartPosition: "right",
   themeMode: "light",
   weighingScale: defaultWeighingScaleConfig,
@@ -1782,84 +1680,8 @@ export function SettingsWorkspace({
     show_pos_orders: false,
   });
   const [savingStoreDisplay, setSavingStoreDisplay] = useState(false);
-  const [savingOrg, setSavingOrg] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [isOrganization, setIsOrganization] = useState(false);
-  const [orgSlug, setOrgSlug] = useState<string | null>(null);
-  const [orgTab, setOrgTab] = useState<"storefront" | "branding" | "billing">("storefront");
-  const [orgSettings, setOrgSettings] = useState<{
-    name: string;
-    slug: string;
-    billing_mode: "organization_pays" | "vendor_pays" | "hybrid";
-    storefront: {
-      enabled: boolean;
-      name: string;
-      tagline: string;
-      description: string;
-      announcement_text: string;
-      banner_title: string;
-      banner_subtitle: string;
-      contact_email: string;
-      contact_phone: string;
-      address: string;
-      city: string;
-      seo_title: string;
-      seo_description: string;
-      social_links: { instagram: string; facebook: string; website: string };
-      store_visibility: Record<string, boolean>;
-      store_order: string[];
-    };
-    branding: {
-      logo_url: string;
-      storefront_logo_url: string;
-      cover_image_url: string;
-      primary_color: string;
-      secondary_color: string;
-      accent_color: string;
-      theme_mode: "light" | "dark";
-    };
-    stores: {
-      id: string;
-      name: string;
-      slug: string;
-      public_slug: string;
-      city: string | null;
-      status: string;
-      billing_mode: string;
-    }[];
-  }>({
-    name: "",
-    slug: "",
-    billing_mode: "organization_pays",
-    storefront: {
-      enabled: true,
-      name: "",
-      tagline: "",
-      description: "",
-      announcement_text: "",
-      banner_title: "",
-      banner_subtitle: "",
-      contact_email: "",
-      contact_phone: "",
-      address: "",
-      city: "",
-      seo_title: "",
-      seo_description: "",
-      social_links: { instagram: "", facebook: "", website: "" },
-      store_visibility: {},
-      store_order: [],
-    },
-    branding: {
-      logo_url: "",
-      storefront_logo_url: "",
-      cover_image_url: "",
-      primary_color: "#111827",
-      secondary_color: "#4F46E5",
-      accent_color: "#10B981",
-      theme_mode: "light",
-    },
-    stores: [],
-  });
   const [tenantCfg, setTenantCfg] = useState<TenantSettings>(defaultTenantSettings);
   const [showTrackingLiveMap, setShowTrackingLiveMap] = useState<boolean>(true);
   const [franchiseModuleEnabled, setFranchiseModuleEnabled] = useState<boolean>(true);
@@ -1875,8 +1697,6 @@ export function SettingsWorkspace({
   const registerSupplierNotificationsSave = useCallback((save: () => Promise<boolean>) => {
     saveSupplierNotifications.current = save;
   }, []);
-  const [loyaltyCfg, setLoyaltyCfg] = useState<LoyaltyProgramSettings>(defaultLoyaltyProgram);
-  const [onlineStoreSettingsRaw, setOnlineStoreSettingsRaw] = useState<Record<string, unknown>>({});
   const [popularItemsCfg, setPopularItemsCfg] = useState({
     show_in_storefront: true,
     show_in_pos: true,
@@ -1884,12 +1704,6 @@ export function SettingsWorkspace({
     title: "Popular right now",
     subtitle: "Most ordered here this month",
   });
-  const [loyaltyMetrics, setLoyaltyMetrics] = useState<{
-    enrolledMembers: number;
-    activePointsBalance: number;
-    vipMembers: number;
-  }>({ enrolledMembers: 0, activePointsBalance: 0, vipMembers: 0 });
-  const [simBillAmount, setSimBillAmount] = useState<number>(1000);
 
   // Full POS Counter Settings (100% synced with POS popup)
   const [posCfg, setPosCfg] = useState<ConsolePosSettings>(defaultConsolePosSettings);
@@ -1998,33 +1812,6 @@ export function SettingsWorkspace({
 
     if (meBody.data?.tenant?.kind === "organization") {
       setIsOrganization(true);
-      setOrgSlug(meBody.data.tenant.slug ?? null);
-      const orgRes = await fetch("/api/v1/organization/settings", {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (orgRes.ok) {
-        const orgData = ((await orgRes.json()) as { data?: typeof orgSettings }).data;
-        if (orgData) {
-          setOrgSettings((prev) => ({
-            ...prev,
-            ...orgData,
-            storefront: {
-              ...prev.storefront,
-              ...(orgData.storefront ?? {}),
-              social_links: {
-                ...prev.storefront.social_links,
-                ...(orgData.storefront?.social_links ?? {}),
-              },
-            },
-            branding: {
-              ...prev.branding,
-              ...(orgData.branding ?? {}),
-            },
-            stores: orgData.stores ?? [],
-          }));
-        }
-      }
       return;
     }
 
@@ -2049,12 +1836,8 @@ export function SettingsWorkspace({
       })
       .catch(() => {});
 
-    const [receipt, custRes, storesRes] = await Promise.all([
+    const [receipt, storesRes] = await Promise.all([
       fetch(`/api/v1/stores/${id}/receipt`, {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      }),
-      fetch("/api/v1/customers", {
         credentials: "include",
         headers: { Accept: "application/json" },
       }),
@@ -2098,19 +1881,6 @@ export function SettingsWorkspace({
       }
     }
 
-    if (custRes.ok) {
-      try {
-        const cBody = (await custRes.json()) as { data?: { id: string; loyalty_points?: number }[] };
-        const list = cBody.data ?? [];
-        const enrolled = list.length;
-        const totalPts = list.reduce((sum, c) => sum + (Number(c.loyalty_points) || 0), 0);
-        const vips = list.filter((c) => (Number(c.loyalty_points) || 0) >= 250).length;
-        setLoyaltyMetrics({ enrolledMembers: enrolled, activePointsBalance: totalPts, vipMembers: vips });
-      } catch {
-        // ignore
-      }
-    }
-
     if (receipt.ok) {
       const rBody = (await receipt.json()) as {
         data: {
@@ -2119,7 +1889,6 @@ export function SettingsWorkspace({
             currency_code?: string | null;
           } | null;
           pos_settings?: Record<string, unknown>;
-          online_store_settings?: Record<string, unknown>;
           popular_items_settings?: {
             show_in_storefront?: boolean;
             show_in_pos?: boolean;
@@ -2151,17 +1920,6 @@ export function SettingsWorkspace({
           subtitle: rBody.data.popular_items_settings.subtitle || "Most ordered here this month",
         });
       }
-      if (rBody.data.online_store_settings) {
-        setOnlineStoreSettingsRaw(rBody.data.online_store_settings);
-        const savedLoyalty = rBody.data.online_store_settings.loyalty as Partial<LoyaltyProgramSettings> | undefined;
-        if (savedLoyalty && typeof savedLoyalty === "object") {
-          setLoyaltyCfg((prev) => ({
-            ...prev,
-            ...savedLoyalty,
-            tiers: Array.isArray(savedLoyalty.tiers) && savedLoyalty.tiers.length > 0 ? savedLoyalty.tiers : prev.tiers,
-          }));
-        }
-      }
       const pickDefined = (...sources: Array<StoreTaxColumns | null | undefined>): StoreTaxColumns => {
         const merged: StoreTaxColumns = {};
         for (const src of sources) {
@@ -2181,16 +1939,31 @@ export function SettingsWorkspace({
         rBody.data.store,
         rBody.data.store_tax,
       );
-      const rTenant = (rBody.data.tenant_settings ?? {}) as Partial<TenantSettings>;
+      const rawTenant = (rBody.data.tenant_settings ?? {}) as Record<string, unknown>;
+      const rTenant: Partial<TenantSettings> = {};
+      for (const [k, v] of Object.entries(rawTenant)) {
+        if (v !== null && v !== undefined) {
+          (rTenant as Record<string, unknown>)[k] = v;
+        }
+      }
+      const normalizedTimezone = (() => {
+        const rawTz = String(rTenant.timezone ?? "").trim();
+        if (!rawTz) return null;
+        const stripped = rawTz.replace(/\s*\(.*$/, "").trim();
+        return stripped || null;
+      })();
 
       setTenantCfg((prev) => ({
         ...prev,
         ...rTenant,
-        gstin: typedStore.gstin || rTenant.gstin || prev.gstin,
-        pan: typedStore.pan_number || rTenant.pan || prev.pan,
-        cin: typedStore.cin_number || rTenant.cin || prev.cin,
-        fssai: typedStore.fssai_number || rTenant.fssai || prev.fssai,
-        drugLicense: typedStore.drug_license_number || rTenant.drugLicense || prev.drugLicense,
+        timezone: normalizedTimezone || prev.timezone,
+        gstin: typedStore.gstin || rTenant.gstin || prev.gstin || "",
+        pan: typedStore.pan_number || rTenant.pan || prev.pan || "",
+        cin: typedStore.cin_number || rTenant.cin || prev.cin || "",
+        fssai: typedStore.fssai_number || rTenant.fssai || prev.fssai || "",
+        drugLicense: typedStore.drug_license_number || rTenant.drugLicense || prev.drugLicense || "",
+        supportPhone: rTenant.supportPhone ?? prev.supportPhone ?? "",
+        registeredAddress: rTenant.registeredAddress ?? prev.registeredAddress ?? "",
         stateCode: formatGstStateLabel(
           typedStore.state_code ?? rTenant.stateCode ?? prev.stateCode,
           prev.stateCode,
@@ -2530,24 +2303,8 @@ export function SettingsWorkspace({
         posPatchRecord.posSupervisorPin = webPosPinDraft;
       }
 
-      const nextOnlineStore = {
-        ...onlineStoreSettingsRaw,
-        loyalty: loyaltyCfg,
-        popularItems: {
-          showInStorefront: popularItemsCfg.show_in_storefront,
-          showInPos: popularItemsCfg.show_in_pos,
-          showInKiosk: popularItemsCfg.show_in_kiosk,
-          title: popularItemsCfg.title,
-          subtitle: popularItemsCfg.subtitle,
-        },
-      };
-      setOnlineStoreSettingsRaw(nextOnlineStore);
-
       const syncedTenantCfg: TenantSettings = {
         ...tenantCfg,
-        loyaltyEarnPer100: String(Math.max(1, Math.round(100 / Math.max(1, loyaltyCfg.earnRupeesPerPoint)))),
-        loyaltyPointValueRupees: String((loyaltyCfg.redeemPaisePerPoint / 100).toFixed(2)),
-        minRedeemPoints: String(loyaltyCfg.minRedeemPoints),
       };
       setTenantCfg(syncedTenantCfg);
 
@@ -2566,7 +2323,6 @@ export function SettingsWorkspace({
           order_prefix: syncedTenantCfg.orderPrefix || "ORD",
           tenant_settings: syncedTenantCfg,
           pos_settings: posPatchRecord,
-          online_store_settings: nextOnlineStore,
           popular_items_settings: popularItemsCfg,
           store_display: {
             show_kiosk_pickup: storeDisplayCfg.show_kiosk_pickup,
@@ -2637,549 +2393,8 @@ export function SettingsWorkspace({
     }
   }
 
-  async function saveOrganizationSettings(e: FormEvent) {
-    e.preventDefault();
-    setSavingOrg(true);
-    try {
-      const res = await fetch("/api/v1/organization/settings", {
-        method: "PUT",
-        credentials: "include",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-XSRF-TOKEN": token(),
-        },
-        body: JSON.stringify({
-          name: orgSettings.name,
-          billing_mode: orgSettings.billing_mode,
-          storefront: orgSettings.storefront,
-          branding: orgSettings.branding,
-        }),
-      });
-      if (res.ok) setSettingsDirty(false);
-      setNotice(
-        res.ok
-          ? { text: "Organization storefront, brand identity & billing mode saved.", tone: "ok" }
-          : { text: "Could not save organization settings.", tone: "bad" },
-      );
-    } finally {
-      setSavingOrg(false);
-    }
-  }
-
   if (isOrganization && String(activeSection) !== "account" && String(activeSection) !== "security") {
     return <OrganizationSettingsWorkspace />;
-  }
-
-  if (false && isOrganization) {
-    const publicOrgHref = `/org/${encodeURIComponent(orgSettings.slug || orgSlug || "campus")}`;
-    const orgSections: {
-      id: "storefront" | "branding" | "billing";
-      label: string;
-      title: string;
-      description: string;
-      icon: typeof Globe;
-      tone: string;
-    }[] = [
-      {
-        id: "storefront",
-        label: "Storefront directory",
-        title: "Storefront directory & listings",
-        description: `Configure how your organization directory hub presents participating member stores at ${publicOrgHref}.`,
-        icon: Globe,
-        tone: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300",
-      },
-      {
-        id: "branding",
-        label: "Brand identity",
-        title: "Brand identity & visual theme",
-        description: "Customize logos, cover banner, and brand palette displayed on the organization storefront.",
-        icon: Palette,
-        tone: "bg-rose-50 text-rose-500 dark:bg-rose-950/50 dark:text-rose-300",
-      },
-      {
-        id: "billing",
-        label: "Billing & coverage",
-        title: "Organization billing mode & coverage",
-        description: "Choose whether the parent organization pays centrally, each store pays independently, or hybrid.",
-        icon: CreditCard,
-        tone: "bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-300",
-      },
-    ];
-    const currentOrgSec = orgSections.find((s) => s.id === orgTab) ?? orgSections[0]!;
-    const CurrentOrgIcon = currentOrgSec.icon;
-
-    return (
-      <div className="space-y-6 pb-12">
-        {/* Top Page Header (matches /superadmin/general-settings) */}
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
-          <div className="flex items-center gap-3.5">
-            <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-indigo-600 text-white shadow-xs">
-              <Settings size={20} />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight text-ink">
-                Organization settings
-              </h1>
-              <p className="mt-0.5 text-[13px] text-muted">
-                Configure organization storefront directory, brand palette, billing coverage, and public display boards.
-              </p>
-            </div>
-          </div>
-          <a
-            href={publicOrgHref}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink hover:bg-bg shadow-2xs transition"
-          >
-            <ExternalLink size={14} className="text-muted" />
-            <span>Preview Organization Storefront</span>
-          </a>
-        </div>
-
-        <div className="flex flex-col items-start gap-6 lg:flex-row">
-          {/* Left Sticky Sections Rail */}
-          <div className="w-full shrink-0 lg:w-60">
-            <div className="sticky top-16 rounded-2xl border border-line bg-surface p-3 shadow-2xs">
-              <p className="px-2.5 pb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-                Sections
-              </p>
-              <nav className="space-y-1">
-                {orgSections.map((tab) => {
-                  const Icon = tab.icon;
-                  const active = orgTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setOrgTab(tab.id)}
-                      className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13.5px] transition ${
-                        active
-                          ? "bg-accent-soft font-semibold text-accent"
-                          : "font-medium text-muted hover:bg-bg hover:text-ink"
-                      }`}
-                    >
-                      <span
-                        className={`grid size-7 shrink-0 place-items-center rounded-lg ${
-                          active ? "bg-accent text-accent-ink" : tab.tone
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="truncate">{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </nav>
-            </div>
-          </div>
-
-          {/* Right Panel */}
-          <div className="min-w-0 flex-1 w-full">
-            <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-6 py-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
-                    <CurrentOrgIcon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-[16px] font-semibold text-ink">{currentOrgSec.title}</h2>
-                    <p className="text-[13px] text-muted">{currentOrgSec.description}</p>
-                  </div>
-                </div>
-                {orgTab === "storefront" ? (
-                  <label className="inline-flex items-center gap-2 rounded-xl border border-line bg-bg px-3.5 py-2 text-[13px] font-semibold text-ink cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={orgSettings.storefront.enabled}
-                      onChange={(e) =>
-                        setOrgSettings((p) => ({
-                          ...p,
-                          storefront: { ...p.storefront, enabled: e.target.checked },
-                        }))
-                      }
-                      className="h-4 w-4 rounded accent-[var(--accent)]"
-                    />
-                    <span>Directory Enabled</span>
-                  </label>
-                ) : null}
-              </div>
-
-              <form
-                id="org-settings-inline-form"
-                onSubmit={(e) => void saveOrganizationSettings(e)}
-                onChange={() => setSettingsDirty(true)}
-                className="space-y-4 bg-bg/40 p-5"
-              >
-                  {orgTab === "storefront" && (
-                    <>
-                      <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 sm:grid-cols-3">
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Organization Legal Name
-                          <input
-                            value={orgSettings.name}
-                            onChange={(e) => setOrgSettings((p) => ({ ...p, name: e.target.value }))}
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Public Storefront Title
-                          <input
-                            value={orgSettings.storefront.name}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, name: e.target.value },
-                              }))
-                            }
-                            placeholder="e.g. TechPark Food Court & Retail Hub"
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Storefront Tagline
-                          <input
-                            value={orgSettings.storefront.tagline}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, tagline: e.target.value },
-                              }))
-                            }
-                            placeholder="Order from all campus stores in one place"
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-
-                        <label className="block text-[13px] font-semibold text-ink sm:col-span-3">
-                          Announcement / Promo Ticker Text
-                          <input
-                            value={orgSettings.storefront.announcement_text}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, announcement_text: e.target.value },
-                              }))
-                            }
-                            placeholder="e.g. Instant counter pickup & live order tokens across all participating outlets!"
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Hero Banner Heading
-                          <input
-                            value={orgSettings.storefront.banner_title}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, banner_title: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                        <label className="block text-[13px] font-semibold text-ink sm:col-span-2">
-                          Hero Banner Subtitle
-                          <input
-                            value={orgSettings.storefront.banner_subtitle}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, banner_subtitle: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-
-                        <label className="block text-[13px] font-semibold text-ink sm:col-span-3">
-                          Organization Description
-                          <textarea
-                            rows={2}
-                            value={orgSettings.storefront.description}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, description: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 w-full rounded-xl border border-line bg-surface p-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Contact Email
-                          <input
-                            type="email"
-                            value={orgSettings.storefront.contact_email}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, contact_email: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                        <label className="block text-[13px] font-semibold text-ink">
-                          Contact Phone
-                          <input
-                            value={orgSettings.storefront.contact_phone}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, contact_phone: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                        <label className="block text-[13px] font-semibold text-ink">
-                          City / Organization Location
-                          <input
-                            value={orgSettings.storefront.city}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                storefront: { ...p.storefront, city: e.target.value },
-                              }))
-                            }
-                            className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="rounded-2xl border border-line bg-surface p-5 space-y-3">
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
-                          Participating Stores Visibility ({orgSettings.stores.length})
-                        </h3>
-                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                          {orgSettings.stores.map((st) => {
-                            const isVisible = orgSettings.storefront.store_visibility?.[st.id] ?? true;
-                            return (
-                              <label
-                                key={st.id}
-                                className={`flex items-center justify-between rounded-xl border p-3.5 text-[13px] transition cursor-pointer ${
-                                  isVisible
-                                    ? "border-accent/40 bg-accent-soft/20"
-                                    : "border-line bg-bg/60"
-                                }`}
-                              >
-                                <div className="min-w-0 pr-3">
-                                  <div className="font-semibold text-ink truncate">{st.name}</div>
-                                  <div className="text-xs text-muted font-mono truncate">/store/{st.public_slug}</div>
-                                </div>
-                                <input
-                                  type="checkbox"
-                                  checked={isVisible}
-                                  onChange={(e) =>
-                                    setOrgSettings((p) => ({
-                                      ...p,
-                                      storefront: {
-                                        ...p.storefront,
-                                        store_visibility: {
-                                          ...(p.storefront.store_visibility ?? {}),
-                                          [st.id]: e.target.checked,
-                                        },
-                                      },
-                                    }))
-                                  }
-                                  className="h-4 w-4 shrink-0 rounded accent-[var(--accent)]"
-                                />
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {orgTab === "branding" && (
-                    <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 sm:grid-cols-3">
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Organization Logo URL
-                        <input
-                          value={orgSettings.branding.logo_url}
-                          onChange={(e) =>
-                            setOrgSettings((p) => ({
-                              ...p,
-                              branding: { ...p.branding, logo_url: e.target.value },
-                            }))
-                          }
-                          placeholder="https://..."
-                          className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                        />
-                      </label>
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Storefront Header Logo URL
-                        <input
-                          value={orgSettings.branding.storefront_logo_url}
-                          onChange={(e) =>
-                            setOrgSettings((p) => ({
-                              ...p,
-                              branding: { ...p.branding, storefront_logo_url: e.target.value },
-                            }))
-                          }
-                          placeholder="https://..."
-                          className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                        />
-                      </label>
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Hero Cover Banner Image URL
-                        <input
-                          value={orgSettings.branding.cover_image_url}
-                          onChange={(e) =>
-                            setOrgSettings((p) => ({
-                              ...p,
-                              branding: { ...p.branding, cover_image_url: e.target.value },
-                            }))
-                          }
-                          placeholder="https://..."
-                          className="mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[13px] text-ink outline-none focus:border-accent"
-                        />
-                      </label>
-
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Primary Brand Color
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={orgSettings.branding.primary_color || "#111827"}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, primary_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 w-12 rounded-xl border border-line p-1 cursor-pointer bg-surface"
-                          />
-                          <input
-                            value={orgSettings.branding.primary_color}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, primary_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 flex-1 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-mono text-ink outline-none focus:border-accent"
-                          />
-                        </div>
-                      </label>
-
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Secondary Brand Color
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={orgSettings.branding.secondary_color || "#4F46E5"}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, secondary_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 w-12 rounded-xl border border-line p-1 cursor-pointer bg-surface"
-                          />
-                          <input
-                            value={orgSettings.branding.secondary_color}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, secondary_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 flex-1 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-mono text-ink outline-none focus:border-accent"
-                          />
-                        </div>
-                      </label>
-
-                      <label className="block text-[13px] font-semibold text-ink">
-                        Accent Highlight Color
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={orgSettings.branding.accent_color || "#10B981"}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, accent_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 w-12 rounded-xl border border-line p-1 cursor-pointer bg-surface"
-                          />
-                          <input
-                            value={orgSettings.branding.accent_color}
-                            onChange={(e) =>
-                              setOrgSettings((p) => ({
-                                ...p,
-                                branding: { ...p.branding, accent_color: e.target.value },
-                              }))
-                            }
-                            className="h-10 flex-1 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-mono text-ink outline-none focus:border-accent"
-                          />
-                        </div>
-                      </label>
-                    </div>
-                  )}
-
-                  {orgTab === "billing" && (
-                    <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 sm:grid-cols-3">
-                      {[
-                        {
-                          id: "organization_pays",
-                          title: "Organization Pays (Centralized)",
-                          desc: "All member stores inherit your Organization Plan entitlements. Member stores are not billed separately.",
-                        },
-                        {
-                          id: "vendor_pays",
-                          title: "Vendor Pays (Independent)",
-                          desc: "Each member store subscribes to and pays for its own Store Plan independently.",
-                        },
-                        {
-                          id: "hybrid",
-                          title: "Hybrid Coverage",
-                          desc: "Core organization plan features are inherited by member stores, while stores can purchase individual add-on upgrades.",
-                        },
-                      ].map((mode) => (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          onClick={() =>
-                            setOrgSettings((p) => ({
-                              ...p,
-                              billing_mode: mode.id as typeof p.billing_mode,
-                            }))
-                          }
-                          className={`rounded-2xl border p-4 text-left transition cursor-pointer ${
-                            orgSettings.billing_mode === mode.id
-                              ? "border-accent bg-accent-soft/40 ring-1 ring-accent/30"
-                              : "border-line bg-surface hover:border-slate-300"
-                          }`}
-                        >
-                          <div className="text-[13.5px] font-semibold text-ink">{mode.title}</div>
-                          <p className="mt-1.5 text-xs text-muted leading-relaxed">{mode.desc}</p>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <StickySettingsSaveBar
-                    title="Organization Settings"
-                    icon={<Building2 size={16} />}
-                    saving={savingOrg}
-                    isDirty={settingsDirty}
-                    cleanLabel="Organization settings synced"
-                    saveLabel="Save Settings"
-                    formId="org-settings-inline-form"
-                    unsavedGuardLabel="Organization settings"
-                  />
-                </form>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   const meta = SECTION_META[activeSection];
@@ -3224,673 +2439,16 @@ export function SettingsWorkspace({
 
   if (activeSection === "loyalty") {
     return (
-      <div className="space-y-5 pb-12">
-        <form
-          id="loyalty-settings-form"
-          onSubmit={(e) => void saveTenantSettings(e)}
-          onChange={() => setSettingsDirty(true)}
-          className="space-y-6"
+      <div className="rounded-2xl border border-line bg-surface p-6 text-center shadow-2xs">
+        <p className="text-sm font-semibold text-ink">Loyalty Program has moved to its dedicated workspace.</p>
+        <p className="mt-1 text-xs text-muted">Configure earning rates, redemption rules, and balances in Loyalty.</p>
+        <Link
+          href="/loyalty"
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95"
         >
-          {/* Executive Live Program Telemetry Strip */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs transition hover:border-violet-200 dark:border-slate-800 dark:bg-slate-900">
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-600 to-indigo-600" />
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Program Earning Rate
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
-                    loyaltyCfg.enabled
-                      ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                      : "border border-amber-200 bg-amber-50 text-amber-700"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      loyaltyCfg.enabled ? "animate-pulse bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                  {loyaltyCfg.enabled ? "Active" : "Paused"}
-                </span>
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <span className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                  1 Pt / ₹{loyaltyCfg.earnRupeesPerPoint}
-                </span>
-                <span className="text-xs font-semibold text-slate-400">spent</span>
-              </div>
-              <div className="mt-2 flex items-center gap-1.5 text-[11.5px] font-medium text-violet-700 dark:text-violet-400">
-                <Coins className="h-3.5 w-3.5" />
-                <span>1 Point = ₹{(loyaltyCfg.redeemPaisePerPoint / 100).toFixed(2)} redemption value</span>
-              </div>
-            </div>
-
-            <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs transition hover:border-blue-200 dark:border-slate-800 dark:bg-slate-900">
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-500 to-cyan-500" />
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Enrolled Members
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600 border border-blue-100">
-                  <Users className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-2.5 text-2xl font-extrabold tracking-tight text-slate-900 num dark:text-white">
-                {loyaltyMetrics.enrolledMembers.toLocaleString("en-IN")}
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-slate-500">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                <span>Verified POS &amp; Online Storefront profiles</span>
-              </div>
-            </div>
-
-            <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs transition hover:border-indigo-200 dark:border-slate-800 dark:bg-slate-900">
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-indigo-500 to-violet-500" />
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Active Points Liability
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
-                  <Star className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-2.5 text-2xl font-extrabold tracking-tight text-indigo-600 num dark:text-indigo-400">
-                {loyaltyMetrics.activePointsBalance.toLocaleString("en-IN")}{" "}
-                <span className="text-sm font-bold text-indigo-400">pts</span>
-              </div>
-              <div className="mt-1.5 text-[11.5px] font-medium text-slate-500">
-                Redeemable value:{" "}
-                <span className="font-bold text-slate-800 dark:text-slate-200">
-                  ₹
-                  {((loyaltyMetrics.activePointsBalance * loyaltyCfg.redeemPaisePerPoint) / 100).toLocaleString(
-                    "en-IN",
-                    { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                  )}
-                </span>
-              </div>
-            </div>
-
-            <div className="relative overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-2xs transition hover:border-amber-200">
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-400 to-orange-500" />
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-3">
-                  High-Retention Members
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-100 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                  <Star className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-2.5 text-2xl font-extrabold tracking-tight text-amber-600 num">
-                {loyaltyMetrics.vipMembers.toLocaleString("en-IN")}
-              </div>
-              <div className="mt-1.5 text-[11.5px] text-ink-3">
-                Members holding 250+ loyalty points
-              </div>
-            </div>
-          </div>
-
-          {/* Master Program Switch & Channel Controls */}
-          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-            {/* Top Master Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-50/90 via-white to-violet-50/40 px-6 py-5 dark:border-slate-800 dark:from-slate-900 dark:to-slate-900">
-              <div className="flex items-center gap-3.5">
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-sm shadow-violet-500/20">
-                  <Zap size={20} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-                      Omnichannel Loyalty &amp; Rewards Engine
-                    </h2>
-                    <span className="rounded-md bg-violet-50 border border-violet-200/80 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-700">
-                      Real-Time Ledger Sync
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    Synchronized across POS Counter Billing and Online Storefront Checkout using customer mobile number
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoyaltyCfg((p) => ({ ...p, enabled: !p.enabled }));
-                    setSettingsDirty(true);
-                  }}
-                  className={`inline-flex h-10 items-center gap-3 rounded-xl border px-4 text-xs font-bold transition cursor-pointer ${
-                    loyaltyCfg.enabled
-                      ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200"
-                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  }`}
-                >
-                  <span>{loyaltyCfg.enabled ? "Program Enabled" : "Enable Loyalty Program"}</span>
-                  <span
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      loyaltyCfg.enabled ? "bg-emerald-600" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        loyaltyCfg.enabled ? "translate-x-4" : "translate-x-1"
-                      }`}
-                    />
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-7">
-              {/* 3 Channel & Safeguard Switch Cards */}
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <div
-                  onClick={() => setLoyaltyCfg((p) => ({ ...p, posEnabled: !p.posEnabled }))}
-                  className={`group flex items-start justify-between gap-3.5 rounded-2xl border p-4 transition cursor-pointer ${
-                    loyaltyCfg.posEnabled
-                      ? "border-violet-200/90 bg-violet-50/25 shadow-2xs dark:border-violet-900/60 dark:bg-violet-950/20"
-                      : "border-slate-200/80 bg-slate-50/40 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-800/40"
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div
-                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-                        loyaltyCfg.posEnabled
-                          ? "border-violet-200 bg-violet-100/80 text-violet-700"
-                          : "border-slate-200 bg-white text-slate-400"
-                      }`}
-                    >
-                      <Monitor className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        POS Counter Terminal Accrual &amp; Burn
-                      </div>
-                      <div className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Cashiers can view live customer balance and redeem points on counter bills
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    className={`mt-1 relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      loyaltyCfg.posEnabled ? "bg-violet-600" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        loyaltyCfg.posEnabled ? "translate-x-4" : "translate-x-1"
-                      }`}
-                    />
-                  </span>
-                </div>
-
-                <div
-                  onClick={() => setLoyaltyCfg((p) => ({ ...p, onlineEnabled: !p.onlineEnabled }))}
-                  className={`group flex items-start justify-between gap-3.5 rounded-2xl border p-4 transition cursor-pointer ${
-                    loyaltyCfg.onlineEnabled
-                      ? "border-violet-200/90 bg-violet-50/25 shadow-2xs dark:border-violet-900/60 dark:bg-violet-950/20"
-                      : "border-slate-200/80 bg-slate-50/40 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-800/40"
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div
-                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-                        loyaltyCfg.onlineEnabled
-                          ? "border-violet-200 bg-violet-100/80 text-violet-700"
-                          : "border-slate-200 bg-white text-slate-400"
-                      }`}
-                    >
-                      <ShoppingBag className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        Online Storefront Self-Redemption
-                      </div>
-                      <div className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Signed-in shoppers can apply their available loyalty points during checkout
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    className={`mt-1 relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      loyaltyCfg.onlineEnabled ? "bg-violet-600" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        loyaltyCfg.onlineEnabled ? "translate-x-4" : "translate-x-1"
-                      }`}
-                    />
-                  </span>
-                </div>
-
-                <div
-                  onClick={() => setLoyaltyCfg((p) => ({ ...p, excludeDiscountedItems: !p.excludeDiscountedItems }))}
-                  className={`group flex items-start justify-between gap-3.5 rounded-2xl border p-4 transition cursor-pointer ${
-                    loyaltyCfg.excludeDiscountedItems
-                      ? "border-amber-200/90 bg-amber-50/30 shadow-2xs dark:border-amber-900/60 dark:bg-amber-950/20"
-                      : "border-slate-200/80 bg-slate-50/40 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-800/40"
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div
-                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-                        loyaltyCfg.excludeDiscountedItems
-                          ? "border-amber-200 bg-amber-100/80 text-amber-700"
-                          : "border-slate-200 bg-white text-slate-400"
-                      }`}
-                    >
-                      <Tag className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        Exclude Promo-Discounted Orders
-                      </div>
-                      <div className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Prevent double-discounting when a promotional coupon code is already applied
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    className={`mt-1 relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      loyaltyCfg.excludeDiscountedItems ? "bg-amber-600" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        loyaltyCfg.excludeDiscountedItems ? "translate-x-4" : "translate-x-1"
-                      }`}
-                    />
-                  </span>
-                </div>
-              </div>
-
-              {/* Side-by-Side Earning Rules vs Redemption Rules */}
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                {/* Left Card: Accrual / Earning Rules */}
-                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/40 p-5 space-y-5 dark:border-slate-800 dark:bg-slate-800/30">
-                  <div className="flex items-center justify-between border-b border-slate-200/70 pb-3.5 dark:border-slate-800">
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200/70">
-                        <TrendingUp className="h-4 w-4" />
-                      </span>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                          1. Points Accrual (Earning) Rules
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          Define how customers earn reward points on completed purchases
-                        </p>
-                      </div>
-                    </div>
-                    <span className="rounded-lg bg-emerald-50 border border-emerald-200/70 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
-                      {Math.max(1, Math.round((100 / Math.max(1, loyaltyCfg.earnRupeesPerPoint)) * (loyaltyCfg.redeemPaisePerPoint / 100)))}% Base Return
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Spend Required per 1 Point
-                      </label>
-                      <div className="relative mt-2">
-                        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-xs font-bold text-slate-400">
-                          ₹
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          value={loyaltyCfg.earnRupeesPerPoint}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              earnRupeesPerPoint: Math.max(1, Number(e.target.value) || 1),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-7 pr-14 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-slate-100 px-2 my-1.5 text-[10px] font-semibold text-slate-500">
-                          = 1 Pt
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Every ₹{loyaltyCfg.earnRupeesPerPoint} spent awards 1 Loyalty Point
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Minimum Order Value to Earn
-                      </label>
-                      <div className="relative mt-2">
-                        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-xs font-bold text-slate-400">
-                          ₹
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={loyaltyCfg.minOrderToEarnRupees}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              minOrderToEarnRupees: Math.max(0, Number(e.target.value) || 0),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-7 pr-16 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-slate-100 px-2 my-1.5 text-[10px] font-semibold text-slate-500">
-                          Min Bill
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Invoices below ₹{loyaltyCfg.minOrderToEarnRupees} do not accrue points
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        New Member Welcome Bonus
-                      </label>
-                      <div className="relative mt-2">
-                        <input
-                          type="number"
-                          min={0}
-                          value={loyaltyCfg.welcomeBonusPoints}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              welcomeBonusPoints: Math.max(0, Number(e.target.value) || 0),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-3 pr-14 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-emerald-50 px-2 my-1.5 text-[10px] font-bold text-emerald-700">
-                          +Pts
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Credited on first verified customer enrollment
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        First Online Order Bonus
-                      </label>
-                      <div className="relative mt-2">
-                        <input
-                          type="number"
-                          min={0}
-                          value={loyaltyCfg.firstOrderBonusPoints}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              firstOrderBonusPoints: Math.max(0, Number(e.target.value) || 0),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-3 pr-14 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-emerald-50 px-2 my-1.5 text-[10px] font-bold text-emerald-700">
-                          +Pts
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Extra reward for first web storefront order
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Card: Redemption & Valuation Rules */}
-                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/40 p-5 space-y-5 dark:border-slate-800 dark:bg-slate-800/30">
-                  <div className="flex items-center justify-between border-b border-slate-200/70 pb-3.5 dark:border-slate-800">
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-200/70">
-                        <Gift className="h-4 w-4" />
-                      </span>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                          2. Points Redemption &amp; Valuation Rules
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          Control point-to-rupee conversion and bill discount ceilings
-                        </p>
-                      </div>
-                    </div>
-                    <span className="rounded-lg bg-indigo-50 border border-indigo-200/70 px-2.5 py-1 text-[11px] font-bold text-indigo-700">
-                      1 Pt = ₹{(loyaltyCfg.redeemPaisePerPoint / 100).toFixed(2)}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Redemption Value per 1 Point
-                      </label>
-                      <div className="relative mt-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={loyaltyCfg.redeemPaisePerPoint}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              redeemPaisePerPoint: Math.max(1, Number(e.target.value) || 100),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-3 pr-16 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-indigo-50 px-2 my-1.5 text-[10px] font-bold text-indigo-700">
-                          Paise
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        100 paise = ₹1.00 discount (Currently ₹{(loyaltyCfg.redeemPaisePerPoint / 100).toFixed(2)}/pt)
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Minimum Balance to Redeem
-                      </label>
-                      <div className="relative mt-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={loyaltyCfg.minRedeemPoints}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              minRedeemPoints: Math.max(1, Number(e.target.value) || 1),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-3 pr-14 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-slate-100 px-2 my-1.5 text-[10px] font-semibold text-slate-600">
-                          Pts
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Requires at least {loyaltyCfg.minRedeemPoints} pts to unlock redemption
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Max Bill Payable via Points
-                      </label>
-                      <div className="relative mt-2">
-                        <input
-                          type="number"
-                          min={1}
-                          max={100}
-                          value={loyaltyCfg.maxRedeemPercent}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              maxRedeemPercent: Math.min(100, Math.max(1, Number(e.target.value) || 50)),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-3 pr-12 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-slate-100 px-2 my-1.5 text-[10px] font-bold text-slate-600">
-                          %
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Up to {loyaltyCfg.maxRedeemPercent}% of cart subtotal payable with points
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                      <label className="block text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                        Max Discount Cap per Bill
-                      </label>
-                      <div className="relative mt-2">
-                        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-xs font-bold text-slate-400">
-                          ₹
-                        </span>
-                        <input
-                          type="number"
-                          min={10}
-                          value={loyaltyCfg.maxRedeemRupeesCap}
-                          onChange={(e) =>
-                            setLoyaltyCfg((p) => ({
-                              ...p,
-                              maxRedeemRupeesCap: Math.max(10, Number(e.target.value) || 500),
-                            }))
-                          }
-                          className="num h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-7 pr-14 text-sm font-bold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center rounded-md bg-slate-100 px-2 my-1.5 text-[10px] font-semibold text-slate-600">
-                          Max Cap
-                        </span>
-                      </div>
-                      <span className="mt-1.5 block text-[11px] text-slate-500">
-                        Maximum ₹{loyaltyCfg.maxRedeemRupeesCap} loyalty discount per invoice
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Section 3: Interactive Live Rewards Simulator */}
-              <div className="rounded-2xl border border-violet-200/80 bg-gradient-to-r from-violet-50/60 via-indigo-50/40 to-slate-50/60 p-5 shadow-2xs dark:border-violet-900/50 dark:from-slate-900 dark:to-slate-900">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-violet-600 shadow-2xs border border-violet-100">
-                      <Calculator className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-extrabold uppercase tracking-wider text-violet-800 dark:text-violet-300">
-                          Interactive Bill Accrual &amp; Redemption Simulator
-                        </span>
-                        <span className="rounded-md bg-white/80 border border-violet-200/70 px-2 py-0.5 text-[10px] font-bold text-violet-700">
-                          Live Preview
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                        Test how your configured rules apply to a sample customer bill of{" "}
-                        <span className="font-extrabold text-slate-900 dark:text-white">
-                          ₹{simBillAmount.toLocaleString("en-IN")}
-                        </span>
-                      </p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        {[250, 500, 1000, 2500, 5000].map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setSimBillAmount(preset)}
-                            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                              simBillAmount === preset
-                                ? "bg-violet-600 text-white shadow-2xs"
-                                : "bg-white/90 text-slate-600 border border-slate-200/80 hover:border-violet-300 hover:text-violet-700"
-                            }`}
-                          >
-                            ₹{preset.toLocaleString("en-IN")}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="rounded-xl bg-white/90 border border-violet-200/70 p-2.5 shadow-2xs">
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Custom Bill (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={50}
-                        step={50}
-                        value={simBillAmount}
-                        onChange={(e) => setSimBillAmount(Math.max(0, Number(e.target.value) || 0))}
-                        className="num mt-1 h-8 w-28 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-extrabold text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="rounded-xl bg-surface border border-emerald-200/80 dark:border-emerald-900/50 px-4 py-2.5 shadow-2xs min-w-[140px]">
-                      <span className="text-ink-3 block text-[10px] font-bold uppercase tracking-wider">
-                        Base Points Earned
-                      </span>
-                      <span className="mt-0.5 block text-base font-extrabold text-emerald-600 num">
-                        +
-                        {simBillAmount >= loyaltyCfg.minOrderToEarnRupees
-                          ? Math.floor(simBillAmount / Math.max(1, loyaltyCfg.earnRupeesPerPoint))
-                          : 0}{" "}
-                        pts
-                      </span>
-                      <span className="text-[10px] font-medium text-ink-3">
-                        1 pt per ₹{loyaltyCfg.earnRupeesPerPoint} spent
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl bg-white border border-indigo-200/80 px-4 py-2.5 shadow-2xs min-w-[165px]">
-                      <span className="text-slate-400 block text-[10px] font-bold uppercase tracking-wider">
-                        Max Redeemable Discount
-                      </span>
-                      <span className="mt-0.5 block text-base font-extrabold text-indigo-600 num">
-                        ₹
-                        {Math.min(
-                          loyaltyCfg.maxRedeemRupeesCap,
-                          Math.floor((simBillAmount * loyaltyCfg.maxRedeemPercent) / 100),
-                        )}{" "}
-                        <span className="text-xs font-bold text-indigo-400">
-                          (
-                          {Math.floor(
-                            (Math.min(
-                              loyaltyCfg.maxRedeemRupeesCap,
-                              Math.floor((simBillAmount * loyaltyCfg.maxRedeemPercent) / 100),
-                            ) *
-                              100) /
-                              Math.max(1, loyaltyCfg.redeemPaisePerPoint),
-                          )}{" "}
-                          pts)
-                        </span>
-                      </span>
-                      <span className="text-[10px] font-medium text-slate-500">
-                        Capped at {loyaltyCfg.maxRedeemPercent}% or ₹{loyaltyCfg.maxRedeemRupeesCap}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <StickySettingsSaveBar
-            title="Loyalty & Rewards Program"
-            icon={<Gift size={16} />}
-            saving={savingSettings}
-            isDirty={settingsDirty}
-            cleanLabel="Synced across POS & Online Storefront"
-            saveLabel="Save Loyalty Settings"
-            formId="loyalty-settings-form"
-            unsavedGuardLabel="Loyalty program settings"
-          />
-        </form>
+          Open Loyalty Program
+          <ArrowRight size={13} />
+        </Link>
       </div>
     );
   }
@@ -4132,7 +2690,7 @@ export function SettingsWorkspace({
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Trade / Brand name *
                     <input
-                      value={tenantCfg.tradeName}
+                      value={tenantCfg.tradeName ?? ""}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, tradeName: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     />
@@ -4140,7 +2698,7 @@ export function SettingsWorkspace({
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Legal business name *
                     <input
-                      value={tenantCfg.businessName}
+                      value={tenantCfg.businessName ?? ""}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, businessName: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     />
@@ -4149,7 +2707,7 @@ export function SettingsWorkspace({
                     Support email
                     <input
                       type="email"
-                      value={tenantCfg.supportEmail}
+                      value={tenantCfg.supportEmail ?? ""}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, supportEmail: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     />
@@ -4157,7 +2715,7 @@ export function SettingsWorkspace({
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Customer care phone
                     <input
-                      value={tenantCfg.supportPhone}
+                      value={tenantCfg.supportPhone ?? ""}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, supportPhone: e.target.value })}
                       className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     />
@@ -4165,7 +2723,7 @@ export function SettingsWorkspace({
                   <label className="block text-[13.5px] font-semibold text-ink-2 sm:col-span-2">
                     Registered street address
                     <input
-                      value={tenantCfg.registeredAddress}
+                      value={tenantCfg.registeredAddress ?? ""}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, registeredAddress: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     />
@@ -4269,19 +2827,19 @@ export function SettingsWorkspace({
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Store timezone
                     <select
-                      value={tenantCfg.timezone}
+                      value={(tenantCfg.timezone ?? "Asia/Kolkata").replace(/\s*\(.*$/, "").trim() || "Asia/Kolkata"}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, timezone: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     >
-                      <option value="Asia/Kolkata (IST +05:30)">Asia/Kolkata (IST +05:30)</option>
-                      <option value="Asia/Dubai (GST +04:00)">Asia/Dubai (GST +04:00)</option>
+                      <option value="Asia/Kolkata">Asia/Kolkata (IST +05:30)</option>
+                      <option value="Asia/Dubai">Asia/Dubai (GST +04:00)</option>
                       <option value="UTC">UTC</option>
                     </select>
                   </label>
                   <label className="block text-[13.5px] font-semibold text-ink-2">
                     Financial year start
                     <select
-                      value={tenantCfg.fiscalYearStart}
+                      value={tenantCfg.fiscalYearStart ?? "April 1"}
                       onChange={(e) => setTenantCfg({ ...tenantCfg, fiscalYearStart: e.target.value })}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     >
@@ -4422,7 +2980,7 @@ export function SettingsWorkspace({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
-                      <div className="flex h-16 w-32 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-[#0f172a] p-2">
+                      <div className="flex h-16 w-32 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 p-2">
                         {tenantCfg.darkLogoUrl ? (
                           <img
                             src={tenantCfg.darkLogoUrl}
@@ -4507,8 +3065,8 @@ export function SettingsWorkspace({
                 </div>
 
                 {/* Width & Store Name Visibility */}
-                <div className="grid items-start gap-5 sm:grid-cols-2">
-                  <div>
+                <div className="space-y-4">
+                  <div className="max-w-sm">
                     <label className="block text-[13.5px] font-semibold text-ink">Logo width (px)</label>
                     <p className="mt-0.5 text-[12.5px] text-ink-3">
                       Maximum display width in pixels (24–360). Height scales automatically to match your logo.
@@ -4517,7 +3075,7 @@ export function SettingsWorkspace({
                       type="number"
                       min={24}
                       max={360}
-                      value={tenantCfg.logoWidthPx}
+                      value={tenantCfg.logoWidthPx ?? 40}
                       onChange={(e) =>
                         setTenantCfg((prev) => ({
                           ...prev,
@@ -4528,20 +3086,15 @@ export function SettingsWorkspace({
                     />
                   </div>
 
-                  <div className="pt-1">
-                    <div className="text-[13.5px] font-semibold text-ink">Show store name next to logo</div>
-                    <label className="mt-2.5 flex cursor-pointer items-center gap-2.5 text-[13.5px] text-ink-2">
-                      <input
-                        type="checkbox"
-                        checked={tenantCfg.showStoreNameWithLogo}
-                        onChange={(e) =>
-                          setTenantCfg((prev) => ({ ...prev, showStoreNameWithLogo: e.target.checked }))
-                        }
-                        className="size-4 rounded accent-[var(--accent)]"
-                      />
-                      <span>When off, only the logo appears in navigation and headers.</span>
-                    </label>
-                  </div>
+                  <SettingsToggleRow
+                    title="Show Store Name Beside Logo"
+                    description="Display your store trade name next to the brand logo in Console and POS headers. Turn off for a logo-only header."
+                    checked={Boolean(tenantCfg.showStoreNameWithLogo)}
+                    onChange={(checked) => {
+                      setTenantCfg((prev) => ({ ...prev, showStoreNameWithLogo: checked }));
+                      setSettingsDirty(true);
+                    }}
+                  />
                 </div>
 
                 {/* Dual-Mode Preview */}
@@ -4571,7 +3124,7 @@ export function SettingsWorkspace({
                       </div>
                     </div>
 
-                    <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-4 text-white">
+                    <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 text-white">
                       <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">DARK MODE</span>
                       <div className="mt-2.5 flex items-center gap-2.5">
                         {tenantCfg.darkLogoUrl || tenantCfg.logoUrl || storeLogoUrl ? (
@@ -5538,7 +4091,7 @@ export function SettingsWorkspace({
                     Primary store order prefix (1–12 alphanumeric)
                     <input
                       maxLength={12}
-                      value={tenantCfg.orderPrefix}
+                      value={tenantCfg.orderPrefix ?? ""}
                       onChange={(e) =>
                         setTenantCfg({
                           ...tenantCfg,
@@ -5559,7 +4112,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13px] font-semibold text-ink-2">
                   POS bill prefix
                   <input
-                    value={tenantCfg.posBillPrefix}
+                    value={tenantCfg.posBillPrefix ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, posBillPrefix: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5567,7 +4120,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13px] font-semibold text-ink-2">
                   Tax invoice prefix
                   <input
-                    value={tenantCfg.invoicePrefix}
+                    value={tenantCfg.invoicePrefix ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, invoicePrefix: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5575,7 +4128,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13px] font-semibold text-ink-2">
                   Online order prefix
                   <input
-                    value={tenantCfg.onlineOrderPrefix}
+                    value={tenantCfg.onlineOrderPrefix ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, onlineOrderPrefix: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5583,7 +4136,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13px] font-semibold text-ink-2">
                   Credit note prefix
                   <input
-                    value={tenantCfg.creditNotePrefix}
+                    value={tenantCfg.creditNotePrefix ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, creditNotePrefix: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5591,7 +4144,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13px] font-semibold text-ink-2">
                   Purchase order prefix
                   <input
-                    value={tenantCfg.purchaseOrderPrefix}
+                    value={tenantCfg.purchaseOrderPrefix ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, purchaseOrderPrefix: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5623,7 +4176,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   GSTIN (15-Digit)
                   <input
-                    value={tenantCfg.gstin}
+                    value={tenantCfg.gstin ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, gstin: e.target.value.toUpperCase() })}
                     placeholder="29AAAAA0000A1Z5"
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
@@ -5632,7 +4185,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   PAN number
                   <input
-                    value={tenantCfg.pan}
+                    value={tenantCfg.pan ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, pan: e.target.value.toUpperCase() })}
                     placeholder="AAAAA0000A"
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
@@ -5641,7 +4194,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   CIN / registration number
                   <input
-                    value={tenantCfg.cin}
+                    value={tenantCfg.cin ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, cin: e.target.value.toUpperCase() })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
                   />
@@ -5649,7 +4202,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   FSSAI food license no.
                   <input
-                    value={tenantCfg.fssai}
+                    value={tenantCfg.fssai ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, fssai: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5657,7 +4210,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   Drug license no. (Pharmacy)
                   <input
-                    value={tenantCfg.drugLicense}
+                    value={tenantCfg.drugLicense ?? ""}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, drugLicense: e.target.value })}
                     placeholder="DL-20B / 21B"
                     className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
@@ -5666,7 +4219,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   Default GST slab for new products (%)
                   <select
-                    value={tenantCfg.defaultGstPercent}
+                    value={tenantCfg.defaultGstPercent ?? "5"}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, defaultGstPercent: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   >
@@ -5680,7 +4233,7 @@ export function SettingsWorkspace({
                 <label className="block text-[13.5px] font-semibold text-ink-2">
                   Tax calculation mode
                   <select
-                    value={tenantCfg.taxCalculationMethod}
+                    value={tenantCfg.taxCalculationMethod ?? "Inclusive"}
                     onChange={(e) =>
                       setTenantCfg({
                         ...tenantCfg,
@@ -5697,7 +4250,7 @@ export function SettingsWorkspace({
                   e-Way Bill mandatory threshold (₹)
                   <input
                     type="number"
-                    value={tenantCfg.ewayBillThresholdRupees}
+                    value={tenantCfg.ewayBillThresholdRupees ?? "50000"}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, ewayBillThresholdRupees: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5716,43 +4269,46 @@ export function SettingsWorkspace({
                     ))}
                   </select>
                 </label>
-                <label className="flex cursor-pointer items-center gap-3 self-end rounded-xl border border-line bg-bg/40 px-4 py-3 text-[13.5px] font-semibold text-ink">
-                  <input
-                    type="checkbox"
-                    checked={tenantCfg.enableEinvoice}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, enableEinvoice: e.target.checked })}
-                    className="size-4 rounded accent-[var(--accent)]"
-                  />
-                  <span>Enable B2B IRN e-Invoicing QR Code</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-3 self-end rounded-xl border border-line bg-bg/40 px-4 py-3 text-[13.5px] font-semibold text-ink">
-                  <input
-                    type="checkbox"
-                    checked={tenantCfg.isCompositionDealer}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, isCompositionDealer: e.target.checked })}
-                    className="size-4 rounded accent-[var(--accent)]"
-                  />
-                  <span>Composition Scheme Dealer (Bill of Supply, 0% GST)</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-3 self-end rounded-xl border border-line bg-bg/40 px-4 py-3 text-[13.5px] font-semibold text-ink">
-                  <input
-                    type="checkbox"
-                    checked={tenantCfg.roundToRupee}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, roundToRupee: e.target.checked })}
-                    className="size-4 rounded accent-[var(--accent)]"
-                  />
-                  <span>Round Final Invoice Total to Nearest Rupee</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-3 self-end rounded-xl border border-line bg-bg/40 px-4 py-3 text-[13.5px] font-semibold text-ink">
-                  <input
-                    type="checkbox"
-                    checked={tenantCfg.reverseChargeDefault}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, reverseChargeDefault: e.target.checked })}
-                    className="size-4 rounded accent-[var(--accent)]"
-                  />
-                  <span>Enable Reverse Charge Mechanism (RCM) Flag</span>
-                </label>
-                <div className="flex items-center justify-between gap-3 self-end rounded-xl border border-line bg-surface-muted/40 px-4 py-2.5">
+              </div>
+
+              <div className="space-y-2.5 border-t border-line pt-5">
+                <SettingsToggleRow
+                  title="B2B e-Invoicing (IRN QR Code)"
+                  description="Generate and print GST Invoice Reference Number (IRN) QR codes on eligible B2B tax invoices."
+                  checked={Boolean(tenantCfg.enableEinvoice)}
+                  onChange={(checked) => {
+                    setTenantCfg({ ...tenantCfg, enableEinvoice: checked });
+                    setSettingsDirty(true);
+                  }}
+                />
+                <SettingsToggleRow
+                  title="GST Composition Scheme Dealer"
+                  description="Issue zero-GST Bills of Supply instead of Tax Invoices as a registered composition taxpayer."
+                  checked={Boolean(tenantCfg.isCompositionDealer)}
+                  onChange={(checked) => {
+                    setTenantCfg({ ...tenantCfg, isCompositionDealer: checked });
+                    setSettingsDirty(true);
+                  }}
+                />
+                <SettingsToggleRow
+                  title="Round Invoice Total to Nearest Rupee"
+                  description="Automatically apply a round-off adjustment so final payable totals end in whole currency units."
+                  checked={Boolean(tenantCfg.roundToRupee)}
+                  onChange={(checked) => {
+                    setTenantCfg({ ...tenantCfg, roundToRupee: checked });
+                    setSettingsDirty(true);
+                  }}
+                />
+                <SettingsToggleRow
+                  title="Reverse Charge Mechanism (RCM) Default"
+                  description="Mark applicable B2B tax invoices with the GST Reverse Charge declaration by default."
+                  checked={Boolean(tenantCfg.reverseChargeDefault)}
+                  onChange={(checked) => {
+                    setTenantCfg({ ...tenantCfg, reverseChargeDefault: checked });
+                    setSettingsDirty(true);
+                  }}
+                />
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/40 px-4 py-3">
                   <div className="min-w-0">
                     <p className="text-[12.5px] font-semibold text-ink">Statutory IDs on Receipts</p>
                     <p className="text-[11.5px] text-ink-3">Toggle GSTIN, FSSAI &amp; DL blocks in Printer Setup.</p>
@@ -5846,7 +4402,7 @@ export function SettingsWorkspace({
                     type="number"
                     min={0}
                     max={100}
-                    value={tenantCfg.maxCashierDiscountPercent}
+                    value={tenantCfg.maxCashierDiscountPercent ?? "15"}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, maxCashierDiscountPercent: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />
@@ -5860,7 +4416,7 @@ export function SettingsWorkspace({
                     type="number"
                     min={0}
                     max={480}
-                    value={tenantCfg.autoLockMinutes}
+                    value={tenantCfg.autoLockMinutes ?? "30"}
                     onChange={(e) => setTenantCfg({ ...tenantCfg, autoLockMinutes: e.target.value })}
                     className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                   />

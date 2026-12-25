@@ -13,6 +13,7 @@ use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -265,15 +266,10 @@ class StoreController
                 'staff_count' => $staffCount,
                 'contact_phone' => $store->settings['contact_phone'] ?? null,
                 'contact_email' => $store->settings['contact_email'] ?? null,
-                'storefront_url' => (function () use ($store) {
-                    $host = request()->header('x-forwarded-host') ?: request()->getHost();
-                    if ($host === '127.0.0.1' || $host === 'localhost' || empty($host) || str_starts_with($host, '127.0.0.1') || str_starts_with($host, 'localhost')) {
-                        $host = 'retail.sirixo.com';
-                    }
-                    $scheme = (request()->secure() || request()->header('x-forwarded-proto') === 'https' || ! str_contains($host, ':')) ? 'https://' : 'http://';
-
-                    return "{$scheme}{$host}/store/".rawurlencode((string) ($store->public_slug ?: $store->code));
-                })(),
+                'storefront_url' => UrlResolver::storePublicUrl(
+                    (string) ($store->public_slug ?: $store->code),
+                    (string) $store->tenant_id,
+                ),
                 'created_at' => $store->created_at?->toIso8601String(),
             ];
         });

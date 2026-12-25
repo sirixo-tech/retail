@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
-import { Button, PageHeader, StatusBadge, TimePicker, notify } from "@selfx/ui";
+import { Button, PageHeader, SettingsToggleRow, StatusBadge, TimePicker, notify } from "@selfx/ui";
 import {
   Clock,
   Plus,
@@ -840,15 +840,13 @@ export default function TimeSlotsPage() {
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2.5 rounded-xl border border-line bg-bg/60 p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formIsActive}
-                    onChange={(e) => setFormIsActive(e.target.checked)}
-                    className="h-4 w-4 rounded accent-accent"
-                  />
-                  <span className="text-xs font-semibold text-ink">Window Active</span>
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Availability Window Active"
+                  description="Enforce this time-of-day availability schedule for linked categories across POS, Online Store, and Kiosk."
+                  checked={formIsActive}
+                  onChange={setFormIsActive}
+                />
 
                 <div className="flex flex-col gap-2 pt-2 border-t border-line">
                   <Button

@@ -2045,7 +2045,8 @@ class AiAssistantController
             'temperature' => (float) ($config['temperature'] ?? 0.3),
             'max_tokens' => (int) ($config['max_tokens'] ?? 900),
             'per_tenant_daily_limit' => (int) ($config['per_tenant_daily_limit'] ?? 500),
-            'credits_per_store' => (int) ($config['credits_per_store'] ?? 200),
+            'credits_per_store' => max(0, (int) ($config['credits_per_store'] ?? 200)),
+            'credits_unlimited' => (int) ($config['credits_per_store'] ?? 200) <= 0,
             'monthly_token_budget' => (int) ($config['monthly_token_budget'] ?? 10000000),
             'tokens_used_this_month' => $usedTokens,
             'is_ready' => self::isAiReady(),
@@ -2079,10 +2080,15 @@ class AiAssistantController
             'temperature' => ['sometimes', 'numeric', 'min:0', 'max:2'],
             'max_tokens' => ['sometimes', 'integer', 'min:100', 'max:8192'],
             'per_tenant_daily_limit' => ['sometimes', 'integer', 'min:10', 'max:100000'],
-            'credits_per_store' => ['sometimes', 'integer', 'min:10', 'max:100000'],
+            'credits_per_store' => ['sometimes', 'integer', 'min:-1', 'max:100000'],
             'monthly_token_budget' => ['sometimes', 'integer', 'min:10000', 'max:1000000000'],
             'system_prompt_prefix' => ['sometimes', 'nullable', 'string', 'max:1000'],
         ]);
+
+        // HIGH-04: 0 (from Super Admin "Set 0 for unlimited") maps to -1 in AiConfigStore so AiUsageMeter treats it as unlimited.
+        if (array_key_exists('credits_per_store', $validated) && (int) $validated['credits_per_store'] === 0) {
+            $validated['credits_per_store'] = -1;
+        }
 
         AiConfigStore::update($validated);
 

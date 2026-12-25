@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { DatePicker, confirmAction, notify } from "@selfx/ui";
+import { DatePicker, SettingsToggleRow, confirmAction, notify } from "@selfx/ui";
 import { OrganizationStoresManager } from "../organization-stores-manager";
 import { Franchise360Modal } from "./franchise-360-modal";
 import { FranchisePlansModal } from "./franchise-plans-modal";
@@ -1333,40 +1333,9 @@ export function BranchesWorkspace({
                     className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
                   />
                   <p className="mt-1 text-[11px] text-muted">
-                    Comma-separated postal codes served by this branch. Leave blank to rely on GPS distance radius.
+                    Comma-separated postal codes served by this branch. Leave blank to rely on GPS distance radius (coordinates pinned in Outlet Identity above).
                   </p>
                 </div>
-
-                {!franchiseModeEnabled ? (
-                  <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                        Latitude (GPS)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={branchLat}
-                        onChange={(e) => setBranchLat(Number(e.target.value) || 0)}
-                        placeholder="12.9716"
-                        className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                        Longitude (GPS)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={branchLng}
-                        onChange={(e) => setBranchLng(Number(e.target.value) || 0)}
-                        placeholder="77.5946"
-                        className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 font-mono text-[13px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
-                      />
-                    </div>
-                  </div>
-                ) : null}
               </div>
             ) : null}
 
@@ -1575,27 +1544,23 @@ export function BranchesWorkspace({
                   </div>
 
                   {!editingStore?.is_franchise ? (
-                    <div className="grid gap-3 sm:grid-cols-2 pt-1">
+                    <div className="space-y-2.5 pt-1">
                       {!editingStore ? (
-                        <label className="flex items-center gap-2.5 rounded-xl border border-line bg-surface-muted/35 p-3 text-[12.5px] text-ink cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={frCopyCatalog}
-                            onChange={(e) => setFrCopyCatalog(e.target.checked)}
-                            className="size-4 accent-[#ea580c]"
-                          />
-                          <span>Copy store product catalog &amp; prices into franchise branch</span>
-                        </label>
-                      ) : null}
-                      <label className="flex items-center gap-2.5 rounded-xl border border-line bg-surface-muted/35 p-3 text-[12.5px] text-ink cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={frGenerateInvoice}
-                          onChange={(e) => setFrGenerateInvoice(e.target.checked)}
-                          className="size-4 accent-[#ea580c]"
+                        <SettingsToggleRow
+                          compact
+                          title="Copy Catalog & Prices to Franchise"
+                          description="Copy your store product catalog and selling prices into this new franchise branch automatically."
+                          checked={frCopyCatalog}
+                          onChange={setFrCopyCatalog}
                         />
-                        <span>Auto-generate onboarding &amp; first-cycle invoice</span>
-                      </label>
+                      ) : null}
+                      <SettingsToggleRow
+                        compact
+                        title="Auto-Generate Onboarding Invoice"
+                        description="Automatically generate the franchise onboarding and first-cycle royalty invoice on creation."
+                        checked={frGenerateInvoice}
+                        onChange={setFrGenerateInvoice}
+                      />
                     </div>
                   ) : null}
                 </div>
@@ -1776,20 +1741,19 @@ export function BranchesWorkspace({
                             onChange={(e) => handleProofFileUpload(proof.key, e.target.files?.[0] ?? null)}
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={proof.verified}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
+                        <div className="sm:col-span-full">
+                          <SettingsToggleRow
+                            compact
+                            title="Mark Document Proof Verified"
+                            description="Confirm that this KYC document has been inspected and verified for onboarding."
+                            checked={Boolean(proof.verified)}
+                            onChange={(checked) => {
                               setFrProofs((prev) =>
                                 prev.map((item) => (item.key === proof.key ? { ...item, verified: checked } : item)),
                               );
                             }}
-                            className="size-4 accent-[#ea580c]"
                           />
-                          Verified
-                        </label>
+                        </div>
                       </div>
                     ))}
                   </div>

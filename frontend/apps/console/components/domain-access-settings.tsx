@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_BRAND_CONFIG, notify, useBrandConfig } from "@selfx/ui";
+import { DEFAULT_BRAND_CONFIG, SettingsToggleRow, notify, useBrandConfig } from "@selfx/ui";
 import {
   Check,
   Copy,
@@ -584,22 +584,12 @@ export function DomainAccessSettings({
             ) : null}
 
             {data.entitled ? (
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-bg/40 px-4 py-3">
-                <div>
-                  <p className="text-[12.5px] font-semibold text-ink">
-                    Hide &ldquo;Powered by {brand.short_name}&rdquo; badge
-                  </p>
-                  <p className="text-[11.5px] text-muted">
-                    Pure white-label experience when accessed through your custom domain.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={hidePoweredBy}
-                  onChange={(e) => void handleTogglePoweredBy(e.target.checked)}
-                  className="h-4 w-4 cursor-pointer accent-accent"
-                />
-              </label>
+              <SettingsToggleRow
+                title={`Hide "Powered by ${brand.short_name}" Badge`}
+                description="Remove the platform attribution badge on your custom domain for a pure white-label storefront experience."
+                checked={hidePoweredBy}
+                onChange={(checked) => void handleTogglePoweredBy(checked)}
+              />
             ) : null}
           </div>
         ) : (

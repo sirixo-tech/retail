@@ -30,7 +30,7 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
-import { HeaderKpiChips, Modal, TimePicker, notify } from "@selfx/ui";
+import { HeaderKpiChips, Modal, SettingsToggleRow, TimePicker, notify } from "@selfx/ui";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useToast } from "../../../components/pos-toast";
 import { PinMap } from "../../../components/pin-map";
@@ -2030,57 +2030,38 @@ export default function WarehousePage() {
                 </div>
                 <p className="text-[10.5px] text-muted">Lower numbers appear first in lists and SDS filters.</p>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-bg/60 p-3">
-                    <input
-                      type="checkbox"
-                      checked={deptActive}
-                      onChange={(e) => setDeptActive(e.target.checked)}
-                      className="mt-0.5 size-4 rounded border-slate-300 accent-indigo-600"
-                    />
-                    <div>
-                      <div className="text-xs font-semibold text-ink">Active</div>
-                      <p className="mt-0.5 text-[10.5px] leading-snug text-muted">
-                        Inactive departments are hidden from routing pickers and skip ticket printing.
-                      </p>
-                    </div>
-                  </label>
+                <div className="space-y-2.5">
+                  <SettingsToggleRow
+                    compact
+                    title="Department Active"
+                    description="Inactive departments are hidden from routing pickers and skip ticket printing."
+                    checked={deptActive}
+                    onChange={setDeptActive}
+                  />
 
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-bg/60 p-3">
-                    <input
-                      type="checkbox"
-                      checked={deptDefault}
-                      onChange={(e) => setDeptDefault(e.target.checked)}
-                      className="mt-0.5 size-4 rounded border-slate-300 accent-indigo-600"
-                    />
-                    <div>
-                      <div className="text-xs font-semibold text-ink">Default department</div>
-                      <p className="mt-0.5 text-[10.5px] leading-snug text-muted">
-                        Used when a product or category has no department assigned.
-                      </p>
-                    </div>
-                  </label>
-                </div>
+                  <SettingsToggleRow
+                    compact
+                    title="Default Fulfillment Department"
+                    description="Used automatically when a product or category has no specific department assigned."
+                    checked={deptDefault}
+                    onChange={setDeptDefault}
+                  />
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-bg/40 px-3 py-2 text-xs font-medium text-ink">
-                    <input
-                      type="checkbox"
-                      checked={deptAcceptsPos}
-                      onChange={(e) => setDeptAcceptsPos(e.target.checked)}
-                      className="size-4 rounded border-slate-300 accent-indigo-600"
-                    />
-                    <span>POS counter tickets</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-bg/40 px-3 py-2 text-xs font-medium text-ink">
-                    <input
-                      type="checkbox"
-                      checked={deptAcceptsOnline}
-                      onChange={(e) => setDeptAcceptsOnline(e.target.checked)}
-                      className="size-4 rounded border-slate-300 accent-indigo-600"
-                    />
-                    <span>Online &amp; Kiosk orders</span>
-                  </label>
+                  <SettingsToggleRow
+                    compact
+                    title="Route POS Counter Tickets"
+                    description="Send fulfillment and packing tickets for POS counter bills to this department."
+                    checked={deptAcceptsPos}
+                    onChange={setDeptAcceptsPos}
+                  />
+
+                  <SettingsToggleRow
+                    compact
+                    title="Route Online & Kiosk Orders"
+                    description="Send fulfillment and packing tickets for Online Store and Kiosk orders to this department."
+                    checked={deptAcceptsOnline}
+                    onChange={setDeptAcceptsOnline}
+                  />
                 </div>
               </section>
 
@@ -2519,35 +2500,21 @@ export default function WarehousePage() {
                   </div>
                 </div>
 
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5">
-                  <div>
-                    <span className="block text-xs font-semibold text-ink">Accept online orders</span>
-                    <span className="block text-[11px] text-muted">
-                      Makes this warehouse eligible for Online Order Fulfillment Routing when stock is available.
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={whAcceptsOnline}
-                    onChange={(e) => setWhAcceptsOnline(e.target.checked)}
-                    className="h-4 w-4 rounded"
-                  />
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Accept Online Orders"
+                  description="Makes this warehouse eligible for Online Order Fulfillment Routing when stock is available."
+                  checked={whAcceptsOnline}
+                  onChange={setWhAcceptsOnline}
+                />
 
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5">
-                  <div>
-                    <span className="block text-xs font-semibold text-ink">Auto-approve transfers</span>
-                    <span className="block text-[11px] text-muted">
-                      ON: transfers between this warehouse and stores are auto-approved. OFF: transfers start in Draft/Requested and wait for manager approval.
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={whAutoApproveTransfers}
-                    onChange={(e) => setWhAutoApproveTransfers(e.target.checked)}
-                    className="h-4 w-4 rounded"
-                  />
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Auto-Approve Internal Transfers"
+                  description="ON: transfers between this warehouse and stores are auto-approved. OFF: transfers start in Draft/Requested and wait for manager approval."
+                  checked={whAutoApproveTransfers}
+                  onChange={setWhAutoApproveTransfers}
+                />
 
                 <div className="rounded-xl border border-line bg-bg/50 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -2913,17 +2880,13 @@ export default function WarehousePage() {
                     </div>
                   </div>
 
-                  <label className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5 text-xs font-medium text-emerald-950 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={whCloneCatalog}
-                      onChange={(e) => setWhCloneCatalog(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded accent-emerald-600"
-                    />
-                    <span>
-                      Sync active catalog &amp; price list from default branch with <strong>0 initial stock</strong> (receive warehouse inventory via Purchase GRN or Transfer)
-                    </span>
-                  </label>
+                  <SettingsToggleRow
+                    compact
+                    title="Clone Active Catalog (Zero Stock)"
+                    description="Sync active catalog and price list from default branch with 0 initial stock (receive warehouse inventory via Purchase GRN or Transfer)."
+                    checked={whCloneCatalog}
+                    onChange={setWhCloneCatalog}
+                  />
                 </div>
               )}
 

@@ -8,6 +8,7 @@ use App\Modules\Integrations\Support\TenantIntegrationStore;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\SafeHttpClient;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -186,9 +187,9 @@ class MaskedCallingService
                 'twilio' => $twilioOut,
             ],
             'webhook_urls' => [
-                'exotel' => url('/api/v1/webhooks/telephony/exotel'),
-                'knowlarity' => url('/api/v1/webhooks/telephony/knowlarity'),
-                'twilio' => url('/api/v1/webhooks/telephony/twilio'),
+                'exotel' => UrlResolver::webhookUrl('/api/v1/webhooks/telephony/exotel'),
+                'knowlarity' => UrlResolver::webhookUrl('/api/v1/webhooks/telephony/knowlarity'),
+                'twilio' => UrlResolver::webhookUrl('/api/v1/webhooks/telephony/twilio'),
             ],
         ];
     }
@@ -992,7 +993,6 @@ class MaskedCallingService
     private function dispatchBridgeCall(string $provider, array $cfg, string $callerE164, string $calleeE164): array
     {
         $recordCalls = (bool) ($cfg['record_calls'] ?? false);
-        $baseUrl = rtrim((string) config('app.url', ''), '/');
 
         try {
             if ($provider === 'exotel') {
@@ -1007,7 +1007,7 @@ class MaskedCallingService
                 $accountSid = rawurlencode((string) $ex['account_sid']);
                 $url = "https://{$subdomain}/v1/Accounts/{$accountSid}/Calls/connect.json";
 
-                $statusCallback = "{$baseUrl}/api/v1/webhooks/telephony/exotel";
+                $statusCallback = UrlResolver::webhookUrl('/api/v1/webhooks/telephony/exotel');
                 $webhookToken = trim((string) ($cfg['webhook_token'] ?? ''));
                 if ($webhookToken !== '') {
                     $statusCallback .= '?token='.rawurlencode($webhookToken);
@@ -1107,7 +1107,7 @@ class MaskedCallingService
                         'To' => $callerE164,
                         'Twiml' => $twiml,
                         'Record' => $recordCalls ? 'true' : 'false',
-                        'StatusCallback' => "{$baseUrl}/api/v1/webhooks/telephony/twilio",
+                        'StatusCallback' => UrlResolver::webhookUrl('/api/v1/webhooks/telephony/twilio'),
                     ]);
 
                 if (! $response->successful()) {

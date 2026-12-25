@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 
 const EMAIL_PRESETS = [
   { id: "smtp", label: "Custom SMTP", host: "", port: "587", encryption: "tls" },
@@ -173,12 +173,15 @@ export function EmailIntegrationView() {
 
       <div className="grid gap-5 lg:grid-cols-12">
         <form onSubmit={save} className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs lg:col-span-8">
-          <div className="flex items-center justify-between border-b border-line pb-4">
-            <span className="text-sm font-bold text-ink">Provider &amp; SMTP Credentials</span>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-              Enable Email Channel
-            </label>
+          <div className="space-y-3 border-b border-line pb-4">
+            <span className="block text-sm font-bold text-ink">Provider &amp; SMTP Credentials</span>
+            <SettingsToggleRow
+              compact
+              title="Enable Custom Email Provider"
+              description="Route store transactional emails through your configured SMTP or email API credentials instead of platform mail."
+              checked={enabled}
+              onChange={setEnabled}
+            />
           </div>
 
           {/* Provider Presets */}

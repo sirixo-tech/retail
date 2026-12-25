@@ -11,6 +11,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -1155,39 +1156,9 @@ class StoreOrderNotifier
 
     private function resolveBaseUrl(Store $store): string
     {
-        $configured = trim((string) config('app.storefront_url', ''));
-        if ($configured !== '') {
-            return rtrim($configured, '/');
-        }
+        $tenantId = trim((string) ($store->tenant_id ?? ''));
 
-        try {
-            $tenant = Tenant::query()->find($store->tenant_id);
-            if ($tenant && ! empty($tenant->custom_domain) && $tenant->custom_domain_verified_at !== null) {
-                return 'https://'.rtrim(strtolower(trim((string) $tenant->custom_domain)), '/');
-            }
-        } catch (\Throwable) {
-        }
-
-        try {
-            if (app()->bound('request') && ! app()->runningInConsole()) {
-                $origin = trim((string) request()->header('Origin', ''));
-                if ($origin !== '' && preg_match('#^https?://#i', $origin)) {
-                    return rtrim($origin, '/');
-                }
-                $host = request()->getSchemeAndHttpHost();
-                if ($host !== '' && ! str_contains($host, 'localhost') && ! str_contains($host, '127.0.0.1')) {
-                    return rtrim($host, '/');
-                }
-            }
-        } catch (\Throwable) {
-        }
-
-        $primary = trim((string) config('brand.storefront_domain', config('brand.primary_domain', '')));
-        if ($primary !== '') {
-            return 'https://'.rtrim($primary, '/');
-        }
-
-        return rtrim((string) config('app.url', 'http://localhost'), '/');
+        return UrlResolver::storefrontUrl('', $tenantId !== '' ? $tenantId : null);
     }
 
     /**

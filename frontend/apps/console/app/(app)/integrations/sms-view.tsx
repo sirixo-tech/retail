@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 
 interface DltTemplate {
   event: string;
@@ -161,12 +161,15 @@ export function SmsIntegrationView() {
 
       <div className="grid gap-5 lg:grid-cols-12">
         <form onSubmit={save} className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs lg:col-span-8">
-          <div className="flex items-center justify-between border-b border-line pb-3">
-            <span className="text-sm font-bold text-ink">Provider &amp; TRAI DLT Registration</span>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-              Enable SMS Gateway
-            </label>
+          <div className="space-y-3 border-b border-line pb-4">
+            <span className="block text-sm font-bold text-ink">Provider &amp; TRAI DLT Registration</span>
+            <SettingsToggleRow
+              compact
+              title="Enable Custom SMS Gateway"
+              description="Dispatch store OTPs and order SMS alerts through your own telephony carrier credentials."
+              checked={enabled}
+              onChange={setEnabled}
+            />
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

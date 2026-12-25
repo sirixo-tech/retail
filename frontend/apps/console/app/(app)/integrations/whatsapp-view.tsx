@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 
 function csrf(): string {
   if (typeof document === "undefined") return "";
@@ -40,6 +40,7 @@ export function WhatsappIntegrationView() {
   const [templates, setTemplates] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
   const [testPhone, setTestPhone] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,9 +52,13 @@ export function WhatsappIntegrationView() {
       ]);
       if (cfgRes.ok) {
         const d = (await cfgRes.json()).data;
-        setEnabled(Boolean(d.enabled));
-        setFields((f) => ({ ...f, ...(d.fields || {}) }));
-        if (Array.isArray(d.secret_keys) && d.secret_keys.includes("access_token")) {
+        const cfg = d?.integration ?? d ?? {};
+        setEnabled(Boolean(cfg.enabled ?? d?.enabled));
+        setFields((f) => ({ ...f, ...(cfg.fields || {}) }));
+        if (typeof cfg.inbound_url === "string" && cfg.inbound_url.trim()) {
+          setWebhookUrl(cfg.inbound_url.trim());
+        }
+        if (Array.isArray(cfg.secret_keys) && cfg.secret_keys.includes("access_token")) {
           setAccessToken("••••••••••••••••");
         }
       }
@@ -160,12 +165,15 @@ export function WhatsappIntegrationView() {
 
       <div className="grid gap-5 lg:grid-cols-12">
         <form onSubmit={save} className="space-y-4 rounded-2xl border border-line bg-surface p-6 shadow-2xs lg:col-span-8">
-          <div className="flex items-center justify-between border-b border-line pb-3">
-            <span className="text-sm font-bold text-ink">Meta Business Connection</span>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-              Enable WhatsApp
-            </label>
+          <div className="space-y-3 border-b border-line pb-4">
+            <span className="block text-sm font-bold text-ink">Meta Business Connection</span>
+            <SettingsToggleRow
+              compact
+              title="Enable WhatsApp Business Messaging"
+              description="Send digital receipts and order status updates to customers via your Meta WhatsApp Cloud API account."
+              checked={enabled}
+              onChange={setEnabled}
+            />
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -190,15 +198,18 @@ export function WhatsappIntegrationView() {
             </label>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3">
             <label className="block text-xs font-semibold text-ink">
               Default Invoice Template Name
               <input value={fields.default_invoice_template} onChange={(e) => setFields({ ...fields, default_invoice_template: e.target.value })} placeholder="pos_invoice_receipt" className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal" />
             </label>
-            <label className="flex items-center gap-2 pt-5 text-xs font-medium text-ink cursor-pointer">
-              <input type="checkbox" checked={Boolean(fields.opt_in_required)} onChange={(e) => setFields({ ...fields, opt_in_required: e.target.checked })} />
-              Enforce customer opt-in before marketing broadcasts
-            </label>
+            <SettingsToggleRow
+              compact
+              title="Require Customer WhatsApp Opt-In"
+              description="Only send automated WhatsApp marketing broadcasts to shoppers who have explicitly opted in."
+              checked={Boolean(fields.opt_in_required)}
+              onChange={(checked) => setFields({ ...fields, opt_in_required: checked })}
+            />
           </div>
 
           <div className="flex justify-end pt-2">
@@ -213,10 +224,18 @@ export function WhatsappIntegrationView() {
             <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Webhook Callback URL</h3>
             <p className="text-[11px] text-muted">Configure this URL in Meta App Dashboard → WhatsApp → Configuration for live Sent/Delivered/Read receipts.</p>
             <div className="flex items-center gap-1.5 rounded-xl border border-line bg-bg px-2.5 py-2 font-mono text-[10.5px] text-ink">
-              <span className="truncate">/api/v1/public/integrations/whatsapp/&lt;tenant_id&gt;/webhook</span>
+              <span className="truncate">
+                {webhookUrl || "/api/v1/public/integrations/whatsapp/<tenant_id>/webhook"}
+              </span>
               <button
                 type="button"
-                onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/v1/public/integrations/whatsapp/`)}
+                onClick={() => {
+                  const target =
+                    webhookUrl ||
+                    `${window.location.origin}/api/v1/public/integrations/whatsapp/<tenant_id>/webhook`;
+                  void navigator.clipboard?.writeText(target);
+                  notify.success("Webhook URL copied");
+                }}
                 className="shrink-0 text-muted hover:text-accent cursor-pointer"
               >
                 <Copy className="h-3.5 w-3.5" />

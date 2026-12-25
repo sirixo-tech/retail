@@ -1,6 +1,6 @@
 "use client";
 
-import { HeaderKpiChips, notify } from "@selfx/ui";
+import { HeaderKpiChips, notify, resolveBrandOrigin, useBrandConfig } from "@selfx/ui";
 import {
   Check,
   CheckCircle2,
@@ -272,6 +272,7 @@ export function GatewaysPanel({
   saveSettings: (next: any, label: string) => Promise<void>;
   saving: boolean;
 }) {
+  const brand = useBrandConfig();
   const [modalGwId, setModalGwId] = useState<string | null>(null);
   const [showSecret, setShowSecret] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -313,7 +314,7 @@ export function GatewaysPanel({
   const activeModalGw = GATEWAYS.find((g) => g.id === modalGwId) ?? null;
   const activeModalCfg = activeModalGw ? (gatewaysMap[activeModalGw.id] ?? { enabled: false, mode: "test" }) : null;
   const activeWebhookUrl = activeModalGw
-    ? `${typeof window !== "undefined" ? window.location.origin : "https://api.selfx.in"}/api/v1/public/webhooks/billing/${activeModalGw.id}`
+    ? `${resolveBrandOrigin(brand) || "https://retail.sirixo.com"}/api/v1/public/webhooks/billing/${activeModalGw.id}`
     : "";
 
   return (

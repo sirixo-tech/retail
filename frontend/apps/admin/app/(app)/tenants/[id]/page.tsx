@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, ErrorStateBanner, InfoTooltip, StatusBadge, notify } from "@selfx/ui";
+import { Badge, Button, ErrorStateBanner, InfoTooltip, StatusBadge, notify, useBrandConfig } from "@selfx/ui";
 import {
   ArrowLeft,
   Building2,
@@ -123,6 +123,7 @@ type TenantDetail = {
 };
 
 export default function TenantDetailPage() {
+  const brand = useBrandConfig();
   const params = useParams();
   const router = useRouter();
   const id = params?.id as string;
@@ -1085,7 +1086,10 @@ export default function TenantDetailPage() {
                     </button>
                   </div>
                   <p className="text-[12px] text-slate-400">
-                    Add CNAME record pointing to <code className="font-mono text-slate-600">cname.selfx.in</code>
+                    Add CNAME record pointing to{" "}
+                    <code className="font-mono text-slate-600">
+                      {brand.cname_target || brand.domain || "retail.sirixo.com"}
+                    </code>
                   </p>
                 </div>
               )}

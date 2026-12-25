@@ -1,6 +1,6 @@
 "use client";
 
-import { ErrorStateBanner, notify } from "@selfx/ui";
+import { ErrorStateBanner, SettingsToggleRow, notify } from "@selfx/ui";
 import {
   Building2,
   CheckCircle2,
@@ -258,7 +258,7 @@ export default function BusinessModulesPage() {
             <button
               type="button"
               onClick={() => setAllGlobal(true)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12px] font-medium text-ink hover:bg-surface-muted cursor-pointer"
             >
               Enable all
             </button>
@@ -266,25 +266,16 @@ export default function BusinessModulesPage() {
               type="button"
               onClick={() => setDraftGlobal(globalStates)}
               disabled={!dirtyGlobal}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12px] font-medium text-ink hover:bg-surface-muted disabled:opacity-40 cursor-pointer"
             >
               <RotateCcw className="size-3.5" />
               Revert
             </button>
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={clearOverridesOnSave}
-                onChange={(e) => setClearOverridesOnSave(e.target.checked)}
-                className="rounded border-slate-300 text-[#ea580c] focus:ring-[#ea580c]"
-              />
-              Reset changed module overrides
-            </label>
             <button
               type="button"
               disabled={savingGlobal || !dirtyGlobal}
               onClick={() => void saveGlobalModules()}
-              className="inline-flex h-9 items-center gap-2 rounded-xl bg-[#ea580c] px-4 text-[13px] font-semibold text-white shadow-xs transition hover:bg-[#c2410c] disabled:opacity-45"
+              className="inline-flex h-9 items-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:bg-accent-hover disabled:opacity-45 cursor-pointer"
             >
               <Save className="size-4" />
               {savingGlobal ? "Saving..." : "Apply Global Changes"}
@@ -292,6 +283,16 @@ export default function BusinessModulesPage() {
           </div>
         ) : null}
       </div>
+
+      {tab === "global" ? (
+        <SettingsToggleRow
+          compact
+          title="Reset Tenant Overrides on Changed Modules"
+          description="When applying global module changes, clear conflicting per-tenant overrides on any module you modified."
+          checked={clearOverridesOnSave}
+          onChange={setClearOverridesOnSave}
+        />
+      ) : null}
 
       {loadError ? (
         <ErrorStateBanner

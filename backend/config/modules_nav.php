@@ -95,7 +95,7 @@ return [
             'default_enabled' => true,
             'core' => false,
             'requires' => [],
-            'routes' => ['/suppliers', '/supplier-portal', '/inventory/suppliers'],
+            'routes' => ['/suppliers', '/inventory/suppliers'],
         ],
         [
             'key' => 'warehouse',

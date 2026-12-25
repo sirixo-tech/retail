@@ -61,6 +61,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   DEFAULT_BRAND_CONFIG,
   ErrorStateBanner,
+  SettingsToggleRow,
   countryCodeToFlagEmoji,
   notify,
   resolveBrandOrigin,
@@ -1259,7 +1260,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
   }
 
   // Mail settings state
-  const [testMailRecipient, setTestMailRecipient] = useState<string>("admin@selfx.in");
+  const [testMailRecipient, setTestMailRecipient] = useState<string>("");
   const [testingMail, setTestingMail] = useState(false);
   const [showMailPass, setShowMailPass] = useState(false);
 
@@ -1279,7 +1280,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
 
   // General Settings Categorized Navigation & Tab state
   const [generalTab, setGeneralTab] = useState<
-    "general" | "date_time" | "languages" | "maintenance" | "theme" | "security" | "storage" | "pwa"
+    "general" | "date_time" | "languages" | "maintenance" | "theme" | "security" | "storage"
   >("general");
 
   // Profile Password Reset state
@@ -1586,8 +1587,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                     { id: "maintenance", label: "Maintenance", icon: AlertTriangle, tone: "bg-amber-50 text-amber-600" },
                     { id: "theme", label: "Theme & branding", icon: Palette, tone: "bg-rose-50 text-rose-500" },
                     { id: "security", label: "Login security", icon: ShieldCheck, tone: "bg-indigo-50 text-indigo-600" },
-                    { id: "storage", label: "File storage", icon: HardDrive, tone: "bg-teal-50 text-teal-600" },
-                    { id: "pwa", label: "Installable app", icon: Smartphone, tone: "bg-fuchsia-50 text-fuchsia-600" },
+                    { id: "storage", label: "Storage cleanup", icon: HardDrive, tone: "bg-teal-50 text-teal-600" },
                   ].map((tab) => {
                     const Icon = tab.icon;
                     const active = generalTab === tab.id;
@@ -1609,9 +1609,9 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                   })}
                   <Link
                     href="/landing-cms"
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13.5px] font-medium text-slate-600 transition hover:bg-orange-50/60 hover:text-[#ea580c]"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13.5px] font-medium text-slate-600 transition hover:bg-accent-soft hover:text-accent"
                   >
-                    <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-orange-50 text-[#ea580c]">
+                    <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
                       <Globe className="h-3.5 w-3.5" />
                     </span>
                     <span className="truncate">Landing page CMS</span>
@@ -1634,28 +1634,25 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                       {generalTab === "theme" && <Palette className="h-5 w-5" />}
                       {generalTab === "security" && <ShieldCheck className="h-5 w-5" />}
                       {generalTab === "storage" && <HardDrive className="h-5 w-5" />}
-                      {generalTab === "pwa" && <Smartphone className="h-5 w-5" />}
                     </div>
                     <div>
                       <h2 className="text-[16px] font-semibold text-slate-900">
                         {generalTab === "general" && "General Settings"}
-                        {generalTab === "date_time" && "Date & Time Configuration"}
+                        {generalTab === "date_time" && "Timezone Configuration"}
                         {generalTab === "languages" && "Language & Regional Localization"}
                         {generalTab === "maintenance" && "Platform Maintenance Mode"}
                         {generalTab === "theme" && "Theme & Visual Customizer"}
                         {generalTab === "security" && "Platform Login Security"}
-                        {generalTab === "storage" && "File Storage"}
-                        {generalTab === "pwa" && "Installable App (PWA)"}
+                        {generalTab === "storage" && "Storage Cleanup"}
                       </h2>
                       <p className="text-[13px] text-slate-500">
                         {generalTab === "general" && "Configure global SaaS identity, support contact details, and trial lifecycle."}
-                        {generalTab === "date_time" && "Manage platform timezone, date formatting, and scheduling standards."}
-                        {generalTab === "languages" && "Configure supported languages, auto-translation, and currency formatting."}
+                        {generalTab === "date_time" && "Manage the platform default IANA timezone used across logs and scheduling."}
+                        {generalTab === "languages" && "Configure platform language defaults, localization, and currency formatting."}
                         {generalTab === "maintenance" && "Control platform availability, 503 maintenance screens, and scheduled downtime."}
                         {generalTab === "theme" && "Choose platform color accents, dark mode settings, and system branding."}
-                        {generalTab === "security" && "Enforce 2FA, session timeout limits, brute-force lockout rules, and password strength."}
-                        {generalTab === "storage" && "Where uploaded images and files are kept."}
-                        {generalTab === "pwa" && "Configure Progressive Web App identity, theme colors, manifest, and offline caching."}
+                        {generalTab === "security" && "Enforce 2FA, session timeout limits, merchant registration policies, and password strength."}
+                        {generalTab === "storage" && "Scan and reclaim orphaned media uploads on the configured storage disk."}
                       </p>
                     </div>
                   </div>
@@ -1663,7 +1660,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
 
               {/* TAB 1: GENERAL */}
               {generalTab === "general" ? (
-                <div className="space-y-4 bg-[#f7f8fb] p-5">
+                <div className="space-y-4 bg-bg/50 p-5">
                   <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2">
                     <label className="block text-xs font-semibold text-slate-700">
                       Platform Name
@@ -1828,44 +1825,15 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                       </p>
                     </div>
                   </div>
-
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-900">Store Self-Registration</h4>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          Allow prospective merchants to register new retail workspaces directly from the tenant sign-in portal.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings({
-                            ...settings,
-                            general: { ...settings.general, allow_self_registration: !settings.general.allow_self_registration },
-                          })
-                        }
-                        className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          settings.general.allow_self_registration ? "bg-accent" : "bg-slate-200"
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                            settings.general.allow_self_registration ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
                 </div>
               ) : null}
 
               {/* TAB 3: DATE & TIME */}
               {generalTab === "date_time" ? (
                 <div className="px-5 pt-5 pb-5 space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="max-w-md">
                     <label className="block text-xs font-semibold text-slate-700">
-                      Default Timezone
+                      Default Platform Timezone (IANA)
                       <select
                         value={settings.general.default_timezone}
                         onChange={(e) =>
@@ -1874,7 +1842,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                             general: { ...settings.general, default_timezone: e.target.value },
                           })
                         }
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
+                        className="mt-1.5 h-9 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink focus:outline-none focus:border-accent"
                       >
                         <option value="Asia/Kolkata">Asia/Kolkata (IST — UTC+05:30)</option>
                         <option value="UTC">UTC (Coordinated Universal Time)</option>
@@ -1883,45 +1851,6 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         <option value="Europe/London">Europe/London (GMT/BST — UTC+00:00)</option>
                         <option value="America/New_York">America/New_York (EST/EDT — UTC-05:00)</option>
                         <option value="Australia/Sydney">Australia/Sydney (AEST — UTC+10:00)</option>
-                      </select>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Standard Date Format
-                      <select
-                        value={settings.general.date_format ?? "DD/MM/YYYY"}
-                        onChange={(e) => setSettings({ ...settings, general: { ...settings.general, date_format: e.target.value } })}
-                        className="mt-1.5 h-9 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink focus:outline-none focus:border-accent"
-                      >
-                        <option value="DD/MM/YYYY">DD/MM/YYYY (e.g. 21/10/2026)</option>
-                        <option value="YYYY-MM-DD">YYYY-MM-DD (ISO standard)</option>
-                        <option value="DD MMM YYYY">DD MMM YYYY (e.g. 21 Oct 2026)</option>
-                        <option value="MM/DD/YYYY">MM/DD/YYYY (US standard)</option>
-                      </select>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Standard Time Format
-                      <select
-                        value={settings.general.time_format ?? "12h"}
-                        onChange={(e) => setSettings({ ...settings, general: { ...settings.general, time_format: e.target.value } })}
-                        className="mt-1.5 h-9 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink focus:outline-none focus:border-accent"
-                      >
-                        <option value="12h">12-hour format (e.g. 03:45 PM)</option>
-                        <option value="24h">24-hour military format (e.g. 15:45)</option>
-                      </select>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      First Day of the Week
-                      <select
-                        value={settings.general.week_starts ?? "monday"}
-                        onChange={(e) => setSettings({ ...settings, general: { ...settings.general, week_starts: e.target.value } })}
-                        className="mt-1.5 h-9 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink focus:outline-none focus:border-accent"
-                      >
-                        <option value="monday">Monday (ISO 8601)</option>
-                        <option value="sunday">Sunday</option>
-                        <option value="saturday">Saturday</option>
                       </select>
                     </label>
                   </div>
@@ -2022,62 +1951,6 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         <option value="en-US">International Standard (Millions &amp; Billions — $ 150,000.00)</option>
                       </select>
                     </label>
-                  </div>
-
-                  <div>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-xs font-semibold text-ink">
-                        Supported Languages for Store Outlets &amp; Customer Storefronts
-                      </label>
-                      <span className="text-[11px] text-muted">
-                        Synced from{" "}
-                        <Link href="/languages" className="font-semibold text-accent-strong hover:underline">
-                          installed platform languages ({platformLanguages.length})
-                        </Link>
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {platformLanguages.map((lang) => {
-                        const isSelected = settings.languages.supported_languages.includes(lang.code);
-                        return (
-                          <button
-                            key={lang.code}
-                            type="button"
-                            onClick={() => {
-                              const next = isSelected
-                                ? settings.languages.supported_languages.filter((c) => c !== lang.code)
-                                : [...settings.languages.supported_languages, lang.code];
-                              setSettings({
-                                ...settings,
-                                languages: { ...settings.languages, supported_languages: next },
-                              });
-                            }}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                              isSelected
-                                ? "border-accent bg-accent text-accent-ink shadow-xs"
-                                : "border-line bg-surface-muted text-ink hover:bg-bg"
-                            }`}
-                          >
-                            <span>{countryCodeToFlagEmoji(lang.flag)}</span>
-                            <span>
-                              {lang.name}
-                              {lang.native_name && lang.native_name !== lang.name ? ` (${lang.native_name})` : ""}
-                            </span>
-                            {lang.direction === "rtl" ? (
-                              <span
-                                className={`rounded px-1 py-0.2 text-[9.5px] font-bold uppercase ${
-                                  isSelected
-                                    ? "bg-white/20 text-accent-ink"
-                                    : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                                }`}
-                              >
-                                RTL
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2 pt-2">
@@ -2698,61 +2571,51 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                       </div>
                     </div>
 
-                    <div className="mt-4 space-y-2">
-                      {([
-                        {
-                          key: "allow",
-                          title: "Allow new store registration",
-                          body: "When disabled, only super admin can create stores. When enabled, new owners can sign up from the public registration page.",
-                          checked: settings.general.allow_self_registration,
-                          onChange: () =>
-                            setSettings({
-                              ...settings,
-                              general: { ...settings.general, allow_self_registration: !settings.general.allow_self_registration },
-                            }),
-                        },
-                        {
-                          key: "verify",
-                          title: "Require email verification for new stores",
-                          body: "Owners must confirm their email before signing in. Requires working SMTP settings.",
-                          checked: settings.signup.require_email_verification,
-                          onChange: () =>
-                            setSettings({
-                              ...settings,
-                              signup: { ...settings.signup, require_email_verification: !settings.signup.require_email_verification },
-                            }),
-                        },
-                        {
-                          key: "approval",
-                          title: "Require super admin approval for new stores",
-                          body: "New sign-ups stay pending until you approve them under Stores.",
-                          checked: settings.signup.require_admin_approval,
-                          onChange: () =>
-                            setSettings({
-                              ...settings,
-                              signup: { ...settings.signup, require_admin_approval: !settings.signup.require_admin_approval },
-                            }),
-                        },
-                        {
-                          key: "notify",
-                          title: "Email super admin when a new store signs up",
-                          body: "Sends a notification to the platform support email when a new store registers.",
-                          checked: settings.signup.email_admin_on_signup,
-                          onChange: () =>
-                            setSettings({
-                              ...settings,
-                              signup: { ...settings.signup, email_admin_on_signup: !settings.signup.email_admin_on_signup },
-                            }),
-                        },
-                      ] as const).map((row) => (
-                        <label key={row.key} className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 px-3 py-3">
-                          <input type="checkbox" className="mt-0.5" checked={row.checked} onChange={row.onChange} />
-                          <span>
-                            <span className="block text-xs font-semibold text-slate-900">{row.title}</span>
-                            <span className="mt-0.5 block text-[11px] leading-4 text-slate-500">{row.body}</span>
-                          </span>
-                        </label>
-                      ))}
+                    <div className="mt-4 space-y-2.5">
+                      <SettingsToggleRow
+                        title="Allow Merchant Self-Registration"
+                        description="Allow new retail businesses to sign up and create their own workspace from the public registration page."
+                        checked={Boolean(settings.general.allow_self_registration)}
+                        onChange={(checked) =>
+                          setSettings({
+                            ...settings,
+                            general: { ...settings.general, allow_self_registration: checked },
+                          })
+                        }
+                      />
+                      <SettingsToggleRow
+                        title="Require Email Verification on Signup"
+                        description="Hold newly registered merchant accounts until the owner verifies their email address via verification link."
+                        checked={Boolean(settings.signup.require_email_verification)}
+                        onChange={(checked) =>
+                          setSettings({
+                            ...settings,
+                            signup: { ...settings.signup, require_email_verification: checked },
+                          })
+                        }
+                      />
+                      <SettingsToggleRow
+                        title="Require Super Admin Approval"
+                        description="Place new merchant registrations in a pending review queue until manually approved by a Super Admin."
+                        checked={Boolean(settings.signup.require_admin_approval)}
+                        onChange={(checked) =>
+                          setSettings({
+                            ...settings,
+                            signup: { ...settings.signup, require_admin_approval: checked },
+                          })
+                        }
+                      />
+                      <SettingsToggleRow
+                        title="Notify Super Admin on New Signup"
+                        description="Send an instant email alert to the platform support inbox whenever a new merchant registers."
+                        checked={Boolean(settings.signup.email_admin_on_signup)}
+                        onChange={(checked) =>
+                          setSettings({
+                            ...settings,
+                            signup: { ...settings.signup, email_admin_on_signup: checked },
+                          })
+                        }
+                      />
                     </div>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">
@@ -2922,269 +2785,14 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                 </div>
               ) : null}
 
-              {/* TAB 8: FILE STORAGE (Directly matching Image 1) */}
+              {/* TAB 8: STORAGE CLEANUP (Filesystem driver is configured via server .env) */}
               {generalTab === "storage" ? (
-                <div className="px-5 pt-5 pb-5 space-y-6">
-                  {/* Storage Driver Cards */}
-                  <div>
-                    <h3 className="text-xs font-semibold text-slate-900">Storage driver</h3>
-                    <div className="mt-3 grid gap-3.5 sm:grid-cols-3">
-                      {/* Local Driver Card */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings({
-                            ...settings,
-                            storage: { ...settings.storage, driver: "local" },
-                          })
-                        }
-                        className={`rounded-xl border p-4 text-left transition ${
-                          settings.storage.driver === "local"
-                            ? "border-accent bg-accent-soft/35 ring-1 ring-accent/30"
-                            : "border-slate-200 bg-white hover:border-slate-300"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
-                              settings.storage.driver === "local"
-                                ? "border-accent bg-accent"
-                                : "border-slate-300 bg-white"
-                            }`}
-                          >
-                            {settings.storage.driver === "local" ? (
-                              <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                            ) : null}
-                          </span>
-                          <span className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
-                            <Server className="h-3.5 w-3.5 text-slate-500" />
-                            Local <span className="text-[11.5px] font-normal text-slate-400">(default)</span>
-                          </span>
-                        </div>
-                        <p className="mt-2 text-[12px] text-slate-500 leading-relaxed">
-                          Store files on this server (storage/app/public).
-                        </p>
-                        <div className="mt-3 inline-flex items-center gap-1 text-[12px] font-medium text-accent">
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Help / setup</span>
-                        </div>
-                      </button>
-
-                      {/* Amazon S3 Card */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings({
-                            ...settings,
-                            storage: { ...settings.storage, driver: "s3" },
-                          })
-                        }
-                        className={`rounded-xl border p-4 text-left transition ${
-                          settings.storage.driver === "s3"
-                            ? "border-accent bg-accent-soft/35 ring-1 ring-accent/30"
-                            : "border-slate-200 bg-white hover:border-slate-300"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
-                              settings.storage.driver === "s3"
-                                ? "border-accent bg-accent"
-                                : "border-slate-300 bg-white"
-                            }`}
-                          >
-                            {settings.storage.driver === "s3" ? (
-                              <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                            ) : null}
-                          </span>
-                          <span className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
-                            <Database className="h-3.5 w-3.5 text-slate-500" />
-                            Amazon S3
-                          </span>
-                        </div>
-                        <p className="mt-2 text-[12px] text-slate-500 leading-relaxed">
-                          Store files in an AWS S3 bucket. Configure AWS_* in .env.
-                        </p>
-                        <div className="mt-3 inline-flex items-center gap-1 text-[12px] font-medium text-accent">
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Help / setup</span>
-                        </div>
-                      </button>
-
-                      {/* DigitalOcean Spaces Card */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings({
-                            ...settings,
-                            storage: { ...settings.storage, driver: "spaces" },
-                          })
-                        }
-                        className={`rounded-xl border p-4 text-left transition ${
-                          settings.storage.driver === "spaces"
-                            ? "border-accent bg-accent-soft/35 ring-1 ring-accent/30"
-                            : "border-slate-200 bg-white hover:border-slate-300"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
-                              settings.storage.driver === "spaces"
-                                ? "border-accent bg-accent"
-                                : "border-slate-300 bg-white"
-                            }`}
-                          >
-                            {settings.storage.driver === "spaces" ? (
-                              <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                            ) : null}
-                          </span>
-                          <span className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
-                            <Layers className="h-3.5 w-3.5 text-slate-500" />
-                            DigitalOcean Spaces
-                          </span>
-                        </div>
-                        <p className="mt-2 text-[12px] text-slate-500 leading-relaxed">
-                          S3-compatible storage. Configure DO_SPACES_* in .env.
-                        </p>
-                        <div className="mt-3 inline-flex items-center gap-1 text-[12px] font-medium text-accent">
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Help / setup</span>
-                        </div>
-                      </button>
-                    </div>
-
-                    <p className="mt-2.5 text-[11px] text-slate-400">
-                      For S3 or DigitalOcean, add the required keys to your .env file and run <code className="font-mono text-slate-600">php artisan config:clear</code> after saving.
-                    </p>
-
-                    {/* S3 Details Drawer when S3 is selected */}
-                    {settings.storage.driver === "s3" ? (
-                      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">S3 Bucket Name</label>
-                          <input
-                            value={settings.storage.s3_bucket}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, s3_bucket: e.target.value },
-                              })
-                            }
-                            placeholder="e.g. selfx-production-assets"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">AWS Region</label>
-                          <input
-                            value={settings.storage.s3_region}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, s3_region: e.target.value },
-                              })
-                            }
-                            placeholder="e.g. ap-south-1"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">AWS Access Key ID</label>
-                          <input
-                            value={settings.storage.s3_key}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, s3_key: e.target.value },
-                              })
-                            }
-                            placeholder="AKIA..."
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">AWS Secret Access Key</label>
-                          <input
-                            type="password"
-                            value={settings.storage.s3_secret}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, s3_secret: e.target.value },
-                              })
-                            }
-                            placeholder="••••••••••••••••"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {/* Spaces Details Drawer when Spaces is selected */}
-                    {settings.storage.driver === "spaces" ? (
-                      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">Spaces Endpoint</label>
-                          <input
-                            value={settings.storage.spaces_endpoint}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, spaces_endpoint: e.target.value },
-                              })
-                            }
-                            placeholder="blr1.digitaloceanspaces.com"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">Spaces Bucket Name</label>
-                          <input
-                            value={settings.storage.spaces_bucket}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, spaces_bucket: e.target.value },
-                              })
-                            }
-                            placeholder="selfx-spaces-cdn"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">DO Spaces Key</label>
-                          <input
-                            value={settings.storage.spaces_key}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, spaces_key: e.target.value },
-                              })
-                            }
-                            placeholder="DO00..."
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700">DO Spaces Secret</label>
-                          <input
-                            type="password"
-                            value={settings.storage.spaces_secret}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                storage: { ...settings.storage, spaces_secret: e.target.value },
-                              })
-                            }
-                            placeholder="••••••••••••••••"
-                            className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                          />
-                        </div>
-                      </div>
-                    ) : null}
+                <div className="px-5 pt-5 pb-5 space-y-5">
+                  <div className="rounded-xl border border-line bg-surface-muted/40 p-4 text-xs text-muted">
+                    <span className="font-semibold text-ink">Filesystem storage driver</span> (Local disk, AWS S3, or Spaces) is configured strictly via server environment variables (<code className="font-mono text-ink">FILESYSTEM_DISK</code>) for security. Use the tool below to scan and purge unreferenced media files.
                   </div>
 
-                  {/* Unused File Cleanup Card (Directly from Image 1) */}
+                  {/* Unused File Cleanup Card */}
                   <div className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-5">
                     <div className="flex items-start gap-3">
                       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
@@ -3360,204 +2968,6 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>{deletingStorage ? "Deleting..." : "Delete unused files"}</span>
                       </button>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* TAB 9: INSTALLABLE APP (PWA) */}
-              {generalTab === "pwa" ? (
-                <div className="px-5 pt-5 pb-5 space-y-6">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      PWA App Full Name
-                      <input
-                        value={settings.pwa.name}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, name: e.target.value },
-                          })
-                        }
-                        placeholder="e.g. Retail Cloud Platform"
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
-                      />
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      PWA Short Name (Homescreen Label)
-                      <input
-                        value={settings.pwa.short_name}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, short_name: e.target.value },
-                          })
-                        }
-                        placeholder="e.g. Retail Cloud"
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
-                      />
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Theme Color (Status Bar &amp; Chrome)
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <input
-                          type="color"
-                          value={settings.pwa.theme_color}
-                          onChange={(e) =>
-                            setSettings({
-                              ...settings,
-                              pwa: { ...settings.pwa, theme_color: e.target.value },
-                            })
-                          }
-                          className="h-9 w-12 cursor-pointer rounded-lg border border-slate-200 p-0.5 bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={settings.pwa.theme_color}
-                          onChange={(e) =>
-                            setSettings({
-                              ...settings,
-                              pwa: { ...settings.pwa, theme_color: e.target.value },
-                            })
-                          }
-                          className="h-9 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Background Color (Splash Screen)
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <input
-                          type="color"
-                          value={settings.pwa.background_color}
-                          onChange={(e) =>
-                            setSettings({
-                              ...settings,
-                              pwa: { ...settings.pwa, background_color: e.target.value },
-                            })
-                          }
-                          className="h-9 w-12 cursor-pointer rounded-lg border border-slate-200 p-0.5 bg-white"
-                        />
-                        <input
-                          type="text"
-                          value={settings.pwa.background_color}
-                          onChange={(e) =>
-                            setSettings({
-                              ...settings,
-                              pwa: { ...settings.pwa, background_color: e.target.value },
-                            })
-                          }
-                          className="h-9 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-xs text-slate-900 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Display Mode
-                      <select
-                        value={settings.pwa.display_mode}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, display_mode: e.target.value },
-                          })
-                        }
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
-                      >
-                        <option value="standalone">Standalone (Native window without browser UI)</option>
-                        <option value="minimal-ui">Minimal UI (With essential navigation)</option>
-                        <option value="fullscreen">Fullscreen (Immersive kiosk/POS view)</option>
-                      </select>
-                    </label>
-
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Start URL
-                      <input
-                        value={settings.pwa.start_url}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, start_url: e.target.value },
-                          })
-                        }
-                        placeholder="/"
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
-                      />
-                    </label>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700">
-                        PWA App Icon / Logo URL
-                      </label>
-                      <input
-                        value={settings.pwa.logo_url}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, logo_url: e.target.value },
-                          })
-                        }
-                        placeholder="/brand/selfx-pwa-icon.png"
-                        className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-accent"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-400">
-                        Provide a square PNG (min 512x512 recommended for high-DPI homescreen icons and Android splash screens).
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Offline Caching Switch */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-900">Service Worker Offline Caching</h4>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          Pre-cache vital storefront and billing assets so the application continues to operate seamlessly during connectivity drops.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings({
-                            ...settings,
-                            pwa: { ...settings.pwa, offline_caching: !settings.pwa.offline_caching },
-                          })
-                        }
-                        className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          settings.pwa.offline_caching ? "bg-accent" : "bg-slate-200"
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                            settings.pwa.offline_caching ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Live PWA Preview Box */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-                    <h4 className="text-xs font-semibold text-slate-900">PWA Manifest Preview</h4>
-                    <p className="mt-0.5 text-[11px] text-slate-500">How the Progressive Web App appears when installed on desktop and mobile.</p>
-                    <div className="mt-3 flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 max-w-md shadow-xs">
-                      <div
-                        className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-white font-semibold text-base shadow-sm"
-                        style={{ backgroundColor: settings.pwa.theme_color || "#0f172a" }}
-                      >
-                        SX
-                      </div>
-                      <div>
-                        <h5 className="text-xs font-semibold text-slate-900">{settings.pwa.name || DEFAULT_BRAND_CONFIG.app_name}</h5>
-                        <p className="text-[11px] text-slate-500">{settings.pwa.short_name || DEFAULT_BRAND_CONFIG.short_name} • {settings.pwa.display_mode}</p>
-                        <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600">
-                          <CheckCircle2 className="h-3 w-3" />
-                          Ready to Install
-                        </span>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -3819,7 +3229,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                               mail: { ...settings.mail, username: e.target.value },
                             })
                           }
-                          placeholder="e.g. platform-mailer@selfx.in"
+                          placeholder="e.g. mailer@your-domain.com"
                           className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                         />
                       </div>
@@ -3890,7 +3300,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                               mail: { ...settings.mail, from_address: e.target.value },
                             })
                           }
-                          placeholder="e.g. no-reply@selfx.in"
+                          placeholder="e.g. no-reply@your-domain.com"
                           className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                         />
                       </div>
@@ -3901,14 +3311,14 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         </label>
                         <input
                           type="email"
-                          value={settings.mail.reply_to ?? "support@selfx.in"}
+                          value={settings.mail.reply_to ?? ""}
                           onChange={(e) =>
                             setSettings({
                               ...settings,
                               mail: { ...settings.mail, reply_to: e.target.value },
                             })
                           }
-                          placeholder="e.g. support@selfx.in"
+                          placeholder="e.g. support@your-domain.com"
                           className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                         />
                       </div>
@@ -3950,7 +3360,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         type="email"
                         value={testMailRecipient}
                         onChange={(e) => setTestMailRecipient(e.target.value)}
-                        placeholder="e.g. admin@selfx.in"
+                        placeholder="e.g. admin@your-domain.com"
                         className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-900 focus:border-accent focus:outline-none"
                       />
                     </div>
@@ -4173,24 +3583,32 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                               </div>
                             </div>
 
-                            <label className="flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-slate-700 shrink-0">
-                              <input
-                                type="checkbox"
-                                checked={tpl.active}
-                                onChange={(e) => {
-                                  const next = [...settings.email_templates];
-                                  if (globalIdx !== -1) {
-                                    next[globalIdx] = { ...tpl, active: e.target.checked };
-                                    setSettings({ ...settings, email_templates: next });
-                                  }
-                                }}
-                                className="h-3.5 w-3.5 rounded border-slate-300 accent-[var(--accent)] text-accent focus:ring-0"
-                              />
-                              <span className={`text-xs font-semibold ${tpl.active ? "text-emerald-700" : "text-slate-400"}`}>
+                          </div>
+
+                          <SettingsToggleRow
+                            compact
+                            title={`Enable ${tpl.name} Email`}
+                            description={`Automatically dispatch this email template whenever ${tpl.trigger ?? tpl.key} occurs across the platform.`}
+                            badge={
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  tpl.active
+                                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                    : "bg-surface-muted text-muted"
+                                }`}
+                              >
                                 {tpl.active ? "Active" : "Disabled"}
                               </span>
-                            </label>
-                          </div>
+                            }
+                            checked={Boolean(tpl.active)}
+                            onChange={(checked) => {
+                              const next = [...settings.email_templates];
+                              if (globalIdx !== -1) {
+                                next[globalIdx] = { ...tpl, active: checked };
+                                setSettings({ ...settings, email_templates: next });
+                              }
+                            }}
+                          />
 
                           <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs">
                             <span className="text-[11px] font-semibold text-slate-400 block uppercase tracking-wider">
@@ -4915,22 +4333,30 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                               className="block w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-sm font-semibold text-slate-900 hover:border-slate-200 focus:border-accent focus:bg-white focus:outline-none"
                             />
                           </div>
-                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={tpl.active}
-                              onChange={(e) => {
-                                const next = [...settings.sms_templates];
-                                next[idx] = { ...tpl, active: e.target.checked };
-                                setSettings({ ...settings, sms_templates: next });
-                              }}
-                              className="h-3.5 w-3.5 rounded border-slate-300 accent-[var(--accent)] text-accent focus:ring-0"
-                            />
-                            <span className={tpl.active ? "text-emerald-700" : "text-slate-400"}>
+                        </div>
+
+                        <SettingsToggleRow
+                          compact
+                          title={`Enable ${tpl.name || tpl.key} DLT SMS`}
+                          description={`Dispatch this TRAI DLT-registered SMS template when ${tpl.key} is triggered.`}
+                          badge={
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                tpl.active
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-surface-muted text-muted"
+                              }`}
+                            >
                               {tpl.active ? "Active" : "Paused"}
                             </span>
-                          </label>
-                        </div>
+                          }
+                          checked={Boolean(tpl.active)}
+                          onChange={(checked) => {
+                            const next = [...settings.sms_templates];
+                            next[idx] = { ...tpl, active: checked };
+                            setSettings({ ...settings, sms_templates: next });
+                          }}
+                        />
 
                         <div className="space-y-3">
                           <label className="block text-xs font-semibold text-slate-700">
@@ -5023,6 +4449,29 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                   Meta WABA Credentials
                 </h2>
 
+                <SettingsToggleRow
+                  title="Enable WhatsApp Integration"
+                  description="Activate official Meta WhatsApp Cloud API delivery for platform notifications, digital receipts, and alerts."
+                  badge={
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        settings.whatsapp.enabled
+                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          : "bg-surface-muted text-muted"
+                      }`}
+                    >
+                      {settings.whatsapp.enabled ? "Enabled" : "Disabled"}
+                    </span>
+                  }
+                  checked={Boolean(settings.whatsapp.enabled)}
+                  onChange={(checked) =>
+                    setSettings({
+                      ...settings,
+                      whatsapp: { ...settings.whatsapp, enabled: checked },
+                    })
+                  }
+                />
+
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
@@ -5082,7 +4531,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                     </label>
                     <input
                       readOnly
-                      value="https://api.selfx.in/api/v1/webhooks/whatsapp"
+                      value={`${typeof window !== "undefined" ? window.location.origin : resolveBrandOrigin(DEFAULT_BRAND_CONFIG)}/api/v1/webhooks/whatsapp`}
                       className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-[13px] font-mono text-slate-700"
                     />
                   </div>

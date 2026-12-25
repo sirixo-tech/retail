@@ -8,6 +8,7 @@ export type BrandConfig = {
   legal_name: string;
   domain: string;
   storefront_domain: string;
+  cname_target?: string | null;
   support_email: string;
   support_url: string;
   default_city: string;
@@ -29,11 +30,14 @@ export type BrandConfig = {
 const ENV_APP_NAME = process.env.NEXT_PUBLIC_BRAND_NAME?.trim() || "Retail Cloud";
 const ENV_SHORT_NAME = process.env.NEXT_PUBLIC_BRAND_SHORT_NAME?.trim() || ENV_APP_NAME;
 const ENV_LEGAL_NAME = process.env.NEXT_PUBLIC_BRAND_LEGAL_NAME?.trim() || ENV_APP_NAME;
-const ENV_DOMAIN = process.env.NEXT_PUBLIC_BRAND_DOMAIN?.trim() || "localhost";
+const ENV_DOMAIN = process.env.NEXT_PUBLIC_BRAND_DOMAIN?.trim() || "retail.sirixo.com";
 const ENV_STOREFRONT_DOMAIN =
   process.env.NEXT_PUBLIC_STOREFRONT_DOMAIN?.trim() || ENV_DOMAIN;
+const ENV_CNAME_TARGET =
+  process.env.NEXT_PUBLIC_BRAND_CNAME_TARGET?.trim() || ENV_DOMAIN;
 const ENV_SUPPORT_EMAIL =
-  process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || `support@${ENV_DOMAIN}`;
+  process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() ||
+  (ENV_DOMAIN === "retail.sirixo.com" ? "support@sirixo.com" : `support@${ENV_DOMAIN}`);
 const ENV_SUPPORT_URL =
   process.env.NEXT_PUBLIC_SUPPORT_URL?.trim() || `https://${ENV_DOMAIN}/support`;
 const ENV_DEFAULT_CITY = process.env.NEXT_PUBLIC_DEFAULT_CITY?.trim() || "";
@@ -45,6 +49,7 @@ export const DEFAULT_BRAND_CONFIG: BrandConfig = {
   legal_name: ENV_LEGAL_NAME,
   domain: ENV_DOMAIN,
   storefront_domain: ENV_STOREFRONT_DOMAIN,
+  cname_target: ENV_CNAME_TARGET,
   support_email: ENV_SUPPORT_EMAIL,
   support_url: ENV_SUPPORT_URL,
   default_city: ENV_DEFAULT_CITY,

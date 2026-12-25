@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, PageHeader, useToast } from "@selfx/ui";
+import { Button, PageHeader, SettingsToggleRow, useToast } from "@selfx/ui";
 import {
   Check,
   Copy,
@@ -1484,47 +1484,40 @@ export default function KiosksPage() {
                     [
                       [
                         "upi_qr",
-                        "UPI Dynamic QR (Instant Prepaid)",
-                        "Displays dynamic UPI QR on kiosk screen; issues verified paid QR slip immediately on capture.",
+                        "UPI Dynamic QR (Prepaid)",
+                        "Display an instant dynamic UPI QR code on the kiosk screen and release a verified slip upon capture.",
                       ],
                       [
                         "card_tap",
-                        "Card / NFC Tap & Pay Reader",
-                        "Integrated Pine Labs / Razorpay POS card terminal connected to the kiosk station.",
+                        "Card & NFC Tap-to-Pay Terminal",
+                        "Accept card and NFC payments via an integrated Pine Labs or Razorpay POS reader attached to the kiosk.",
                       ],
                     ] as const
                   ).map(([k, label, sub]) => (
-                    <label
+                    <SettingsToggleRow
                       key={k}
-                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-bg/40 p-3 text-xs transition hover:border-accent/30 hover:bg-bg/80"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={settings.payment_modes[k]}
-                        onChange={(e) =>
-                          setSettings((s) => ({
-                            ...s,
-                            payment_modes: {
-                              ...s.payment_modes,
-                              [k]: e.target.checked,
-                              pay_at_counter: false,
-                            },
-                          }))
-                        }
-                        className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-accent"
-                      />
-                      <div>
-                        <div className="font-semibold text-ink">{label}</div>
-                        <div className="mt-0.5 text-[11px] text-muted">{sub}</div>
-                      </div>
-                    </label>
+                      compact
+                      title={label}
+                      description={sub}
+                      checked={Boolean(settings.payment_modes[k])}
+                      onChange={(checked) =>
+                        setSettings((s) => ({
+                          ...s,
+                          payment_modes: {
+                            ...s.payment_modes,
+                            [k]: checked,
+                            pay_at_counter: false,
+                          },
+                        }))
+                      }
+                    />
                   ))}
                 </div>
 
                 <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-[11px] leading-relaxed text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/35 dark:text-sky-200">
                   Self-service kiosks operate on instant prepaid settlement only. Configure live
                   payment gateways under{" "}
-                  <Link href="/integrations" className="font-semibold underline">
+                  <Link href="/settings/gateways" className="font-semibold underline">
                     Payment Gateways
                   </Link>
                   .
@@ -1832,41 +1825,46 @@ export default function KiosksPage() {
                   </span>
                 </div>
 
-                {(
-                  [
+                <div className="space-y-2">
+                  {(
                     [
-                      "auto_print_kiosk_slip",
-                      "Auto-print slip immediately when payment is captured",
-                    ],
-                    [
-                      "print_validation_qr",
-                      "Print scannable validation QR code on kiosk receipt",
-                    ],
-                    [
-                      "print_queue_token_banner",
-                      "Print large queue token banner (e.g. TOKEN #K-001)",
-                    ],
-                    ["print_itemized_lines", "Include itemized product list on kiosk slip"],
-                  ] as const
-                ).map(([k, label]) => (
-                  <label
-                    key={k}
-                    className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink"
-                  >
-                    <span>{label}</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.printing[k]}
-                      onChange={(e) =>
+                      [
+                        "auto_print_kiosk_slip",
+                        "Auto-Print Kiosk Slip on Payment",
+                        "Print the customer slip automatically as soon as payment is captured.",
+                      ],
+                      [
+                        "print_validation_qr",
+                        "Print Validation QR Code",
+                        "Include a scannable verification QR code on the kiosk slip for counter pickup.",
+                      ],
+                      [
+                        "print_queue_token_banner",
+                        "Print Queue Token Banner",
+                        "Print a large queue token banner (e.g. TOKEN #K-001) at the top of the slip.",
+                      ],
+                      [
+                        "print_itemized_lines",
+                        "Include Itemized Line List",
+                        "Print each ordered product and quantity on the customer kiosk slip.",
+                      ],
+                    ] as const
+                  ).map(([k, title, desc]) => (
+                    <SettingsToggleRow
+                      key={k}
+                      compact
+                      title={title}
+                      description={desc}
+                      checked={Boolean(settings.printing[k])}
+                      onChange={(checked) =>
                         setSettings((s) => ({
                           ...s,
-                          printing: { ...s.printing, [k]: e.target.checked },
+                          printing: { ...s.printing, [k]: checked },
                         }))
                       }
-                      className="h-4 w-4 cursor-pointer rounded accent-accent"
                     />
-                  </label>
-                ))}
+                  ))}
+                </div>
 
                 <div className="pt-2">
                   <label className="block text-[11px] font-semibold text-ink">
@@ -1896,44 +1894,46 @@ export default function KiosksPage() {
                   </span>
                 </div>
 
-                {(
-                  [
+                <div className="space-y-2">
+                  {(
                     [
-                      "auto_print_counter_handover_receipt",
-                      "Auto-print 2nd handover receipt when QR is scanned",
-                    ],
-                    [
-                      "single_use_qr_redemption",
-                      "Block duplicate QR scans (Single-use redemption lock)",
-                    ],
-                    [
-                      "require_paid_status_on_scan",
-                      "Verify PAID status before releasing handover receipt",
-                    ],
-                    [
-                      "print_serving_checklist",
-                      "Print item handover checkboxes for counter staff",
-                    ],
-                  ] as const
-                ).map(([k, label]) => (
-                  <label
-                    key={k}
-                    className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink"
-                  >
-                    <span>{label}</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.printing[k]}
-                      onChange={(e) =>
+                      [
+                        "auto_print_counter_handover_receipt",
+                        "Auto-Print Counter Handover Receipt",
+                        "Automatically print a second handover copy at the counter when staff scan the QR slip.",
+                      ],
+                      [
+                        "single_use_qr_redemption",
+                        "Single-Use QR Redemption Lock",
+                        "Block duplicate QR scans once an order has already been redeemed at the counter.",
+                      ],
+                      [
+                        "require_paid_status_on_scan",
+                        "Verify Paid Status on Scan",
+                        "Confirm PAID status from the server before releasing the counter handover receipt.",
+                      ],
+                      [
+                        "print_serving_checklist",
+                        "Print Counter Packing Checklist",
+                        "Include item checkboxes on the handover slip so staff can verify every item packed.",
+                      ],
+                    ] as const
+                  ).map(([k, title, desc]) => (
+                    <SettingsToggleRow
+                      key={k}
+                      compact
+                      title={title}
+                      description={desc}
+                      checked={Boolean(settings.printing[k])}
+                      onChange={(checked) =>
                         setSettings((s) => ({
                           ...s,
-                          printing: { ...s.printing, [k]: e.target.checked },
+                          printing: { ...s.printing, [k]: checked },
                         }))
                       }
-                      className="h-4 w-4 cursor-pointer rounded accent-accent"
                     />
-                  </label>
-                ))}
+                  ))}
+                </div>
 
                 <div className="pt-2">
                   <label className="block text-[11px] font-semibold text-ink">
@@ -1997,17 +1997,14 @@ export default function KiosksPage() {
                 </label>
               </div>
 
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-line bg-bg/60 px-3.5 py-2.5 text-xs font-semibold text-ink">
-                <span>Show ordering-screen promotional banner</span>
-                <input
-                  type="checkbox"
-                  checked={settings.show_menu_banner === true}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, show_menu_banner: e.target.checked }))
-                  }
-                  className="h-4 w-4 cursor-pointer rounded accent-accent"
-                />
-              </label>
+              <SettingsToggleRow
+                title="Show Ordering-Screen Promo Banner"
+                description="Display your promotional hero banner across the top of the kiosk ordering catalog."
+                checked={settings.show_menu_banner === true}
+                onChange={(checked) =>
+                  setSettings((s) => ({ ...s, show_menu_banner: checked }))
+                }
+              />
 
               <div>
                 <label className="block text-xs font-semibold text-ink">

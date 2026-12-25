@@ -8,6 +8,7 @@ use App\Modules\Payments\Actions\CapturePrepaidPayment;
 use App\Modules\Payments\Support\PaytmChecksum;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\LocalizationHelper;
+use App\Support\UrlResolver;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -265,7 +266,7 @@ class PaymentGatewayService
         if ($providerId !== '') {
             $headers['X-PROVIDER-ID'] = $providerId;
         }
-        $callback = url('/api/v1/public/webhooks/phonepe');
+        $callback = UrlResolver::webhookUrl('/api/v1/public/webhooks/phonepe');
         if (str_starts_with($callback, 'https://')) {
             $headers['X-CALLBACK-URL'] = $callback;
         }
@@ -328,7 +329,7 @@ class PaymentGatewayService
             'amount' => $amountPaise,
             'paymentInstrument' => ['type' => 'UPI_QR'],
         ];
-        $callback = url('/api/v1/public/webhooks/phonepe');
+        $callback = UrlResolver::webhookUrl('/api/v1/public/webhooks/phonepe');
         if (str_starts_with($callback, 'https://')) {
             $payload['callbackUrl'] = $callback;
         }
@@ -495,7 +496,7 @@ class PaymentGatewayService
                         'amount' => $amountPaise,
                         'redirectUrl' => $returnUrl,
                         'redirectMode' => 'REDIRECT',
-                        'callbackUrl' => url('/api/v1/public/webhooks/phonepe'),
+                        'callbackUrl' => UrlResolver::webhookUrl('/api/v1/public/webhooks/phonepe'),
                         'mobileNumber' => $custPhone,
                         'paymentInstrument' => [
                             'type' => 'PAY_PAGE',
@@ -1279,7 +1280,7 @@ class PaymentGatewayService
                     'originalTransactionId' => $providerRef,
                     'merchantTransactionId' => $merchantTxnId,
                     'amount' => $amountPaise,
-                    'callbackUrl' => rtrim((string) config('app.url'), '/').'/api/v1/public/webhooks/phonepe',
+                    'callbackUrl' => UrlResolver::webhookUrl('/api/v1/public/webhooks/phonepe'),
                 ];
                 $encoded = base64_encode((string) json_encode($bodyArr));
                 $saltIdx = (string) ($creds['config']['salt_index'] ?? '1');
@@ -1370,7 +1371,7 @@ class PaymentGatewayService
             'mid' => $mid,
             'websiteName' => $website,
             'orderId' => $orderId,
-            'callbackUrl' => url('/api/v1/public/webhooks/paytm'),
+            'callbackUrl' => UrlResolver::webhookUrl('/api/v1/public/webhooks/paytm'),
             'txnAmount' => [
                 'value' => number_format($amountPaise / 100, 2, '.', ''),
                 'currency' => 'INR',

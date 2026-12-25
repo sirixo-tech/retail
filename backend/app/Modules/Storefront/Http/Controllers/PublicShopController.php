@@ -949,6 +949,12 @@ class PublicShopController
     {
         $tenant = Tenant::query()->where('slug', $slug)->first();
         if (! $tenant) {
+            ['store' => $aliasStore] = $this->resolveStoreWithAlias($slug);
+            if ($aliasStore) {
+                $tenant = Tenant::query()->find($aliasStore->tenant_id);
+            }
+        }
+        if (! $tenant) {
             return ApiResponse::error('resource.not_found', 'Organisation not found.', 404);
         }
 
@@ -1041,7 +1047,7 @@ class PublicShopController
 
     public function sections(string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -1062,7 +1068,7 @@ class PublicShopController
 
     public function requestOtp(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -1137,7 +1143,7 @@ class PublicShopController
 
     public function verifyOtp(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -2026,7 +2032,7 @@ class PublicShopController
 
     public function subscribe(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -2065,7 +2071,7 @@ class PublicShopController
 
     public function contactMessage(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -2194,7 +2200,11 @@ class PublicShopController
      */
     public function serviceability(Request $request, string $slug): JsonResponse
     {
-        $store = Store::resolvePublic($slug);
+        [
+            'store' => $store,
+            'matched_via_alias' => $matchedViaAlias,
+            'canonical_slug' => $canonicalSlug,
+        ] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -2221,7 +2231,88 @@ class PublicShopController
                 $lng,
             )
         );
+        $result['canonical_slug'] = $canonicalSlug ?: (string) $store->public_slug;
+        $result['resolved_via_alias'] = $matchedViaAlias;
 
         return ApiResponse::ok($result);
+    }
+
+    /**
+     * Resolve an active public store by canonical slug first, falling back to `stores.settings.slug_aliases`
+     * so shared links to previous slugs never break with 404.
+     *
+     * @return array{store: ?Store, matched_via_alias: bool, canonical_slug: ?string}
+     */
+    private function resolveStoreWithAlias(string $slug): array
+    {
+        $clean = trim($slug);
+        if ($clean === '') {
+            return ['store' => null, 'matched_via_alias' => false, 'canonical_slug' => null];
+        }
+
+        $direct = Store::resolvePublic($clean);
+        if ($direct) {
+            return [
+                'store' => $direct,
+                'matched_via_alias' => false,
+                'canonical_slug' => $this->canonicalSlugForStore($direct),
+            ];
+        }
+
+        $lower = mb_strtolower($clean);
+        $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $lower);
+        $likePattern = '%'.$escaped.'%';
+        $driver = DB::getDriverName();
+
+        $aliasMatch = app(TenantContext::class)->withoutTenantScope(function () use ($driver, $likePattern, $lower): ?Store {
+            $query = Store::query()
+                ->where('status', 'active')
+                ->whereNotNull('settings');
+
+            if ($driver === 'pgsql') {
+                $query->whereRaw('LOWER(CAST(settings AS text)) LIKE ?', [$likePattern]);
+            } else {
+                $query->whereRaw('LOWER(settings) LIKE ?', [$likePattern]);
+            }
+
+            foreach ($query->limit(50)->get() as $candidate) {
+                $aliases = is_array($candidate->settings['slug_aliases'] ?? null)
+                    ? $candidate->settings['slug_aliases']
+                    : [];
+                foreach ($aliases as $alias) {
+                    if (is_string($alias) && mb_strtolower(trim($alias)) === $lower) {
+                        return $candidate;
+                    }
+                }
+            }
+
+            return null;
+        });
+
+        if (! $aliasMatch) {
+            return ['store' => null, 'matched_via_alias' => false, 'canonical_slug' => null];
+        }
+
+        app(TenantContext::class)->setTenantId((string) $aliasMatch->tenant_id);
+
+        return [
+            'store' => $aliasMatch,
+            'matched_via_alias' => true,
+            'canonical_slug' => $this->canonicalSlugForStore($aliasMatch),
+        ];
+    }
+
+    private function canonicalSlugForStore(Store $store): string
+    {
+        $custom = trim((string) ($store->settings['online_store']['basics']['storeUrlPath'] ?? ''));
+        if ($custom !== '') {
+            return $custom;
+        }
+        $basicsSlug = trim((string) ($store->settings['online_store']['basics']['slug'] ?? ''));
+        if ($basicsSlug !== '') {
+            return $basicsSlug;
+        }
+
+        return (string) $store->public_slug;
     }
 }

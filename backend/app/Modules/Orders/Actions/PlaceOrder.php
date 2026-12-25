@@ -161,7 +161,12 @@ class PlaceOrder
             $shippingSettings = $onlineSettings['shipping'] ?? [];
 
             if (! $isKiosk) {
-                $minOrderPaise = max(0, (int) round(((float) ($basicsSettings['minOrderAmount'] ?? ($shippingSettings['minOrderAmount'] ?? 0))) * 100));
+                // HIGH-01: Unified minOrderAmount SSOT — canonical online_store.shipping.minOrderAmount first,
+                // falling back non-destructively to legacy online_store.basics.minOrderAmount when unset/null.
+                $rawMinOrder = (is_array($shippingSettings) && array_key_exists('minOrderAmount', $shippingSettings) && $shippingSettings['minOrderAmount'] !== null && $shippingSettings['minOrderAmount'] !== '')
+                    ? $shippingSettings['minOrderAmount']
+                    : ($basicsSettings['minOrderAmount'] ?? 0);
+                $minOrderPaise = max(0, (int) round(((float) $rawMinOrder) * 100));
                 if ($minOrderPaise > 0 && $subtotal < $minOrderPaise) {
                     $minR = number_format($minOrderPaise / 100, 0);
                     throw new RuntimeException("Minimum order amount is ₹{$minR}.");
@@ -580,17 +585,40 @@ class PlaceOrder
                 'free_items' => $promoEval['free_items'],
             ];
 
-            $finalTotal = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise;
+            $baseFinalTotal = max(0, $taxCalc['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise;
+
+            $resolvedPaymentMethod = strtolower(trim($paymentMethod));
+            $codFeePaise = 0;
+            if (! $isKiosk && $resolvedPaymentMethod === 'cod') {
+                // D3 / CRIT-30: Enforce store COD gateway limits & handling fee live in checkout.
+                $codCfg = is_array($store->settings['gateway_configs']['cod'] ?? null)
+                    ? $store->settings['gateway_configs']['cod']
+                    : [];
+                $codMinPaise = max(0, (int) round(((float) ($codCfg['min_order_rupees'] ?? 0)) * 100));
+                $codMaxPaise = max(0, (int) round(((float) ($codCfg['max_order_rupees'] ?? 0)) * 100));
+                $codFeeConfigPaise = max(0, (int) round(((float) ($codCfg['cod_fee_rupees'] ?? 0)) * 100));
+
+                if ($codMinPaise > 0 && $subtotal < $codMinPaise) {
+                    $minLabel = number_format($codMinPaise / 100, $codMinPaise % 100 === 0 ? 0 : 2);
+                    throw new RuntimeException("validation.cod_min_order:Cash on Delivery requires a minimum order of ₹{$minLabel}.");
+                }
+                if ($codMaxPaise > 0 && $baseFinalTotal > $codMaxPaise) {
+                    $maxLabel = number_format($codMaxPaise / 100, $codMaxPaise % 100 === 0 ? 0 : 2);
+                    throw new RuntimeException("validation.cod_max_order:Cash on Delivery is available only for orders up to ₹{$maxLabel}. Please pay online.");
+                }
+                $codFeePaise = $codFeeConfigPaise;
+            }
+            $snapshotArray['cod_fee_paise'] = $codFeePaise;
+            $finalTotal = $baseFinalTotal + $codFeePaise;
 
             if (! $isKiosk) {
                 $maxOrderPaise = max(0, (int) round(((float) ($basicsSettings['maxOrderAmount'] ?? 0)) * 100));
-                if ($maxOrderPaise > 0 && $finalTotal > $maxOrderPaise) {
+                if ($maxOrderPaise > 0 && $baseFinalTotal > $maxOrderPaise) {
                     $maxR = number_format($maxOrderPaise / 100, 0);
                     throw new RuntimeException("Maximum online order amount is ₹{$maxR}.");
                 }
             }
 
-            $resolvedPaymentMethod = $paymentMethod;
             $isPrepaid = in_array($resolvedPaymentMethod, GatewayController::PREPAID, true);
             $initialPaymentStatus = 'unpaid';
 
@@ -670,6 +698,9 @@ class PlaceOrder
             }
             if (Schema::hasColumn('orders', 'tip_paise')) {
                 $orderInsert['tip_paise'] = $resolvedTipPaise;
+            }
+            if (Schema::hasColumn('orders', 'cod_fee_paise')) {
+                $orderInsert['cod_fee_paise'] = $codFeePaise;
             }
             if (Schema::hasColumn('orders', 'fulfillment_count')) {
                 $orderInsert['fulfillment_count'] = $isSplitOrder ? count($preparedLegs) : 1;
@@ -881,7 +912,7 @@ class PlaceOrder
                                 buyerState: is_array($addressData) ? ($addressData['state_code'] ?? $addressData['state'] ?? null) : null,
                                 buyerGstin: is_array($addressData) ? ($addressData['gstin'] ?? null) : null,
                             );
-                            $finalTotal = max(0, $reTax['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise;
+                            $finalTotal = max(0, $reTax['grand_total_paise'] - $loyaltyDiscount) + $resolvedTipPaise + $codFeePaise;
                             if ($hasTaxSnapshotCols) {
                                 foreach ($reTax['lines'] as $reIdx => $reLine) {
                                     if (isset($insertedLineIds[$reIdx])) {
@@ -2107,6 +2138,10 @@ class PlaceOrder
         $totalPaise = (int) $order->total_paise;
         $giftCardDiscountPaise = max(0, (int) ($order->gift_card_discount_paise ?? 0));
         $promoDiscountPaise = max(0, (int) ($order->promo_discount_paise ?? 0));
+        $addressSnapshot = isset($order->address_snapshot)
+            ? (is_string($order->address_snapshot) ? (json_decode($order->address_snapshot, true) ?: []) : (array) $order->address_snapshot)
+            : [];
+        $codFeePaise = max(0, (int) ($order->cod_fee_paise ?? ($addressSnapshot['cod_fee_paise'] ?? 0)));
 
         return [
             'id' => $order->id,
@@ -2130,6 +2165,7 @@ class PlaceOrder
             'total_paise' => $totalPaise,
             'subtotal_paise' => (int) ($order->subtotal_paise ?? $totalPaise),
             'delivery_fee_paise' => (int) ($order->delivery_fee_paise ?? 0),
+            'cod_fee_paise' => $codFeePaise,
             'tip_paise' => (int) ($order->tip_paise ?? 0),
             'discount_paise' => (int) ($order->discount_paise ?? 0),
             'promo_discount_paise' => $promoDiscountPaise,

@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\OpenApiGenerator;
+use App\Support\UrlResolver;
 use Illuminate\Console\Command;
 
 class ExportOpenApiCommand extends Command
@@ -21,10 +22,10 @@ class ExportOpenApiCommand extends Command
             mkdir($dir, 0755, true);
         }
 
-        // Remove volatile timestamp and normalize server URL when exporting committed spec so diffs stay deterministic across local .env and CI
+        // Remove volatile timestamp and normalize server URL via UrlResolver so committed spec never leaks localhost
         $exportSpec = $spec;
         unset($exportSpec['x-generated-at']);
-        $exportSpec['servers'] = [['url' => 'http://localhost']];
+        $exportSpec['servers'] = [['url' => UrlResolver::canonicalPublicOrigin()]];
 
         $json = json_encode($exportSpec, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
         file_put_contents($outPath, $json);

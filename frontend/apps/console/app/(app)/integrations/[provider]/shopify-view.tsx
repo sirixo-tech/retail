@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { notify } from "@selfx/ui";
+import { SettingsToggleRow, notify } from "@selfx/ui";
 import type { WooIntegrationData } from "./woocommerce-view";
 
 type ShopifySection = "dashboard" | "stores" | "sync" | "mappings" | "logs" | "guide";
@@ -1695,7 +1695,7 @@ export function ShopifyIntegrationView({
 
             {/* Modal Tab 3: What to sync */}
             {modalTab === "what" && (
-              <div className="space-y-3 text-xs text-slate-700">
+              <div className="space-y-2.5">
                 {[
                   {
                     checked: syncProducts,
@@ -1706,7 +1706,7 @@ export function ShopifyIntegrationView({
                   {
                     checked: createMissingProducts,
                     set: setCreateMissingProducts,
-                    title: "Auto-create missing products in store catalog",
+                    title: "Auto-Create Missing Products in Store Catalog",
                     sub: "When pulling from Shopify, automatically create new items in this branch if the SKU does not exist yet.",
                   },
                   {
@@ -1740,51 +1740,37 @@ export function ShopifyIntegrationView({
                     sub: "Update fulfillment status when orders are dispatched.",
                   },
                 ].map((opt) => (
-                  <label
+                  <SettingsToggleRow
                     key={opt.title}
-                    className="flex items-start gap-3 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={opt.checked}
-                      onChange={(e) => opt.set(e.target.checked)}
-                      className="mt-0.5 rounded border-slate-300 text-[#7c3aed]"
-                    />
-                    <div>
-                      <div className="font-bold text-slate-900">{opt.title}</div>
-                      <div className="text-[11px] text-slate-500">{opt.sub}</div>
-                    </div>
-                  </label>
+                    compact
+                    title={opt.title}
+                    description={opt.sub}
+                    checked={Boolean(opt.checked)}
+                    onChange={(checked) => opt.set(checked)}
+                  />
                 ))}
               </div>
             )}
 
             {/* Modal Tab 4: Automatic sync */}
             {modalTab === "auto" && (
-              <div className="space-y-4 text-xs text-slate-700">
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 p-3.5 cursor-pointer">
-                  <div>
-                    <div className="font-bold text-slate-900">Enable scheduled background sync</div>
-                    <div className="text-[11px] text-slate-500">
-                      Automatically run product, stock, and order synchronization in the background.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={autoSyncEnabled}
-                    onChange={(e) => setAutoSyncEnabled(e.target.checked)}
-                    className="rounded border-slate-300 text-[#7c3aed]"
-                  />
-                </label>
+              <div className="space-y-3.5">
+                <SettingsToggleRow
+                  compact
+                  title="Scheduled Background Sync"
+                  description="Automatically run product, stock, and order synchronization in the background."
+                  checked={autoSyncEnabled}
+                  onChange={setAutoSyncEnabled}
+                />
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-ink mb-1">
                     Sync Frequency
                   </label>
                   <select
                     value={autoSyncInterval}
                     onChange={(e) => setAutoSyncInterval(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 outline-none focus:border-[#7c3aed]"
+                    className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
                   >
                     <option value="every_15_minutes">Every 15 minutes (Recommended)</option>
                     <option value="hourly">Every hour</option>
@@ -1792,35 +1778,21 @@ export function ShopifyIntegrationView({
                   </select>
                 </div>
 
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 p-3.5 cursor-pointer">
-                  <div>
-                    <div className="font-bold text-slate-900">Push stock immediately on POS sale</div>
-                    <div className="text-[11px] text-slate-500">
-                      Decrement Shopify inventory as soon as a counter bill or online order is completed.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={pushStockOnSale}
-                    onChange={(e) => setPushStockOnSale(e.target.checked)}
-                    className="rounded border-slate-300 text-[#7c3aed]"
-                  />
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Push Stock Immediately on POS Sale"
+                  description="Decrement Shopify inventory as soon as a counter bill or online order is completed."
+                  checked={pushStockOnSale}
+                  onChange={setPushStockOnSale}
+                />
 
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 p-3.5 cursor-pointer">
-                  <div>
-                    <div className="font-bold text-slate-900">Auto-import incoming Shopify orders</div>
-                    <div className="text-[11px] text-slate-500">
-                      Automatically pull new orders into the store delivery &amp; pickup queue.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={pullOrdersAuto}
-                    onChange={(e) => setPullOrdersAuto(e.target.checked)}
-                    className="rounded border-slate-300 text-[#7c3aed]"
-                  />
-                </label>
+                <SettingsToggleRow
+                  compact
+                  title="Auto-Import Incoming Shopify Orders"
+                  description="Automatically pull new orders into the store delivery & pickup queue."
+                  checked={pullOrdersAuto}
+                  onChange={setPullOrdersAuto}
+                />
               </div>
             )}
 

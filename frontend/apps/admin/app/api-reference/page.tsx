@@ -238,9 +238,17 @@ export default function StandaloneApiReferenceStudioPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Server selector state
+  const defaultOrigin = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (process.env.NEXT_PUBLIC_BRAND_DOMAIN
+      ? `https://${process.env.NEXT_PUBLIC_BRAND_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`
+      : "https://retail.sirixo.com")
+  ).replace(/\/+$/, "");
   const [serverPreset, setServerPreset] = useState<ServerPreset>("current");
-  const [currentOrigin, setCurrentOrigin] = useState("http://localhost:8000");
-  const [customServerUrl, setCustomServerUrl] = useState("https://api.example.com");
+  const [currentOrigin, setCurrentOrigin] = useState(defaultOrigin);
+  const [isLocalRuntime, setIsLocalRuntime] = useState(false);
+  const [customServerUrl, setCustomServerUrl] = useState(defaultOrigin);
 
   // Ephemeral in-memory auth state ONLY (never persisted to localStorage)
   const [auth, setAuth] = useState<StudioAuthState>({
@@ -260,6 +268,8 @@ export default function StandaloneApiReferenceStudioPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     setCurrentOrigin(window.location.origin);
+    const host = window.location.hostname;
+    setIsLocalRuntime(host === "localhost" || host === "127.0.0.1");
     const root = document.documentElement;
     setIsDark(root.classList.contains("dark") || root.dataset.theme === "dark");
   }, []);
@@ -387,12 +397,12 @@ export default function StandaloneApiReferenceStudioPage() {
   }, [parsed, selectedOpId]);
 
   const activeBaseUrl = useMemo(() => {
-    if (serverPreset === "localhost") return "http://localhost:8000";
+    if (serverPreset === "localhost" && isLocalRuntime) return "http://localhost:8000";
     if (serverPreset === "custom") {
       return customServerUrl.trim().replace(/\/+$/, "") || currentOrigin;
     }
     return currentOrigin;
-  }, [serverPreset, customServerUrl, currentOrigin]);
+  }, [serverPreset, isLocalRuntime, customServerUrl, currentOrigin]);
 
   // Select operation & sync URL with replaceState
   const selectOperation = useCallback(
@@ -1124,11 +1134,15 @@ export default function StandaloneApiReferenceStudioPage() {
                       label: "Current Host",
                       url: currentOrigin,
                     },
-                    {
-                      id: "localhost" as const,
-                      label: "Localhost :8000",
-                      url: "http://localhost:8000",
-                    },
+                    ...(isLocalRuntime
+                      ? [
+                          {
+                            id: "localhost" as const,
+                            label: "Localhost :8000",
+                            url: "http://localhost:8000",
+                          },
+                        ]
+                      : []),
                     {
                       id: "custom" as const,
                       label: "Custom URL",

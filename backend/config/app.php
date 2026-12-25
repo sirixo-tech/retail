@@ -52,7 +52,17 @@ return [
     |
     */
 
-    'url' => env('APP_URL', 'http://localhost'),
+    'url' => env('APP_URL', 'https://retail.sirixo.com'),
+
+    'api_url' => env('APP_API_URL'),
+
+    'frontend_url' => env('FRONTEND_URL', env('APP_CONSOLE_URL', env('CONSOLE_URL'))),
+
+    'console_url' => env('APP_CONSOLE_URL', env('CONSOLE_URL', env('FRONTEND_URL'))),
+
+    'admin_url' => env('APP_ADMIN_URL', env('ADMIN_URL')),
+
+    'storefront_url' => env('APP_STOREFRONT_URL', env('STOREFRONT_URL')),
 
     /*
     |--------------------------------------------------------------------------
@@ -131,7 +141,5 @@ return [
     ))),
 
     'tenant_query_audit' => (bool) env('TENANT_QUERY_AUDIT', false),
-
-    'console_url' => env('APP_CONSOLE_URL', env('APP_URL', 'http://localhost')),
 
 ];

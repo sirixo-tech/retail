@@ -18,6 +18,7 @@ use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\OrganizationScope;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -1899,6 +1900,15 @@ class BillingController
             $merged['landing_cms'] = $incoming['landing_cms'];
         }
         $merged = $this->keepStoredSecrets(is_array($existing) ? $existing : [], $incoming, $merged);
+        if (
+            isset($incoming['whatsapp'])
+            && is_array($incoming['whatsapp'])
+            && ! array_key_exists('enabled', $incoming['whatsapp'])
+            && ! empty($merged['whatsapp']['access_token'])
+            && ! empty($merged['whatsapp']['phone_number_id'])
+        ) {
+            $merged['whatsapp']['enabled'] = true;
+        }
         $merged = PlatformConfig::scrubDemo($merged);
         PlatformConfig::put($merged);
         Cache::forget('selfx_platform_maintenance_state');
@@ -2110,14 +2120,14 @@ class BillingController
             'pickup_otp' => '482910',
             'order_status_title' => 'Package Dispatched for Delivery',
             'order_status_message' => 'Our delivery partner is on the way to your address with your package.',
-            'tracking_url' => 'https://retail.sirixo.com/track?number=ORD-SAMPLE',
-            'invoice_url' => 'https://retail.sirixo.com/store/fresh-mart',
-            'console_url' => 'https://retail.sirixo.com/login',
-            'admin_tenant_url' => 'https://retail.sirixo.com/tenants',
-            'admin_billing_url' => 'https://retail.sirixo.com/billing-subscriptions',
-            'store_url' => 'https://retail.sirixo.com/store/fresh-mart',
+            'tracking_url' => UrlResolver::trackOrderUrl('ORD-SAMPLE'),
+            'invoice_url' => UrlResolver::storePublicUrl('fresh-mart'),
+            'console_url' => UrlResolver::consoleUrl('/login'),
+            'admin_tenant_url' => UrlResolver::adminUrl('/tenants'),
+            'admin_billing_url' => UrlResolver::adminUrl('/billing-subscriptions'),
+            'store_url' => UrlResolver::storePublicUrl('fresh-mart'),
             'store_phone' => '+91 80 4123 4567',
-            'store_email' => 'support@freshmart.in',
+            'store_email' => (string) config('brand.support_email', 'support@'.UrlResolver::primaryDomain()),
             'invoice_number' => 'INV-'.date('Y').'-0089',
             'due_date' => date('d M Y', strtotime('+7 days')),
             'renewal_date' => date('d M Y', strtotime('+30 days')),
@@ -2129,9 +2139,9 @@ class BillingController
             'refund_status' => 'Initiated via original payment method (Expected in 2-3 business days)',
             'registered_at' => now()->format('d M Y, h:i A'),
             'action_label' => 'View Live Details',
-            'action_url' => 'https://retail.sirixo.com',
+            'action_url' => UrlResolver::primaryOrigin(),
             'reason' => 'Customer requested urgent tax invoice reconciliation assistance.',
-            'admin_email' => 'security-ops@retail.sirixo.com',
+            'admin_email' => (string) config('brand.support_email', 'support@'.UrlResolver::primaryDomain()),
         ];
 
         $res = $mailer->sendTemplate($data['template_key'], $data['to'], $sampleVariables, null, 'TEST-'.Str::random(6));
@@ -2164,9 +2174,13 @@ class BillingController
             }
             // Validate Firebase Web API Key with Google Identity Toolkit API probe
             try {
+                $authDomain = trim((string) ($firebase['auth_domain'] ?? ''));
+                $continueUri = $authDomain !== ''
+                    ? 'https://'.UrlResolver::normalizeHost($authDomain)
+                    : UrlResolver::primaryOrigin();
                 $probe = Http::timeout(8)->post(
                     'https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key='.urlencode((string) $firebase['api_key']),
-                    ['continueUri' => 'https://'.($firebase['auth_domain'] ?: 'localhost')]
+                    ['continueUri' => $continueUri]
                 );
                 $err = $probe->json('error.message');
                 if ($err && str_contains($err, 'API_KEY_INVALID')) {
@@ -2382,24 +2396,34 @@ class BillingController
             'maps.server_api_key',
             'whatsapp.access_token',
             'whatsapp.app_secret',
+            'sms.api_key',
             'sms_providers.twilio.auth_token',
             'sms_providers.msg91.auth_key',
             'sms_providers.fast2sms.api_key',
             'sms_providers.sns.access_key',
             'sms_providers.sns.secret',
             'sms_providers.firebase.api_key',
+            'storage.access_key',
+            'storage.secret_key',
+            'storage.secret',
             // Platform SaaS Subscription Gateway Secrets
             'gateways.razorpay.key_secret',
             'gateways.razorpay.webhook_secret',
             'gateways.stripe.secret_key',
             'gateways.stripe.webhook_secret',
             'gateways.phonepe.salt_key',
+            'gateways.phonepe.webhook_secret',
             'gateways.paytm.merchant_key',
+            'gateways.paytm.webhook_secret',
+            'gateways.payu.merchant_key',
             'gateways.payu.merchant_salt',
             'gateways.paypal.client_secret',
+            'gateways.paypal.webhook_secret',
             'gateways.paystack.secret_key',
+            'gateways.paystack.webhook_secret',
             'gateways.flutterwave.secret_key',
             'gateways.flutterwave.encryption_key',
+            'gateways.flutterwave.webhook_secret',
             'gateways.mollie.api_key',
             'gateways.dodopayments.api_key',
             'gateways.dodopayments.webhook_secret',
@@ -2441,15 +2465,6 @@ class BillingController
                 'grace_period_days' => 7,
                 'maintenance_mode' => false,
                 'allow_self_registration' => true,
-                'date_format' => 'DD/MM/YYYY',
-                'time_format' => '12h',
-                'week_starts' => 'monday',
-            ],
-            'franchise_governance' => [
-                'portal_mandatory' => true,
-                'store_console_enabled' => true,
-                'pos_enabled' => true,
-                'online_store_enabled' => true,
             ],
             'security' => [
                 'enforce_2fa' => false,

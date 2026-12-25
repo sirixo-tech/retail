@@ -4,12 +4,14 @@ namespace App\Modules\Tenancy\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BrandConfig;
 use App\Support\ErrorCode;
 use App\Support\Tenancy\TenantContext;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -122,7 +124,7 @@ class BrandAndDomainController extends Controller
     {
         $tenantId = (string) app(TenantContext::class)->id();
         $tenant = Tenant::query()->findOrFail($tenantId);
-        $primary = $this->brand->normalizeHost((string) config('brand.primary_domain', 'retail.sirixo.com'));
+        $primary = $this->brand->normalizeHost((string) config('brand.primary_domain', UrlResolver::primaryDomain()));
 
         $data = $request->validate([
             'access_method' => ['required', Rule::in(['subfolder', 'subdomain', 'custom_domain'])],
@@ -133,8 +135,10 @@ class BrandAndDomainController extends Controller
 
         $method = (string) $data['access_method'];
         $updates = ['access_method' => $method];
+        $primaryStore = $this->resolvePrimaryStore($tenantId);
+        $targetStoreSlug = null;
 
-        // 1. Subfolder slug update (if provided and changed)
+        // 1. Subfolder slug update (if provided and changed — atomically syncs tenants.slug + primary stores.public_slug)
         if (array_key_exists('slug', $data) && trim((string) $data['slug']) !== '') {
             $cleanSlug = strtolower(trim((string) $data['slug']));
             if (! preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $cleanSlug)) {
@@ -145,12 +149,25 @@ class BrandAndDomainController extends Controller
                     ['slug' => ['Invalid slug format.']],
                 );
             }
-            if ($cleanSlug !== $tenant->slug) {
-                $slugTaken = app(TenantContext::class)->withoutTenantScope(fn () => Tenant::withTrashed()
-                    ->whereRaw('LOWER(slug) = ?', [$cleanSlug])
-                    ->where('id', '!=', $tenant->id)
-                    ->exists())
-                    || DB::table('reserved_slugs')->whereRaw('LOWER(slug) = ?', [$cleanSlug])->exists();
+            $primaryStoreCurrentSlug = $primaryStore ? strtolower(trim((string) ($primaryStore->public_slug ?? ''))) : '';
+            $needsSlugSync = $cleanSlug !== strtolower((string) $tenant->slug)
+                || ($primaryStore !== null && $cleanSlug !== $primaryStoreCurrentSlug);
+            if ($needsSlugSync) {
+                $slugTaken = app(TenantContext::class)->withoutTenantScope(function () use ($cleanSlug, $tenant, $primaryStore): bool {
+                    if (Tenant::withTrashed()
+                        ->whereRaw('LOWER(slug) = ?', [$cleanSlug])
+                        ->where('id', '!=', $tenant->id)
+                        ->exists()) {
+                        return true;
+                    }
+                    $storeConflict = Store::query()
+                        ->whereRaw('LOWER(public_slug) = ?', [$cleanSlug]);
+                    if ($primaryStore) {
+                        $storeConflict->where('id', '!=', $primaryStore->id);
+                    }
+
+                    return $storeConflict->exists();
+                }) || DB::table('reserved_slugs')->whereRaw('LOWER(slug) = ?', [$cleanSlug])->exists();
                 if ($slugTaken) {
                     return ApiResponse::error(
                         ErrorCode::CONFLICT,
@@ -158,7 +175,10 @@ class BrandAndDomainController extends Controller
                         409,
                     );
                 }
-                $updates['slug'] = $cleanSlug;
+                if ($cleanSlug !== strtolower((string) $tenant->slug)) {
+                    $updates['slug'] = $cleanSlug;
+                }
+                $targetStoreSlug = $cleanSlug;
             }
         }
 
@@ -281,14 +301,81 @@ class BrandAndDomainController extends Controller
             }
         }
 
-        $tenant->update($updates);
+        $oldTenantSlug = strtolower(trim((string) $tenant->slug));
+        $oldStoreSlug = $primaryStore ? strtolower(trim((string) ($primaryStore->public_slug ?? ''))) : '';
+        $oldCustomSlug = $primaryStore
+            ? strtolower(trim((string) ($primaryStore->settings['online_store']['basics']['storeUrlPath'] ?? '')))
+            : '';
+        $oldBasicsSlug = $primaryStore
+            ? strtolower(trim((string) ($primaryStore->settings['online_store']['basics']['slug'] ?? '')))
+            : '';
 
-        // Keep settings.storefront.slug synced if slug changed
-        if (isset($updates['slug'])) {
-            $settings = is_array($tenant->settings) ? $tenant->settings : [];
-            $settings['storefront']['slug'] = $updates['slug'];
-            $tenant->settings = $settings;
-            $tenant->save();
+        DB::transaction(function () use (
+            $tenant,
+            $updates,
+            $primaryStore,
+            $targetStoreSlug,
+            $oldTenantSlug,
+            $oldStoreSlug,
+            $oldCustomSlug,
+            $oldBasicsSlug
+        ): void {
+            $tenant->update($updates);
+
+            if ($targetStoreSlug !== null) {
+                $tenantSettings = is_array($tenant->settings) ? $tenant->settings : [];
+                $tenantSettings['storefront'] = is_array($tenantSettings['storefront'] ?? null)
+                    ? $tenantSettings['storefront']
+                    : [];
+                $tenantSettings['storefront']['slug'] = $targetStoreSlug;
+                $tenant->settings = $tenantSettings;
+                $tenant->save();
+
+                if ($primaryStore) {
+                    $storeSettings = is_array($primaryStore->settings) ? $primaryStore->settings : [];
+                    $aliases = is_array($storeSettings['slug_aliases'] ?? null)
+                        ? array_values(array_filter(array_map(
+                            static fn ($a): string => is_string($a) ? strtolower(trim($a)) : '',
+                            $storeSettings['slug_aliases']
+                        )))
+                        : [];
+
+                    foreach ([$oldStoreSlug, $oldTenantSlug, $oldCustomSlug, $oldBasicsSlug] as $prev) {
+                        if ($prev !== '' && $prev !== $targetStoreSlug) {
+                            $aliases[] = $prev;
+                        }
+                    }
+                    $aliases = array_values(array_unique(array_filter(
+                        $aliases,
+                        static fn (string $a): bool => $a !== '' && $a !== $targetStoreSlug
+                    )));
+                    if (count($aliases) > 10) {
+                        $aliases = array_slice($aliases, -10);
+                    }
+
+                    $storeSettings['slug_aliases'] = $aliases;
+                    $onlineStoreCfg = is_array($storeSettings['online_store'] ?? null)
+                        ? $storeSettings['online_store']
+                        : [];
+                    $onlineBasics = is_array($onlineStoreCfg['basics'] ?? null)
+                        ? $onlineStoreCfg['basics']
+                        : [];
+                    $onlineBasics['slug'] = $targetStoreSlug;
+                    $onlineBasics['storeUrlPath'] = $targetStoreSlug;
+                    $onlineStoreCfg['basics'] = $onlineBasics;
+                    $storeSettings['online_store'] = $onlineStoreCfg;
+
+                    $primaryStore->public_slug = $targetStoreSlug;
+                    $primaryStore->settings = $storeSettings;
+                    $primaryStore->save();
+                }
+            }
+        });
+
+        if ($primaryStore && $targetStoreSlug !== null) {
+            foreach (array_unique(array_filter([$oldTenantSlug, $oldStoreSlug, $oldCustomSlug, $oldBasicsSlug, $targetStoreSlug])) as $cacheSlug) {
+                Store::forgetPublicCache($primaryStore, $cacheSlug);
+            }
         }
 
         AuditLog::write((string) $tenant->id, $request->user()?->id ? (string) $request->user()->id : null, 'tenant.domains.updated', (string) $tenant->id, [
@@ -336,7 +423,7 @@ class BrandAndDomainController extends Controller
         }
 
         $normalized = $this->brand->normalizeHost($raw);
-        $primary = $this->brand->normalizeHost((string) config('brand.primary_domain', 'retail.sirixo.com'));
+        $primary = $this->brand->normalizeHost((string) config('brand.primary_domain', UrlResolver::primaryDomain()));
 
         if (
             ! preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/', $normalized)
@@ -501,7 +588,7 @@ class BrandAndDomainController extends Controller
      */
     private function buildDomainPayload(Tenant $tenant): array
     {
-        $primaryDomain = $this->brand->normalizeHost((string) config('brand.storefront_domain', config('brand.primary_domain', 'retail.sirixo.com')));
+        $primaryDomain = $this->brand->normalizeHost((string) config('brand.storefront_domain', config('brand.primary_domain', UrlResolver::primaryDomain())));
         $kind = (string) ($tenant->kind ?: 'single_store');
         $accessMethod = (string) ($tenant->access_method ?: 'subfolder');
         $effectiveMethod = $this->brand->effectiveAccessMethod($tenant);
@@ -542,5 +629,27 @@ class BrandAndDomainController extends Controller
             'brand_config' => $tenant->brand_config ?? [],
             'synced_identity' => $this->brand->resolveTenantStoreIdentity($tenant),
         ];
+    }
+
+    private function resolvePrimaryStore(string $tenantId): ?Store
+    {
+        $retailStore = Store::query()
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q): void {
+                $q->whereNull('location_role')->orWhere('location_role', 'store');
+            })
+            ->orderByDesc('is_default')
+            ->orderBy('created_at')
+            ->first();
+
+        if ($retailStore) {
+            return $retailStore;
+        }
+
+        return Store::query()
+            ->where('tenant_id', $tenantId)
+            ->orderByDesc('is_default')
+            ->orderBy('created_at')
+            ->first();
     }
 }
