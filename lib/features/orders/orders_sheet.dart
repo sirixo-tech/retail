@@ -324,6 +324,13 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
   }
 
   Future<void> _returnCounterSale(PosUnifiedOrder order) async {
+    if (!widget.session.isFeatureEnabled('orders.returns')) {
+      _toast(
+        'Returns & credit notes are currently disabled for this workspace.',
+        error: true,
+      );
+      return;
+    }
     final saleId = order.saleId ?? order.id;
     setState(() => _busyOrderId = order.id);
     Map<String, dynamic> receipt;
@@ -557,6 +564,8 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
       _toast(toastMsg);
       widget.onOrdersMutated?.call();
       await _load();
+    } on PosApiException catch (e) {
+      _toast(e.cashierDisplayMessage, error: true);
     } catch (e) {
       _toast(e.toString(), error: true);
     } finally {
@@ -1294,7 +1303,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                       ),
                     ),
                   ),
-                  if (!order.isCancelled && order.isCounter) ...[
+                  if (!order.isCancelled &&
+                      order.isCounter &&
+                      widget.session.isFeatureEnabled('orders.returns')) ...[
                     const SizedBox(width: 6),
                     Tooltip(
                       message: 'Return & Credit Note',

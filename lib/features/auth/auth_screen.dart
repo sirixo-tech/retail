@@ -94,6 +94,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
   bool _showStoreNameWithLogo = true;
   PosUser? _user;
   bool _isPairedTerminal = false;
+  Map<String, bool> _businessFeatures = const {};
   List<PosStore> _branches = [];
   PosStore? _selectedBranch;
   List<PosTerminal> _terminals = [];
@@ -125,6 +126,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       _showStoreNameWithLogo = s.showStoreNameWithLogo;
       _user = s.user;
       _isPairedTerminal = s.isPairedTerminal;
+      _businessFeatures = s.businessFeatures;
       _selectedBranch = PosStore(
         id: s.storeId,
         name: s.storeName,
@@ -210,6 +212,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         }
         _terminals = (_selectedBranch?.isWarehouse ?? false) ? const [] : terms;
         if (userMap != null) _user = PosUser.fromJson(userMap);
+        if (boot['business_features'] is Map) {
+          _businessFeatures = parseBusinessFeatures(boot['business_features']);
+        }
         if (tenantMap != null) {
           _tenantName = (tenantMap['name'] ?? _tenantName).toString();
           _tenantLogoUrl = tenantMap['logo_url']?.toString();
@@ -336,6 +341,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       _showStoreNameWithLogo = tenant['show_store_name_with_logo'] != false;
       _user = user;
       _isPairedTerminal = false;
+      if (data['business_features'] is Map) {
+        _businessFeatures = parseBusinessFeatures(data['business_features']);
+      }
       _branches = stores;
       _selectedBranch = defaultBranch;
       _terminals = singleDarkStore ? const [] : parsedTerminals;
@@ -357,7 +365,11 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
   bool _tryAutoLandDarkStore(PosUser? user, PosStore? branch) {
     if (user == null || branch == null) return false;
     if (!isDarkStoreOrWarehouseStaff(user, store: branch)) return false;
-    final preferred = defaultWorkspaceFor(user, store: branch);
+    final preferred = defaultWorkspaceFor(
+      user,
+      store: branch,
+      businessFeatures: _businessFeatures,
+    );
     if (preferred == null || preferred.kind != PosWorkspaceKind.storeDisplay) {
       return false;
     }
@@ -622,6 +634,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         if (boot['store'] is Map) {
           activeBranch = PosStore.fromJson(Map<String, dynamic>.from(boot['store'] as Map));
         }
+        if (boot['business_features'] is Map) {
+          _businessFeatures = parseBusinessFeatures(boot['business_features']);
+        }
       } catch (_) {}
 
       final isDarkStore = _user != null &&
@@ -787,6 +802,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       isPairedTerminal: _isPairedTerminal,
       user: _user!,
       activeWorkspace: option.kind.name,
+      businessFeatures: _businessFeatures,
     );
     widget.onAuthenticated(session);
   }
@@ -877,6 +893,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
           _tenantDarkLogoUrl = tenant['logo_dark_url']?.toString();
           _user = user;
           _isPairedTerminal = true;
+          if (data['business_features'] is Map) {
+            _businessFeatures = parseBusinessFeatures(data['business_features']);
+          }
           _branches = [branch];
           _selectedBranch = branch;
           _terminals = [term];
@@ -2109,7 +2128,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
             fillColor: pillFill,
             borderColor: pillBorder,
             prefixIcon: Icons.language_rounded,
-            suffixText: '.retail.selfx.in',
+            suffixText: '.${BrandConfig.storefrontDomain}',
           ),
         ),
         const SizedBox(height: 11),
@@ -2784,7 +2803,11 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
     final user = _user;
     final isWarehouse = _selectedBranch?.isWarehouse ?? false;
     final rawOptions = user != null
-        ? allowedWorkspacesFor(user, store: _selectedBranch)
+        ? allowedWorkspacesFor(
+            user,
+            store: _selectedBranch,
+            businessFeatures: _businessFeatures,
+          )
         : const <PosWorkspaceOption>[];
     final options = List<PosWorkspaceOption>.of(rawOptions);
     if (user != null &&

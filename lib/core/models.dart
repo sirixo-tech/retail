@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'formatters.dart';
+export 'formatters.dart' show PosTaxBreakdownLine;
 
 /// Resolves relative media paths (e.g. `/branding/...`, `/media/...`, `/storage/...`)
 /// through our CORS-enabled `/api/v1/public/asset/{path}` endpoint so Flutter Web CanvasKit,
@@ -122,18 +123,24 @@ int normalizePosPaperWidthMm(dynamic raw, {int fallback = 80}) {
 }
 
 /// Returns workspaces strictly authorized for [user] at the given [locationRole] / [store].
-/// NEVER falls back to [PosWorkspaceKind.posCounter] when unauthorized, and always
-/// filters out counter billing (`posCounter`) on warehouse / dark-store locations.
+/// NEVER falls back to [PosWorkspaceKind.posCounter] when unauthorized, always
+/// filters out counter billing (`posCounter`) on warehouse / dark-store locations,
+/// and excludes [PosWorkspaceKind.storeDisplay] when `orders.store_display` is disabled.
 List<PosWorkspaceOption> allowedWorkspacesFor(
   PosUser user, {
   String? locationRole,
   PosStore? store,
+  Map<String, bool>? businessFeatures,
 }) {
   final effectiveRole = (locationRole ?? store?.locationRole ?? 'store').toLowerCase().trim();
   final isWarehouse = effectiveRole == 'warehouse' || effectiveRole == 'dark_store';
+  final storeDisplayEnabled = businessFeatures?['orders.store_display'] ?? true;
 
   return kAllPosWorkspaces.where((w) {
     if (isWarehouse && w.kind == PosWorkspaceKind.posCounter) {
+      return false;
+    }
+    if (!storeDisplayEnabled && w.kind == PosWorkspaceKind.storeDisplay) {
       return false;
     }
     if (user.isOwner || user.permissions.contains('*')) return true;
@@ -163,8 +170,14 @@ PosWorkspaceOption? defaultWorkspaceFor(
   PosUser user, {
   String? locationRole,
   PosStore? store,
+  Map<String, bool>? businessFeatures,
 }) {
-  final allowed = allowedWorkspacesFor(user, locationRole: locationRole, store: store);
+  final allowed = allowedWorkspacesFor(
+    user,
+    locationRole: locationRole,
+    store: store,
+    businessFeatures: businessFeatures,
+  );
   if (allowed.isEmpty) return null;
   if (isDarkStoreOrWarehouseStaff(user, locationRole: locationRole, store: store)) {
     for (final opt in allowed) {
@@ -225,6 +238,87 @@ class PosUser {
       };
 }
 
+/// Parses a backend `business_features` map (`Map<String, bool>`) defensively.
+/// Missing keys always default to `true` via [PosSession.isFeatureEnabled].
+Map<String, bool> parseBusinessFeatures(dynamic raw) {
+  if (raw is! Map) return const <String, bool>{};
+  final out = <String, bool>{};
+  raw.forEach((key, value) {
+    final k = key?.toString().trim() ?? '';
+    if (k.isEmpty) return;
+    if (value is bool) {
+      out[k] = value;
+    } else if (value is num) {
+      out[k] = value != 0;
+    } else if (value != null) {
+      final s = value.toString().toLowerCase().trim();
+      if (s == 'false' || s == '0' || s == 'no') {
+        out[k] = false;
+      } else if (s == 'true' || s == '1' || s == 'yes') {
+        out[k] = true;
+      }
+    }
+  });
+  return Map<String, bool>.unmodifiable(out);
+}
+
+/// Immutable store-level global tax rate entry (v17 Global Tax / GST parity).
+/// `mode` accepts `'included'` (or backend `'inclusive'`), `'exclusive'`, or `'inherit'`.
+class GlobalTaxRate {
+  final String name;
+  final int rateBps;
+  final double ratePercent;
+  final String mode; // 'included' | 'inclusive' | 'exclusive' | 'inherit'
+
+  const GlobalTaxRate({
+    required this.name,
+    required this.rateBps,
+    double? ratePercent,
+    this.mode = 'inherit',
+  }) : ratePercent = ratePercent ?? (rateBps / 100.0);
+
+  bool get isIncluded => mode == 'included' || mode == 'inclusive';
+  bool get isExclusive => mode == 'exclusive';
+  bool get isInherit => mode == 'inherit';
+
+  factory GlobalTaxRate.fromJson(Map<String, dynamic> j) {
+    final name = (j['name'] ?? '').toString().trim();
+    final int bps;
+    if (j['rate_bps'] != null) {
+      bps = _toInt(j['rate_bps']).clamp(0, 10000);
+    } else if (j['rate_percent'] != null) {
+      bps = (_toDouble(j['rate_percent']) * 100).round().clamp(0, 10000);
+    } else {
+      bps = 0;
+    }
+    final pct = j['rate_percent'] != null
+        ? _toDouble(j['rate_percent'])
+        : bps / 100.0;
+    final rawMode = (j['mode'] ?? 'inherit').toString().toLowerCase().trim();
+    final String normalizedMode;
+    if (rawMode == 'included' || rawMode == 'inclusive') {
+      normalizedMode = rawMode;
+    } else if (rawMode == 'exclusive') {
+      normalizedMode = 'exclusive';
+    } else {
+      normalizedMode = 'inherit';
+    }
+    return GlobalTaxRate(
+      name: name,
+      rateBps: bps,
+      ratePercent: pct,
+      mode: normalizedMode,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'rate_bps': rateBps,
+        'rate_percent': ratePercent,
+        'mode': mode,
+      };
+}
+
 class PosStore {
   final String id;
   final String name;
@@ -239,6 +333,10 @@ class PosStore {
   final bool isDefault;
   final bool showKioskPickup;
   final String gstPricingMode;
+  final bool taxEnabled;
+  final String taxScope; // 'per_product' | 'global'
+  final List<GlobalTaxRate> globalTaxRates;
+  final int defaultGstBps;
   final bool roundToRupee;
   final Map<String, dynamic> receiptSettings;
   final Map<String, dynamic> printerSettings;
@@ -258,6 +356,10 @@ class PosStore {
     this.isDefault = false,
     this.showKioskPickup = false,
     this.gstPricingMode = 'inclusive',
+    this.taxEnabled = true,
+    this.taxScope = 'per_product',
+    this.globalTaxRates = const [],
+    this.defaultGstBps = 0,
     this.roundToRupee = true,
     this.receiptSettings = const {},
     this.printerSettings = const {},
@@ -267,6 +369,53 @@ class PosStore {
   bool get isWarehouse =>
       locationRole.toLowerCase() == 'warehouse' || locationRole.toLowerCase() == 'dark_store';
 
+  PosStore copyWith({
+    String? id,
+    String? name,
+    String? code,
+    String? city,
+    String? stateCode,
+    String? gstin,
+    String? addressLine,
+    String? phone,
+    String? publicSlug,
+    String? locationRole,
+    bool? isDefault,
+    bool? showKioskPickup,
+    String? gstPricingMode,
+    bool? taxEnabled,
+    String? taxScope,
+    List<GlobalTaxRate>? globalTaxRates,
+    int? defaultGstBps,
+    bool? roundToRupee,
+    Map<String, dynamic>? receiptSettings,
+    Map<String, dynamic>? printerSettings,
+    Map<String, dynamic>? loyaltySettings,
+  }) =>
+      PosStore(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        code: code ?? this.code,
+        city: city ?? this.city,
+        stateCode: stateCode ?? this.stateCode,
+        gstin: gstin ?? this.gstin,
+        addressLine: addressLine ?? this.addressLine,
+        phone: phone ?? this.phone,
+        publicSlug: publicSlug ?? this.publicSlug,
+        locationRole: locationRole ?? this.locationRole,
+        isDefault: isDefault ?? this.isDefault,
+        showKioskPickup: showKioskPickup ?? this.showKioskPickup,
+        gstPricingMode: gstPricingMode ?? this.gstPricingMode,
+        taxEnabled: taxEnabled ?? this.taxEnabled,
+        taxScope: taxScope ?? this.taxScope,
+        globalTaxRates: globalTaxRates ?? this.globalTaxRates,
+        defaultGstBps: defaultGstBps ?? this.defaultGstBps,
+        roundToRupee: roundToRupee ?? this.roundToRupee,
+        receiptSettings: receiptSettings ?? this.receiptSettings,
+        printerSettings: printerSettings ?? this.printerSettings,
+        loyaltySettings: loyaltySettings ?? this.loyaltySettings,
+      );
+
   factory PosStore.fromJson(Map<String, dynamic> j) {
     final settingsMap = j['settings'] is Map
         ? Map<String, dynamic>.from(j['settings'] as Map)
@@ -274,6 +423,37 @@ class PosStore {
     final storeDisplayMap = settingsMap['store_display'] is Map
         ? Map<String, dynamic>.from(settingsMap['store_display'] as Map)
         : const <String, dynamic>{};
+    final taxConfigMap = j['tax_config'] is Map
+        ? Map<String, dynamic>.from(j['tax_config'] as Map)
+        : (settingsMap['tax'] is Map
+            ? Map<String, dynamic>.from(settingsMap['tax'] as Map)
+            : const <String, dynamic>{});
+
+    final rawTaxEnabled = j.containsKey('tax_enabled')
+        ? j['tax_enabled']
+        : taxConfigMap['tax_enabled'];
+    final parsedTaxEnabled =
+        rawTaxEnabled == null ? true : _toBool(rawTaxEnabled, fallback: true);
+
+    final rawScope = (j['tax_scope'] ?? taxConfigMap['tax_scope'] ?? 'per_product')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final parsedScope = rawScope == 'global' ? 'global' : 'per_product';
+
+    final rawGlobalRates =
+        j['global_tax_rates'] ?? taxConfigMap['global_tax_rates'];
+    final parsedGlobalRates = rawGlobalRates is List
+        ? rawGlobalRates
+            .whereType<Map>()
+            .map((e) => GlobalTaxRate.fromJson(Map<String, dynamic>.from(e)))
+            .where((r) => r.name.isNotEmpty)
+            .toList()
+        : const <GlobalTaxRate>[];
+
+    final parsedDefaultGstBps =
+        _toInt(j['default_gst_bps'] ?? taxConfigMap['default_gst_bps']).clamp(0, 10000);
+
     return PosStore(
       id: (j['id'] ?? '').toString(),
       name: (j['name'] ?? 'Store').toString(),
@@ -290,6 +470,10 @@ class PosStore {
           settingsMap['show_kiosk_pickup'] == true ||
           storeDisplayMap['show_kiosk_pickup'] == true,
       gstPricingMode: (j['gst_pricing_mode'] ?? 'inclusive').toString(),
+      taxEnabled: parsedTaxEnabled,
+      taxScope: parsedScope,
+      globalTaxRates: parsedGlobalRates,
+      defaultGstBps: parsedDefaultGstBps,
       roundToRupee: j['round_to_rupee'] != false,
       receiptSettings: j['receipt'] is Map
           ? Map<String, dynamic>.from(j['receipt'] as Map)
@@ -319,6 +503,10 @@ class PosStore {
         'is_default': isDefault,
         'show_kiosk_pickup': showKioskPickup,
         'gst_pricing_mode': gstPricingMode,
+        'tax_enabled': taxEnabled,
+        'tax_scope': taxScope,
+        'global_tax_rates': globalTaxRates.map((r) => r.toJson()).toList(),
+        'default_gst_bps': defaultGstBps,
         'round_to_rupee': roundToRupee,
         'receipt': receiptSettings,
         'printer_settings': printerSettings,
@@ -388,6 +576,7 @@ class PosSession {
   final PosUser user;
   final String activeWorkspace; // PosWorkspaceKind.name
   final String? tokenExpiresAt;
+  final Map<String, bool> businessFeatures;
 
   const PosSession({
     required this.baseUrl,
@@ -407,7 +596,10 @@ class PosSession {
     required this.user,
     this.activeWorkspace = 'posCounter',
     this.tokenExpiresAt,
+    this.businessFeatures = const {},
   });
+
+  bool isFeatureEnabled(String key) => businessFeatures[key] ?? true;
 
   bool get isWarehouse =>
       locationRole.toLowerCase() == 'warehouse' || locationRole.toLowerCase() == 'dark_store';
@@ -437,6 +629,7 @@ class PosSession {
     PosUser? user,
     String? activeWorkspace,
     String? tokenExpiresAt,
+    Map<String, bool>? businessFeatures,
   }) =>
       PosSession(
         baseUrl: baseUrl,
@@ -456,6 +649,7 @@ class PosSession {
         user: user ?? this.user,
         activeWorkspace: activeWorkspace ?? this.activeWorkspace,
         tokenExpiresAt: tokenExpiresAt ?? this.tokenExpiresAt,
+        businessFeatures: businessFeatures ?? this.businessFeatures,
       );
 
   factory PosSession.fromJson(Map<String, dynamic> j) {
@@ -463,8 +657,10 @@ class PosSession {
       j['user'] is Map ? Map<String, dynamic>.from(j['user'] as Map) : {},
     );
     final locRole = (j['location_role'] ?? 'store').toString().toLowerCase().trim();
+    final parsedFeatures = parseBusinessFeatures(j['business_features']);
     final rawWorkspace = j['active_workspace']?.toString().trim();
-    final fallbackWorkspace = isDarkStoreOrWarehouseStaff(parsedUser, locationRole: locRole)
+    final fallbackWorkspace = isDarkStoreOrWarehouseStaff(parsedUser, locationRole: locRole) &&
+            (parsedFeatures['orders.store_display'] ?? true)
         ? PosWorkspaceKind.storeDisplay.name
         : PosWorkspaceKind.posCounter.name;
     return PosSession(
@@ -487,6 +683,7 @@ class PosSession {
           ? rawWorkspace
           : fallbackWorkspace,
       tokenExpiresAt: j['token_expires_at']?.toString(),
+      businessFeatures: parsedFeatures,
     );
   }
 
@@ -509,6 +706,7 @@ class PosSession {
         'user': user.toJson(),
         'active_workspace': activeWorkspace,
         'token_expires_at': tokenExpiresAt,
+        'business_features': businessFeatures,
       };
 }
 
@@ -2744,10 +2942,12 @@ class PosPrinterConfig {
 }
 
 class PosCalculator {
-  /// Exact 1:1 parity with backend `CompleteCashSale.php`:
+  /// Exact 1:1 parity with backend `CompleteCashSale.php` & `OrderTaxCalculator.php`:
   ///  - Section 15(3) CGST Act: commercial discounts (manual cashier + auto-applied promo + coupon)
   ///    are distributed proportionally across lines BEFORE GST & Cess.
-  ///  - Per-line GST (inclusive or exclusive) + Cess on taxable value.
+  ///  - Supports v17 `taxEnabled` (`false` => zero tax & empty breakdown), `taxScope == 'global'`
+  ///    with `globalTaxRates` (inclusive extraction + exclusive addition + symmetric CGST == SGST),
+  ///    and `taxScope == 'per_product'` (per-line GST + Cess).
   ///  - FLOW-18: Loyalty redemption is applied POST-TAX (never reduces pre-tax GST base).
   ///  - Delivery / shipping fee (`shippingPaise`) is added cleanly to payable total.
   static CartTotals compute({
@@ -2759,6 +2959,10 @@ class PosCalculator {
     required bool taxInclusive,
     required bool roundToRupee,
     int shippingPaise = 0,
+    bool taxEnabled = true,
+    String taxScope = 'per_product',
+    List<GlobalTaxRate> globalTaxRates = const [],
+    int defaultGstBps = 0,
   }) {
     final totalGross = lines.fold<int>(0, (s, l) => s + l.lineTotalPaise);
     final cappedManual = manualDiscountPaise.clamp(0, totalGross);
@@ -2768,10 +2972,51 @@ class PosCalculator {
     final cappedCoupon = couponDiscountPaise.clamp(0, afterPromo);
     final commercialDiscount =
         (cappedManual + cappedPromo + cappedCoupon).clamp(0, totalGross);
+    final discountedSubtotal = (totalGross - commercialDiscount).clamp(0, totalGross);
+    final normalizedScope =
+        taxScope.toLowerCase().trim() == 'global' ? 'global' : 'per_product';
+    final safeShipping = shippingPaise < 0 ? 0 : shippingPaise;
+
+    if (!taxEnabled) {
+      final cappedLoyalty = loyaltyDiscountPaise.clamp(0, discountedSubtotal);
+      final rawGrand =
+          (discountedSubtotal - cappedLoyalty).clamp(0, discountedSubtotal) +
+              safeShipping;
+      final roundedGrand =
+          roundToRupee ? ((rawGrand + 50) ~/ 100) * 100 : rawGrand;
+      final roundOff = roundedGrand - rawGrand;
+      return CartTotals(
+        subtotalPaise: totalGross,
+        manualDiscountPaise: cappedManual,
+        promoDiscountPaise: cappedPromo,
+        couponDiscountPaise: cappedCoupon,
+        loyaltyDiscountPaise: cappedLoyalty,
+        taxablePaise: discountedSubtotal,
+        taxPaise: 0,
+        cgstPaise: 0,
+        sgstPaise: 0,
+        igstPaise: 0,
+        cessPaise: 0,
+        shippingPaise: safeShipping,
+        roundOffPaise: roundOff,
+        grandTotalPaise: roundedGrand,
+        taxEnabled: false,
+        taxScope: normalizedScope,
+        taxBreakdown: const [],
+      );
+    }
+
+    final useGlobalRates =
+        normalizedScope == 'global' && globalTaxRates.isNotEmpty;
 
     var taxableTotal = 0;
     var taxTotal = 0;
+    var cgstTotal = 0;
+    var sgstTotal = 0;
+    var igstTotal = 0;
     var cessTotal = 0;
+    var lineRoundOffTotal = 0;
+    final aggregatedBreakdown = <String, PosTaxBreakdownLine>{};
 
     if (lines.isNotEmpty) {
       var remainingDiscount = commercialDiscount;
@@ -2779,54 +3024,98 @@ class PosCalculator {
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
         final lineGross = line.lineTotalPaise;
-        int lineDiscount = 0;
+        var lineDiscount = 0;
         if (commercialDiscount > 0 && totalGross > 0 && remainingDiscount > 0) {
           if (i == lastIdx) {
-            lineDiscount = remainingDiscount < lineGross ? remainingDiscount : lineGross;
+            lineDiscount =
+                remainingDiscount < lineGross ? remainingDiscount : lineGross;
           } else {
             final share = ((lineGross / totalGross) * commercialDiscount).round();
-            final minRem = remainingDiscount < lineGross ? remainingDiscount : lineGross;
+            final minRem =
+                remainingDiscount < lineGross ? remainingDiscount : lineGross;
             lineDiscount = share < minRem ? share : minRem;
           }
           remainingDiscount -= lineDiscount;
         }
         final netGross = (lineGross - lineDiscount).clamp(0, lineGross);
-        final gstBps = line.item.gstBps > 0 ? line.item.gstBps : 0;
-        final cessBps = line.item.cessBps > 0 ? line.item.cessBps : 0;
 
-        int lineTaxable;
-        int lineTax;
-        int lineCess;
-        if (taxInclusive) {
-          final combinedBps = gstBps + cessBps;
-          if (combinedBps <= 0 || netGross == 0) {
-            lineTaxable = netGross;
-            lineCess = 0;
-            lineTax = 0;
-          } else {
-            lineTaxable = ((netGross * 10000) / (10000 + combinedBps)).round();
-            lineCess = cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
-            lineTax = (netGross - lineTaxable - lineCess).clamp(0, netGross);
+        if (useGlobalRates) {
+          final split = _splitGlobalAmount(
+            netGross,
+            globalTaxRates,
+            taxInclusive,
+          );
+          taxableTotal += split.taxablePaise;
+          cgstTotal += split.cgstPaise;
+          sgstTotal += split.sgstPaise;
+          igstTotal += split.igstPaise;
+          cessTotal += split.cessPaise;
+          taxTotal += split.cgstPaise + split.sgstPaise + split.igstPaise;
+          lineRoundOffTotal += split.roundOffPaise;
+          for (final bk in split.breakdown) {
+            final key = '${bk.name.toLowerCase()}:${bk.rateBps}:${bk.mode}';
+            final existing = aggregatedBreakdown[key];
+            if (existing == null) {
+              aggregatedBreakdown[key] = bk;
+            } else {
+              aggregatedBreakdown[key] = PosTaxBreakdownLine(
+                name: existing.name,
+                rateBps: existing.rateBps,
+                amountPaise: existing.amountPaise + bk.amountPaise,
+                mode: existing.mode,
+              );
+            }
           }
         } else {
-          lineTaxable = netGross;
-          lineTax = gstBps > 0 ? ((lineTaxable * gstBps) / 10000).round() : 0;
-          lineCess = cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
-        }
+          final gstBps = line.item.gstBps > 0
+              ? line.item.gstBps
+              : (line.item.gstBps < 0 ? defaultGstBps.clamp(0, 10000) : 0);
+          final cessBps = line.item.cessBps > 0 ? line.item.cessBps : 0;
 
-        taxableTotal += lineTaxable;
-        taxTotal += lineTax;
-        cessTotal += lineCess;
+          int lineTaxable;
+          int lineTax;
+          int lineCess;
+          if (taxInclusive) {
+            final combinedBps = gstBps + cessBps;
+            if (combinedBps <= 0 || netGross == 0) {
+              lineTaxable = netGross;
+              lineCess = 0;
+              lineTax = 0;
+            } else {
+              lineTaxable = ((netGross * 10000) / (10000 + combinedBps)).round();
+              lineCess =
+                  cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
+              lineTax = (netGross - lineTaxable - lineCess).clamp(0, netGross);
+            }
+          } else {
+            lineTaxable = netGross;
+            lineTax = gstBps > 0 ? ((lineTaxable * gstBps) / 10000).round() : 0;
+            lineCess =
+                cessBps > 0 ? ((lineTaxable * cessBps) / 10000).round() : 0;
+          }
+
+          taxableTotal += lineTaxable;
+          taxTotal += lineTax;
+          cessTotal += lineCess;
+        }
       }
     }
 
-    final postTaxTotal = taxableTotal + taxTotal + cessTotal;
+    if (!useGlobalRates) {
+      cgstTotal = taxTotal ~/ 2;
+      sgstTotal = taxTotal - cgstTotal;
+      igstTotal = 0;
+    }
+
+    final postTaxTotal =
+        taxableTotal + taxTotal + cessTotal + lineRoundOffTotal;
     // FLOW-18: Loyalty points redeem post-tax as a credit (never reduces GST base)
     final cappedLoyalty = loyaltyDiscountPaise.clamp(0, postTaxTotal);
-    final safeShipping = shippingPaise < 0 ? 0 : shippingPaise;
-    final rawGrand = (postTaxTotal - cappedLoyalty).clamp(0, postTaxTotal) + safeShipping;
-    final roundedGrand = roundToRupee ? ((rawGrand + 50) ~/ 100) * 100 : rawGrand;
-    final roundOff = roundedGrand - rawGrand;
+    final rawGrand =
+        (postTaxTotal - cappedLoyalty).clamp(0, postTaxTotal) + safeShipping;
+    final roundedGrand =
+        roundToRupee ? ((rawGrand + 50) ~/ 100) * 100 : rawGrand;
+    final roundOff = lineRoundOffTotal + (roundedGrand - rawGrand);
 
     return CartTotals(
       subtotalPaise: totalGross,
@@ -2836,10 +3125,458 @@ class PosCalculator {
       loyaltyDiscountPaise: cappedLoyalty,
       taxablePaise: taxableTotal,
       taxPaise: taxTotal,
+      cgstPaise: cgstTotal,
+      sgstPaise: sgstTotal,
+      igstPaise: igstTotal,
       cessPaise: cessTotal,
       shippingPaise: safeShipping,
       roundOffPaise: roundOff,
       grandTotalPaise: roundedGrand,
+      taxEnabled: true,
+      taxScope: normalizedScope,
+      taxBreakdown: aggregatedBreakdown.values.toList(),
+    );
+  }
+
+  static String _classifyGlobalTaxBucket(String name) {
+    final lower = name.trim().toLowerCase();
+    if (lower.contains('cgst')) return 'cgst';
+    if (lower.contains('sgst') || lower.contains('utgst')) return 'sgst';
+    if (lower.contains('igst')) return 'igst';
+    if (lower.contains('cess')) return 'cess';
+    return 'custom';
+  }
+
+  static ({
+    int taxablePaise,
+    int cgstPaise,
+    int sgstPaise,
+    int igstPaise,
+    int cessPaise,
+    int roundOffPaise,
+  }) _splitSymmetricIntraState(
+    int netAmountPaise,
+    int gstBps,
+    int cessBps,
+    bool inclusive,
+  ) {
+    final safeNet = netAmountPaise < 0 ? 0 : netAmountPaise;
+    final safeGstBps = gstBps < 0 ? 0 : gstBps;
+    final safeCessBps = cessBps < 0 ? 0 : cessBps;
+    if (inclusive) {
+      final combinedBps = safeGstBps + safeCessBps;
+      int taxable;
+      int cess;
+      int rawGst;
+      if (combinedBps <= 0 || safeNet == 0) {
+        taxable = safeNet;
+        cess = 0;
+        rawGst = 0;
+      } else if (safeGstBps == 0) {
+        taxable = ((safeNet * 10000) / (10000 + safeCessBps)).round();
+        cess = max(0, safeNet - taxable);
+        rawGst = 0;
+      } else {
+        taxable = ((safeNet * 10000) / (10000 + combinedBps)).round();
+        cess = safeCessBps > 0
+            ? ((taxable * safeCessBps) / 10000).round().clamp(0, safeNet)
+            : 0;
+        rawGst = max(0, safeNet - taxable - cess);
+      }
+      int gst;
+      if (rawGst.isOdd) {
+        final roundedUp = rawGst + 1;
+        gst = (roundedUp + cess <= safeNet) ? roundedUp : max(0, rawGst - 1);
+        taxable = max(0, safeNet - gst - cess);
+      } else {
+        gst = rawGst;
+      }
+      final half = gst ~/ 2;
+      return (
+        taxablePaise: taxable,
+        cgstPaise: half,
+        sgstPaise: half,
+        igstPaise: 0,
+        cessPaise: cess,
+        roundOffPaise: 0,
+      );
+    }
+
+    final taxable = safeNet;
+    final rawGst =
+        safeGstBps > 0 ? ((taxable * safeGstBps) / 10000).round() : 0;
+    final cess =
+        safeCessBps > 0 ? ((taxable * safeCessBps) / 10000).round() : 0;
+    int cgst;
+    int sgst;
+    var roundOff = 0;
+    if (rawGst.isOdd) {
+      final half = (rawGst / 2).round();
+      cgst = half;
+      sgst = half;
+      roundOff = rawGst - (cgst + sgst);
+    } else {
+      cgst = rawGst ~/ 2;
+      sgst = cgst;
+    }
+    return (
+      taxablePaise: taxable,
+      cgstPaise: cgst,
+      sgstPaise: sgst,
+      igstPaise: 0,
+      cessPaise: cess,
+      roundOffPaise: roundOff,
+    );
+  }
+
+  static Map<String, int> _allocateByWeights(
+    int total,
+    Map<String, int> weights,
+  ) {
+    final result = <String, int>{};
+    final positiveKeys = <String>[];
+    var weightSum = 0;
+    weights.forEach((k, w) {
+      final cleanW = w < 0 ? 0 : w;
+      result[k] = 0;
+      if (cleanW > 0) {
+        positiveKeys.add(k);
+        weightSum += cleanW;
+      }
+    });
+    if (total <= 0 || weightSum <= 0 || positiveKeys.isEmpty) {
+      return result;
+    }
+    var remaining = total;
+    final lastIdx = positiveKeys.length - 1;
+    for (var i = 0; i < positiveKeys.length; i++) {
+      final key = positiveKeys[i];
+      if (i == lastIdx) {
+        result[key] = remaining < 0 ? 0 : remaining;
+      } else {
+        final rawShare = ((total * weights[key]!) / weightSum).round();
+        final share = rawShare < 0
+            ? 0
+            : (rawShare > remaining ? remaining : rawShare);
+        result[key] = share;
+        remaining -= share;
+      }
+    }
+    return result;
+  }
+
+  static ({
+    int cgstBps,
+    int sgstBps,
+    int igstBps,
+    int cessBps,
+    int customBps,
+    int gstBps,
+  }) _sumRateBuckets(
+    List<({String name, int rateBps, String bucket, String mode})> rows,
+  ) {
+    var cgstBps = 0;
+    var sgstBps = 0;
+    var igstBps = 0;
+    var cessBps = 0;
+    var customBps = 0;
+    for (final r in rows) {
+      switch (r.bucket) {
+        case 'cgst':
+          cgstBps += r.rateBps;
+          break;
+        case 'sgst':
+          sgstBps += r.rateBps;
+          break;
+        case 'igst':
+          igstBps += r.rateBps;
+          break;
+        case 'cess':
+          cessBps += r.rateBps;
+          break;
+        default:
+          customBps += r.rateBps;
+      }
+    }
+    return (
+      cgstBps: cgstBps,
+      sgstBps: sgstBps,
+      igstBps: igstBps,
+      cessBps: cessBps,
+      customBps: customBps,
+      gstBps: cgstBps + sgstBps + igstBps + customBps,
+    );
+  }
+
+  static List<PosTaxBreakdownLine> _buildGroupBreakdown(
+    List<({String name, int rateBps, String bucket, String mode})> rows,
+    int cgstPaise,
+    int sgstPaise,
+    int igstPaise,
+    int cessPaise,
+    String mode,
+  ) {
+    final breakdown = <PosTaxBreakdownLine>[];
+    final cessRows = <({String name, int rateBps, String bucket, String mode})>[];
+    final nonCessRows =
+        <({String name, int rateBps, String bucket, String mode})>[];
+
+    for (final r in rows) {
+      if (r.bucket == 'cess') {
+        cessRows.add(r);
+      } else {
+        nonCessRows.add(r);
+      }
+    }
+
+    if (nonCessRows.isNotEmpty) {
+      final igstRows =
+          nonCessRows.where((r) => r.bucket == 'igst').toList();
+      final intraRows =
+          nonCessRows.where((r) => r.bucket != 'igst').toList();
+
+      if (intraRows.isNotEmpty) {
+        final hasCustom = intraRows.any((r) => r.bucket == 'custom');
+        if (!hasCustom) {
+          final cgstRows =
+              intraRows.where((r) => r.bucket == 'cgst').toList();
+          final sgstRows =
+              intraRows.where((r) => r.bucket == 'sgst').toList();
+
+          final cgstWeights = <String, int>{
+            for (var i = 0; i < cgstRows.length; i++) '$i': cgstRows[i].rateBps,
+          };
+          final cgstAlloc = _allocateByWeights(cgstPaise, cgstWeights);
+          var cgstCursor = 0;
+
+          final sgstWeights = <String, int>{
+            for (var i = 0; i < sgstRows.length; i++) '$i': sgstRows[i].rateBps,
+          };
+          final sgstAlloc = _allocateByWeights(sgstPaise, sgstWeights);
+          var sgstCursor = 0;
+
+          for (final r in intraRows) {
+            final int amt;
+            if (r.bucket == 'cgst') {
+              amt = cgstAlloc['${cgstCursor++}'] ?? 0;
+            } else {
+              amt = sgstAlloc['${sgstCursor++}'] ?? 0;
+            }
+            breakdown.add(PosTaxBreakdownLine(
+              name: r.name,
+              rateBps: r.rateBps,
+              amountPaise: amt,
+              mode: mode,
+            ));
+          }
+        } else {
+          final weights = <String, int>{
+            for (var i = 0; i < intraRows.length; i++) '$i': intraRows[i].rateBps,
+          };
+          final alloc = _allocateByWeights(cgstPaise + sgstPaise, weights);
+          for (var i = 0; i < intraRows.length; i++) {
+            final r = intraRows[i];
+            breakdown.add(PosTaxBreakdownLine(
+              name: r.name,
+              rateBps: r.rateBps,
+              amountPaise: alloc['$i'] ?? 0,
+              mode: mode,
+            ));
+          }
+        }
+      }
+
+      if (igstRows.isNotEmpty) {
+        final weights = <String, int>{
+          for (var i = 0; i < igstRows.length; i++) '$i': igstRows[i].rateBps,
+        };
+        final alloc = _allocateByWeights(igstPaise, weights);
+        for (var i = 0; i < igstRows.length; i++) {
+          final r = igstRows[i];
+          breakdown.add(PosTaxBreakdownLine(
+            name: r.name,
+            rateBps: r.rateBps,
+            amountPaise: alloc['$i'] ?? 0,
+            mode: mode,
+          ));
+        }
+      }
+    }
+
+    if (cessRows.isNotEmpty) {
+      final weights = <String, int>{
+        for (var i = 0; i < cessRows.length; i++) '$i': cessRows[i].rateBps,
+      };
+      final alloc = _allocateByWeights(cessPaise, weights);
+      for (var i = 0; i < cessRows.length; i++) {
+        final r = cessRows[i];
+        breakdown.add(PosTaxBreakdownLine(
+          name: r.name,
+          rateBps: r.rateBps,
+          amountPaise: alloc['$i'] ?? 0,
+          mode: mode,
+        ));
+      }
+    }
+
+    return breakdown;
+  }
+
+  static ({
+    int taxablePaise,
+    int cgstPaise,
+    int sgstPaise,
+    int igstPaise,
+    int cessPaise,
+    int roundOffPaise,
+    List<PosTaxBreakdownLine> breakdown,
+  }) _splitGlobalAmount(
+    int netAmountPaise,
+    List<GlobalTaxRate> globalRates,
+    bool storeInclusive,
+  ) {
+    final safeNet = netAmountPaise < 0 ? 0 : netAmountPaise;
+    final incRows =
+        <({String name, int rateBps, String bucket, String mode})>[];
+    final excRows =
+        <({String name, int rateBps, String bucket, String mode})>[];
+
+    for (final row in globalRates) {
+      final rowInclusive = row.isInherit
+          ? storeInclusive
+          : row.isIncluded;
+      final entry = (
+        name: row.name,
+        rateBps: row.rateBps.clamp(0, 10000),
+        bucket: _classifyGlobalTaxBucket(row.name),
+        mode: rowInclusive ? 'inclusive' : 'exclusive',
+      );
+      if (rowInclusive) {
+        incRows.add(entry);
+      } else {
+        excRows.add(entry);
+      }
+    }
+
+    var taxable = safeNet;
+    var incCgst = 0;
+    var incSgst = 0;
+    var incIgst = 0;
+    var incCess = 0;
+    var incBreakdown = const <PosTaxBreakdownLine>[];
+
+    if (incRows.isNotEmpty && safeNet > 0) {
+      final incBuckets = _sumRateBuckets(incRows);
+      final incTotalBps = incBuckets.gstBps + incBuckets.cessBps;
+      final isSymmetric = incBuckets.igstBps == 0 &&
+          incBuckets.cgstBps == incBuckets.sgstBps;
+
+      if (incTotalBps > 0) {
+        if (isSymmetric) {
+          final s = _splitSymmetricIntraState(
+            safeNet,
+            incBuckets.gstBps,
+            incBuckets.cessBps,
+            true,
+          );
+          taxable = s.taxablePaise;
+          incCgst = s.cgstPaise;
+          incSgst = s.sgstPaise;
+          incIgst = s.igstPaise;
+          incCess = s.cessPaise;
+        } else {
+          final totalIncTax =
+              ((safeNet * incTotalBps) / (10000 + incTotalBps)).round();
+          taxable = max(0, safeNet - totalIncTax);
+          final alloc = _allocateByWeights(totalIncTax, {
+            'cgst': incBuckets.cgstBps * 2 + incBuckets.customBps,
+            'sgst': incBuckets.sgstBps * 2 + incBuckets.customBps,
+            'igst': incBuckets.igstBps * 2,
+            'cess': incBuckets.cessBps * 2,
+          });
+          incCgst = alloc['cgst'] ?? 0;
+          incSgst = alloc['sgst'] ?? 0;
+          incIgst = alloc['igst'] ?? 0;
+          incCess = alloc['cess'] ?? 0;
+        }
+      }
+      incBreakdown = _buildGroupBreakdown(
+        incRows,
+        incCgst,
+        incSgst,
+        incIgst,
+        incCess,
+        'inclusive',
+      );
+    }
+
+    var excCgst = 0;
+    var excSgst = 0;
+    var excIgst = 0;
+    var excCess = 0;
+    var excRoundOff = 0;
+    var excBreakdown = const <PosTaxBreakdownLine>[];
+
+    if (excRows.isNotEmpty && taxable > 0) {
+      final excBuckets = _sumRateBuckets(excRows);
+      final excTotalBps = excBuckets.gstBps + excBuckets.cessBps;
+      final isSymmetric = excBuckets.igstBps == 0 &&
+          excBuckets.cgstBps == excBuckets.sgstBps;
+
+      if (excTotalBps > 0) {
+        if (isSymmetric) {
+          final s = _splitSymmetricIntraState(
+            taxable,
+            excBuckets.gstBps,
+            excBuckets.cessBps,
+            false,
+          );
+          excCgst = s.cgstPaise;
+          excSgst = s.sgstPaise;
+          excIgst = s.igstPaise;
+          excCess = s.cessPaise;
+          excRoundOff = s.roundOffPaise;
+        } else {
+          final customRaw = excBuckets.customBps > 0
+              ? ((taxable * excBuckets.customBps) / 10000).round()
+              : 0;
+          final customHalf = customRaw ~/ 2;
+          final customRem = customRaw - (customHalf * 2);
+          excCgst = (excBuckets.cgstBps > 0
+                  ? ((taxable * excBuckets.cgstBps) / 10000).round()
+                  : 0) +
+              customHalf;
+          excSgst = (excBuckets.sgstBps > 0
+                  ? ((taxable * excBuckets.sgstBps) / 10000).round()
+                  : 0) +
+              customHalf +
+              customRem;
+          excIgst = excBuckets.igstBps > 0
+              ? ((taxable * excBuckets.igstBps) / 10000).round()
+              : 0;
+          excCess = excBuckets.cessBps > 0
+              ? ((taxable * excBuckets.cessBps) / 10000).round()
+              : 0;
+        }
+      }
+      excBreakdown = _buildGroupBreakdown(
+        excRows,
+        excCgst,
+        excSgst,
+        excIgst,
+        excCess,
+        'exclusive',
+      );
+    }
+
+    return (
+      taxablePaise: taxable,
+      cgstPaise: incCgst + excCgst,
+      sgstPaise: incSgst + excSgst,
+      igstPaise: incIgst + excIgst,
+      cessPaise: incCess + excCess,
+      roundOffPaise: excRoundOff,
+      breakdown: [...incBreakdown, ...excBreakdown],
     );
   }
 }

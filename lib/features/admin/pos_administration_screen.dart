@@ -94,6 +94,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   Map<String, dynamic>? _subscription;
   bool _loadingSub = true;
   bool _needsElevationForBilling = false;
+  String? _billingFeatureDisabledMessage;
 
   PosApiClient get _activeApi => _elevatedApi ?? widget.api;
   PosUser get _activeUser => _elevatedUser ?? widget.session.user;
@@ -129,6 +130,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
     setState(() {
       _loadingSub = true;
       _needsElevationForBilling = false;
+      _billingFeatureDisabledMessage = null;
     });
     try {
       final sub = await _activeApi.fetchSubscription();
@@ -142,8 +144,13 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
       if (mounted) {
         setState(() {
           _loadingSub = false;
-          _needsElevationForBilling =
-              e.statusCode == 403 || e.statusCode == 401 || widget.session.isPairedTerminal;
+          if (e.isFeatureDisabled) {
+            _needsElevationForBilling = false;
+            _billingFeatureDisabledMessage = e.cashierDisplayMessage;
+          } else {
+            _needsElevationForBilling =
+                e.statusCode == 403 || e.statusCode == 401 || widget.session.isPairedTerminal;
+          }
         });
       }
     } catch (_) {
@@ -561,9 +568,11 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
                                   : Text(
                                       planName.isNotEmpty
                                           ? 'Active Subscription: $planName${billingCycle.isNotEmpty ? ' ($billingCycle)' : ''}'
-                                          : (_needsElevationForBilling
-                                              ? 'Subscription & Billing locked on cashier terminal — Unlock Manager Access to view'
-                                              : 'Retail Store Subscription Active'),
+                                          : (_billingFeatureDisabledMessage != null
+                                              ? _billingFeatureDisabledMessage!
+                                              : (_needsElevationForBilling
+                                                  ? 'Subscription & Billing locked on cashier terminal — Unlock Manager Access to view'
+                                                  : 'Retail Store Subscription Active')),
                                       style: const TextStyle(
                                         color: Colors.white,
                                         fontSize: 13,
@@ -783,12 +792,18 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
                   _adminTile(
                     icon: Icons.receipt_long_rounded,
                     iconColor: PosTheme.accentViolet,
-                    title: 'Orders & Returns',
-                    subtitle: 'Counter bills, online orders, voids & credit notes',
+                    title: _activeSession.isFeatureEnabled('orders.returns')
+                        ? 'Orders & Returns'
+                        : 'Orders',
+                    subtitle: _activeSession.isFeatureEnabled('orders.returns')
+                        ? 'Counter bills, online orders, voids & credit notes'
+                        : 'Counter bills, online orders & voids',
                     permitted: _canAccess(const ['orders.view', 'orders.manage', 'pos.sell']),
                     onTap: () => _guardedOpen(
                       requiredPerms: const ['orders.view', 'orders.manage', 'pos.sell'],
-                      featureTitle: 'Orders & Returns',
+                      featureTitle: _activeSession.isFeatureEnabled('orders.returns')
+                          ? 'Orders & Returns'
+                          : 'Orders',
                       action: () => showPosOrdersDrawer(
                         context: context,
                         api: _activeApi,
@@ -1020,6 +1035,45 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   }
 }
 
+Widget _buildAdminErrorNotice(
+  BuildContext context,
+  String message, {
+  bool isFeatureDisabled = false,
+}) {
+  final accent = isFeatureDisabled ? PosTheme.amber : PosTheme.rose;
+  final bg = isFeatureDisabled ? PosTheme.amberBg : PosTheme.roseBg;
+  final border = isFeatureDisabled ? PosTheme.amberBorder : PosTheme.roseBorder;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(11),
+      border: Border.all(color: border),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          isFeatureDisabled ? Icons.block_rounded : Icons.error_outline_rounded,
+          size: 16,
+          color: accent,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            message,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: accent,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 // ==================== 1. HOURS & AVAILABILITY MODAL ====================
 
 class _StoreHoursModal extends StatefulWidget {
@@ -1046,6 +1100,7 @@ class _StoreHoursModalState extends State<_StoreHoursModal> {
   final _closeCtrl = TextEditingController(text: '21:00');
   Map<String, dynamic> _weeklySchedule = {};
   String? _error;
+  bool _featureDisabled = false;
   String? _notice;
 
   @override
@@ -1065,6 +1120,7 @@ class _StoreHoursModalState extends State<_StoreHoursModal> {
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final data = await widget.api.fetchStoreHours(widget.storeId);
@@ -1078,6 +1134,14 @@ class _StoreHoursModalState extends State<_StoreHoursModal> {
             _weeklySchedule = Map<String, dynamic>.from(data['weekly_schedule'] as Map);
           }
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1115,6 +1179,14 @@ class _StoreHoursModalState extends State<_StoreHoursModal> {
         setState(() {
           _saving = false;
           _notice = 'Store hours & availability updated.';
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1256,7 +1328,11 @@ class _StoreHoursModalState extends State<_StoreHoursModal> {
                     }),
                   if (_error != null) ...[
                     const SizedBox(height: 10),
-                    Text(_error!, style: const TextStyle(fontSize: 12, color: PosTheme.rose)),
+                    _buildAdminErrorNotice(
+                      context,
+                      _error!,
+                      isFeatureDisabled: _featureDisabled,
+                    ),
                   ],
                   if (_notice != null) ...[
                     const SizedBox(height: 10),
@@ -1296,6 +1372,7 @@ class _BillingSubscriptionModalState extends State<_BillingSubscriptionModal> {
   List<Map<String, dynamic>> _usage = const [];
   List<Map<String, dynamic>> _invoices = const [];
   String? _error;
+  bool _featureDisabled = false;
 
   @override
   void initState() {
@@ -1307,6 +1384,7 @@ class _BillingSubscriptionModalState extends State<_BillingSubscriptionModal> {
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final results = await Future.wait<dynamic>([
@@ -1320,6 +1398,14 @@ class _BillingSubscriptionModalState extends State<_BillingSubscriptionModal> {
           _usage = results[1] as List<Map<String, dynamic>>;
           _invoices = results[2] as List<Map<String, dynamic>>;
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1349,7 +1435,11 @@ class _BillingSubscriptionModalState extends State<_BillingSubscriptionModal> {
           : _error != null
               ? Padding(
                   padding: const EdgeInsets.all(20),
-                  child: Text(_error!, style: const TextStyle(color: PosTheme.rose)),
+                  child: _buildAdminErrorNotice(
+                    context,
+                    _error!,
+                    isFeatureDisabled: _featureDisabled,
+                  ),
                 )
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(18),
@@ -1536,6 +1626,7 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
   bool _loading = true;
   List<Map<String, dynamic>> _coupons = const [];
   String? _error;
+  bool _featureDisabled = false;
 
   @override
   void initState() {
@@ -1547,6 +1638,7 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final list = await widget.api.fetchCoupons();
@@ -1554,6 +1646,14 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
         setState(() {
           _coupons = list;
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1570,6 +1670,13 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
     try {
       await widget.api.toggleCoupon(id);
       await _load();
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
@@ -1660,6 +1767,13 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
             if (descCtrl.text.trim().isNotEmpty) 'description': descCtrl.text.trim(),
           });
           await _load();
+        } on PosApiException catch (e) {
+          if (mounted) {
+            setState(() {
+              _featureDisabled = e.isFeatureDisabled;
+              _error = e.cashierDisplayMessage;
+            });
+          }
         } catch (e) {
           if (mounted) setState(() => _error = e.toString());
         }
@@ -1697,7 +1811,11 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
+                    child: _buildAdminErrorNotice(
+                      context,
+                      _error!,
+                      isFeatureDisabled: _featureDisabled,
+                    ),
                   ),
                 if (_coupons.isEmpty)
                   const Padding(
@@ -1791,6 +1909,7 @@ class _TimeSlotsAdminModalState extends State<_TimeSlotsAdminModal> {
   bool _loading = true;
   List<Map<String, dynamic>> _slots = const [];
   String? _error;
+  bool _featureDisabled = false;
 
   @override
   void initState() {
@@ -1802,6 +1921,7 @@ class _TimeSlotsAdminModalState extends State<_TimeSlotsAdminModal> {
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final list = await widget.api.fetchTimeSlots();
@@ -1809,6 +1929,14 @@ class _TimeSlotsAdminModalState extends State<_TimeSlotsAdminModal> {
         setState(() {
           _slots = list;
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1825,6 +1953,13 @@ class _TimeSlotsAdminModalState extends State<_TimeSlotsAdminModal> {
     try {
       await widget.api.updateTimeSlot(id, {'is_active': nextActive});
       await _load();
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
@@ -1850,7 +1985,11 @@ class _TimeSlotsAdminModalState extends State<_TimeSlotsAdminModal> {
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
+                    child: _buildAdminErrorNotice(
+                      context,
+                      _error!,
+                      isFeatureDisabled: _featureDisabled,
+                    ),
                   ),
                 if (_slots.isEmpty)
                   const Padding(
@@ -1946,6 +2085,7 @@ class _RecommendationRulesAdminModalState
   bool _loading = true;
   List<Map<String, dynamic>> _rules = const [];
   String? _error;
+  bool _featureDisabled = false;
 
   @override
   void initState() {
@@ -1957,6 +2097,7 @@ class _RecommendationRulesAdminModalState
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final res = await widget.api.fetchRecommendationRules(widget.storeId);
@@ -1968,6 +2109,14 @@ class _RecommendationRulesAdminModalState
         setState(() {
           _rules = list;
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -1984,6 +2133,13 @@ class _RecommendationRulesAdminModalState
     try {
       await widget.api.toggleRecommendationRule(widget.storeId, ruleId);
       await _load();
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
@@ -2009,7 +2165,11 @@ class _RecommendationRulesAdminModalState
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
+                    child: _buildAdminErrorNotice(
+                      context,
+                      _error!,
+                      isFeatureDisabled: _featureDisabled,
+                    ),
                   ),
                 if (_rules.isEmpty)
                   const Padding(
@@ -2078,6 +2238,7 @@ class _CustomersAdminModalState extends State<_CustomersAdminModal> {
   bool _loading = true;
   List<PosCustomer> _customers = const [];
   String? _error;
+  bool _featureDisabled = false;
 
   @override
   void initState() {
@@ -2095,6 +2256,7 @@ class _CustomersAdminModalState extends State<_CustomersAdminModal> {
     setState(() {
       _loading = true;
       _error = null;
+      _featureDisabled = false;
     });
     try {
       final list = await widget.api.searchCustomers(q);
@@ -2102,6 +2264,14 @@ class _CustomersAdminModalState extends State<_CustomersAdminModal> {
         setState(() {
           _customers = list;
           _loading = false;
+        });
+      }
+    } on PosApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _featureDisabled = e.isFeatureDisabled;
+          _error = e.cashierDisplayMessage;
         });
       }
     } catch (e) {
@@ -2149,8 +2319,12 @@ class _CustomersAdminModalState extends State<_CustomersAdminModal> {
         ),
         if (_error != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: _buildAdminErrorNotice(
+              context,
+              _error!,
+              isFeatureDisabled: _featureDisabled,
+            ),
           ),
         Expanded(
           child: _loading

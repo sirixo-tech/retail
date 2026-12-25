@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../core/formatters.dart';
 import 'cfd_service_web.dart' if (dart.library.io) 'cfd_service_io.dart' as impl;
 
 class CfdLineItem {
@@ -55,6 +56,9 @@ class CfdPayload {
   final String? qrString; // ONLY real backend gateway QR string (never hardcoded mock!)
   final String? qrProvider;
   final int changeDuePaise;
+  final bool taxEnabled;
+  final String taxScope; // 'per_product' | 'global'
+  final List<PosTaxBreakdownLine> taxBreakdown;
 
   const CfdPayload({
     this.storeName = 'SelfX Retail',
@@ -73,6 +77,9 @@ class CfdPayload {
     this.qrString,
     this.qrProvider,
     this.changeDuePaise = 0,
+    this.taxEnabled = true,
+    this.taxScope = 'per_product',
+    this.taxBreakdown = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -92,6 +99,9 @@ class CfdPayload {
         'qrString': qrString,
         'qrProvider': qrProvider,
         'changeDuePaise': changeDuePaise,
+        'taxEnabled': taxEnabled,
+        'taxScope': taxScope,
+        'taxBreakdown': taxBreakdown.map((e) => e.toJson()).toList(),
       };
 
   factory CfdPayload.fromJson(Map<String, dynamic> j) => CfdPayload(
@@ -113,6 +123,14 @@ class CfdPayload {
         qrString: j['qrString']?.toString(),
         qrProvider: j['qrProvider']?.toString(),
         changeDuePaise: (j['changeDuePaise'] as num? ?? 0).round(),
+        taxEnabled: j['taxEnabled'] != false,
+        taxScope: (j['taxScope'] ?? 'per_product').toString() == 'global'
+            ? 'global'
+            : 'per_product',
+        taxBreakdown: (j['taxBreakdown'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => PosTaxBreakdownLine.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
       );
 }
 

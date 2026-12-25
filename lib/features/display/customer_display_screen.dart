@@ -478,7 +478,23 @@ class _CustomerDisplayScreenState extends State<CustomerDisplayScreen> {
                 _totalLine('Subtotal', PosFormat.inr(data.subtotalPaise), const Color(0xFF94A3B8), Colors.white),
                 if (data.discountPaise > 0)
                   _totalLine('Savings / Discount', '- ${PosFormat.inr(data.discountPaise)}', const Color(0xFF34D399), const Color(0xFF34D399)),
-                _totalLine('Taxes (GST)', PosFormat.inr(data.taxPaise), const Color(0xFF94A3B8), Colors.white),
+                if (data.taxEnabled || data.taxPaise > 0) ...[
+                  if (data.taxScope == 'global' && data.taxBreakdown.isNotEmpty)
+                    for (final line in data.taxBreakdown)
+                      _totalLine(
+                        '${line.name} (${line.formattedRatePercent}%) · Global',
+                        PosFormat.inr(line.amountPaise),
+                        const Color(0xFF94A3B8),
+                        Colors.white,
+                      )
+                  else
+                    _totalLine(
+                      data.taxScope == 'global' ? 'Taxes (Global)' : 'Taxes (GST)',
+                      PosFormat.inr(data.taxPaise),
+                      const Color(0xFF94A3B8),
+                      Colors.white,
+                    ),
+                ],
                 if (data.tipPaise > 0)
                   _totalLine('Tip', PosFormat.inr(data.tipPaise), const Color(0xFF94A3B8), Colors.white),
                 const SizedBox(height: 12),
@@ -528,7 +544,15 @@ class _CustomerDisplayScreenState extends State<CustomerDisplayScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(color: labelColor, fontSize: 13, fontWeight: FontWeight.w500)),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: labelColor, fontSize: 13, fontWeight: FontWeight.w500),
+            ),
+          ),
+          const SizedBox(width: 8),
           Text(value, style: TextStyle(color: valColor, fontSize: 13.5, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
         ],
       ),

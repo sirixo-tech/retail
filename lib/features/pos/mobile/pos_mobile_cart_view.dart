@@ -1453,9 +1453,24 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
               '-${PosFormat.inr(totals.totalDiscountPaise - totals.promoDiscountPaise)}',
               accent: PosTheme.emerald,
             ),
-          _summaryRow(context, 'Tax (GST)', PosFormat.inr(totals.taxPaise)),
-          if (totals.cessPaise > 0)
-            _summaryRow(context, 'GST Cess', PosFormat.inr(totals.cessPaise)),
+          if (totals.taxEnabled || totals.taxPaise > 0 || totals.cessPaise > 0) ...[
+            if (totals.taxScope == 'global' && totals.taxBreakdown.isNotEmpty)
+              for (final line in totals.taxBreakdown)
+                _summaryRow(
+                  context,
+                  '${line.name} (${line.formattedRatePercent}%) · Global',
+                  PosFormat.inr(line.amountPaise),
+                )
+            else ...[
+              _summaryRow(
+                context,
+                totals.taxScope == 'global' ? 'Tax (Global)' : 'Tax (GST)',
+                PosFormat.inr(totals.taxPaise),
+              ),
+              if (totals.cessPaise > 0)
+                _summaryRow(context, 'GST Cess', PosFormat.inr(totals.cessPaise)),
+            ],
+          ],
           if (totals.shippingPaise > 0)
             _summaryRow(
               context,

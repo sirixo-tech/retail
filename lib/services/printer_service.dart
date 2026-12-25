@@ -441,9 +441,26 @@ class PosPrinterService {
     if (totals.totalDiscountPaise > 0) {
       w(_pair('Discount', '-${_rs(totals.totalDiscountPaise)}', cols));
     }
-    if (totals.taxPaise > 0) {
-      final halfTax = (totals.taxPaise / 200.0).toStringAsFixed(2);
-      w(_pair('CGST + SGST', 'Rs.$halfTax + Rs.$halfTax', cols));
+    if (totals.taxEnabled) {
+      final visibleBreakdown =
+          totals.taxBreakdown.where((l) => l.amountPaise > 0).toList();
+      if (visibleBreakdown.isNotEmpty) {
+        for (final line in visibleBreakdown) {
+          w(_pair(
+            '${line.name} (${line.formattedRatePercent}%)',
+            _rs(line.amountPaise),
+            cols,
+          ));
+        }
+      } else if (totals.taxPaise > 0) {
+        final halfTax = (totals.taxPaise / 200.0).toStringAsFixed(2);
+        w(_pair('CGST + SGST', 'Rs.$halfTax + Rs.$halfTax', cols));
+        if (totals.cessPaise > 0) {
+          w(_pair('GST Cess', _rs(totals.cessPaise), cols));
+        }
+      } else if (totals.cessPaise > 0) {
+        w(_pair('GST Cess', _rs(totals.cessPaise), cols));
+      }
     }
     if (totals.roundOffPaise != 0) {
       w(_pair('Round Off', _rs(totals.roundOffPaise), cols));

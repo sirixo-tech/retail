@@ -1401,6 +1401,14 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       _toast('Sale $invoiceNum completed (${PosFormat.inr(totalsSnap.grandTotalPaise)})!');
     } on PosApiException catch (e) {
       if (e.isNetworkError) {
+        if (!_session.isFeatureEnabled('pos.offline_sales')) {
+          _playEffect(PosSoundEffect.errorBuzz);
+          _toast(
+            'Offline sales are disabled for this workspace. Reconnect to complete this bill.',
+            error: true,
+          );
+          return;
+        }
         await saveOfflineFallback();
       } else {
         _playEffect(PosSoundEffect.errorBuzz);
@@ -1661,6 +1669,13 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
   }
 
   Future<void> _openStoreDisplayModal() async {
+    if (!_session.isFeatureEnabled('orders.store_display')) {
+      _toast(
+        'Store Display is currently disabled for this workspace.',
+        error: true,
+      );
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (ctx) => StoreDisplayScreen(
@@ -1670,6 +1685,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
           onBackToWorkspaces: () => Navigator.of(ctx).pop(),
           onToggleTheme: widget.onToggleTheme,
           initialShopOpen: _shopOpen,
+          onSessionUpdated: _controller.updateSession,
           onShopOpenChanged: (storeId, isOpen) {
             if (storeId == _session.storeId && mounted) {
               _controller.setShopOpenLocal(isOpen);
@@ -2028,10 +2044,12 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       if (canReturns)
         _capsuleIconAction(
           icon: Icons.undo_rounded,
-          tooltip: 'Returns & Void Bills',
+          tooltip: _session.isFeatureEnabled('orders.returns')
+              ? 'Returns & Void Bills'
+              : 'Void Bills',
           onTap: () => _openOrdersDrawer(initialTab: 2),
         ),
-      if (canOrders)
+      if (canOrders && _session.isFeatureEnabled('orders.store_display'))
         _capsuleIconAction(
           icon: Icons.tv_rounded,
           tooltip: 'Store Display & Packing Board',
@@ -4668,9 +4686,22 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                     '-${PosFormat.inr(totals.totalDiscountPaise - totals.promoDiscountPaise)}',
                     accent: PosTheme.emerald,
                   ),
-                _summaryRow('Tax (GST)', PosFormat.inr(totals.taxPaise)),
-                if (totals.cessPaise > 0)
-                  _summaryRow('GST Cess', PosFormat.inr(totals.cessPaise)),
+                if (totals.taxEnabled || totals.taxPaise > 0 || totals.cessPaise > 0) ...[
+                  if (totals.taxScope == 'global' && totals.taxBreakdown.isNotEmpty)
+                    for (final line in totals.taxBreakdown)
+                      _summaryRow(
+                        '${line.name} (${line.formattedRatePercent}%) · Global',
+                        PosFormat.inr(line.amountPaise),
+                      )
+                  else ...[
+                    _summaryRow(
+                      totals.taxScope == 'global' ? 'Tax (Global)' : 'Tax (GST)',
+                      PosFormat.inr(totals.taxPaise),
+                    ),
+                    if (totals.cessPaise > 0)
+                      _summaryRow('GST Cess', PosFormat.inr(totals.cessPaise)),
+                  ],
+                ],
                 if (totals.shippingPaise > 0)
                   _summaryRow('Delivery / Shipping', PosFormat.inr(totals.shippingPaise)),
                 if (totals.roundOffPaise != 0)
@@ -5006,8 +5037,15 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context))),
-          const Spacer(),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
+            ),
+          ),
+          const SizedBox(width: 8),
           Text(
             val,
             style: TextStyle(

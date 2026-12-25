@@ -213,7 +213,7 @@ class PosMobileMoreTab extends StatelessWidget {
                   : 'Available after completing a bill',
               onTap: actions.onReprintLastReceipt,
             ),
-            if (canOrders)
+            if (canOrders && controller.session.isFeatureEnabled('orders.store_display'))
               _menuTile(
                 context,
                 key: const Key('mobile-more-store-display'),

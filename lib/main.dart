@@ -213,6 +213,7 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
     final allowed = allowedWorkspacesFor(
       active.user,
       locationRole: active.locationRole,
+      businessFeatures: active.businessFeatures,
     );
     if (!allowed.any((w) => w.kind == PosWorkspaceKind.storeDisplay)) return;
 
@@ -259,6 +260,7 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
           final allowed = allowedWorkspacesFor(
             session.user,
             locationRole: session.locationRole,
+            businessFeatures: session.businessFeatures,
           );
           if (allowed.any((w) => w.kind == PosWorkspaceKind.storeDisplay)) {
             session = session.copyWith(
@@ -412,6 +414,7 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
     final permittedWorkspaces = allowedWorkspacesFor(
       session.user,
       locationRole: session.locationRole,
+      businessFeatures: session.businessFeatures,
     );
     if (!permittedWorkspaces.any((w) => w.kind == session.workspaceKind)) {
       return PosAuthScreen(
@@ -469,6 +472,7 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
           onToggleTheme: _toggleTheme,
           initialShopOpen: _shopOpenByStore[session.storeId],
           onShopOpenChanged: _handleShopOpenChanged,
+          onSessionUpdated: _saveSession,
         );
       case PosWorkspaceKind.catalogProducts:
         return ProductsManagementSheet(
@@ -590,6 +594,7 @@ class _StandaloneOrdersWorkspaceState extends State<_StandaloneOrdersWorkspace> 
       final canBill = allowedWorkspacesFor(
         widget.session.user,
         locationRole: widget.session.locationRole,
+        businessFeatures: widget.session.businessFeatures,
       ).any((w) => w.kind == PosWorkspaceKind.posCounter);
       if (canBill) {
         widget.onOpenCounterWithResumedCart();

@@ -130,6 +130,57 @@ class PosStockDisplay {
   });
 }
 
+class PosTaxBreakdownLine {
+  final String name;
+  final int rateBps;
+  final int amountPaise;
+  final String mode; // 'inclusive' | 'exclusive'
+
+  const PosTaxBreakdownLine({
+    required this.name,
+    required this.rateBps,
+    required this.amountPaise,
+    this.mode = 'inclusive',
+  });
+
+  double get ratePercent => rateBps / 100.0;
+
+  bool get isInclusive => mode == 'inclusive' || mode == 'included';
+
+  String get formattedRatePercent {
+    if (rateBps % 100 == 0) return '${rateBps ~/ 100}';
+    final pct = rateBps / 100.0;
+    if (rateBps % 10 == 0) return pct.toStringAsFixed(1);
+    return pct.toStringAsFixed(2);
+  }
+
+  factory PosTaxBreakdownLine.fromJson(Map<String, dynamic> j) {
+    final rawRate = j['rate_bps'];
+    final rateBps = rawRate is num
+        ? rawRate.round()
+        : int.tryParse(rawRate?.toString() ?? '') ?? 0;
+    final rawAmt = j['amount_paise'];
+    final amountPaise = rawAmt is num
+        ? rawAmt.round()
+        : int.tryParse(rawAmt?.toString() ?? '') ?? 0;
+    final rawMode = (j['mode'] ?? 'inclusive').toString().toLowerCase().trim();
+    final mode = rawMode == 'exclusive' ? 'exclusive' : 'inclusive';
+    return PosTaxBreakdownLine(
+      name: (j['name'] ?? 'Tax').toString().trim(),
+      rateBps: rateBps,
+      amountPaise: amountPaise,
+      mode: mode,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'rate_bps': rateBps,
+        'amount_paise': amountPaise,
+        'mode': mode,
+      };
+}
+
 class CartTotals {
   final int subtotalPaise;
   final int manualDiscountPaise;
@@ -138,10 +189,16 @@ class CartTotals {
   final int loyaltyDiscountPaise;
   final int taxablePaise;
   final int taxPaise;
+  final int cgstPaise;
+  final int sgstPaise;
+  final int igstPaise;
   final int cessPaise;
   final int shippingPaise;
   final int roundOffPaise;
   final int grandTotalPaise;
+  final bool taxEnabled;
+  final String taxScope; // 'per_product' | 'global'
+  final List<PosTaxBreakdownLine> taxBreakdown;
 
   const CartTotals({
     required this.subtotalPaise,
@@ -151,10 +208,16 @@ class CartTotals {
     required this.loyaltyDiscountPaise,
     required this.taxablePaise,
     required this.taxPaise,
+    this.cgstPaise = 0,
+    this.sgstPaise = 0,
+    this.igstPaise = 0,
     this.cessPaise = 0,
     this.shippingPaise = 0,
     required this.roundOffPaise,
     required this.grandTotalPaise,
+    this.taxEnabled = true,
+    this.taxScope = 'per_product',
+    this.taxBreakdown = const [],
   });
 
   int get totalDiscountPaise =>

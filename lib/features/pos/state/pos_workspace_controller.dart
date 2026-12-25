@@ -407,6 +407,10 @@ class PosWorkspaceController extends ChangeNotifier {
         taxInclusive: (_store?.gstPricingMode ?? 'inclusive') == 'inclusive',
         roundToRupee: _store?.roundToRupee ?? true,
         shippingPaise: shippingPaise,
+        taxEnabled: _store?.taxEnabled ?? true,
+        taxScope: _store?.taxScope ?? 'per_product',
+        globalTaxRates: _store?.globalTaxRates ?? const [],
+        defaultGstBps: _store?.defaultGstBps ?? 0,
       );
 
   double get totalItemCount => _cart.fold<double>(0, (s, l) => s + l.qty);
@@ -769,12 +773,16 @@ class PosWorkspaceController extends ChangeNotifier {
       final showNameWithLogo = tenantJson['show_store_name_with_logo'] != false;
       final parsedStore = PosStore.fromJson(storeJson);
       final updatedUser = PosUser.fromJson(userJson);
+      final parsedFeatures = boot['business_features'] is Map
+          ? parseBusinessFeatures(boot['business_features'])
+          : null;
       final updatedSession = _session.copyWith(
         user: updatedUser,
         locationRole: parsedStore.locationRole,
         tenantLogoUrl: latestLogo ?? _session.tenantLogoUrl,
         tenantDarkLogoUrl: latestDarkLogo ?? _session.tenantDarkLogoUrl,
         showStoreNameWithLogo: showNameWithLogo,
+        businessFeatures: parsedFeatures ?? _session.businessFeatures,
       );
       _session = updatedSession;
       onSessionUpdated(updatedSession);
@@ -885,7 +893,13 @@ class PosWorkspaceController extends ChangeNotifier {
 
       final parsedStore =
           storeJson.isNotEmpty ? PosStore.fromJson(storeJson) : _store;
-      if (userJson != null || tenantJson.isNotEmpty || parsedStore != null) {
+      final parsedFeatures = boot['business_features'] is Map
+          ? parseBusinessFeatures(boot['business_features'])
+          : null;
+      if (userJson != null ||
+          tenantJson.isNotEmpty ||
+          parsedStore != null ||
+          parsedFeatures != null) {
         final updatedSession = _session.copyWith(
           user: userJson != null ? PosUser.fromJson(userJson) : _session.user,
           locationRole: parsedStore?.locationRole ?? _session.locationRole,
@@ -897,6 +911,7 @@ class PosWorkspaceController extends ChangeNotifier {
               tenantJson.containsKey('show_store_name_with_logo')
                   ? tenantJson['show_store_name_with_logo'] != false
                   : _session.showStoreNameWithLogo,
+          businessFeatures: parsedFeatures ?? _session.businessFeatures,
         );
         _session = updatedSession;
         onSessionUpdated(updatedSession);
@@ -1750,6 +1765,9 @@ class PosWorkspaceController extends ChangeNotifier {
         qrString: qrString,
         qrProvider: qrProvider,
         changeDuePaise: changeDuePaise,
+        taxEnabled: activeTotals.taxEnabled,
+        taxScope: activeTotals.taxScope,
+        taxBreakdown: activeTotals.taxBreakdown,
       ),
     );
   }

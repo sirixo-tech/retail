@@ -18,9 +18,14 @@ class BrandConfig {
     defaultValue: 'https://retail.sirixo.com',
   );
 
+  static const String storefrontDomain = String.fromEnvironment(
+    'STOREFRONT_DOMAIN',
+    defaultValue: 'retail.sirixo.com',
+  );
+
   static const String supportEmail = String.fromEnvironment(
     'SUPPORT_EMAIL',
-    defaultValue: 'support@selfx.in',
+    defaultValue: 'support@sirixo.com',
   );
 
   static const String primaryColorHex = String.fromEnvironment(

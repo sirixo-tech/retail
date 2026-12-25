@@ -282,6 +282,17 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         _gcCodeCtrl.text = res.code;
         _gcError = null;
       });
+    } on PosApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lookingUpGc = false;
+        _verifiedGiftCard = null;
+        _gcError = e.isFeatureDisabled
+            ? (e.message.isNotEmpty
+                ? e.message
+                : 'Gift cards are currently disabled for this workspace.')
+            : e.cashierDisplayMessage;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -364,6 +375,17 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
         row.gcCodeCtrl.text = res.code;
         row.gcError = null;
         row.ctrl.text = (redeemable / 100.0).toStringAsFixed(2);
+      });
+    } on PosApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        row.lookingUpGc = false;
+        row.verifiedGiftCard = null;
+        row.gcError = e.isFeatureDisabled
+            ? (e.message.isNotEmpty
+                ? e.message
+                : 'Gift cards are currently disabled for this workspace.')
+            : e.cashierDisplayMessage;
       });
     } catch (e) {
       if (!mounted) return;
@@ -651,11 +673,15 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
     PosToast.error(msg);
   }
 
+  bool get _giftCardsAllowed =>
+      widget.tenderFlags.giftVoucherEnabled &&
+      widget.session.isFeatureEnabled('online_store.gift_cards');
+
   List<String> get _allowedSplitMethods => [
         'cash',
         'card',
         'upi',
-        if (widget.tenderFlags.giftVoucherEnabled) 'gift_voucher',
+        if (_giftCardsAllowed) 'gift_voucher',
         'other',
       ];
 
@@ -664,7 +690,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
     final grand = _totalDuePaise;
     final hasDynamicQr = widget.tenderFlags.hasDynamicQr;
     final hasManualUpi = widget.tenderFlags.hasManualUpi || !hasDynamicQr;
-    final hasGiftVoucher = widget.tenderFlags.giftVoucherEnabled;
+    final hasGiftVoucher = _giftCardsAllowed;
     final canSubmit = _canSubmit;
     final isCompact = PosBreakpoints.isCompactContext(context);
 
@@ -762,7 +788,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
           ? 'Live gateway QR · Auto-confirms when customer pays'
           : (widget.isOnline
               ? 'Select method and complete'
-              : 'Offline Mode — queues in local SQLite outbox'),
+              : (widget.session.isFeatureEnabled('pos.offline_sales')
+                  ? 'Offline Mode — queues in local SQLite outbox'
+                  : 'Offline — Reconnect to complete payment (offline sales disabled)')),
       icon: _qrViewOpen ? Icons.qr_code_2_rounded : Icons.payments_outlined,
       headerAction: _qrViewOpen
           ? PosGradientModal.headerPillButton(

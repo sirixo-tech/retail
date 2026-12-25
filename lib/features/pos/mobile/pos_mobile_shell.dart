@@ -308,16 +308,17 @@ class PosMobileShell extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const PopupMenuItem(
-                    value: 'display',
-                    child: Row(
-                      children: [
-                        Icon(Icons.tv_rounded, size: 18),
-                        SizedBox(width: 10),
-                        Text('Store Display Board'),
-                      ],
+                  if (controller.session.isFeatureEnabled('orders.store_display'))
+                    const PopupMenuItem(
+                      value: 'display',
+                      child: Row(
+                        children: [
+                          Icon(Icons.tv_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Text('Store Display Board'),
+                        ],
+                      ),
                     ),
-                  ),
                   PopupMenuItem(
                     value: 'notifications',
                     child: Row(

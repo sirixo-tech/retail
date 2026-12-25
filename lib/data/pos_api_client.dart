@@ -20,12 +20,19 @@ class PosApiException implements Exception {
   });
 
   bool get isPinRequired => statusCode == 401 && code == 'auth.pin_required';
+  bool get isFeatureDisabled => statusCode == 403 && code == 'feature.disabled';
   bool get isExpiredBatchOnly => code == 'conflict.expired_batch_only';
   bool get isBatchRecalled => code == 'batch.recalled';
 
   /// Human-friendly error message surfacing actionable cashier guidance for
-  /// Batch/FEFO blocks (`conflict.expired_batch_only`, `batch.recalled`).
+  /// Batch/FEFO blocks (`conflict.expired_batch_only`, `batch.recalled`) and
+  /// platform feature flags (`403 feature.disabled`).
   String get cashierDisplayMessage {
+    if (isFeatureDisabled) {
+      return message.isNotEmpty
+          ? message
+          : 'This feature is currently disabled for this workspace by platform administration.';
+    }
     if (isExpiredBatchOnly) {
       return message.isNotEmpty
           ? 'Expired Batch Block: $message'
@@ -280,6 +287,7 @@ class PosApiClient {
       } else if (data['message'] != null) {
         msg = data['message'].toString();
       }
+      code ??= data['code']?.toString();
     } else if (isNet) {
       msg = 'Offline or server unreachable ($baseUrl).';
     }

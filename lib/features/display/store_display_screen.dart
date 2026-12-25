@@ -354,6 +354,7 @@ class StoreDisplayScreen extends StatefulWidget {
   final bool? initialIsLocationScoped;
   final bool? initialShopOpen;
   final void Function(String storeId, bool isOpen)? onShopOpenChanged;
+  final ValueChanged<PosSession>? onSessionUpdated;
   final bool autoLoad;
   final bool embeddedInMobileShell;
 
@@ -372,6 +373,7 @@ class StoreDisplayScreen extends StatefulWidget {
     this.initialIsLocationScoped,
     this.initialShopOpen,
     this.onShopOpenChanged,
+    this.onSessionUpdated,
     this.autoLoad = true,
     this.embeddedInMobileShell = false,
   });
@@ -642,6 +644,13 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
         final allowedIds = assignedRaw.map((e) => e.toString()).toSet();
         final filtered = storesList.where((s) => allowedIds.contains(s.id)).toList();
         if (filtered.isNotEmpty) storesList = filtered;
+      }
+
+      if (profile['business_features'] is Map) {
+        final parsedFeatures = parseBusinessFeatures(profile['business_features']);
+        widget.onSessionUpdated?.call(
+          widget.session.copyWith(businessFeatures: parsedFeatures),
+        );
       }
 
       setState(() {
