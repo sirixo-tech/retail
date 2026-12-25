@@ -16,11 +16,13 @@ import {
   MapPin,
   Minus,
   Package,
+  PackageCheck,
   Pencil,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  ShoppingBag,
   SlidersHorizontal,
   Store,
   Trash2,
@@ -964,7 +966,7 @@ export default function WarehousePage() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 2xl:grid-cols-3">
               {filteredDirectoryWarehouses.map((wh) => {
                 const isInHouse = isInStoreHub(wh);
                 const linkedStores = getLinkedStoresList(wh);
@@ -993,43 +995,59 @@ export default function WarehousePage() {
                     : linkedStores.length > 1
                       ? `${linkedStores.length} linked stores`
                       : null;
+                const openOrdersCount = wh.open_orders_count ?? 0;
 
                 return (
                   <article
                     key={wh.id}
-                    className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-line bg-surface transition-all hover:border-accent/40 hover:shadow-sm"
+                    className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-line bg-surface shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-md"
                   >
                     <div>
-                      {/* Card Header */}
-                      <div className="flex items-start justify-between gap-3 p-5 pb-4">
-                        <div className="flex min-w-0 flex-1 items-start gap-3">
-                          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface-muted text-ink">
+                      {/* Tinted Top Identity Header */}
+                      <div
+                        className={`flex items-start justify-between gap-3 border-b border-line/70 px-5 py-4 ${
+                          isInHouse
+                            ? "bg-emerald-50/55 dark:bg-emerald-950/25"
+                            : "bg-accent-soft/30 dark:bg-accent-soft/15"
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                          <div
+                            className={`flex size-11 shrink-0 items-center justify-center rounded-xl ring-1 ${
+                              isInHouse
+                                ? "bg-emerald-500/12 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300"
+                                : "bg-accent/12 text-accent ring-accent/20"
+                            }`}
+                          >
                             {isInHouse ? (
-                              <Store size={18} strokeWidth={1.75} />
+                              <Store size={20} strokeWidth={1.85} />
                             ) : (
-                              <Warehouse size={18} strokeWidth={1.75} />
+                              <Warehouse size={20} strokeWidth={1.85} />
                             )}
                           </div>
                           <div className="min-w-0 flex-1">
                             <h3
-                              className="truncate text-[15px] font-semibold tracking-tight text-ink"
+                              className="truncate text-[16px] font-semibold tracking-tight text-ink"
                               title={wh.name}
                             >
                               {wh.name}
                             </h3>
-                            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted min-w-0">
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted min-w-0">
                               {wh.code ? (
-                                <span className="shrink-0 rounded-md border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted">
+                                <span className="shrink-0 rounded-md border border-line/80 bg-surface px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink-2">
                                   {wh.code}
                                 </span>
                               ) : null}
-                              <span className="truncate">
+                              <span className="truncate font-medium">
                                 {isInHouse ? "In-Store Backroom" : "Standalone Warehouse"}
                               </span>
                               {linkedSummary ? (
                                 <>
                                   <span className="shrink-0 text-faint">·</span>
-                                  <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                                  <span
+                                    className="inline-flex min-w-0 items-center gap-1 truncate text-ink-2"
+                                    title={linkedSummary}
+                                  >
                                     <Link2 size={12} className="shrink-0 text-muted" />
                                     <span className="truncate">{linkedSummary}</span>
                                   </span>
@@ -1040,82 +1058,109 @@ export default function WarehousePage() {
                         </div>
 
                         {wh.accepts_online_orders ? (
-                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
-                            <span className="size-1.5 rounded-full bg-emerald-500" />
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                            <span className="size-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/25" />
                             Online
                           </span>
                         ) : (
-                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-muted/70 px-2.5 py-0.5 text-[11px] font-medium text-muted">
-                            <span className="size-1.5 rounded-full bg-muted/60" />
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+                            <span className="size-2 rounded-full bg-muted/50 ring-2 ring-muted/15" />
                             Storage
                           </span>
                         )}
                       </div>
 
-                      {/* Hairline 3-Metric Strip */}
-                      <div className="mx-5 grid grid-cols-3 divide-x divide-line/70 border-y border-line/70 py-3">
-                        <div className="pr-2">
-                          <div className="tabular-nums text-[15px] font-semibold text-ink">
+                      {/* Balanced 3-Tile KPI Metric Row */}
+                      <div className="grid grid-cols-3 gap-2.5 px-5 py-4">
+                        <div className="rounded-xl border border-line/70 bg-bg/70 px-3 py-2.5 transition group-hover:border-line">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                            <Layers size={13} className="shrink-0 text-accent" />
+                            <span className="truncate">Departments</span>
+                          </div>
+                          <div className="mt-1.5 text-lg font-bold tabular-nums tracking-tight text-ink">
                             {wh.departments_count ?? 0}
                           </div>
-                          <div className="text-[11px] text-muted">Departments</div>
                         </div>
-                        <div className="px-3">
-                          <div className="tabular-nums text-[15px] font-semibold text-ink">
+                        <div className="rounded-xl border border-line/70 bg-bg/70 px-3 py-2.5 transition group-hover:border-line">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                            <PackageCheck size={13} className="shrink-0 text-sky-600 dark:text-sky-400" />
+                            <span className="truncate">Routed</span>
+                          </div>
+                          <div className="mt-1.5 text-lg font-bold tabular-nums tracking-tight text-ink">
                             {wh.routed_categories_count ?? 0}
                           </div>
-                          <div className="text-[11px] text-muted">Routed</div>
                         </div>
-                        <div className="pl-3">
-                          <div className="tabular-nums text-[15px] font-semibold text-ink">
-                            {wh.open_orders_count ?? 0}
+                        <div className="rounded-xl border border-line/70 bg-bg/70 px-3 py-2.5 transition group-hover:border-line">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                            <ShoppingBag
+                              size={13}
+                              className={`shrink-0 ${
+                                openOrdersCount > 0 ? "text-amber-600 dark:text-amber-400" : "text-muted"
+                              }`}
+                            />
+                            <span className="truncate">Open Orders</span>
                           </div>
-                          <div className="text-[11px] text-muted">Open Orders</div>
+                          <div className="mt-1.5 text-lg font-bold tabular-nums tracking-tight text-ink">
+                            {openOrdersCount}
+                          </div>
                         </div>
                       </div>
 
-                      {/* Operational Details */}
-                      <div className="space-y-2 px-5 py-3.5 text-xs text-muted">
-                        <div className="flex items-center justify-between gap-2">
+                      {/* Scannable Location, Hours & Reach Strip */}
+                      <div className="space-y-2.5 px-5 pb-4 text-xs">
+                        <div className="flex items-center justify-between gap-2.5">
                           <div
-                            className="flex min-w-0 items-center gap-1.5"
+                            className="flex min-w-0 items-center gap-2"
                             title={locationMeta.fullAddress}
                           >
-                            <MapPin size={13.5} className="shrink-0 text-muted" />
-                            <span className="truncate">{locationMeta.label}</span>
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-muted">
+                              <MapPin size={13} />
+                            </span>
+                            <span className="truncate font-medium text-ink-2">{locationMeta.label}</span>
                           </div>
                           {locationMeta.hasCoords ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200/70 bg-emerald-50/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
                               <span className="size-1.5 rounded-full bg-emerald-500" />
-                              GPS
+                              GPS Pinned
                             </span>
-                          ) : null}
+                          ) : (
+                            <Link
+                              href={`/inventory/warehouses/${wh.id}/edit`}
+                              title={`Add GPS coordinates for ${wh.name}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200/80 bg-amber-50/80 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 transition hover:bg-amber-100/80 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                            >
+                              <MapPin size={10.5} />
+                              Add GPS
+                            </Link>
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                          <span className="inline-flex items-center gap-1.5 tabular-nums">
-                            <Clock size={13.5} className="shrink-0 text-muted" />
-                            <span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-muted">
+                              <Clock size={13} />
+                            </span>
+                            <span className="font-medium tabular-nums text-ink-2">
                               {openTime} – {closeTime}
                             </span>
-                          </span>
+                          </div>
                           {wh.accepts_online_orders && radiusKm ? (
-                            <span className="inline-flex items-center gap-1.5 tabular-nums">
-                              <Compass size={13.5} className="shrink-0 text-muted" />
-                              <span>{radiusKm} km radius</span>
+                            <span className="inline-flex items-center gap-1 rounded-full border border-accent/20 bg-accent-soft/60 px-2 py-0.5 text-[11px] font-semibold text-accent-strong">
+                              <Compass size={11.5} />
+                              <span className="tabular-nums">{radiusKm} km radius</span>
                             </span>
                           ) : null}
                         </div>
                       </div>
                     </div>
 
-                    {/* Clean Card Footer */}
-                    <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-bg/35 px-5 py-3">
+                    {/* Confident Elevated Action Footer */}
+                    <div className="flex items-center justify-between gap-2.5 border-t border-line/70 bg-bg/45 px-5 py-3.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <button
                           type="button"
                           onClick={() => openWarehouseWorkspace(wh.id, "departments")}
-                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:border-accent/40 hover:bg-accent-soft/50 hover:text-accent"
+                          className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-xl border border-accent/20 bg-accent-soft/80 px-3.5 text-xs font-semibold text-accent-strong transition hover:border-accent hover:bg-accent hover:text-accent-ink"
                         >
                           <span>Manage Hub</span>
                           <ArrowRight size={13} className="transition-transform group-hover:translate-x-0.5" />
@@ -1125,7 +1170,7 @@ export default function WarehousePage() {
                             type="button"
                             onClick={() => void openQuickRestockModal(wh)}
                             title={`Move items from ${wh.name} to ${primaryLinkedStore.name} shelf in 1 click`}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 text-[11.5px] font-semibold text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-600 dark:hover:text-white"
                           >
                             <Zap size={12.5} />
                             <span>Restock</span>
@@ -1133,20 +1178,20 @@ export default function WarehousePage() {
                         ) : null}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="inline-flex shrink-0 items-center divide-x divide-line/80 overflow-hidden rounded-xl border border-line bg-surface shadow-2xs">
                         <Link
                           href={`/inventory/warehouses/${wh.id}`}
                           title={`Open ${wh.name} Inventory`}
                           aria-label={`Open ${wh.name} Inventory`}
-                          className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-line-strong hover:text-ink"
+                          className="inline-flex size-8.5 items-center justify-center text-muted transition hover:bg-accent-soft/60 hover:text-accent"
                         >
-                          <Boxes size={14} />
+                          <Boxes size={14.5} />
                         </Link>
                         <Link
                           href={`/inventory/warehouses/${wh.id}/edit`}
                           title={`Edit ${wh.name}`}
                           aria-label={`Edit ${wh.name}`}
-                          className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-line-strong hover:text-ink"
+                          className="inline-flex size-8.5 items-center justify-center text-muted transition hover:bg-surface-muted hover:text-ink"
                         >
                           <Pencil size={14} />
                         </Link>
@@ -1159,7 +1204,7 @@ export default function WarehousePage() {
                             setDeleteWhBlockers([]);
                             setDeleteWhTarget(wh);
                           }}
-                          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-500/40 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                          className="inline-flex size-8.5 cursor-pointer items-center justify-center text-muted transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                         >
                           <Trash2 size={14} />
                         </button>
