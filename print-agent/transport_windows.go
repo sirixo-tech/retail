@@ -40,6 +40,14 @@ type printerInfo4W struct {
 	attributes   uint32
 }
 
+func validatePlatformDevicePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if testAllowedDevicePathOverride != nil && testAllowedDevicePathOverride(trimmed) {
+		return trimmed, nil
+	}
+	return validateWindowsDevicePathString(trimmed)
+}
+
 func dispatchLocalPlatform(payload []byte, target PrintTarget) (string, error) {
 	spoolerName := strings.TrimSpace(target.SpoolerName)
 	devicePath := strings.TrimSpace(target.DevicePath)
@@ -60,14 +68,18 @@ func dispatchLocalPlatform(payload []byte, target PrintTarget) (string, error) {
 	}
 
 	if devicePath != "" {
-		f, err := os.OpenFile(devicePath, os.O_WRONLY, 0)
+		safePath, valErr := validatePlatformDevicePath(devicePath)
+		if valErr != nil {
+			return "", valErr
+		}
+		f, err := os.OpenFile(safePath, os.O_WRONLY, 0)
 		if err != nil {
-			return "", fmt.Errorf("open device_path %q failed: %w", devicePath, err)
+			return "", fmt.Errorf("open device_path %q failed: %w", safePath, err)
 		}
 		defer f.Close()
 
 		if err := writePacedChunks(f, payload, defaultPacedChunkSize, defaultPacedPause); err != nil {
-			return "", fmt.Errorf("write device_path %q failed: %w", devicePath, err)
+			return "", fmt.Errorf("write device_path %q failed: %w", safePath, err)
 		}
 		return "usb", nil
 	}

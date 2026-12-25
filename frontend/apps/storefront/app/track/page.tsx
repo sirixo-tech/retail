@@ -70,7 +70,8 @@ type TimelineEvent = {
 };
 
 type OrderData = {
-  id: string;
+  id: string | null;
+  verified?: boolean;
   number: string;
   invoice_number?: string | null;
   token_number?: number | null;
@@ -78,8 +79,8 @@ type OrderData = {
   tracking_token?: string | null;
   status: string;
   fulfillment: string;
-  customer_name: string;
-  customer_phone: string;
+  customer_name?: string | null;
+  customer_phone?: string | null;
   customer_email?: string | null;
   customer_gstin?: string | null;
   buyer_gstin?: string | null;
@@ -119,10 +120,10 @@ type OrderData = {
     igst_pct?: number;
     tax_inclusive?: boolean;
   } | string | null;
-  subtotal_paise: number;
-  delivery_fee_paise: number;
+  subtotal_paise?: number | null;
+  delivery_fee_paise?: number | null;
   packaging_fee_paise?: number | null;
-  discount_paise: number;
+  discount_paise?: number | null;
   tax_paise?: number | null;
   cgst_paise?: number | null;
   sgst_paise?: number | null;
@@ -132,9 +133,9 @@ type OrderData = {
   igst_pct?: number | null;
   tax_inclusive?: boolean | null;
   coupon_code?: string | null;
-  total_paise: number;
-  payment_status: string;
-  payment_method: string;
+  total_paise?: number | null;
+  payment_status?: string | null;
+  payment_method?: string | null;
   pickup_qr?: string | null;
   qr_validated_at?: string | null;
   delivery_promise_mode?: string | null;
@@ -282,7 +283,35 @@ export default function TrackPage() {
     const params = new URLSearchParams(window.location.search);
     const ordParam = (params.get("order") || params.get("number") || "").trim();
     const phoneParam = (params.get("phone") || "").trim();
-    const tokenParam = (params.get("token") || "").trim();
+    const tokenParam = (params.get("token") || params.get("tracking_token") || "").trim();
+
+    const readCachedOrderMeta = (targetNum: string): { phone: string; trackingToken: string } => {
+      if (!targetNum) return { phone: "", trackingToken: "" };
+      for (const raw of [
+        window.sessionStorage.getItem("selfx_track_prefetch"),
+        window.localStorage.getItem("selfx_guest_active_order"),
+        window.localStorage.getItem("selfx_last_placed_order"),
+      ]) {
+        if (!raw) continue;
+        try {
+          const cached = JSON.parse(raw) as {
+            number?: string;
+            phone?: string;
+            customer_phone?: string;
+            tracking_token?: string;
+          };
+          if (cached?.number === targetNum) {
+            return {
+              phone: (cached.phone || cached.customer_phone || "").trim(),
+              trackingToken: (cached.tracking_token || "").trim(),
+            };
+          }
+        } catch {
+          // ignore malformed cache
+        }
+      }
+      return { phone: "", trackingToken: "" };
+    };
 
     const tryHydratePrefetch = (targetNum: string) => {
       if (!targetNum) return;
@@ -304,11 +333,14 @@ export default function TrackPage() {
     };
 
     if (ordParam) {
+      const cachedMeta = readCachedOrderMeta(ordParam);
+      const resolvedPhone = phoneParam || cachedMeta.phone;
+      const resolvedToken = tokenParam || cachedMeta.trackingToken;
       setNumber(ordParam);
-      if (phoneParam) setPhone(phoneParam);
-      if (tokenParam) setTrackingToken(tokenParam);
+      if (resolvedPhone) setPhone(resolvedPhone);
+      if (resolvedToken) setTrackingToken(resolvedToken);
       tryHydratePrefetch(ordParam);
-      void fetchTrack(ordParam, phoneParam, false, tokenParam);
+      void fetchTrack(ordParam, resolvedPhone, false, resolvedToken);
     } else {
       const lastOrder =
         window.localStorage.getItem("selfx_guest_active_order") ||
@@ -628,7 +660,7 @@ export default function TrackPage() {
   }, [order, deliverySlot, orderStatusMeta]);
 
   const verificationCode = useMemo(() => {
-    return computeVerificationCode(order?.number, order?.id);
+    return computeVerificationCode(order?.number, order?.id ?? undefined);
   }, [order]);
 
   // Delivery rider assignment resolution (reflecting real assigned delivery staff from delivery orders)
@@ -747,7 +779,21 @@ export default function TrackPage() {
         order?.address_snapshot?.city,
         order?.address_snapshot?.pincode,
       ].filter(Boolean).join(", ");
-  const taxBreakdown = useMemo(() => resolveOrderTaxBreakdown(order), [order]);
+  const taxBreakdown = useMemo(
+    () =>
+      resolveOrderTaxBreakdown(
+        order && typeof order.total_paise === "number"
+          ? {
+              ...order,
+              subtotal_paise: order.subtotal_paise ?? 0,
+              delivery_fee_paise: order.delivery_fee_paise ?? 0,
+              discount_paise: order.discount_paise ?? 0,
+              total_paise: order.total_paise,
+            }
+          : null,
+      ),
+    [order],
+  );
   const buyerGstin = useMemo(() => {
     if (!order) return "";
     const snapGstin =
@@ -1450,6 +1496,24 @@ export default function TrackPage() {
 
             {showDetailsAccordion && (
               <div className="space-y-4 animate-in fade-in duration-200">
+                {order?.verified === false && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 dark:border-amber-800/70 dark:bg-amber-950/40 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 text-xs text-amber-900 dark:text-amber-100">
+                      <p className="font-bold">Verify your phone number to unlock full order details</p>
+                      <p className="text-amber-800/80 dark:text-amber-200/80">
+                        For your privacy, purchased items, delivery address, invoice, and live map require verification.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowSearchModal(true)}
+                      className="rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-bold text-white transition cursor-pointer"
+                    >
+                      Verify phone
+                    </button>
+                  </div>
+                )}
+
                 {/* Itemized Lines */}
                 <div className="rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/70 p-3.5 divide-y divide-slate-100 dark:divide-slate-800">
                   {(order?.lines ?? []).map((line, idx) => {
@@ -1476,7 +1540,7 @@ export default function TrackPage() {
                         return;
                       }
                       setTipToast(accept ? "Replacement item accepted." : "Line removed and bill recalculated.");
-                      void fetchTrack(order.number, phone || order.customer_phone, true);
+                      void fetchTrack(order.number, phone || order.customer_phone || "", true);
                     };
 
                     return (

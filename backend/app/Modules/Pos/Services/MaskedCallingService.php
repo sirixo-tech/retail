@@ -6,14 +6,15 @@ namespace App\Modules\Pos\Services;
 
 use App\Modules\Integrations\Support\TenantIntegrationStore;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\SafeHttpClient;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Masked & Branded Delivery Calling (Click-to-Call Bridge).
@@ -24,6 +25,12 @@ use Illuminate\Support\Str;
 class MaskedCallingService
 {
     public const PROVIDERS = ['exotel', 'knowlarity', 'twilio'];
+
+    /** @var list<string> */
+    public const ALLOWED_EXOTEL_SUBDOMAINS = [
+        'api.exotel.com',
+        'api.in.exotel.com',
+    ];
 
     public const MASKED_SENTINEL = '••••••••';
 
@@ -85,6 +92,8 @@ class MaskedCallingService
         $knowRaw = is_array($fields['knowlarity'] ?? null) ? $fields['knowlarity'] : [];
         $twilioRaw = is_array($fields['twilio'] ?? null) ? $fields['twilio'] : [];
 
+        $rawStoredSubdomain = trim((string) ($exotelRaw['subdomain'] ?? ($fields['exotel_subdomain'] ?? '')));
+
         return [
             'enabled' => array_key_exists('enabled', $record)
                 ? (bool) $record['enabled']
@@ -98,7 +107,7 @@ class MaskedCallingService
                 'account_sid' => trim((string) ($exotelRaw['account_sid'] ?? ($fields['exotel_account_sid'] ?? ''))),
                 'api_key' => trim((string) ($exotelRaw['api_key'] ?? ($fields['exotel_api_key'] ?? ''))),
                 'api_token' => trim((string) ($secrets['exotel_api_token'] ?? '')),
-                'subdomain' => $this->sanitizeSubdomain((string) ($exotelRaw['subdomain'] ?? ($fields['exotel_subdomain'] ?? 'api.in.exotel.com'))),
+                'subdomain' => $rawStoredSubdomain !== '' ? $rawStoredSubdomain : 'api.in.exotel.com',
                 'exophone' => trim((string) ($exotelRaw['exophone'] ?? ($exotelRaw['caller_id'] ?? ($fields['exotel_exophone'] ?? '')))),
             ],
             'knowlarity' => [
@@ -233,16 +242,38 @@ class MaskedCallingService
             ? $incoming['record_calls']
             : (array_key_exists('recording_enabled', $incoming) ? $incoming['recording_enabled'] : $existing['record_calls']);
 
+        // CRIT-05: Always ensure a mandatory cryptographically strong webhook_token is persisted.
+        $resolvedWebhookToken = $this->resolveSecret(
+            $incoming['webhook_token'] ?? null,
+            (string) ($existing['webhook_token'] ?? ''),
+        );
+        if ($resolvedWebhookToken === '') {
+            $resolvedWebhookToken = bin2hex(random_bytes(32));
+        }
+
+        // CRIT-05: Strictly validate Exotel subdomain against *.exotel.com allowlist to eliminate SSRF.
+        $incomingSubdomainRaw = array_key_exists('subdomain', $inExotel)
+            ? trim((string) ($inExotel['subdomain'] ?? ''))
+            : '';
+        if ($incomingSubdomainRaw !== '') {
+            $validatedSubdomain = $this->validateExotelSubdomain($incomingSubdomainRaw);
+            if ($validatedSubdomain === null) {
+                throw ValidationException::withMessages([
+                    'exotel.subdomain' => ['Exotel subdomain must be a valid *.exotel.com host (for example api.in.exotel.com or api.exotel.com).'],
+                ]);
+            }
+        } else {
+            $validatedSubdomain = $this->validateExotelSubdomain((string) ($existing['exotel']['subdomain'] ?? ''))
+                ?? 'api.in.exotel.com';
+        }
+
         $updated = [
             'enabled' => array_key_exists('enabled', $incoming) ? (bool) $incoming['enabled'] : (bool) $existing['enabled'],
             'provider' => $provider,
             'brand_caller_id' => trim((string) ($incoming['brand_caller_id'] ?? $existing['brand_caller_id'])) ?: 'SelfX Delivery Partner',
             'grace_window_minutes' => max(0, min(240, (int) $graceRaw)),
             'record_calls' => (bool) $recordRaw,
-            'webhook_token' => $this->resolveSecret(
-                $incoming['webhook_token'] ?? null,
-                (string) ($existing['webhook_token'] ?? ''),
-            ),
+            'webhook_token' => $resolvedWebhookToken,
             'exotel' => [
                 'account_sid' => array_key_exists('account_sid', $inExotel)
                     ? trim((string) $inExotel['account_sid'])
@@ -254,11 +285,7 @@ class MaskedCallingService
                     $inExotel['api_token'] ?? null,
                     (string) $existing['exotel']['api_token'],
                 ),
-                'subdomain' => $this->sanitizeSubdomain((string) (
-                    (array_key_exists('subdomain', $inExotel) && trim((string) $inExotel['subdomain']) !== '')
-                        ? $inExotel['subdomain']
-                        : $existing['exotel']['subdomain']
-                )),
+                'subdomain' => $validatedSubdomain,
                 'exophone' => array_key_exists('exophone', $inExotel) || array_key_exists('caller_id', $inExotel) || array_key_exists('virtual_number', $inExotel)
                     ? trim((string) ($inExotel['exophone'] ?? $inExotel['caller_id'] ?? $inExotel['virtual_number'] ?? ''))
                     : (string) $existing['exotel']['exophone'],
@@ -970,22 +997,34 @@ class MaskedCallingService
         try {
             if ($provider === 'exotel') {
                 $ex = $cfg['exotel'];
-                $subdomain = $this->sanitizeSubdomain((string) ($ex['subdomain'] ?? 'api.in.exotel.com'));
+                $subdomain = $this->validateExotelSubdomain((string) ($ex['subdomain'] ?? ''));
+                if ($subdomain === null) {
+                    return [
+                        'ok' => false,
+                        'error' => 'Invalid Exotel subdomain configured. Only *.exotel.com hosts are allowed.',
+                    ];
+                }
                 $accountSid = rawurlencode((string) $ex['account_sid']);
                 $url = "https://{$subdomain}/v1/Accounts/{$accountSid}/Calls/connect.json";
+
+                $statusCallback = "{$baseUrl}/api/v1/webhooks/telephony/exotel";
+                $webhookToken = trim((string) ($cfg['webhook_token'] ?? ''));
+                if ($webhookToken !== '') {
+                    $statusCallback .= '?token='.rawurlencode($webhookToken);
+                }
 
                 $payload = [
                     'From' => $callerE164,
                     'To' => $calleeE164,
                     'CallerId' => (string) $ex['exophone'],
                     'Record' => $recordCalls ? 'true' : 'false',
-                    'StatusCallback' => "{$baseUrl}/api/v1/webhooks/telephony/exotel",
+                    'StatusCallback' => $statusCallback,
                 ];
 
-                $response = Http::withBasicAuth((string) $ex['api_key'], (string) $ex['api_token'])
+                $response = SafeHttpClient::client($url, 12, true)
+                    ->withBasicAuth((string) $ex['api_key'], (string) $ex['api_token'])
                     ->asForm()
                     ->acceptJson()
-                    ->timeout(12)
                     ->post($url, $payload);
 
                 if (! $response->successful()) {
@@ -1015,12 +1054,12 @@ class MaskedCallingService
                 $kn = $cfg['knowlarity'];
                 $url = 'https://kpi.knowlarity.com/Basic/v1/account/call/makecall';
 
-                $response = Http::withHeaders([
-                    'x-api-key' => (string) $kn['sr_api_key'],
-                    'Authorization' => (string) $kn['auth_token'],
-                ])
+                $response = SafeHttpClient::client($url, 12, true)
+                    ->withHeaders([
+                        'x-api-key' => (string) $kn['sr_api_key'],
+                        'Authorization' => (string) $kn['auth_token'],
+                    ])
                     ->acceptJson()
-                    ->timeout(12)
                     ->post($url, [
                         'k_number' => (string) $kn['sr_number'],
                         'agent_number' => $callerE164,
@@ -1059,10 +1098,10 @@ class MaskedCallingService
                 $safeCallee = htmlspecialchars($calleeE164, ENT_XML1 | ENT_QUOTES, 'UTF-8');
                 $twiml = "<Response><Dial callerId=\"{$safeCallerId}\">{$safeCallee}</Dial></Response>";
 
-                $response = Http::withBasicAuth((string) $tw['account_sid'], (string) $tw['auth_token'])
+                $response = SafeHttpClient::client($url, 12, true)
+                    ->withBasicAuth((string) $tw['account_sid'], (string) $tw['auth_token'])
                     ->asForm()
                     ->acceptJson()
-                    ->timeout(12)
                     ->post($url, [
                         'From' => (string) $tw['caller_id'],
                         'To' => $callerE164,
@@ -1231,13 +1270,42 @@ class MaskedCallingService
         return $trimmed;
     }
 
-    private function sanitizeSubdomain(string $raw): string
+    /**
+     * Validate an Exotel API host against the strict *.exotel.com allowlist (no schemes, paths,
+     * ports, credentials, or non-Exotel domains) to prevent SSRF.
+     */
+    public function validateExotelSubdomain(string $raw): ?string
     {
         $clean = trim($raw);
-        $clean = preg_replace('#^https?://#i', '', $clean) ?? $clean;
+        if ($clean === '' || strlen($clean) > 120) {
+            return null;
+        }
+        // Reject explicit plaintext http:// or any URL credentials, ports, query strings, fragments, or whitespace.
+        if (preg_match('#^http://#i', $clean) === 1) {
+            return null;
+        }
+        $clean = preg_replace('#^https://#i', '', $clean) ?? $clean;
         $clean = rtrim($clean, '/');
+        $clean = strtolower($clean);
 
-        return $clean !== '' ? $clean : 'api.in.exotel.com';
+        if ($clean === '' || preg_match('/[\s\/\\\\:@?#]/', $clean) === 1) {
+            return null;
+        }
+
+        if (in_array($clean, self::ALLOWED_EXOTEL_SUBDOMAINS, true)) {
+            return $clean;
+        }
+
+        if (preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+exotel\.com$/', $clean) === 1) {
+            return $clean;
+        }
+
+        return null;
+    }
+
+    private function sanitizeSubdomain(string $raw): string
+    {
+        return $this->validateExotelSubdomain($raw) ?? 'api.in.exotel.com';
     }
 
     private function normalizeCallStatus(string $raw): string
@@ -1266,6 +1334,7 @@ class MaskedCallingService
 
     /**
      * Verify per-tenant webhook token or Twilio HMAC signature for an inbound telephony callback.
+     * Always fails CLOSED: blank webhook_token NEVER bypasses authentication.
      *
      * @param  array<string, mixed>  $cfg
      * @return array{ok: bool, status: int, code: string, message: string}|null
@@ -1280,13 +1349,18 @@ class MaskedCallingService
             ?? ''
         ));
 
-        $twilioSigValid = false;
-        if ($prov === 'twilio' && $request->hasHeader('X-Twilio-Signature') && ($cfg['twilio']['auth_token'] ?? '') !== '') {
-            $twilioSigValid = $this->verifyTwilioSignature($request, (string) $cfg['twilio']['auth_token']);
-        }
+        if ($prov === 'twilio') {
+            $twilioAuthToken = trim((string) ($cfg['twilio']['auth_token'] ?? ''));
+            if ($twilioAuthToken === '' || ! $this->verifyTwilioSignature($request, $twilioAuthToken)) {
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'code' => 'auth.invalid_webhook_signature',
+                    'message' => 'Invalid or missing Twilio webhook signature.',
+                ];
+            }
 
-        if ($configuredToken !== '' && ! $twilioSigValid) {
-            if ($presentedToken === '' || ! hash_equals($configuredToken, $presentedToken)) {
+            if ($configuredToken !== '' && $presentedToken !== '' && ! hash_equals($configuredToken, $presentedToken)) {
                 return [
                     'ok' => false,
                     'status' => 403,
@@ -1294,6 +1368,18 @@ class MaskedCallingService
                     'message' => 'Invalid telephony webhook verification token.',
                 ];
             }
+
+            return null;
+        }
+
+        // Exotel, Knowlarity, and all other providers strictly require a non-empty constant-time webhook_token match.
+        if ($configuredToken === '' || $presentedToken === '' || ! hash_equals($configuredToken, $presentedToken)) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'code' => 'auth.invalid_webhook_token',
+                'message' => 'Invalid telephony webhook verification token.',
+            ];
         }
 
         return null;

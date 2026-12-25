@@ -2,8 +2,12 @@
 
 namespace App\Modules\Ai\Services;
 
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Reporting\Support\ReportingContext;
+use App\Support\ApiResponse;
+use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -105,14 +109,39 @@ class SemanticReportEngine
     public function run(Request $request, string $question, ?string $storeId = null, array $history = []): array
     {
         $started = microtime(true);
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : null)
+            ?: app(TenantContext::class)->id()
+            ?: $request->user()?->tenant_id
+            ?: ''
+        );
         $userId = $request->user()?->id ? (string) $request->user()->id : null;
+
+        $assignedStoreIds = ($tenantId !== '' && $request->user())
+            ? app(PermissionResolver::class)->assignedStoreIdsForRequest($request, $tenantId)
+            : null;
+        $requestedStore = $storeId !== null ? trim($storeId) : null;
+        if ($assignedStoreIds !== null && $requestedStore !== null && $requestedStore !== '') {
+            if (strtoupper($requestedStore) === 'ALL'
+                || (Str::isUuid($requestedStore) && ! in_array($requestedStore, $assignedStoreIds, true))) {
+                throw new HttpResponseException(ApiResponse::error(
+                    'permission.branch_denied',
+                    'You do not have permission to access AI reports for this store branch.',
+                    403,
+                    ['store_id' => $requestedStore],
+                ));
+            }
+        }
+        $normalizedStoreId = ($requestedStore !== null && $requestedStore !== '' && strtoupper($requestedStore) !== 'ALL')
+            ? $requestedStore
+            : null;
 
         $plan = $this->resolveQueryPlan($question, $tenantId, $userId, $history);
 
         if ($plan['intent'] === 'out_of_scope') {
             $latency = (int) round((microtime(true) - $started) * 1000);
-            $this->logRun($tenantId, $userId, $storeId, $question, 'out_of_scope', $plan, 0, $latency, 'out_of_scope');
+            $this->logRun($tenantId, $userId, $normalizedStoreId, $question, 'out_of_scope', $plan, 0, $latency, 'out_of_scope');
 
             return [
                 'status' => 'out_of_scope',
@@ -137,27 +166,47 @@ class SemanticReportEngine
 
         $subReq = Request::create('/api/v1/reports/ai/run', 'GET', array_filter([
             'preset' => $preset,
-            'store_id' => $storeId,
+            'store_id' => $normalizedStoreId,
         ]));
-        $subReq->setLaravelSession($request->session());
+        if ($request->hasSession()) {
+            $subReq->setLaravelSession($request->session());
+        }
+        if ($tenantId !== '') {
+            $subReq->attributes->set('token_tenant_id', $tenantId);
+        }
         $subReq->setUserResolver($request->getUserResolver());
         $ctx = ReportingContext::fromRequest($subReq, $preset);
 
-        $result = $this->executeIntent($intent, $ctx);
+        $storeFilter = null;
+        if ($assignedStoreIds !== null) {
+            $storeFilter = $ctx->storeId !== null
+                ? array_values(array_intersect($ctx->storeIds, $assignedStoreIds))
+                : array_values($assignedStoreIds);
+        } elseif ($ctx->storeId !== null) {
+            $storeFilter = array_values($ctx->storeIds);
+        }
+
+        $result = $this->executeIntent($intent, $ctx, $storeFilter);
         $narrative = $this->synthesizeNarrative($question, $intent, $result, $tenantId, $userId);
         $latency = (int) round((microtime(true) - $started) * 1000);
 
         $this->logRun(
             $tenantId,
             $userId,
-            $storeId,
+            $normalizedStoreId,
             $question,
             $intent,
-            ['intent' => $intent, 'preset' => $preset, 'store_id' => $storeId],
+            ['intent' => $intent, 'preset' => $preset, 'store_id' => $normalizedStoreId],
             count($result['table']['rows'] ?? []),
             $latency,
             'ok'
         );
+
+        $locationLabel = $normalizedStoreId
+            ? $this->resolveStoreName($tenantId, $normalizedStoreId)
+            : ($storeFilter !== null
+                ? (count($storeFilter) === 1 ? $this->resolveStoreName($tenantId, $storeFilter[0]) : 'Assigned Locations')
+                : 'All Warehouses & Stores');
 
         return [
             'status' => 'ok',
@@ -166,7 +215,7 @@ class SemanticReportEngine
             'subtitle' => $result['subtitle'] ?? "Governed semantic report ({$ctx->meta()['from']} to {$ctx->meta()['to']})",
             'filters' => [
                 'question' => $question,
-                'location' => $storeId ? $this->resolveStoreName($tenantId, $storeId) : 'All Warehouses & Stores',
+                'location' => $locationLabel,
                 'period' => "{$ctx->meta()['from']} to {$ctx->meta()['to']}",
             ],
             'summary' => $narrative['summary'],
@@ -276,12 +325,11 @@ class SemanticReportEngine
     /**
      * Step 2: Deterministic execution of the allow-listed semantic intent.
      *
+     * @param  list<string>|null  $storeFilter
      * @return array<string, mixed>
      */
-    private function executeIntent(string $intent, ReportingContext $ctx): array
+    private function executeIntent(string $intent, ReportingContext $ctx, ?array $storeFilter = null): array
     {
-        $storeFilter = (! empty($ctx->storeIds) && $ctx->storeId !== null) ? $ctx->storeIds : null;
-
         if (in_array($intent, ['yesterday_sales', 'profit_drop_investigation', 'today_sales', 'this_week_vs_last_week', 'this_month_sales', 'last_month_sales'], true)) {
             $curr = $this->salesWindowMetrics($ctx->tenantId, $ctx->from, $ctx->to, $storeFilter);
             $prev = $this->salesWindowMetrics($ctx->tenantId, $ctx->prevFrom, $ctx->prevTo, $storeFilter);
@@ -336,7 +384,7 @@ class SemanticReportEngine
                 ->where('s.tenant_id', $ctx->tenantId)
                 ->where('s.status', '!=', 'voided')
                 ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-                ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                 ->groupBy('sl.store_item_id', 'si.name_override', 'sl.description_snapshot')
                 ->selectRaw("COALESCE(si.name_override, sl.description_snapshot, 'Unnamed') as name, SUM(sl.qty) as qty, SUM(sl.taxable_paise) as rev_paise, SUM(sl.qty * COALESCE(sl.unit_cost_paise, si.cost_paise, 0)) as cogs_paise")
                 ->orderByDesc('rev_paise')
@@ -379,7 +427,7 @@ class SemanticReportEngine
                 ->where('s.tenant_id', $ctx->tenantId)
                 ->where('s.status', '!=', 'voided')
                 ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-                ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                 ->groupBy('sp.method')
                 ->selectRaw('sp.method, COUNT(*) as cnt, SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END) as net_paise')
                 ->orderByDesc('net_paise')
@@ -420,7 +468,7 @@ class SemanticReportEngine
                 ->where('b.qty_remaining', '>', 0)
                 ->whereNotNull('b.expiry_date')
                 ->where('b.expiry_date', '<=', now()->addDays(30)->toDateString())
-                ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
                 ->orderBy('b.expiry_date')
                 ->limit(50)
                 ->get(['b.batch_number', 'b.expiry_date', 'b.qty_remaining', 'b.cost_paise', DB::raw('COALESCE(si.name_override, si.sku) as product_name')]);
@@ -460,7 +508,7 @@ class SemanticReportEngine
             })
             ->where('si.tenant_id', $ctx->tenantId)
             ->whereNull('si.deleted_at')
-            ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
             ->get(['si.sku', DB::raw('COALESCE(si.name_override, si.sku) as name'), 'si.cost_paise', 'si.reorder_point', DB::raw('COALESCE(sb.on_hand, 0) as on_hand')]);
 
         $low = $items->filter(fn ($i) => (float) $i->on_hand <= (float) ($i->reorder_point ?? 0));
@@ -506,7 +554,7 @@ class SemanticReportEngine
             ->where('tenant_id', $tenantId)
             ->where('status', '!=', 'voided')
             ->whereBetween('created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('store_id', $storeFilter))
             ->get(['id', 'total_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise']);
 
         $tax = (int) $sales->sum(fn ($s) => (int) $s->cgst_paise + (int) $s->sgst_paise + (int) $s->igst_paise);

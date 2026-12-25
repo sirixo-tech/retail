@@ -3,6 +3,7 @@
 namespace App\Modules\Reporting\Http\Controllers;
 
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Reporting\Support\ReportingContext;
 use App\Services\InventoryReportService;
@@ -29,6 +30,7 @@ class ReportsV2Controller
 
         $modeFilter = strtolower(trim((string) $request->query('payment_mode', '')));
         $search = strtolower(trim((string) $request->query('search', '')));
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $rows = collect();
         $pendingDuePaise = 0;
@@ -44,8 +46,8 @@ class ReportsV2Controller
                 ->where('sp.tenant_id', $ctx->tenantId)
                 ->whereBetween(DB::raw('COALESCE(sp.paid_at, sp.created_at)'), [$ctx->from, $ctx->to]);
 
-            if (! empty($ctx->storeIds) && $ctx->storeId !== null) {
-                $q->whereIn('po.store_id', $ctx->storeIds);
+            if ($storeFilter !== null) {
+                $q->whereIn('po.store_id', $storeFilter);
             }
             if ($modeFilter !== '') {
                 $q->whereRaw('LOWER(sp.payment_mode) = ?', [$modeFilter]);
@@ -88,7 +90,7 @@ class ReportsV2Controller
 
             $pendingDuePaise = (int) DB::table('purchase_orders')
                 ->where('tenant_id', $ctx->tenantId)
-                ->when($ctx->storeId !== null && ! empty($ctx->storeIds), fn ($q) => $q->whereIn('store_id', $ctx->storeIds))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('store_id', $storeFilter))
                 ->where('due_paise', '>', 0)
                 ->sum('due_paise');
         } elseif ($type === 'sales') {
@@ -101,8 +103,8 @@ class ReportsV2Controller
                 ->where('s.status', '!=', 'voided')
                 ->whereBetween('s.created_at', [$ctx->from, $ctx->to]);
 
-            if (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all')) {
-                $q->whereIn('s.store_id', $ctx->storeIds);
+            if ($storeFilter !== null) {
+                $q->whereIn('s.store_id', $storeFilter);
             }
             if ($modeFilter !== '') {
                 $q->whereRaw('LOWER(sp.method) = ?', [$modeFilter]);
@@ -151,7 +153,7 @@ class ReportsV2Controller
                 ->leftJoin('customers as c', 'c.id', '=', 's.customer_id')
                 ->where('cn.tenant_id', $ctx->tenantId)
                 ->whereBetween('cn.created_at', [$ctx->from, $ctx->to])
-                ->when(! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'), fn ($q) => $q->whereIn('s.store_id', $ctx->storeIds))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                 ->get([
                     'cn.id',
                     'cn.created_at as paid_date',
@@ -173,7 +175,7 @@ class ReportsV2Controller
                     ->whereNull('r.credit_note_id')
                     ->where('r.refund_amount_paise', '>', 0)
                     ->whereBetween('r.created_at', [$ctx->from, $ctx->to])
-                    ->when(! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'), fn ($q) => $q->whereIn('o.store_id', $ctx->storeIds))
+                    ->when($storeFilter !== null, fn ($q) => $q->whereIn('o.store_id', $storeFilter))
                     ->get([
                         'r.id',
                         'r.created_at as paid_date',
@@ -208,8 +210,8 @@ class ReportsV2Controller
                 ->where('pr.tenant_id', $ctx->tenantId)
                 ->whereBetween('pr.created_at', [$ctx->from, $ctx->to]);
 
-            if (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all')) {
-                $q->whereIn('pr.store_id', $ctx->storeIds);
+            if ($storeFilter !== null) {
+                $q->whereIn('pr.store_id', $storeFilter);
             }
             if ($search !== '') {
                 $needle = '%'.$search.'%';
@@ -296,9 +298,7 @@ class ReportsV2Controller
             return ApiResponse::error('auth.unauthorized', 'Tenant required.', 401);
         }
 
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         // 1. Inflows: Sale payments net of change (FLOW-32: exclude non-cash tenders khata/wallet/gift_voucher & cancelled sales)
         $salePayments = DB::table('sale_payments as sp')
@@ -307,7 +307,7 @@ class ReportsV2Controller
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereNotIn(DB::raw('LOWER(sp.method)'), ['khata', 'wallet', 'gift_voucher'])
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->get([
                 'sp.method',
                 's.created_at',
@@ -322,7 +322,7 @@ class ReportsV2Controller
             ->where('m.tenant_id', $ctx->tenantId)
             ->where('m.direction', 'in')
             ->whereBetween('m.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
             ->sum('m.amount_paise');
 
         $shiftOutPaise = (int) DB::table('shift_cash_movements as m')
@@ -330,7 +330,7 @@ class ReportsV2Controller
             ->where('m.tenant_id', $ctx->tenantId)
             ->where('m.direction', 'out')
             ->whereBetween('m.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
             ->sum('m.amount_paise');
 
         // 2. Outflows: Supplier payments, Operating Expenses, Payroll, Sale Refunds
@@ -338,7 +338,7 @@ class ReportsV2Controller
             ->leftJoin('purchase_orders as po', 'po.id', '=', 'sp.purchase_order_id')
             ->where('sp.tenant_id', $ctx->tenantId)
             ->whereBetween(DB::raw('COALESCE(sp.paid_at, sp.created_at)'), [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('po.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('po.store_id', $storeFilter))
             ->get(['sp.payment_mode', 'sp.amount_paise', DB::raw('COALESCE(sp.paid_at, sp.created_at) as dt')]);
 
         $supplierOutflowPaise = (int) $supplierPayments->sum('amount_paise');
@@ -351,25 +351,27 @@ class ReportsV2Controller
                     $ctx->from->copy()->setTimezone($ctx->timezone)->toDateString(),
                     $ctx->to->copy()->setTimezone($ctx->timezone)->toDateString(),
                 ])
-                ->when($storeFilter, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
                 ->get(['e.amount_paise', 'e.payment_mode', 'e.expense_date as dt', DB::raw("COALESCE(ec.name, 'General') as category")])
             : collect();
 
         $expensesOutflowPaise = (int) $expenses->sum('amount_paise');
 
         $payrollOutflowPaise = Schema::hasTable('hrm_payrolls')
-            ? (int) DB::table('hrm_payrolls')
-                ->where('tenant_id', $ctx->tenantId)
-                ->where('status', 'paid')
-                ->whereBetween(DB::raw('COALESCE(paid_at, created_at)'), [$ctx->from, $ctx->to])
-                ->sum('net_pay_paise')
+            ? (int) DB::table('hrm_payrolls as hp')
+                ->leftJoin('hrm_employees as he', 'he.id', '=', 'hp.employee_id')
+                ->where('hp.tenant_id', $ctx->tenantId)
+                ->where('hp.status', 'paid')
+                ->whereBetween(DB::raw('COALESCE(hp.paid_at, hp.created_at)'), [$ctx->from, $ctx->to])
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('he.store_id', $storeFilter))
+                ->sum('hp.net_pay_paise')
             : 0;
 
         $refundsOutflowPaise = (int) DB::table('sale_credit_notes as cn')
             ->join('sales as s', 's.id', '=', 'cn.sale_id')
             ->where('cn.tenant_id', $ctx->tenantId)
             ->whereBetween('cn.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->sum('cn.total_paise');
 
         $totalInflows = $salesInflowPaise + $shiftInPaise;
@@ -382,7 +384,7 @@ class ReportsV2Controller
             ->leftJoin('users as u', 'u.id', '=', 'sh.user_id')
             ->where('sh.tenant_id', $ctx->tenantId)
             ->whereBetween('sh.opened_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('sh.store_id', $storeFilter))
             ->orderByDesc('sh.opened_at')
             ->limit(100)
             ->get([
@@ -495,6 +497,7 @@ class ReportsV2Controller
         }
 
         $departmentId = trim((string) $request->query('department_id', ''));
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
         $fromDate = $ctx->from->copy()->setTimezone($ctx->timezone)->toDateString();
         $toDate = $ctx->to->copy()->setTimezone($ctx->timezone)->toDateString();
         $workingDaysInRange = max(1, Carbon::parse($fromDate)->diffInDays(Carbon::parse($toDate)) + 1);
@@ -504,7 +507,7 @@ class ReportsV2Controller
             ->leftJoin('stores as st', 'st.id', '=', 'e.store_id')
             ->leftJoin('hrm_office_shifts as os', 'os.id', '=', 'e.office_shift_id')
             ->where('e.tenant_id', $ctx->tenantId)
-            ->when($ctx->storeId !== null && ! empty($ctx->storeIds), fn ($q) => $q->whereIn('e.store_id', $ctx->storeIds))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
             ->when($departmentId !== '', fn ($q) => $q->where('e.department_id', $departmentId))
             ->get([
                 'e.id',
@@ -634,9 +637,7 @@ class ReportsV2Controller
             return ApiResponse::error('auth.unauthorized', 'Tenant required.', 401);
         }
 
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $curr = $this->computePnlWindow($ctx->tenantId, $ctx->from, $ctx->to, $ctx->timezone, $storeFilter);
         $prev = $this->computePnlWindow($ctx->tenantId, $ctx->prevFrom, $ctx->prevTo, $ctx->timezone, $storeFilter);
@@ -697,9 +698,7 @@ class ReportsV2Controller
         );
         $hasInvClassCol = Schema::hasColumn('store_items', 'inventory_classification');
 
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $selectCols = [
             'si.id',
@@ -730,7 +729,7 @@ class ReportsV2Controller
             ->leftJoin('tenant_units as tu', 'tu.id', '=', 'si.unit_id')
             ->where('si.tenant_id', $ctx->tenantId)
             ->whereNull('si.deleted_at')
-            ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
             ->when($categoryId !== '', fn ($q) => $q->where('si.category_id', $categoryId))
             ->when($brandId !== '', fn ($q) => $q->where('si.brand_id', $brandId))
             ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
@@ -896,9 +895,7 @@ class ReportsV2Controller
 
         $categoryId = trim((string) $request->query('category_id', ''));
         $brandId = trim((string) $request->query('brand_id', ''));
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $catalog = DB::table('store_items as si')
             ->leftJoin('stock_balances as sb', function ($j) {
@@ -908,7 +905,7 @@ class ReportsV2Controller
             ->leftJoin('tenant_brands as tb', 'tb.id', '=', 'si.brand_id')
             ->where('si.tenant_id', $ctx->tenantId)
             ->whereNull('si.deleted_at')
-            ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
             ->when($categoryId !== '', fn ($q) => $q->where('si.category_id', $categoryId))
             ->when($brandId !== '', fn ($q) => $q->where('si.brand_id', $brandId))
             ->get([
@@ -926,7 +923,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $ctx->tenantId)
             ->where('s.status', '!=', 'voided')
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->groupBy('sl.store_item_id')
             ->selectRaw('sl.store_item_id, SUM(sl.qty) as qty_sold, SUM(sl.taxable_paise) as revenue_paise, SUM(sl.line_total_paise) as gross_paise, SUM(sl.qty * COALESCE(sl.unit_cost_paise, 0)) as cogs_paise')
             ->get()
@@ -1010,9 +1007,7 @@ class ReportsV2Controller
         $hasInvClassCol = Schema::hasColumn('store_items', 'inventory_classification');
         $hasMarkdownCols = Schema::hasColumn('stock_batches', 'markdown_price_paise');
         $hasRecallCols = Schema::hasColumn('stock_batches', 'recalled_at');
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $batchSelect = [
             'b.id',
@@ -1058,7 +1053,7 @@ class ReportsV2Controller
                 $q->whereNotNull('b.expiry_date')
                     ->orWhere('b.status', 'recalled');
             })
-            ->when($storeFilter, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('si.store_id', $storeFilter))
             ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
             ->orderByRaw('b.expiry_date ASC NULLS LAST')
             ->get($batchSelect);
@@ -1189,9 +1184,7 @@ class ReportsV2Controller
         $cashierId = trim((string) $request->query('cashier_id', ''));
         $paymentMode = strtolower(trim((string) $request->query('payment_mode', '')));
         $offlineOnly = filter_var($request->query('offline_only', false), FILTER_VALIDATE_BOOLEAN);
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $q = DB::table('sales as s')
             ->leftJoin('shifts as sh', 'sh.id', '=', 's.shift_id')
@@ -1204,7 +1197,7 @@ class ReportsV2Controller
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereNull('s.order_id')
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->when($cashierId !== '', fn ($q) => $q->whereRaw('COALESCE(s.cashier_id, sh.user_id) = ?', [$cashierId]))
             ->when($offlineOnly, fn ($q) => $q->whereNotNull('os.id'))
             ->when($paymentMode !== '', function ($sub) use ($paymentMode): void {
@@ -1232,7 +1225,7 @@ class ReportsV2Controller
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereNull('s.order_id')
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q2) => $q2->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q2) => $q2->whereIn('s.store_id', $storeFilter))
             ->when($cashierId !== '', fn ($q2) => $q2->whereRaw('COALESCE(s.cashier_id, sh.user_id) = ?', [$cashierId]))
             ->when($offlineOnly, fn ($q2) => $q2->whereNotNull('os.id'))
             ->when($paymentMode !== '', fn ($q2) => $q2->whereRaw('LOWER(sp.method) = ?', [$paymentMode]));
@@ -1359,9 +1352,7 @@ class ReportsV2Controller
 
         $channelFilter = strtolower(trim((string) $request->query('channel', 'all')));
         $groupBy = strtolower(trim((string) $request->query('group_by', 'date')));
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $baseQuery = DB::table('sales as s')
             ->leftJoin('orders as o', 'o.id', '=', 's.order_id')
@@ -1372,7 +1363,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $ctx->tenantId)
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->when($channelFilter !== 'all' && $channelFilter !== '', function ($q) use ($channelFilter) {
                 if ($channelFilter === 'pos') {
                     $q->whereNull('s.order_id');
@@ -1401,7 +1392,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $ctx->tenantId)
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereBetween('s.created_at', [$ctx->prevFrom, $ctx->prevTo])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->when($channelFilter !== 'all' && $channelFilter !== '', function ($q) use ($channelFilter) {
                 if ($channelFilter === 'pos') {
                     $q->whereNull('s.order_id');
@@ -1492,9 +1483,7 @@ class ReportsV2Controller
             return ApiResponse::error('auth.unauthorized', 'Tenant required.', 401);
         }
 
-        $storeFilter = (! empty($ctx->storeIds) && ($ctx->storeId !== null || $ctx->locationType !== 'all'))
-            ? $ctx->storeIds
-            : null;
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
 
         $q = DB::table('sale_lines as sl')
             ->join('sales as s', 's.id', '=', 'sl.sale_id')
@@ -1504,7 +1493,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $ctx->tenantId)
             ->where('s.status', '!=', 'voided')
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter));
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter));
 
         $groupExpr = match ($dimension) {
             'category' => "COALESCE(tc.name, 'Uncategorized')",
@@ -1585,7 +1574,7 @@ class ReportsV2Controller
             ->where('tenant_id', $tenantId)
             ->whereNotIn('status', ['voided', 'cancelled'])
             ->whereBetween('created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('store_id', $storeFilter))
             ->select(['total_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'created_at'])
             ->cursor();
 
@@ -1611,7 +1600,7 @@ class ReportsV2Controller
                 ->join('sales as s', 's.id', '=', 'cn.sale_id')
                 ->where('cn.tenant_id', $tenantId)
                 ->whereBetween('cn.created_at', [$from, $to])
-                ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                 ->select(['cn.id', 'cn.total_paise', 'cn.created_at'])
                 ->get();
 
@@ -1672,7 +1661,7 @@ class ReportsV2Controller
                     ->where('s.tenant_id', $tenantId)
                     ->whereNotIn('s.status', ['voided', 'cancelled'])
                     ->whereBetween('s.created_at', [$from, $to])
-                    ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                    ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                     ->groupBy('slb.sale_line_id')
                     ->selectRaw('slb.sale_line_id, SUM(slb.qty * COALESCE(sb.cost_paise, 0)) as fifo_cost_paise')
                     ->pluck('fifo_cost_paise', 'slb.sale_line_id')
@@ -1684,7 +1673,7 @@ class ReportsV2Controller
                 ->where('s.tenant_id', $tenantId)
                 ->whereNotIn('s.status', ['voided', 'cancelled'])
                 ->whereBetween('s.created_at', [$from, $to])
-                ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
                 ->select(['sl.id', 'sl.qty', DB::raw('COALESCE(sl.unit_cost_paise, si.cost_paise, 0) as unit_cost_paise')])
                 ->cursor();
 
@@ -1707,7 +1696,7 @@ class ReportsV2Controller
                 ->leftJoin('expense_categories as ec', 'ec.id', '=', 'e.expense_category_id')
                 ->where('e.tenant_id', $tenantId)
                 ->whereBetween('e.expense_date', [$fromStr, $toStr])
-                ->when($storeFilter, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
                 ->select(['e.amount_paise', 'e.expense_date', DB::raw("COALESCE(ec.name, 'General') as category")])
                 ->cursor();
 
@@ -1733,7 +1722,7 @@ class ReportsV2Controller
                 ->where('hp.tenant_id', $tenantId)
                 ->where('hp.status', 'paid')
                 ->whereBetween(DB::raw('COALESCE(hp.paid_at, hp.created_at)'), [$from, $to])
-                ->when($storeFilter, fn ($q) => $q->whereIn('he.store_id', $storeFilter))
+                ->when($storeFilter !== null, fn ($q) => $q->whereIn('he.store_id', $storeFilter))
                 ->sum('hp.net_pay_paise')
             : 0;
 
@@ -1747,7 +1736,7 @@ class ReportsV2Controller
             ->where('tenant_id', $tenantId)
             ->where('status', '!=', 'cancelled')
             ->whereBetween('created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('store_id', $storeFilter))
             ->select(['total_paise', 'order_tax_paise', 'discount_paise', 'shipping_paise', 'created_at'])
             ->cursor();
 
@@ -1766,7 +1755,7 @@ class ReportsV2Controller
         $prAgg = DB::table('purchase_returns')
             ->where('tenant_id', $tenantId)
             ->whereBetween('created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('store_id', $storeFilter))
             ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(amount_paise + tax_paise), 0) as total')
             ->first();
         $purchaseReturnCount = (int) ($prAgg->cnt ?? 0);
@@ -1778,7 +1767,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $tenantId)
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereBetween('s.created_at', [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('s.store_id', $storeFilter))
             ->selectRaw('COALESCE(SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END), 0) as total')
             ->value('total');
 
@@ -1786,7 +1775,7 @@ class ReportsV2Controller
             ->leftJoin('purchase_orders as po', 'po.id', '=', 'sp.purchase_order_id')
             ->where('sp.tenant_id', $tenantId)
             ->whereBetween(DB::raw('COALESCE(sp.paid_at, sp.created_at)'), [$from, $to])
-            ->when($storeFilter, fn ($q) => $q->whereIn('po.store_id', $storeFilter))
+            ->when($storeFilter !== null, fn ($q) => $q->whereIn('po.store_id', $storeFilter))
             ->sum('sp.amount_paise') + $expensesPaise + $payrollPaise;
 
         $grossProfitFifo = $netRevenuePaise - $cogsFifoPaise;
@@ -1873,8 +1862,9 @@ class ReportsV2Controller
             ->get(['id', 'name', 'code', 'location_role'])
             ->keyBy('id');
 
-        $targetStoreIds = ($ctx->storeId !== null || $ctx->locationType !== 'all')
-            ? $ctx->storeIds
+        $storeFilter = $this->resolveStoreFilter($request, $ctx);
+        $targetStoreIds = $storeFilter !== null
+            ? $storeFilter
             : $storesMap->keys()->map(fn ($id) => (string) $id)->all();
 
         $categoriesMap = DB::table('tenant_categories')->where('tenant_id', $tenantId)->pluck('name', 'id');
@@ -1917,7 +1907,7 @@ class ReportsV2Controller
             })
             ->where('si.tenant_id', $tenantId)
             ->whereNull('si.deleted_at')
-            ->when(! empty($targetStoreIds), fn ($q) => $q->whereIn('si.store_id', $targetStoreIds))
+            ->when($storeFilter !== null || ! empty($targetStoreIds), fn ($q) => $q->whereIn('si.store_id', $storeFilter !== null ? $storeFilter : $targetStoreIds))
             ->when($hasInvClassCol && in_array($classFilter, ['company_perishable', 'company_non_food'], true), fn ($q) => $q->where('si.inventory_classification', $classFilter))
             ->get($itemSelect);
 
@@ -2072,7 +2062,7 @@ class ReportsV2Controller
         $ledgerRows = DB::table('stock_ledger_entries as sle')
             ->where('sle.tenant_id', $tenantId)
             ->whereBetween('sle.occurred_at', [$ctx->from, $ctx->to])
-            ->when(! empty($targetStoreIds), fn ($q) => $q->whereIn('sle.store_id', $targetStoreIds))
+            ->when($storeFilter !== null || ! empty($targetStoreIds), fn ($q) => $q->whereIn('sle.store_id', $storeFilter !== null ? $storeFilter : $targetStoreIds))
             ->select([
                 'sle.store_item_id',
                 'sle.store_id',
@@ -2354,7 +2344,7 @@ class ReportsV2Controller
             ->where('s.tenant_id', $tenantId)
             ->whereNotIn('s.status', ['voided', 'cancelled'])
             ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
-            ->when(! empty($targetStoreIds), fn ($q) => $q->whereIn('s.store_id', $targetStoreIds))
+            ->when($storeFilter !== null || ! empty($targetStoreIds), fn ($q) => $q->whereIn('s.store_id', $storeFilter !== null ? $storeFilter : $targetStoreIds))
             ->select([
                 'sl.store_item_id',
                 'sl.description_snapshot',
@@ -2427,7 +2417,7 @@ class ReportsV2Controller
             ->where('po.tenant_id', $tenantId)
             ->where('po.status', '!=', 'cancelled')
             ->whereBetween('po.created_at', [$ctx->from, $ctx->to])
-            ->when(! empty($targetStoreIds), fn ($q) => $q->whereIn('po.store_id', $targetStoreIds))
+            ->when($storeFilter !== null || ! empty($targetStoreIds), fn ($q) => $q->whereIn('po.store_id', $storeFilter !== null ? $storeFilter : $targetStoreIds))
             ->select([
                 'po.id',
                 'po.supplier_id',
@@ -2574,5 +2564,33 @@ class ReportsV2Controller
                 'rows' => $purchasingRows,
             ],
         ]);
+    }
+
+    /**
+     * Resolve effective store IDs for the current actor and report filters (CRIT-08).
+     * Returns `null` ONLY for unrestricted (tenant-wide) actors with no explicit location filter.
+     * Returns a `list<string>` (including `[]` for 0-role fail-closed staff) for branch-scoped actors.
+     *
+     * @return list<string>|null
+     */
+    private function resolveStoreFilter(Request $request, ReportingContext $ctx): ?array
+    {
+        $assignedStoreIds = $request->user()
+            ? app(PermissionResolver::class)->assignedStoreIdsForRequest($request, $ctx->tenantId)
+            : null;
+
+        if ($assignedStoreIds !== null) {
+            if ($ctx->storeId !== null || $ctx->locationType !== 'all') {
+                return array_values(array_intersect($ctx->storeIds, $assignedStoreIds));
+            }
+
+            return array_values($assignedStoreIds);
+        }
+
+        if ($ctx->storeId !== null || $ctx->locationType !== 'all') {
+            return array_values($ctx->storeIds);
+        }
+
+        return null;
     }
 }

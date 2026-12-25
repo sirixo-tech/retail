@@ -404,7 +404,7 @@ Route::post('franchise-portal/stock-adjustments', [FranchiseController::class, '
 Route::post('franchise-portal/stock-adjust', [FranchiseController::class, 'adjustPortalStock'])->middleware(['idempotent:franchise.stock_adjust', 'deprecated:/api/v1/franchise-portal/stock-adjustments']);
 Route::post('auth/register-tenant', [AuthController::class, 'registerTenant'])->middleware(['throttle:login', 'deployment.saas']);
 Route::post('auth/email/verify', [AuthController::class, 'verifySignupEmail'])->middleware(['throttle:login', 'deployment.saas']);
-Route::post('auth/impersonation/accept', [ImpersonationController::class, 'accept'])->middleware('throttle:login');
+Route::post('auth/impersonation/accept', [ImpersonationController::class, 'accept'])->middleware(['auth', 'throttle:login']);
 
 Route::get('platform/plans', [PlanController::class, 'index'])->middleware('deployment.saas');
 Route::get('public/landing-cms', [BillingController::class, 'publicLandingCms']);
@@ -947,10 +947,10 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('stores/{store}/pos-bootstrap', [PosAppController::class, 'bootstrap'])->middleware('perm:pos.sell,pos.shift,pos.returns,pos.void,orders.view,orders.manage,catalog.view,catalog.manage,reports.view,settings.printer,devices.terminals,settings.manage');
         Route::get('stores/{store}/pos-sync-pulse', [PosAppController::class, 'syncPulse'])->middleware('perm:pos.sell,pos.shift,pos.returns,pos.void,orders.view,orders.manage,catalog.view,catalog.manage,reports.view,settings.printer,devices.terminals,settings.manage');
         Route::post('stores/{store}/pos/coupons/validate', [PosAppController::class, 'validateCoupon'])->middleware('perm:pos.sell');
-        Route::post('pos/staff-pin-login', [PosAppController::class, 'staffPinLogin'])->middleware('perm:pos.sell,pos.shift');
+        Route::post('pos/staff-pin-login', [PosAppController::class, 'staffPinLogin'])->middleware(['perm:pos.sell,pos.shift', 'throttle:5,1']);
         Route::post('pos/terminals/{terminal}/heartbeat', [PosAppController::class, 'terminalHeartbeat'])->middleware('perm:pos.sell,pos.shift,pos.returns,pos.void,orders.view,orders.manage,catalog.view,catalog.manage,reports.view,settings.printer,devices.terminals,settings.manage');
         Route::get('pos/terminals/{terminal}/security', [PosAppController::class, 'getTerminalSecurity'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.manage');
-        Route::patch('pos/terminals/{terminal}/security', [PosAppController::class, 'updateTerminalSecurity'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.manage');
+        Route::patch('pos/terminals/{terminal}/security', [PosAppController::class, 'updateTerminalSecurity'])->middleware(['perm:pos.sell,pos.shift,devices.terminals,settings.manage', 'throttle:20,1']);
         Route::post('pos/terminals/{terminal}/unpair-device', [PosAppController::class, 'unpairTerminalFromDevice'])->middleware('perm:pos.sell,pos.shift,devices.terminals,settings.printer,settings.manage');
         Route::post('pos-app/push-tokens', [PosAppController::class, 'registerPushToken'])->middleware('throttle:60,1');
         Route::delete('pos-app/push-tokens', [PosAppController::class, 'unregisterPushToken'])->middleware('throttle:60,1');
@@ -958,7 +958,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     // F-20: Paired POS/Kiosk TerminalDevice Sanctum token refresh with 60s grace window
     Route::post('pos/terminal/token/refresh', [TerminalController::class, 'refreshTerminalToken'])->middleware('throttle:30,1');
     Route::post('stores/{store}/demo-seed', [PosAppController::class, 'seedDemoCatalog'])->middleware('perm:catalog.manage,settings.manage,pos.sell');
-    Route::get('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'receiptSettings']);
+    Route::get('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'receiptSettings'])->middleware('perm:pos.sell,pos.shift,orders.view,settings.printer,storefront.manage,settings.manage');
     Route::put('stores/{store}/receipt', [StoreReceiptSettingsController::class, 'updateReceiptSettings'])->middleware('perm:settings.manage,settings.printer,storefront.manage,fashion.manage,loyalty.manage');
     Route::post('stores/{store}/online-store/media', [StoreReceiptSettingsController::class, 'uploadOnlineStoreMedia'])->middleware(['perm:storefront.manage,settings.manage,fashion.manage', 'module:online_store']);
     Route::post('stores/{store}/pos/dynamic-qr', [SaleController::class, 'posDynamicQr'])->middleware(['perm:pos.sell', 'module:pos']);
@@ -973,7 +973,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('stores/{store}/shifts/cash', [PosShiftController::class, 'cashMovement'])->middleware('perm:pos.shift,pos.sell');
         Route::post('stores/{store}/pos/quote', [SaleController::class, 'posQuote'])->middleware('perm:pos.sell');
         Route::post('stores/{store}/sales', [SaleController::class, 'sell'])->middleware(['perm:pos.sell', 'idempotent:pos.sale']);
-        Route::post('stores/{store}/pos/verify-pin', [SaleController::class, 'verifyPosPin'])->middleware('perm:pos.sell,pos.void,settings.manage');
+        Route::post('stores/{store}/pos/verify-pin', [SaleController::class, 'verifyPosPin'])->middleware(['perm:pos.sell,pos.void,settings.manage', 'throttle:5,1']);
         Route::get('stores/{store}/sales/find', [SaleController::class, 'findSale'])->middleware('perm:pos.sell,pos.returns,orders.view');
         Route::post('sales/{sale}/returns', [SaleController::class, 'returnSale'])->middleware(['perm:pos.returns', 'idempotent:pos.return']);
         Route::post('sales/{sale}/exchange', [SaleController::class, 'exchange'])->middleware(['perm:pos.returns', 'idempotent:pos.exchange']);
@@ -989,24 +989,24 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::post('stores/{store}/returns/{return}/print', [InvoicePdfController::class, 'printReturnCreditNote'])->middleware(['perm:pos.returns,orders.manage', 'module:pos,orders']);
     Route::middleware('module:customers')->group(function () {
         Route::get('customers', [CustomerController::class, 'index'])->middleware('perm:customers.view,pos.sell,orders.view,storefront.manage');
-        Route::post('customers', [CustomerController::class, 'store'])->middleware('perm:customers.view,pos.sell,orders.view');
-        Route::post('customers/import', [CustomerController::class, 'import'])->middleware('perm:customers.view');
+        Route::post('customers', [CustomerController::class, 'store'])->middleware('perm:customers.manage,pos.sell');
+        Route::post('customers/import', [CustomerController::class, 'import'])->middleware('perm:customers.manage');
         Route::get('customers/export', [CustomerController::class, 'export'])->middleware('perm:customers.view');
         Route::get('customers/deletion-requests', [CustomerDeletionRequestController::class, 'index'])->middleware('perm:customers.manage,customers.delete,settings.manage');
         Route::post('customers/deletion-requests/{request}/approve', [CustomerDeletionRequestController::class, 'approve'])->middleware('perm:customers.manage,customers.delete,settings.manage');
         Route::post('customers/deletion-requests/{request}/reject', [CustomerDeletionRequestController::class, 'reject'])->middleware('perm:customers.manage,customers.delete,settings.manage');
-        Route::put('customers/{customer}', [CustomerController::class, 'update'])->middleware('perm:customers.view,pos.sell');
-        Route::delete('customers/{customer}', [CustomerController::class, 'destroy'])->middleware('perm:customers.view');
+        Route::put('customers/{customer}', [CustomerController::class, 'update'])->middleware('perm:customers.manage');
+        Route::delete('customers/{customer}', [CustomerController::class, 'destroy'])->middleware('perm:customers.manage');
         Route::get('customers/{customer}/sales', [CustomerController::class, 'sales'])->middleware('perm:customers.view,pos.sell');
         Route::get('customers/{customer}', [CustomerController::class, 'show'])->middleware('perm:customers.view,pos.sell');
-        Route::post('customers/{customer}/addresses', [CustomerController::class, 'address'])->middleware('perm:customers.view,pos.sell');
-        Route::post('customers/{customer}/feedback', [CustomerController::class, 'feedback'])->middleware('perm:customers.view,pos.sell');
+        Route::post('customers/{customer}/addresses', [CustomerController::class, 'address'])->middleware('perm:customers.manage,pos.sell');
+        Route::post('customers/{customer}/feedback', [CustomerController::class, 'feedback'])->middleware('perm:customers.manage,pos.sell');
     });
     Route::middleware('module:customers,marketing')->group(function () {
         Route::get('segments', [CustomerController::class, 'segments'])->middleware('perm:customers.view,marketing.manage');
-        Route::post('segments', [CustomerController::class, 'storeSegment'])->middleware('perm:customers.view,marketing.manage');
+        Route::post('segments', [CustomerController::class, 'storeSegment'])->middleware('perm:customers.manage,marketing.manage');
         Route::get('segments/{segment}', [CustomerController::class, 'showSegment'])->middleware('perm:customers.view,marketing.manage');
-        Route::post('segments/{segment}/customers', [CustomerController::class, 'attachSegment'])->middleware('perm:customers.view,marketing.manage');
+        Route::post('segments/{segment}/customers', [CustomerController::class, 'attachSegment'])->middleware('perm:customers.manage,marketing.manage');
     });
     Route::get('staff', [StaffController::class, 'index'])->middleware('perm:staff.view,staff.manage');
     Route::post('staff', [StaffController::class, 'store'])->middleware('perm:staff.manage');

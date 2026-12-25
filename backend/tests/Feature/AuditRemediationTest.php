@@ -127,6 +127,26 @@ class AuditRemediationTest extends TestCase
             'display_name' => 'Alpha Cashier',
             'status' => 'active',
         ]);
+        $cashierRoleId = DB::table('roles')->where('tenant_id', $tenantA->id)->where('name', 'cashier')->value('id');
+        if (! $cashierRoleId) {
+            $cashierRoleId = (string) Str::uuid7();
+            DB::table('roles')->insert([
+                'id' => $cashierRoleId,
+                'tenant_id' => $tenantA->id,
+                'name' => 'cashier',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        DB::table('model_has_roles')->insert([
+            'id' => (string) Str::uuid7(),
+            'role_id' => $cashierRoleId,
+            'model_type' => User::class,
+            'model_id' => $user->id,
+            'tenant_id' => $tenantA->id,
+            'store_id' => $storeA->id,
+        ]);
         $this->insertOrder($tenantA->id, $storeA->id, 'ORD-A-ONLY');
         $this->insertOrder($tenantB->id, $storeB->id, 'ORD-B-SECRET');
 

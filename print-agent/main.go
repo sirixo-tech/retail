@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -87,10 +88,11 @@ type DiscoveredPrinter struct {
 }
 
 type AgentConfig struct {
-	DeviceToken string `json:"device_token,omitempty"`
-	CloudAPIURL string `json:"cloud_api_url,omitempty"`
-	AgentScope  string `json:"agent_scope,omitempty"`
-	AgentID     string `json:"agent_id,omitempty"`
+	DeviceToken    string   `json:"device_token,omitempty"`
+	CloudAPIURL    string   `json:"cloud_api_url,omitempty"`
+	AgentScope     string   `json:"agent_scope,omitempty"`
+	AgentID        string   `json:"agent_id,omitempty"`
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
 }
 
 type PendingAck struct {
@@ -535,6 +537,7 @@ type AgentState struct {
 	cloudAPIURL       string
 	agentScope        string
 	agentID           string
+	allowedOrigins    []string
 	cloudConnected    bool
 	pollerRunning     bool
 	pollerKey         string
@@ -605,6 +608,7 @@ func loadConfigFromDisk(path string) AgentConfig {
 	cfg.CloudAPIURL = strings.TrimRight(strings.TrimSpace(cfg.CloudAPIURL), "/")
 	cfg.AgentScope = strings.TrimSpace(cfg.AgentScope)
 	cfg.AgentID = strings.TrimSpace(cfg.AgentID)
+	cfg.AllowedOrigins = parseOriginList(cfg.AllowedOrigins)
 	return cfg
 }
 
@@ -675,6 +679,9 @@ func newAgentState() *AgentState {
 	if envAgentID := strings.TrimSpace(os.Getenv("AGENT_ID")); envAgentID != "" {
 		cfg.AgentID = envAgentID
 	}
+	if envOrigins := strings.TrimSpace(os.Getenv("SELFX_ALLOWED_ORIGINS")); envOrigins != "" {
+		cfg.AllowedOrigins = parseOriginList(append(cfg.AllowedOrigins, strings.Split(envOrigins, ",")...))
+	}
 
 	if cfg.AgentScope == "" {
 		cfg.AgentScope = "store"
@@ -702,6 +709,7 @@ func newAgentState() *AgentState {
 		cloudAPIURL:       cfg.CloudAPIURL,
 		agentScope:        cfg.AgentScope,
 		agentID:           cfg.AgentID,
+		allowedOrigins:    cfg.AllowedOrigins,
 		wakeCh:            make(chan struct{}, 1),
 		acks:              newAckQueue(pendingAcksPath),
 		workerPool:        newPrinterWorkerPool(),
@@ -719,10 +727,11 @@ func (s *AgentState) currentConfigLocked() AgentConfig {
 		agentID = fmt.Sprintf("agent-%s-%s", runtime.GOOS, s.fingerprint)
 	}
 	return AgentConfig{
-		DeviceToken: strings.TrimSpace(s.deviceToken),
-		CloudAPIURL: strings.TrimRight(strings.TrimSpace(s.cloudAPIURL), "/"),
-		AgentScope:  scope,
-		AgentID:     agentID,
+		DeviceToken:    strings.TrimSpace(s.deviceToken),
+		CloudAPIURL:    strings.TrimRight(strings.TrimSpace(s.cloudAPIURL), "/"),
+		AgentScope:     scope,
+		AgentID:        agentID,
+		AllowedOrigins: append([]string(nil), s.allowedOrigins...),
 	}
 }
 
@@ -925,19 +934,212 @@ func (s *AgentState) getCloudAPIURL() string {
 	return s.cloudAPIURL
 }
 
-func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Token, X-Agent-Token, X-Agent-Scope, X-Agent-Id, Accept")
+func (s *AgentState) getAllowedOrigins() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.allowedOrigins) == 0 {
+		return nil
+	}
+	out := make([]string, len(s.allowedOrigins))
+	copy(out, s.allowedOrigins)
+	return out
+}
+
+func (s *AgentState) addAllowedOrigins(entries []string) {
+	parsed := parseOriginList(entries)
+	if len(parsed) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.allowedOrigins = parseOriginList(append(s.allowedOrigins, parsed...))
+	s.mu.Unlock()
+}
+
+func parseOriginList(entries []string) []string {
+	seen := make(map[string]bool, len(entries))
+	out := make([]string, 0, len(entries))
+	for _, raw := range entries {
+		cleaned := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if cleaned == "" {
+			continue
+		}
+		key := strings.ToLower(cleaned)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cleaned)
+	}
+	return out
+}
+
+func isDevTokenBypassAllowed() bool {
+	v := strings.TrimSpace(os.Getenv("SELFX_ALLOW_DEV_TOKEN"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func normalizeOrigin(raw string) (scheme string, host string, canonical string, ok bool) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", false
+	}
+	host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", "", "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	if port != "" {
+		hostPort = hostPort + ":" + port
+	}
+	return scheme, host, scheme + "://" + hostPort, true
+}
+
+func isValidSubdomainOf(host, baseDomain string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	baseDomain = strings.ToLower(strings.TrimSpace(baseDomain))
+	suffix := "." + baseDomain
+	if !strings.HasSuffix(host, suffix) || len(host) <= len(suffix) {
+		return false
+	}
+	prefix := strings.TrimSuffix(host, suffix)
+	labels := strings.Split(prefix, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// isOriginAllowed validates an HTTP Origin or Cloud origin against the strict allowlist:
+//   - https://retail.sirixo.com and https://*.retail.sirixo.com
+//   - Local dev loopback origins (http(s)://localhost[:port], 127.0.0.1[:port], [::1][:port])
+//   - Configured cloud_api_url origin
+//   - Verified custom origins configured via --allowed-origins / SELFX_ALLOWED_ORIGINS / config.json
+func isOriginAllowed(rawOrigin string, s *AgentState) bool {
+	scheme, host, canonical, ok := normalizeOrigin(rawOrigin)
+	if !ok {
+		return false
+	}
+
+	// 1. Canonical SelfX / Sirixo Retail production origin & tenant subdomains
+	if scheme == "https" && (host == "retail.sirixo.com" || isValidSubdomainOf(host, "retail.sirixo.com")) {
+		return true
+	}
+
+	// 2. Local development / local dashboard origins
+	if (scheme == "http" || scheme == "https") && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		return true
+	}
+
+	if s != nil {
+		// 3. Configured cloud_api_url origin
+		if cloudURL := s.getCloudAPIURL(); cloudURL != "" {
+			if _, _, cloudCanon, cOK := normalizeOrigin(cloudURL); cOK && canonical == cloudCanon {
+				return true
+			}
+		}
+
+		// 4. Explicitly configured custom allowed origins (--allowed-origins / SELFX_ALLOWED_ORIGINS / config.json)
+		for _, entry := range s.getAllowedOrigins() {
+			lowerEntry := strings.ToLower(strings.TrimRight(strings.TrimSpace(entry), "/"))
+			if strings.HasPrefix(lowerEntry, "https://*.") {
+				base := strings.TrimPrefix(lowerEntry, "https://*.")
+				if scheme == "https" && base != "" && (host == base || isValidSubdomainOf(host, base)) {
+					return true
+				}
+				continue
+			}
+			if _, _, entryCanon, eOK := normalizeOrigin(entry); eOK && canonical == entryCanon {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func isValidBridgeHostHeader(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return true
+	}
+	if splitHost, _, err := net.SplitHostPort(h); err == nil {
+		h = splitHost
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func applyStrictCORS(w http.ResponseWriter, r *http.Request, s *AgentState, methods, headers string, enforceLoopbackHost bool) bool {
+	if enforceLoopbackHost && !isValidBridgeHostHeader(r.Host) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: invalid Host header"})
+		return true
+	}
+
+	w.Header().Add("Vary", "Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if !isOriginAllowed(origin, s) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: origin not allowed"})
+			return true
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", methods)
+		w.Header().Set("Access-Control-Allow-Headers", headers)
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 		if r.Header.Get("Access-Control-Request-Private-Network") != "" {
 			w.Header().Add("Vary", "Access-Control-Request-Private-Network")
 		}
+	} else {
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		if r.Header.Get("Access-Control-Request-Private-Network") != "" {
+			w.Header().Add("Vary", "Access-Control-Request-Private-Network")
+		}
+	}
 
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return true
+	}
+	return false
+}
+
+func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if applyStrictCORS(
+			w,
+			r,
+			state,
+			"GET, POST, PUT, DELETE, OPTIONS",
+			"Content-Type, Authorization, X-Device-Token, X-Agent-Token, X-Agent-Scope, X-Agent-Id, Accept",
+			true,
+		) {
 			return
 		}
 		next(w, r)
@@ -1013,6 +1215,10 @@ func handlePair(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
 		return
 	}
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: localhost access required"})
+		return
+	}
 
 	var req struct {
 		DeviceToken string `json:"device_token"`
@@ -1031,6 +1237,16 @@ func handlePair(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var validatedCloudURL string
+	if rawCloud := strings.TrimSpace(req.CloudAPIURL); rawCloud != "" {
+		validURL, err := validateHandoffCloudURLForState(rawCloud, state)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		validatedCloudURL = validURL
+	}
+
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
@@ -1042,8 +1258,8 @@ func handlePair(w http.ResponseWriter, r *http.Request) {
 		state.deviceToken = token
 		state.authorizedTokens[token] = true
 	}
-	if cloudURL := strings.TrimRight(strings.TrimSpace(req.CloudAPIURL), "/"); cloudURL != "" {
-		state.cloudAPIURL = cloudURL
+	if validatedCloudURL != "" {
+		state.cloudAPIURL = validatedCloudURL
 	}
 	if scope := firstNonEmpty(req.AgentScope, req.Scope); scope != "" {
 		state.agentScope = scope
@@ -1112,7 +1328,7 @@ func handlePrint(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 
-	// 1. Token validation
+	// 1. Token validation (constant-time match; selfx_dev_ bypass disabled by default unless SELFX_ALLOW_DEV_TOKEN=1)
 	token := strings.TrimSpace(r.Header.Get("X-Device-Token"))
 	if token == "" {
 		auth := r.Header.Get("Authorization")
@@ -1121,14 +1337,12 @@ func handlePrint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	state.mu.RLock()
-	hasTokens := len(state.authorizedTokens) > 0
-	isAuthed := state.authorizedTokens[token] || (token != "" && strings.HasPrefix(token, "selfx_dev_"))
-	spoolDir := state.spoolDir
-	state.mu.RUnlock()
+	isAuthed := state.constantTimeTokenMatch(token) ||
+		(isDevTokenBypassAllowed() && token != "" && strings.HasPrefix(token, "selfx_dev_"))
+	spoolDir := state.getSpoolDir()
 
-	if hasTokens && !isAuthed {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized: invalid device token"})
+	if !isAuthed {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized: invalid or missing device token"})
 		return
 	}
 
@@ -1240,7 +1454,11 @@ func handlePrint(w http.ResponseWriter, r *http.Request) {
 		if req.JobID != "" {
 			res["job_id"] = req.JobID
 		}
-		writeJSON(w, http.StatusBadGateway, res)
+		statusCode := http.StatusBadGateway
+		if errors.Is(dispatchErr, errBlockedTarget) {
+			statusCode = http.StatusForbidden
+		}
+		writeJSON(w, statusCode, res)
 		return
 	}
 
@@ -1295,9 +1513,21 @@ func handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
 		return
 	}
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: localhost access required"})
+		return
+	}
+
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if !strings.Contains(ct, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return
+	}
 
 	var req struct {
 		Code        string `json:"code"`
+		Nonce       string `json:"nonce"`
+		State       string `json:"state"`
 		DeviceToken string `json:"device_token"`
 		CloudAPIURL string `json:"cloud_api_url"`
 		AgentScope  string `json:"agent_scope"`
@@ -1310,19 +1540,46 @@ func handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := strings.TrimSpace(req.DeviceToken)
-	if token == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing device_token"})
+	if token == "" || (len(token) < 12 && !isDevTokenBypassAllowed()) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing or invalid device_token"})
+		return
+	}
+
+	var validatedCloudURL string
+	if rawCloud := strings.TrimSpace(req.CloudAPIURL); rawCloud != "" {
+		validURL, err := validateHandoffCloudURLForState(rawCloud, state)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		validatedCloudURL = validURL
+	}
+
+	// CSRF / pairing protection: require either a trusted browser Origin (already validated by corsMiddleware)
+	// OR a non-empty cryptographic nonce/state/code OR a direct local CLI call carrying a valid cloud_api_url.
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	nonce := firstNonEmpty(req.Nonce, req.State, req.Code)
+	if origin == "" && nonce == "" && validatedCloudURL == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: trusted origin, pairing nonce/state, or cloud_api_url required"})
 		return
 	}
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
+	if reqCode := strings.TrimSpace(req.Code); reqCode != "" && state.activePairCode != "" {
+		if time.Now().After(state.pairExpiresAt) || reqCode != state.activePairCode {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or expired pairing code"})
+			return
+		}
+		state.activePairCode = ""
+	}
+
 	state.authorizedTokens[token] = true
 	state.deviceToken = token
 
-	if cloudURL := strings.TrimRight(strings.TrimSpace(req.CloudAPIURL), "/"); cloudURL != "" {
-		state.cloudAPIURL = cloudURL
+	if validatedCloudURL != "" {
+		state.cloudAPIURL = validatedCloudURL
 	}
 	if scope := firstNonEmpty(req.AgentScope, req.Scope); scope != "" {
 		state.agentScope = scope
@@ -1589,11 +1846,13 @@ func main() {
 	var relayAddr string
 	var port string
 	var configPath string
+	var allowedOriginsFlag string
 	fs.BoolVar(&serviceMode, "service", false, "Run as a native Windows Service under SCM")
 	fs.StringVar(&serviceName, "service-name", "SelfXPrintAgent", "Windows SCM service name")
 	fs.StringVar(&relayAddr, "relay-addr", resolveDefaultRelayAddr(), `Local LAN Relay & status dashboard address (e.g. "127.0.0.1:19100", "0.0.0.0:19100", or "off")`)
 	fs.StringVar(&port, "port", resolveListenPort(), "Local bridge listen port (default 27182)")
 	fs.StringVar(&configPath, "config", "", "Explicit path to config.json (overrides SELFX_CONFIG_PATH)")
+	fs.StringVar(&allowedOriginsFlag, "allowed-origins", "", "Comma-separated extra allowed browser/cloud origins (e.g. https://pos.mybrand.com)")
 	if err := fs.Parse(daemonArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printCLIUsage(os.Stdout)
@@ -1605,6 +1864,9 @@ func main() {
 	if strings.TrimSpace(configPath) != "" {
 		_ = os.Setenv("SELFX_CONFIG_PATH", strings.TrimSpace(configPath))
 		state = newAgentState()
+	}
+	if strings.TrimSpace(allowedOriginsFlag) != "" {
+		state.addAllowedOrigins(strings.Split(allowedOriginsFlag, ","))
 	}
 
 	handled, svcErr := runAsWindowsService(serviceName, serviceMode, func(ctx context.Context) error {
@@ -1860,8 +2122,22 @@ func extractPairCodeResponse(raw []byte) string {
 }
 
 func isValidHTTPURL(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if scheme == "https" {
+		return true
+	}
+	if scheme == "http" {
+		return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	}
+	return false
 }
 
 func applyAndVerifyConfig(cloudURL, token, scope, agentID string, verify bool, stdout io.Writer) error {

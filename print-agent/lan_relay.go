@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -140,18 +141,16 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func relayCorsMiddleware(next http.HandlerFunc) http.HandlerFunc {
+func relayCorsMiddlewareForState(s *AgentState, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agent-Token, X-Device-Token, Accept")
-		w.Header().Set("Access-Control-Allow-Private-Network", "true")
-		w.Header().Set("Access-Control-Max-Age", "86400")
-		if r.Header.Get("Access-Control-Request-Private-Network") != "" {
-			w.Header().Add("Vary", "Access-Control-Request-Private-Network")
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+		if applyStrictCORS(
+			w,
+			r,
+			s,
+			"GET, POST, OPTIONS",
+			"Content-Type, Authorization, X-Agent-Token, X-Device-Token, Accept",
+			false,
+		) {
 			return
 		}
 		next(w, r)
@@ -161,32 +160,32 @@ func relayCorsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 // newLanRelayHandler constructs the HTTP mux for the embedded Local LAN Relay & Status Dashboard.
 func newLanRelayHandler(s *AgentState) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
 		handleRelayDashboard(w, r)
 	}))
-	mux.HandleFunc("/status", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/status", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayStatus(w, r, s)
 	}))
-	mux.HandleFunc("/health", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/health", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayStatus(w, r, s)
 	}))
-	mux.HandleFunc("/pause", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/pause", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayPauseResume(w, r, s, true)
 	}))
-	mux.HandleFunc("/resume", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/resume", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayPauseResume(w, r, s, false)
 	}))
-	mux.HandleFunc("/handoff", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/handoff", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleHandoff(w, r, s)
 	}))
-	mux.HandleFunc("/connect-local", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/connect-local", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayConnectLocal(w, r, s)
 	}))
-	mux.HandleFunc("/print", relayCorsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/print", relayCorsMiddlewareForState(s, func(w http.ResponseWriter, r *http.Request) {
 		handleRelayPrint(w, r, s)
 	}))
 	return mux
@@ -376,7 +375,11 @@ func handleRelayPrint(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	if dispatchErr != nil {
 		s.recordPrintOutcome("lan_relay", target.JobID, targetSummary, "", false, len(finalBytes), durationMs, dispatchErr.Error())
 		log.Printf("[LANRelay] Print failed (target=%s, %dms): %v", targetSummary, durationMs, dispatchErr)
-		writeJSON(w, http.StatusBadGateway, map[string]interface{}{
+		statusCode := http.StatusBadGateway
+		if errors.Is(dispatchErr, errBlockedTarget) {
+			statusCode = http.StatusForbidden
+		}
+		writeJSON(w, statusCode, map[string]interface{}{
 			"status":      "failed",
 			"error":       dispatchErr.Error(),
 			"duration_ms": durationMs,
@@ -445,7 +448,7 @@ func handleRelayConnectLocal(w http.ResponseWriter, r *http.Request, s *AgentSta
 		scope = firstNonEmpty(r.FormValue("agent_scope"), r.FormValue("scope"), "store")
 	}
 
-	cloudURL, err := validateHandoffCloudURL(rawCloud)
+	cloudURL, err := validateHandoffCloudURLForState(rawCloud, s)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -524,6 +527,9 @@ func handleRelayDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	_, _ = io.WriteString(w, lanRelayDashboardHTML)
 }
 

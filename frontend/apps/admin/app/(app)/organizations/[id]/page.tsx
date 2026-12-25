@@ -261,7 +261,7 @@ export default function OrganizationDetailPage() {
       const res = await api<{ data: { ticket: string } }>(`/api/v1/platform/tenants/${org.id}/impersonate`, {
         method: "POST",
       });
-      window.location.href = resolveConsolePath(`/impersonate?ticket=${encodeURIComponent(res.data.ticket)}`);
+      window.location.href = resolveConsolePath(`/impersonate#ticket=${encodeURIComponent(res.data.ticket)}`);
     } catch (err) {
       notify.error(extractApiError(err, "Impersonation failed.").message);
       setBusyAction(null);

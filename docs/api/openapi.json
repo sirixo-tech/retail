@@ -7744,8 +7744,15 @@
                     "Authentication"
                 ],
                 "summary": "Accept (Impersonation)",
-                "description": "Processes or creates `/api/v1/auth/impersonation/accept` under Authentication (`ImpersonationController@accept`). Public endpoint (no authentication required).",
-                "security": [],
+                "description": "Processes or creates `/api/v1/auth/impersonation/accept` under Authentication (`ImpersonationController@accept`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "Successful response envelope",
@@ -7753,6 +7760,26 @@
                             "application/json": {
                                 "schema": {
                                     "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
                                 }
                             }
                         }
@@ -19064,7 +19091,7 @@
                     "Customers"
                 ],
                 "summary": "Store (Customer)",
-                "description": "Processes or creates `/api/v1/customers` under Customers (`CustomerController@store`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, pos.sell, orders.view.",
+                "description": "Processes or creates `/api/v1/customers` under Customers (`CustomerController@store`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage, pos.sell.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -19177,9 +19204,8 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
-                    "pos.sell",
-                    "orders.view"
+                    "customers.manage",
+                    "pos.sell"
                 ],
                 "x-rate-limit": "api"
             }
@@ -19554,7 +19580,7 @@
                     "Customers"
                 ],
                 "summary": "Import (Customer)",
-                "description": "Processes or creates `/api/v1/customers/import` under Customers (`CustomerController@import`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view.",
+                "description": "Processes or creates `/api/v1/customers/import` under Customers (`CustomerController@import`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -19632,7 +19658,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view"
+                    "customers.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -19722,7 +19748,7 @@
                     "Customers"
                 ],
                 "summary": "Update (Customer)",
-                "description": "Updates `/api/v1/customers/{customer}` under Customers (`CustomerController@update`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, pos.sell.",
+                "description": "Updates `/api/v1/customers/{customer}` under Customers (`CustomerController@update`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -19845,8 +19871,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
-                    "pos.sell"
+                    "customers.manage"
                 ],
                 "x-rate-limit": "api"
             },
@@ -19856,7 +19881,7 @@
                     "Customers"
                 ],
                 "summary": "Destroy (Customer)",
-                "description": "Removes or revokes `/api/v1/customers/{customer}` under Customers (`CustomerController@destroy`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view.",
+                "description": "Removes or revokes `/api/v1/customers/{customer}` under Customers (`CustomerController@destroy`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -19923,7 +19948,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view"
+                    "customers.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -19935,7 +19960,7 @@
                     "Customers"
                 ],
                 "summary": "Address (Customer)",
-                "description": "Processes or creates `/api/v1/customers/{customer}/addresses` under Customers (`CustomerController@address`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, pos.sell.",
+                "description": "Processes or creates `/api/v1/customers/{customer}/addresses` under Customers (`CustomerController@address`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage, pos.sell.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -20037,7 +20062,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
+                    "customers.manage",
                     "pos.sell"
                 ],
                 "x-rate-limit": "api"
@@ -20050,7 +20075,7 @@
                     "Customers"
                 ],
                 "summary": "Feedback (Customer)",
-                "description": "Processes or creates `/api/v1/customers/{customer}/feedback` under Customers (`CustomerController@feedback`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, pos.sell.",
+                "description": "Processes or creates `/api/v1/customers/{customer}/feedback` under Customers (`CustomerController@feedback`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage, pos.sell.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -20144,7 +20169,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
+                    "customers.manage",
                     "pos.sell"
                 ],
                 "x-rate-limit": "api"
@@ -28075,6 +28100,20 @@
                                             "null"
                                         ]
                                     },
+                                    "map_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
+                                    "logo_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
                                     "territory_name": {
                                         "type": [
                                             "string",
@@ -28599,6 +28638,13 @@
                                             "null"
                                         ],
                                         "format": "date"
+                                    },
+                                    "logo_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
                                     },
                                     "proofs": {
                                         "type": [
@@ -29586,6 +29632,13 @@
                                         ]
                                     },
                                     "map_url": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    },
+                                    "logo_url": {
                                         "type": [
                                             "string",
                                             "null"
@@ -68119,7 +68172,7 @@
                     "pos.sell",
                     "pos.shift"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "5,1"
             }
         },
         "/api/v1/pos/terminal/token/refresh": {
@@ -68523,7 +68576,7 @@
                     "devices.terminals",
                     "settings.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "20,1"
             }
         },
         "/api/v1/pos/terminals/{terminal}/unpair-device": {
@@ -81792,6 +81845,20 @@
                                         ],
                                         "maxLength": 80
                                     },
+                                    "tracking_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 128
+                                    },
+                                    "token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 128
+                                    },
                                     "phone": {
                                         "type": [
                                             "string",
@@ -91617,7 +91684,7 @@
                     "Segments"
                 ],
                 "summary": "Store segment (Customer)",
-                "description": "Processes or creates `/api/v1/segments` under Segments (`CustomerController@storeSegment`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, marketing.manage.",
+                "description": "Processes or creates `/api/v1/segments` under Segments (`CustomerController@storeSegment`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage, marketing.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -91695,7 +91762,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
+                    "customers.manage",
                     "marketing.manage"
                 ],
                 "x-rate-limit": "api"
@@ -91787,7 +91854,7 @@
                     "Segments"
                 ],
                 "summary": "Attach segment (Customer)",
-                "description": "Processes or creates `/api/v1/segments/{segment}/customers` under Segments (`CustomerController@attachSegment`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.view, marketing.manage.",
+                "description": "Processes or creates `/api/v1/segments/{segment}/customers` under Segments (`CustomerController@attachSegment`). Requires authenticated Bearer token or session cookie. Required tenant permissions: customers.manage, marketing.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -91874,7 +91941,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "customers.view",
+                    "customers.manage",
                     "marketing.manage"
                 ],
                 "x-rate-limit": "api"
@@ -100491,7 +100558,7 @@
                     "pos.void",
                     "settings.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "5,1"
             }
         },
         "/api/v1/stores/{store}/price-check": {
@@ -101577,7 +101644,7 @@
                     "Stores & Warehouses"
                 ],
                 "summary": "Receipt settings (Store Receipt Settings)",
-                "description": "Retrieves `/api/v1/stores/{store}/receipt` under Stores & Warehouses (`StoreReceiptSettingsController@receiptSettings`). Requires authenticated Bearer token or session cookie.",
+                "description": "Retrieves `/api/v1/stores/{store}/receipt` under Stores & Warehouses (`StoreReceiptSettingsController@receiptSettings`). Requires authenticated Bearer token or session cookie. Required tenant permissions: pos.sell, pos.shift, orders.view, settings.printer, storefront.manage, settings.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -101642,6 +101709,14 @@
                     {
                         "$ref": "#/components/parameters/XStoreIdHeader"
                     }
+                ],
+                "x-permissions": [
+                    "pos.sell",
+                    "pos.shift",
+                    "orders.view",
+                    "settings.printer",
+                    "storefront.manage",
+                    "settings.manage"
                 ],
                 "x-rate-limit": "api"
             },

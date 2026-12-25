@@ -9,6 +9,7 @@ use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -53,10 +54,15 @@ class RequirePermission
             }
         }
 
-        $routeStore = $request->route('store') ?? $request->route('storeId');
+        $routeStore = $request->route('store')
+            ?? $request->route('storeId')
+            ?? $request->route('warehouse')
+            ?? $request->route('warehouseId');
         $routeStoreId = $routeStore instanceof Store
             ? (string) $routeStore->id
             : (is_string($routeStore) && trim($routeStore) !== '' ? trim($routeStore) : null);
+
+        $explicitTargets = $this->extractExplicitStoreTargets($request, $routeStoreId);
 
         $tokenStoreId = $request->attributes->get('token_store_id');
         $tokenTenantId = $request->attributes->get('token_tenant_id');
@@ -80,13 +86,17 @@ class RequirePermission
                 403,
             );
         }
-        if (is_string($tokenStoreId) && $tokenStoreId !== '' && $routeStoreId !== null && $tokenStoreId !== $routeStoreId) {
-            return ApiResponse::error(
-                'permission.branch_denied',
-                'This device token is scoped to a different store branch.',
-                403,
-                ['store_id' => $routeStoreId],
-            );
+        if (is_string($tokenStoreId) && $tokenStoreId !== '') {
+            foreach ($explicitTargets as $targetRef) {
+                if (strtoupper($targetRef) === 'ALL' || $targetRef !== $tokenStoreId) {
+                    return ApiResponse::error(
+                        'permission.branch_denied',
+                        'This device token is scoped to a different store branch.',
+                        403,
+                        ['store_id' => $targetRef],
+                    );
+                }
+            }
         }
 
         $effectiveRequired = $required;
@@ -112,29 +122,20 @@ class RequirePermission
             ?: ($hasSession ? ($request->session()->get('active_store_id') ?: null) : null);
         $isImpersonating = $hasSession && (bool) $request->session()->get('impersonator_id');
 
-        // Branch-scoped staff AuthZ (AUTHZ-02): if a non-owner staff member's role assignments
-        // are pinned to specific branches (`model_has_roles.store_id IS NOT NULL`), block cross-branch access.
-        if (! $isImpersonating && $routeStoreId !== null && ! (method_exists($user, 'isPlatform') && $user->isPlatform())) {
-            $roleName = $this->resolver->roleForUser((string) $user->id, (string) $tenantId);
-            if (! in_array($roleName, ['owner', 'platform'], true)) {
-                $assignedBranches = DB::table('model_has_roles')
-                    ->where('model_id', (string) $user->id)
-                    ->where('tenant_id', (string) $tenantId)
-                    ->pluck('store_id');
-
-                $hasTenantWideRole = $assignedBranches->contains(fn ($s) => $s === null || $s === '');
-                $explicitBranches = $assignedBranches
-                    ->filter(fn ($s) => is_string($s) && $s !== '')
-                    ->values()
-                    ->all();
-
-                if (! $hasTenantWideRole && $explicitBranches !== [] && ! in_array($routeStoreId, $explicitBranches, true)) {
-                    return ApiResponse::error(
-                        'permission.branch_denied',
-                        'You do not have permission to access this store branch.',
-                        403,
-                        ['store_id' => $routeStoreId],
-                    );
+        // Branch-scoped staff AuthZ (AUTHZ-02 / CRIT-08): inspect route {store}/{warehouse}
+        // AND explicit query/body store_id / warehouse_id / branch_id (including store_id=ALL).
+        if (! $isImpersonating && $explicitTargets !== [] && ! (method_exists($user, 'isPlatform') && $user->isPlatform())) {
+            $assignedBranches = $this->resolver->allowedStoreIds($user, (string) $tenantId, false);
+            if ($assignedBranches !== null) {
+                foreach ($explicitTargets as $targetRef) {
+                    if (! $this->isTargetAllowedForBranches((string) $tenantId, $targetRef, $assignedBranches)) {
+                        return ApiResponse::error(
+                            'permission.branch_denied',
+                            'You do not have permission to access this store branch.',
+                            403,
+                            ['store_id' => $targetRef],
+                        );
+                    }
                 }
             }
         }
@@ -155,5 +156,74 @@ class RequirePermission
         }
 
         return $next($request);
+    }
+
+    /**
+     * Collect all explicitly supplied store/warehouse identifiers from route, query, and body.
+     *
+     * @return list<string>
+     */
+    private function extractExplicitStoreTargets(Request $request, ?string $routeStoreId): array
+    {
+        $targets = [];
+        if ($routeStoreId !== null && $routeStoreId !== '') {
+            $targets[] = $routeStoreId;
+        }
+
+        foreach (['store_id', 'warehouse_id', 'branch_id'] as $param) {
+            $qVal = $request->query($param);
+            if (is_string($qVal) && trim($qVal) !== '') {
+                $targets[] = trim($qVal);
+            }
+
+            if (! $request->isMethod('GET') && ! $request->isMethod('HEAD')) {
+                $bVal = $request->input($param);
+                if (is_string($bVal) && trim($bVal) !== '') {
+                    $targets[] = trim($bVal);
+                }
+            }
+        }
+
+        return array_values(array_unique($targets));
+    }
+
+    /**
+     * Check whether an explicit store/warehouse target is permitted for a branch-scoped user.
+     * Rejects `ALL` and any store/warehouse outside `$assignedBranches`.
+     *
+     * @param  list<string>  $assignedBranches
+     */
+    private function isTargetAllowedForBranches(string $tenantId, string $targetRef, array $assignedBranches): bool
+    {
+        $trimmed = trim($targetRef);
+        if ($trimmed === '') {
+            return true;
+        }
+
+        if ($assignedBranches === [] || strtoupper($trimmed) === 'ALL') {
+            return false;
+        }
+
+        if (Str::isUuid($trimmed)) {
+            return in_array($trimmed, $assignedBranches, true);
+        }
+
+        // Non-UUID store identifier (e.g. branch code, name, or public_slug)
+        $matchedIds = DB::table('stores')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($trimmed): void {
+                $q->where('code', $trimmed)
+                    ->orWhere('name', $trimmed)
+                    ->orWhere('public_slug', $trimmed);
+            })
+            ->pluck('id')
+            ->map(static fn ($id): string => (string) $id)
+            ->all();
+
+        if ($matchedIds === []) {
+            return false;
+        }
+
+        return array_intersect($matchedIds, $assignedBranches) !== [];
     }
 }

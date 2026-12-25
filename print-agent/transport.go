@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -27,7 +30,178 @@ var (
 	escposKickMarker = []byte{0x1B, 0x70}
 )
 
-var errNoLocalTarget = errors.New("no local printer target configured")
+var (
+	errNoLocalTarget = errors.New("no local printer target configured")
+	errBlockedTarget = errors.New("blocked printer target")
+
+	unixDevicePathRe    = regexp.MustCompile(`^/dev/(usb/lp[0-9]+|lp[0-9]+|ttyUSB[0-9]+|ttyACM[0-9]+)$`)
+	windowsDevicePathRe = regexp.MustCompile(`(?i)^(COM[0-9]+|LPT[0-9]+|\\\\\.\\(COM[0-9]+|LPT[0-9]+|USB[0-9]+))$`)
+
+	// Internal test-only hooks (always false/nil in production binaries).
+	allowLoopbackTCPForTesting    bool
+	testAllowedDevicePathOverride func(string) bool
+)
+
+// validateUnixDevicePathString checks that raw is a clean allowlisted Unix printer device path
+// (rejecting path traversal, NUL bytes, and any path outside /dev/{usb/lp*,lp*,ttyUSB*,ttyACM*}).
+func validateUnixDevicePathString(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty device_path", errBlockedTarget)
+	}
+	if strings.ContainsRune(trimmed, '\x00') || strings.Contains(trimmed, "..") || strings.ContainsRune(trimmed, '\\') {
+		return "", fmt.Errorf("%w: invalid unix device_path %q", errBlockedTarget, raw)
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(trimmed))
+	if !unixDevicePathRe.MatchString(cleaned) {
+		return "", fmt.Errorf("%w: unix device_path %q is not in allowlist (/dev/usb/lp*, /dev/lp*, /dev/ttyUSB*, /dev/ttyACM*)", errBlockedTarget, raw)
+	}
+	return cleaned, nil
+}
+
+// validateWindowsDevicePathString checks that raw is a clean allowlisted Windows printer device path
+// (COM*, LPT*, \\.\COM*, \\.\LPT*, \\.\USB*) and never an arbitrary filesystem path.
+func validateWindowsDevicePathString(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty device_path", errBlockedTarget)
+	}
+	if strings.ContainsRune(trimmed, '\x00') || strings.Contains(trimmed, "..") || strings.ContainsRune(trimmed, '/') {
+		return "", fmt.Errorf("%w: invalid windows device_path %q", errBlockedTarget, raw)
+	}
+	if !windowsDevicePathRe.MatchString(trimmed) {
+		return "", fmt.Errorf("%w: windows device_path %q is not in allowlist (COM*, LPT*, \\\\.\\COM*, \\\\.\\LPT*, \\\\.\\USB*)", errBlockedTarget, raw)
+	}
+	return trimmed, nil
+}
+
+func isBlockedPrinterIP(ip net.IP) (string, bool) {
+	if ip == nil {
+		return "invalid IP address", true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if ip4[0] == 0 {
+			return "unspecified IPv4 address (0.0.0.0/8)", true
+		}
+		if ip4[0] == 127 {
+			if allowLoopbackTCPForTesting {
+				return "", false
+			}
+			return "loopback IPv4 address (127.0.0.0/8)", true
+		}
+		if ip4[0] == 169 && ip4[1] == 254 {
+			return "link-local / cloud metadata IPv4 address (169.254.0.0/16)", true
+		}
+		if ip4[0] >= 224 {
+			return "multicast or reserved IPv4 address", true
+		}
+		return "", false
+	}
+
+	if ip.IsUnspecified() {
+		return "unspecified IPv6 address (::)", true
+	}
+	if ip.IsLoopback() {
+		if allowLoopbackTCPForTesting {
+			return "", false
+		}
+		return "loopback IPv6 address (::1)", true
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return "link-local IPv6 address (fe80::/10)", true
+	}
+	if ip.IsMulticast() {
+		return "multicast IPv6 address", true
+	}
+	// Block IPv4-compatible IPv6 prefix ::/96 (bytes 0..11 all zero)
+	allZeroPrefix := true
+	for i := 0; i < 12; i++ {
+		if ip[i] != 0 {
+			allZeroPrefix = false
+			break
+		}
+	}
+	if allZeroPrefix {
+		return "reserved IPv4-compatible IPv6 address", true
+	}
+	return "", false
+}
+
+func isAllowedTCPPrinterPort(port int) bool {
+	return port == 515 || port == 631 || (port >= 1024 && port <= 65535)
+}
+
+// validateTCPPrinterTarget validates a TCP printer target before dialing to block SSRF
+// against loopback, link-local / cloud metadata (169.254.0.0/16, fe80::/10), unspecified (0.0.0.0, ::),
+// and disallowed privileged ports.
+func validateTCPPrinterTarget(ip, port string) (string, error) {
+	hostPort := resolveTCPHostPort(ip, port)
+	host, resolvedPort, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid TCP target %q", errBlockedTarget, hostPort)
+	}
+
+	portNum, pErr := strconv.Atoi(strings.TrimSpace(resolvedPort))
+	if pErr != nil || !isAllowedTCPPrinterPort(portNum) {
+		return "", fmt.Errorf("%w: tcp port %q is not allowed (permitted: 515, 631, or 1024-65535)", errBlockedTarget, resolvedPort)
+	}
+
+	cleanHost := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if cleanHost == "" || strings.ContainsAny(cleanHost, " \t\r\n/@?#\\") {
+		return "", fmt.Errorf("%w: invalid tcp host %q", errBlockedTarget, host)
+	}
+
+	switch cleanHost {
+	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data":
+		return "", fmt.Errorf("%w: cloud metadata host %q is not allowed", errBlockedTarget, host)
+	case "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback":
+		if !allowLoopbackTCPForTesting {
+			return "", fmt.Errorf("%w: loopback host %q is not allowed", errBlockedTarget, host)
+		}
+	}
+	if !allowLoopbackTCPForTesting && (strings.HasSuffix(cleanHost, ".localhost") || strings.HasSuffix(cleanHost, ".localdomain")) {
+		return "", fmt.Errorf("%w: loopback host %q is not allowed", errBlockedTarget, host)
+	}
+
+	if parsedIP := net.ParseIP(cleanHost); parsedIP != nil {
+		if reason, blocked := isBlockedPrinterIP(parsedIP); blocked {
+			return "", fmt.Errorf("%w: tcp host %q rejected (%s)", errBlockedTarget, host, reason)
+		}
+		return net.JoinHostPort(parsedIP.String(), strconv.Itoa(portNum)), nil
+	}
+
+	// Hostname: resolve and verify every address before dialing
+	lookupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addrs, lookupErr := net.DefaultResolver.LookupIPAddr(lookupCtx, cleanHost)
+	if lookupErr == nil {
+		for _, addr := range addrs {
+			if reason, blocked := isBlockedPrinterIP(addr.IP); blocked {
+				return "", fmt.Errorf("%w: tcp host %q resolved to blocked address %s (%s)", errBlockedTarget, host, addr.IP.String(), reason)
+			}
+		}
+	}
+
+	return net.JoinHostPort(cleanHost, strconv.Itoa(portNum)), nil
+}
+
+func safeTCPPrinterDialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout: timeout,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return fmt.Errorf("%w: invalid dial address %q", errBlockedTarget, address)
+			}
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			if reason, blocked := isBlockedPrinterIP(ip); blocked {
+				return fmt.Errorf("%w: dial to %s rejected (%s)", errBlockedTarget, address, reason)
+			}
+			return nil
+		},
+	}
+}
 
 // PrintTarget describes the physical destination for a print payload.
 type PrintTarget struct {
@@ -95,8 +269,11 @@ func probeManagedPrinter(p ManagedPrinter) string {
 	spoolerName := metaString(params, "spooler_name", "printer_name", "queue_name", "os_printer")
 
 	if ip != "" {
-		hostPort := resolveTCPHostPort(ip, port)
-		conn, err := net.DialTimeout("tcp", hostPort, 800*time.Millisecond)
+		hostPort, err := validateTCPPrinterTarget(ip, port)
+		if err != nil {
+			return "offline"
+		}
+		conn, err := safeTCPPrinterDialer(800 * time.Millisecond).Dial("tcp", hostPort)
 		if err != nil {
 			return "offline"
 		}
@@ -105,7 +282,11 @@ func probeManagedPrinter(p ManagedPrinter) string {
 	}
 
 	if devicePath != "" {
-		info, err := os.Stat(devicePath)
+		safePath, valErr := validatePlatformDevicePath(devicePath)
+		if valErr != nil {
+			return "offline"
+		}
+		info, err := os.Stat(safePath)
 		if err != nil || info.IsDir() {
 			return "offline"
 		}
@@ -420,8 +601,11 @@ func dispatchPayload(payload []byte, target PrintTarget) (string, error) {
 }
 
 func dispatchTCP(payload []byte, ip, port string) error {
-	hostPort := resolveTCPHostPort(ip, port)
-	conn, err := net.DialTimeout("tcp", hostPort, 5*time.Second)
+	hostPort, err := validateTCPPrinterTarget(ip, port)
+	if err != nil {
+		return err
+	}
+	conn, err := safeTCPPrinterDialer(5 * time.Second).Dial("tcp", hostPort)
 	if err != nil {
 		return fmt.Errorf("tcp dial %s failed: %w", hostPort, err)
 	}

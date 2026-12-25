@@ -228,7 +228,7 @@ class MultiCitySmartAutoRoutingTest extends TestCase
             'store_item_id' => $id,
             'selling_price_paise' => $pricePaise,
             'mrp_paise' => $pricePaise,
-            'starts_at' => $now->copy()->subDay(),
+            'starts_at' => $now->copy()->subDays(7),
             'created_at' => $now,
             'updated_at' => $now,
         ]);

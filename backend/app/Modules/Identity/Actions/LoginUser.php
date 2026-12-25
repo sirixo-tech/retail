@@ -326,10 +326,10 @@ class LoginUser
                 if ($selectedTenantId && ! $selectedStoreId) {
                     $tenantBranches = $stores->where('tenant_id', $selectedTenantId)->values();
                     $allowedForSelected = $assignedByTenant[(string) $selectedTenantId] ?? null;
-                    if ($allowedForSelected !== null) {
+                    if ($allowedForSelected !== null && $allowedForSelected !== []) {
                         $firstAssigned = $tenantBranches->firstWhere('id', $allowedForSelected[0]) ?? $tenantBranches->first();
                         $selectedStoreId = $firstAssigned?->id;
-                    } else {
+                    } elseif ($allowedForSelected === null) {
                         $defaultBranch = $tenantBranches->firstWhere('is_default', 1) ?? $tenantBranches->first();
                         $selectedStoreId = $defaultBranch?->id;
                     }
@@ -345,7 +345,7 @@ class LoginUser
                     } else {
                         $firstBranch = $stores->first();
                         $allowedForFirst = $assignedByTenant[(string) $firstBranch->tenant_id] ?? null;
-                        if ($allowedForFirst !== null) {
+                        if ($allowedForFirst !== null && $allowedForFirst !== []) {
                             $picked = $stores->firstWhere('id', $allowedForFirst[0]) ?? $firstBranch;
                             $selectedTenantId = $picked->tenant_id;
                             $selectedStoreId = $picked->id;
@@ -788,8 +788,10 @@ class LoginUser
                     ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('id', $assignedStoreIds));
 
                 if ($assignedStoreIds !== null) {
-                    $store = (clone $baseStoreQ)->where('id', $assignedStoreIds[0])->first()
-                        ?? (clone $baseStoreQ)->orderBy('name')->first();
+                    $store = $assignedStoreIds !== []
+                        ? ((clone $baseStoreQ)->where('id', $assignedStoreIds[0])->first()
+                            ?? (clone $baseStoreQ)->orderBy('name')->first())
+                        : null;
                 } else {
                     $store = (clone $baseStoreQ)->where('is_default', true)->first()
                         ?? (clone $baseStoreQ)->first();

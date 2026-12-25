@@ -8,6 +8,8 @@ use App\Modules\Ai\Services\AiUsageMeter;
 use App\Modules\Ai\Services\ProductTranslationService;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Support\Gtin;
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\ImageUploadService;
 use App\Support\ApiResponse;
@@ -424,6 +426,8 @@ class AiAssistantController
         $data = $request->validate([
             'message' => ['required', 'string', 'max:600'],
             'order_number' => ['nullable', 'string', 'max:80'],
+            'tracking_token' => ['nullable', 'string', 'max:128'],
+            'token' => ['nullable', 'string', 'max:128'],
             'phone' => ['nullable', 'string', 'max:24'],
             'email' => ['nullable', 'email', 'max:160'],
             'history' => ['nullable', 'array', 'max:10'],
@@ -435,23 +439,43 @@ class AiAssistantController
         $lower = strtolower($msg);
         $orderContext = null;
 
-        // Security: Prevent unauthenticated order enumeration.
-        // Require Order Number + matching last 4 digits of phone OR matching email (or authenticated customer session).
+        // CRIT-06: Prevent unauthenticated order enumeration & last-4-digit bypass.
+        // Require valid HMAC tracking_token, authenticated storefront/global shopper session, OR full 10-digit phone / exact email match.
         $orderNumber = trim((string) ($data['order_number'] ?? ''));
+        $presentedToken = trim((string) ($data['tracking_token'] ?? ($data['token'] ?? $request->header('X-Order-Tracking-Token', ''))));
         $phoneDigits = preg_replace('/\D+/', '', (string) ($data['phone'] ?? '')) ?? '';
-        $phoneLast4 = strlen($phoneDigits) >= 4 ? substr($phoneDigits, -4) : '';
+        $phoneTenDigits = strlen($phoneDigits) >= 10 ? substr($phoneDigits, -10) : '';
         $emailFilter = strtolower(trim((string) ($data['email'] ?? '')));
-        $authedCustomerId = $request->session()->get('customer_id') ?: $request->user()?->customer_id;
 
-        if ($orderNumber !== '' && ($phoneLast4 !== '' || $emailFilter !== '' || $authedCustomerId)) {
-            $orderContext = app(TenantContext::class)->withoutTenantScope(function () use ($store, $orderNumber, $phoneLast4, $emailFilter, $authedCustomerId) {
+        $customerAuth = app(StorefrontCustomerAuthService::class);
+        $resolvedShopper = $customerAuth->resolve($request, $store);
+        $authedCustomer = $resolvedShopper['customer'] ?? null;
+        $authedCustomerId = $authedCustomer?->id
+            ?: ($request->session()->get('customer_id') ?: $request->user()?->customer_id);
+        $authedPhone10 = $authedCustomer
+            ? $customerAuth->normalizePhone10((string) ($authedCustomer->phone_e164 ?? ''))
+            : '';
+
+        if ($orderNumber !== '' && ($presentedToken !== '' || $authedCustomerId || $phoneTenDigits !== '' || $emailFilter !== '')) {
+            $orderContext = app(TenantContext::class)->withoutTenantScope(function () use (
+                $store,
+                $orderNumber,
+                $presentedToken,
+                $phoneTenDigits,
+                $emailFilter,
+                $authedCustomerId,
+                $authedPhone10,
+                $customerAuth,
+            ) {
                 $candidate = DB::table('orders')
                     ->leftJoin('sales', 'sales.id', '=', 'orders.sale_id')
-                    ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
+                    ->leftJoin('customers as order_customers', 'order_customers.id', '=', 'orders.customer_id')
+                    ->leftJoin('customers as sale_customers', 'sale_customers.id', '=', 'sales.customer_id')
                     ->where('orders.tenant_id', $store->tenant_id)
                     ->where('orders.number', $orderNumber)
                     ->first([
                         'orders.id',
+                        'orders.tenant_id',
                         'orders.number',
                         'orders.status',
                         'orders.fulfillment',
@@ -460,9 +484,11 @@ class AiAssistantController
                         'orders.delivery_status',
                         'orders.total_paise',
                         'orders.refund_status',
+                        'orders.customer_id as order_customer_id',
                         'orders.customer_phone',
                         'sales.customer_id as sale_customer_id',
-                        'customers.email as customer_email',
+                        'order_customers.email as order_customer_email',
+                        'sale_customers.email as sale_customer_email',
                         'orders.created_at',
                     ]);
 
@@ -471,17 +497,40 @@ class AiAssistantController
                 }
 
                 $verified = false;
-                if ($authedCustomerId && $candidate->sale_customer_id && (string) $candidate->sale_customer_id === (string) $authedCustomerId) {
+                if ($presentedToken !== '' && (
+                    $customerAuth->verifyOrderTrackingToken((string) $candidate->id, (string) $candidate->tenant_id, $presentedToken)
+                    || hash_equals(InvoicePdfController::trackingTokenForOrder((string) $candidate->id, (string) $candidate->number), $presentedToken)
+                )) {
                     $verified = true;
                 }
-                if (! $verified && $phoneLast4 !== '' && ! empty($candidate->customer_phone)) {
+
+                if (! $verified && $authedCustomerId) {
+                    if (
+                        ($candidate->order_customer_id && (string) $candidate->order_customer_id === (string) $authedCustomerId)
+                        || ($candidate->sale_customer_id && (string) $candidate->sale_customer_id === (string) $authedCustomerId)
+                    ) {
+                        $verified = true;
+                    } elseif (strlen($authedPhone10) === 10 && ! empty($candidate->customer_phone)) {
+                        $candPhone10 = $customerAuth->normalizePhone10((string) $candidate->customer_phone);
+                        if (strlen($candPhone10) === 10 && $candPhone10 === $authedPhone10) {
+                            $verified = true;
+                        }
+                    }
+                }
+
+                if (! $verified && $phoneTenDigits !== '' && ! empty($candidate->customer_phone)) {
                     $candDigits = preg_replace('/\D+/', '', (string) $candidate->customer_phone) ?? '';
-                    if (strlen($candDigits) >= 4 && substr($candDigits, -4) === $phoneLast4) {
+                    if (strlen($candDigits) >= 10 && substr($candDigits, -10) === $phoneTenDigits) {
                         $verified = true;
                     }
                 }
-                if (! $verified && $emailFilter !== '' && ! empty($candidate->customer_email)) {
-                    if (strtolower(trim((string) $candidate->customer_email)) === $emailFilter) {
+
+                if (! $verified && $emailFilter !== '') {
+                    $candidateEmails = array_filter([
+                        strtolower(trim((string) ($candidate->order_customer_email ?? ''))),
+                        strtolower(trim((string) ($candidate->sale_customer_email ?? ''))),
+                    ]);
+                    if (in_array($emailFilter, $candidateEmails, true)) {
                         $verified = true;
                     }
                 }
@@ -491,7 +540,14 @@ class AiAssistantController
                 }
 
                 // Minimize PII returned
-                unset($candidate->customer_phone, $candidate->customer_email, $candidate->sale_customer_id);
+                unset(
+                    $candidate->tenant_id,
+                    $candidate->customer_phone,
+                    $candidate->order_customer_id,
+                    $candidate->sale_customer_id,
+                    $candidate->order_customer_email,
+                    $candidate->sale_customer_email,
+                );
 
                 return $candidate;
             });
@@ -720,8 +776,14 @@ class AiAssistantController
             ? DB::table('support_tickets')->where('id', $data['ticket_id'])->where('tenant_id', $tenantId)->first()
             : null;
 
+        // CRIT-09 / CRIT-31: Never expose internal platform/staff notes to Tenant Support AI Copilot
         $messages = $ticket
-            ? DB::table('support_ticket_messages')->where('ticket_id', $ticket->id)->orderBy('created_at')->limit(15)->get()
+            ? DB::table('support_ticket_messages')
+                ->where('ticket_id', $ticket->id)
+                ->where('is_internal_note', false)
+                ->orderBy('created_at')
+                ->limit(15)
+                ->get()
             : collect();
 
         $threadText = $messages->map(fn ($m) => "{$m->sender_name} ({$m->sender_type}): {$m->body}")->implode("\n");

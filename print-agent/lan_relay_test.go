@@ -360,3 +360,85 @@ func TestIsDaemonInvocationFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestLanRelaySecurityCORSAndSSRFAndDevicePath(t *testing.T) {
+	resetTestState(t)
+	prevLoopback := allowLoopbackTCPForTesting
+	allowLoopbackTCPForTesting = false
+	t.Cleanup(func() { allowLoopbackTCPForTesting = prevLoopback })
+
+	const secret = "prn_lan_relay_prod_secret_abc999"
+	state.mu.Lock()
+	state.deviceToken = secret
+	state.authorizedTokens[secret] = true
+	state.mu.Unlock()
+
+	handler := newLanRelayHandler(state)
+
+	// 1. Unallowed cross-origin POST /pause -> 403 & no wildcard ACAO
+	evilPause := httptest.NewRequest(http.MethodPost, "/pause", nil)
+	evilPause.RemoteAddr = "127.0.0.1:53001"
+	evilPause.Header.Set("Origin", "https://evil.example")
+	evilRec := httptest.NewRecorder()
+	handler.ServeHTTP(evilRec, evilPause)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin LAN relay /pause from evil.example, got %d", evilRec.Code)
+	}
+	if evilRec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("must not emit ACAO for blocked origin, got %q", evilRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if state.paused.Load() {
+		t.Fatalf("evil origin must not pause agent")
+	}
+
+	// 2. Allowed origin https://retail.sirixo.com echoes exact origin + Vary: Origin
+	goodStatus := httptest.NewRequest(http.MethodGet, "/status", nil)
+	goodStatus.Header.Set("Origin", "https://retail.sirixo.com")
+	goodRec := httptest.NewRecorder()
+	handler.ServeHTTP(goodRec, goodStatus)
+	if goodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for allowed origin GET /status, got %d", goodRec.Code)
+	}
+	if got := goodRec.Header().Get("Access-Control-Allow-Origin"); got != "https://retail.sirixo.com" {
+		t.Fatalf("expected echoed ACAO, got %q", got)
+	}
+
+	// 3. LAN Relay POST /print targeting loopback or metadata IP -> 403 Forbidden
+	ssrfBody, _ := json.Marshal(map[string]interface{}{
+		"host":        "127.0.0.1",
+		"port":        "9100",
+		"format":      "escpos",
+		"data_base64": base64.StdEncoding.EncodeToString([]byte("SSRF")),
+	})
+	ssrfReq := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(ssrfBody))
+	ssrfReq.Header.Set("Content-Type", "application/json")
+	ssrfReq.Header.Set("Authorization", "Bearer "+secret)
+	ssrfRec := httptest.NewRecorder()
+	handler.ServeHTTP(ssrfRec, ssrfReq)
+	if ssrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for LAN relay TCP SSRF to 127.0.0.1, got %d: %s", ssrfRec.Code, ssrfRec.Body.String())
+	}
+
+	// 4. LAN Relay POST /print targeting arbitrary device_path -> 403 Forbidden
+	fileBody, _ := json.Marshal(map[string]interface{}{
+		"device_path": "/etc/passwd",
+		"format":      "raw",
+		"data_base64": base64.StdEncoding.EncodeToString([]byte("OVERWRITE")),
+	})
+	fileReq := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(fileBody))
+	fileReq.Header.Set("Content-Type", "application/json")
+	fileReq.Header.Set("Authorization", "Bearer "+secret)
+	fileRec := httptest.NewRecorder()
+	handler.ServeHTTP(fileRec, fileReq)
+	if fileRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for LAN relay arbitrary device_path, got %d: %s", fileRec.Code, fileRec.Body.String())
+	}
+
+	// 5. LAN Relay dashboard sets anti-clickjacking headers
+	dashReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	dashRec := httptest.NewRecorder()
+	handler.ServeHTTP(dashRec, dashReq)
+	if dashRec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("expected X-Frame-Options: DENY on relay dashboard, got %q", dashRec.Header().Get("X-Frame-Options"))
+	}
+}

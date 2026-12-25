@@ -148,11 +148,19 @@ class Phase1AiPlatformHardeningTest extends TestCase
         ])->assertOk();
         $this->assertNull($wrongPhone->json('data.order'));
 
-        // 2c. Order number + matching last-4 phone digits MUST succeed & omit customer_phone/email
-        $verified = $this->postJson('/api/v1/public/stores/alpha-flagship/support/ai', [
+        // 2c. Order number + last-4 phone digits alone MUST be rejected (CRIT-06 / B-CRIT-08)
+        $last4Only = $this->postJson('/api/v1/public/stores/alpha-flagship/support/ai', [
             'message' => 'Where is my order?',
             'order_number' => 'ORD-2026-9991',
             'phone' => '3210',
+        ])->assertOk();
+        $this->assertNull($last4Only->json('data.order'));
+
+        // 2d. Order number + matching full 10-digit phone MUST succeed & omit customer_phone/email
+        $verified = $this->postJson('/api/v1/public/stores/alpha-flagship/support/ai', [
+            'message' => 'Where is my order?',
+            'order_number' => 'ORD-2026-9991',
+            'phone' => '9876543210',
         ])->assertOk();
         $verified->assertJsonPath('data.order.number', 'ORD-2026-9991');
         $verified->assertJsonPath('data.order.status', 'packing');

@@ -142,7 +142,7 @@ export default function TenantsPage() {
         method: "POST",
         body: "{}",
       });
-      window.location.href = resolveConsolePath(`/impersonate?ticket=${encodeURIComponent(body.data.ticket)}`);
+      window.location.href = resolveConsolePath(`/impersonate#ticket=${encodeURIComponent(body.data.ticket)}`);
     } catch (err) {
       const body = err as ApiError;
       notify.error(body.error?.message ?? "Could not open that store.");

@@ -8,6 +8,9 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Identity\Support\Totp;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\Tenancy\TenantContext;
+use App\Support\TenantSettings;
 use BaconQrCode\Renderer\Image\SvgImageBackEnd;
 use BaconQrCode\Renderer\ImageRenderer;
 use BaconQrCode\Renderer\RendererStyle\RendererStyle;
@@ -78,7 +81,8 @@ class AccountController
             'two_factor_secret' => Crypt::encryptString($secret),
             'two_factor_confirmed_at' => now(),
         ]);
-        $request->session()->forget('two_factor.setup_secret');
+        // CRIT-27 / CRIT-28: Clear mandatory 2FA setup gate once 2FA is confirmed so user exits 403 trap immediately
+        $request->session()->forget(['two_factor.setup_secret', 'auth.must_setup_2fa']);
         DB::table('two_factor_recovery_codes')->where('user_id', $user->id)->delete();
         $plain = [];
         foreach (range(1, 8) as $ignored) {
@@ -104,6 +108,19 @@ class AccountController
     {
         /** @var User $user */
         $user = $request->user();
+        if ($user->kind !== 'platform') {
+            $activeTenantId = (string) ($request->session()->get('tenant_id') ?? '');
+            if ($activeTenantId !== '') {
+                $policy = TenantSettings::forTenant($activeTenantId)['auth_policy'] ?? [];
+                if (($policy['require_two_factor'] ?? false) === true) {
+                    return ApiResponse::error(
+                        'auth.two_factor_required',
+                        'Your store security policy requires two-factor authentication and it cannot be disabled.',
+                        403
+                    );
+                }
+            }
+        }
         $data = $request->validate([
             'current_password' => ['required', 'string'],
             'code' => ['required', 'digits:6'],
@@ -148,8 +165,91 @@ class AccountController
             if ($others < 1) {
                 return ApiResponse::error('validation.failed', 'Create another platform administrator before disabling this login.', 422);
             }
+        } else {
+            // CRIT-28: Block sole active tenant owner from self-disabling and permanently orphaning any active workspace
+            $isSoleOwner = app(TenantContext::class)->withoutTenantScope(function () use ($user): bool {
+                $ownedTenantIds = DB::table('model_has_roles')
+                    ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                    ->join('tenants', 'tenants.id', '=', 'model_has_roles.tenant_id')
+                    ->where('model_has_roles.model_id', (string) $user->id)
+                    ->whereRaw('LOWER(roles.name) = ?', ['owner'])
+                    ->whereNull('tenants.deleted_at')
+                    ->where('tenants.status', '!=', 'deleted')
+                    ->distinct()
+                    ->pluck('model_has_roles.tenant_id');
+
+                foreach ($ownedTenantIds as $ownedTenantId) {
+                    $otherActiveOwners = DB::table('model_has_roles')
+                        ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                        ->join('users', 'users.id', '=', 'model_has_roles.model_id')
+                        ->leftJoin('staff_profiles', function ($join) use ($ownedTenantId): void {
+                            $join->on('staff_profiles.user_id', '=', 'users.id')
+                                ->where('staff_profiles.tenant_id', '=', $ownedTenantId);
+                        })
+                        ->where('model_has_roles.tenant_id', $ownedTenantId)
+                        ->whereRaw('LOWER(roles.name) = ?', ['owner'])
+                        ->where('users.id', '!=', (string) $user->id)
+                        ->where('users.status', 'active')
+                        ->where(function ($q): void {
+                            $q->whereNull('staff_profiles.id')
+                                ->orWhere('staff_profiles.status', 'active');
+                        })
+                        ->distinct()
+                        ->count('users.id');
+
+                    if ($otherActiveOwners < 1) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+
+            if ($isSoleOwner) {
+                return ApiResponse::error(
+                    'owner.cannot_disable_sole_owner',
+                    'Assign another active store owner before disabling this account.',
+                    422
+                );
+            }
         }
-        $user->update(['status' => 'disabled']);
+
+        $activeTenantId = (string) ($request->session()->get('tenant_id') ?? '');
+        app(TenantContext::class)->withoutTenantScope(function () use ($user, $activeTenantId): void {
+            DB::transaction(function () use ($user, $activeTenantId): void {
+                $user->update(['status' => 'disabled']);
+
+                if (Schema::hasTable('staff_profiles')) {
+                    DB::table('staff_profiles')
+                        ->where('user_id', (string) $user->id)
+                        ->update([
+                            'status' => 'disabled',
+                            'updated_at' => now(),
+                        ]);
+                }
+
+                if (Schema::hasTable('personal_access_tokens')) {
+                    DB::table('personal_access_tokens')
+                        ->where('tokenable_id', (string) $user->id)
+                        ->whereIn('tokenable_type', [User::class, $user->getMorphClass()])
+                        ->delete();
+                }
+
+                if (Schema::hasTable('sessions')) {
+                    DB::table('sessions')
+                        ->where('user_id', (string) $user->id)
+                        ->delete();
+                }
+
+                AuditLog::write(
+                    $activeTenantId !== '' ? $activeTenantId : null,
+                    (string) $user->id,
+                    'account.disabled',
+                    (string) $user->id,
+                );
+            });
+        });
+
         Auth::guard('web')->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();

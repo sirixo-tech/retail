@@ -36,6 +36,8 @@ func resetTestState(t *testing.T) string {
 	t.Setenv("AGENT_SCOPE", "")
 	t.Setenv("AGENT_ID", "")
 	t.Setenv("SELFX_CUPS_SOCKET", "")
+	t.Setenv("SELFX_ALLOW_DEV_TOKEN", "")
+	t.Setenv("SELFX_ALLOWED_ORIGINS", "")
 
 	state = newAgentState()
 	t.Cleanup(func() {
@@ -44,10 +46,43 @@ func resetTestState(t *testing.T) string {
 	return cfgPath
 }
 
+func newLocalBridgeReq(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Host = "127.0.0.1:27182"
+	req.RemoteAddr = "127.0.0.1:54321"
+	return req
+}
+
+func seedTestDeviceToken(t *testing.T, token string) string {
+	t.Helper()
+	if token == "" {
+		token = "tok_test_paired_device_secret_001"
+	}
+	state.mu.Lock()
+	state.deviceToken = token
+	state.authorizedTokens[token] = true
+	state.mu.Unlock()
+	return token
+}
+
+func allowTestDevicePath(t *testing.T, exactPath string) {
+	t.Helper()
+	prev := testAllowedDevicePathOverride
+	testAllowedDevicePathOverride = func(p string) bool {
+		return p == exactPath
+	}
+	t.Cleanup(func() {
+		testAllowedDevicePathOverride = prev
+	})
+}
+
 func startMockTCPPrinter(t *testing.T) (host string, port string, received <-chan []byte) {
 	t.Helper()
+	prevLoopback := allowLoopbackTCPForTesting
+	allowLoopbackTCPForTesting = true
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		allowLoopbackTCPForTesting = prevLoopback
 		t.Fatalf("failed to start mock TCP printer: %v", err)
 	}
 	ch := make(chan []byte, 16)
@@ -69,6 +104,7 @@ func startMockTCPPrinter(t *testing.T) (host string, port string, received <-cha
 
 	t.Cleanup(func() {
 		_ = ln.Close()
+		allowLoopbackTCPForTesting = prevLoopback
 	})
 
 	h, p, err := net.SplitHostPort(ln.Addr().String())
@@ -80,6 +116,11 @@ func startMockTCPPrinter(t *testing.T) (host string, port string, received <-cha
 
 func getClosedTCPPort(t *testing.T) (string, string) {
 	t.Helper()
+	prevLoopback := allowLoopbackTCPForTesting
+	allowLoopbackTCPForTesting = true
+	t.Cleanup(func() {
+		allowLoopbackTCPForTesting = prevLoopback
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to reserve ephemeral port: %v", err)
@@ -188,7 +229,7 @@ func TestPNACORSHeaders(t *testing.T) {
 	for _, path := range []string{"/status", "/print", "/wake", "/pair", "/authorize", "/discover"} {
 		t.Run("OPTIONS preflight PNA on "+path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req := newLocalBridgeReq(http.MethodOptions, path, nil)
 			req.Header.Set("Origin", "https://retail.sirixo.com")
 			req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 			req.Header.Set("Access-Control-Request-Private-Network", "true")
@@ -200,18 +241,21 @@ func TestPNACORSHeaders(t *testing.T) {
 			if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
 				t.Fatalf("expected Access-Control-Allow-Private-Network: true on %s, got %q", path, got)
 			}
-			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
-				t.Fatalf("expected Access-Control-Allow-Origin: *, got %q", got)
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://retail.sirixo.com" {
+				t.Fatalf("expected echoed Access-Control-Allow-Origin: https://retail.sirixo.com, got %q", got)
 			}
-			if !strings.Contains(rec.Header().Get("Vary"), "Access-Control-Request-Private-Network") {
-				t.Fatalf("expected Vary header to include Access-Control-Request-Private-Network, got %q", rec.Header().Get("Vary"))
+			if !strings.Contains(strings.Join(rec.Header().Values("Vary"), ","), "Origin") {
+				t.Fatalf("expected Vary header to include Origin, got %v", rec.Header().Values("Vary"))
+			}
+			if !strings.Contains(strings.Join(rec.Header().Values("Vary"), ","), "Access-Control-Request-Private-Network") {
+				t.Fatalf("expected Vary header to include Access-Control-Request-Private-Network, got %v", rec.Header().Values("Vary"))
 			}
 		})
 	}
 
-	t.Run("GET /status always sets PNA header", func(t *testing.T) {
+	t.Run("GET /status always sets PNA header without wildcard ACAO", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/status", nil)
+		req := newLocalBridgeReq(http.MethodGet, "/status", nil)
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected HTTP 200, got %d", rec.Code)
@@ -219,11 +263,15 @@ func TestPNACORSHeaders(t *testing.T) {
 		if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
 			t.Fatalf("expected Access-Control-Allow-Private-Network: true on GET /status, got %q", got)
 		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got == "*" {
+			t.Fatalf("must never return wildcard Access-Control-Allow-Origin: *")
+		}
 	})
 }
 
 func TestPrintHTTPCommandPlanAndRawBase64ToMockTCP9100(t *testing.T) {
 	resetTestState(t)
+	tok := seedTestDeviceToken(t, "")
 	host, port, received := startMockTCPPrinter(t)
 	portNum, _ := strconv.Atoi(port)
 
@@ -247,8 +295,9 @@ func TestPrintHTTPCommandPlanAndRawBase64ToMockTCP9100(t *testing.T) {
 		rawJSON, _ := json.Marshal(reqBody)
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+		req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Device-Token", tok)
 		router.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusOK {
@@ -289,8 +338,9 @@ func TestPrintHTTPCommandPlanAndRawBase64ToMockTCP9100(t *testing.T) {
 		rawJSON, _ := json.Marshal(reqBody)
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+		req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Device-Token", tok)
 		router.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusOK {
@@ -319,6 +369,7 @@ func TestPrintHTTPCommandPlanAndRawBase64ToMockTCP9100(t *testing.T) {
 
 func TestPrintHTTPTCPConnectionRefusedReturns502(t *testing.T) {
 	resetTestState(t)
+	tok := seedTestDeviceToken(t, "")
 	host, closedPort := getClosedTCPPort(t)
 	router := newRouter()
 
@@ -337,8 +388,9 @@ func TestPrintHTTPTCPConnectionRefusedReturns502(t *testing.T) {
 	rawJSON, _ := json.Marshal(reqBody)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Device-Token", tok)
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadGateway {
@@ -359,8 +411,9 @@ func TestPrintHTTPTCPConnectionRefusedReturns502(t *testing.T) {
 
 	// Verify failed job_id was NOT cached as processed (retriable!)
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req2 := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
 	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Device-Token", tok)
 	router.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusBadGateway {
 		t.Fatalf("expected retry of failed job to still attempt print and return 502, got %d: %s", rec2.Code, rec2.Body.String())
@@ -369,6 +422,7 @@ func TestPrintHTTPTCPConnectionRefusedReturns502(t *testing.T) {
 
 func TestPrintHTTPNoTargetErrorVsDryRun(t *testing.T) {
 	resetTestState(t)
+	tok := seedTestDeviceToken(t, "")
 	router := newRouter()
 
 	payload := map[string]interface{}{
@@ -380,7 +434,8 @@ func TestPrintHTTPNoTargetErrorVsDryRun(t *testing.T) {
 
 	// 1. Default (SELFX_DRY_RUN unset) must return HTTP 502 error instead of lying "printed"
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req.Header.Set("X-Device-Token", tok)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("expected HTTP 502 when no printer target configured, got %d: %s", rec.Code, rec.Body.String())
@@ -392,7 +447,8 @@ func TestPrintHTTPNoTargetErrorVsDryRun(t *testing.T) {
 	// 2. With SELFX_DRY_RUN=true, writes .bin to spoolDir and returns 200
 	t.Setenv("SELFX_DRY_RUN", "true")
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req2 := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(rawJSON))
+	req2.Header.Set("X-Device-Token", tok)
 	router.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected HTTP 200 in dry-run mode, got %d: %s", rec2.Code, rec2.Body.String())
@@ -492,8 +548,9 @@ func TestAuthorizePersistsConfigAndAutoStartsStoreCloudPoller(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/authorize", bytes.NewReader(authBody))
+	req := newLocalBridgeReq(http.MethodPost, "/authorize", bytes.NewReader(authBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://retail.sirixo.com")
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -567,7 +624,7 @@ func TestAuthorizePersistsConfigAndAutoStartsStoreCloudPoller(t *testing.T) {
 
 	// Verify GET /status reflects v2.2.0, authorized, cloud_connected, scope, spool_dir
 	statusRec := httptest.NewRecorder()
-	router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	router.ServeHTTP(statusRec, newLocalBridgeReq(http.MethodGet, "/status", nil))
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /status, got %d", statusRec.Code)
 	}
@@ -671,6 +728,10 @@ func TestCloudPollerAcksFailedOnTCPFailure(t *testing.T) {
 
 func TestPersistentDiskIdempotencyAcrossLocalAndCloud(t *testing.T) {
 	cfgPath := resetTestState(t)
+	tok := seedTestDeviceToken(t, "tok_idem_paired_secret_12345")
+	state.mu.Lock()
+	_ = state.persistConfigLocked()
+	state.mu.Unlock()
 	processedPath := filepath.Join(filepath.Dir(cfgPath), "processed_jobs.json")
 	tcpHost, tcpPort, received := startMockTCPPrinter(t)
 	router := newRouter()
@@ -684,7 +745,9 @@ func TestPersistentDiskIdempotencyAcrossLocalAndCloud(t *testing.T) {
 		"cut":        "partial",
 	})
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(reqJSON)))
+	reqFirst := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(reqJSON))
+	reqFirst.Header.Set("X-Device-Token", tok)
+	router.ServeHTTP(rec, reqFirst)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on first /print, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -726,7 +789,9 @@ func TestPersistentDiskIdempotencyAcrossLocalAndCloud(t *testing.T) {
 
 	// 3. Duplicate local /print after restart must skip printing and return duplicate:true
 	recDup := httptest.NewRecorder()
-	router.ServeHTTP(recDup, httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(reqJSON)))
+	reqDup := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(reqJSON))
+	reqDup.Header.Set("X-Device-Token", tok)
+	router.ServeHTTP(recDup, reqDup)
 	if recDup.Code != http.StatusOK {
 		t.Fatalf("expected 200 on duplicate /print, got %d", recDup.Code)
 	}
@@ -983,6 +1048,7 @@ func TestHubModeActiveProbingAndBatchHeartbeat(t *testing.T) {
 	if err := os.WriteFile(usbOnlineFile, nil, 0o600); err != nil {
 		t.Fatalf("failed to create mock usb file: %v", err)
 	}
+	allowTestDevicePath(t, usbOnlineFile)
 	usbOfflineFile := filepath.Join(t.TempDir(), "usb-missing")
 
 	var (
@@ -1155,7 +1221,7 @@ func TestWakeEndpointTriggersImmediatePoll(t *testing.T) {
 	router := newRouter()
 	wakeStart := time.Now()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/wake", nil)
+	req := newLocalBridgeReq(http.MethodPost, "/wake", nil)
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -1436,7 +1502,7 @@ func TestPairPersistsConfig(t *testing.T) {
 	router := newRouter()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/pair", nil)
+	req := newLocalBridgeReq(http.MethodPost, "/pair", nil)
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -1452,12 +1518,14 @@ func TestUnixDevicePathDirectWrite(t *testing.T) {
 		t.Skip("unix device_path write test skipped on windows")
 	}
 	resetTestState(t)
+	tok := seedTestDeviceToken(t, "")
 	router := newRouter()
 
 	devFile := filepath.Join(t.TempDir(), "mock-usb-lp0")
 	if err := os.WriteFile(devFile, nil, 0o600); err != nil {
 		t.Fatalf("failed to create mock device file: %v", err)
 	}
+	allowTestDevicePath(t, devFile)
 
 	payload := []byte("USB DIRECT ESC/POS\n")
 	body, _ := json.Marshal(map[string]interface{}{
@@ -1468,7 +1536,8 @@ func TestUnixDevicePathDirectWrite(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(body))
+	req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(body))
+	req.Header.Set("X-Device-Token", tok)
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -1697,8 +1766,7 @@ func TestHandoffClaimsTokenPersistsConfigAndRejectsSSRF(t *testing.T) {
 
 	// 1. GET /handoff on :27182 router from IPv4 loopback
 	targetURL := "/handoff?cloud=" + url.QueryEscape(cloudSrv.URL) + "&handoff=nonce-123"
-	req := httptest.NewRequest(http.MethodGet, targetURL, nil)
-	req.RemoteAddr = "127.0.0.1:54321"
+	req := newLocalBridgeReq(http.MethodGet, targetURL, nil)
 	rec := httptest.NewRecorder()
 	bridgeRouter.ServeHTTP(rec, req)
 
@@ -1800,7 +1868,7 @@ func TestHandoffClaimsTokenPersistsConfigAndRejectsSSRF(t *testing.T) {
 	for _, badCloud := range ssrfTargets {
 		u := "/handoff?cloud=" + url.QueryEscape(badCloud) + "&handoff=nonce-123"
 		for name, h := range map[string]http.Handler{"bridge": bridgeRouter, "relay": relayRouter} {
-			r := httptest.NewRequest(http.MethodGet, u, nil)
+			r := newLocalBridgeReq(http.MethodGet, u, nil)
 			r.RemoteAddr = "127.0.0.1:54324"
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
@@ -1824,16 +1892,16 @@ func TestLoopbackHandoffRejectsNonLoopbackRemoteAddr(t *testing.T) {
 		path    string
 		remote  string
 	}{
-		{"bridge GET /handoff LAN IP", bridgeRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=abc", "192.168.1.50:51234"},
+		{"bridge GET /handoff LAN IP", bridgeRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=nonce-valid-123", "192.168.1.50:51234"},
 		{"bridge POST /handoff LAN IP", bridgeRouter, http.MethodPost, "/handoff", "10.0.0.15:51235"},
-		{"relay GET /handoff LAN IP", relayRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=abc", "192.168.1.50:51236"},
+		{"relay GET /handoff LAN IP", relayRouter, http.MethodGet, "/handoff?cloud=https://retail.sirixo.com&handoff=nonce-valid-123", "192.168.1.50:51236"},
 		{"relay POST /handoff public IP", relayRouter, http.MethodPost, "/handoff", "203.0.113.9:51237"},
 		{"relay POST /connect-local LAN IP", relayRouter, http.MethodPost, "/connect-local", "192.168.1.99:51238"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"cloud":"https://retail.sirixo.com","handoff":"abc"}`))
+			req := newLocalBridgeReq(tc.method, tc.path, strings.NewReader(`{"cloud":"https://retail.sirixo.com","handoff":"nonce-valid-123"}`))
 			req.RemoteAddr = tc.remote
 			if tc.method == http.MethodPost {
 				req.Header.Set("Content-Type", "application/json")
@@ -2008,5 +2076,344 @@ func TestDualStackLoopbackRunDaemon(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for runDaemon clean shutdown")
+	}
+}
+
+func TestSecurityStrictCORSOriginAllowlistAndDNSRebinding(t *testing.T) {
+	resetTestState(t)
+	state.addAllowedOrigins([]string{"https://pos.customtenant.com", "https://*.custombrand.in"})
+	router := newRouter()
+
+	allowedOrigins := []string{
+		"https://retail.sirixo.com",
+		"https://freshmart.retail.sirixo.com",
+		"http://localhost:3002",
+		"http://127.0.0.1:3002",
+		"https://pos.customtenant.com",
+		"https://store1.custombrand.in",
+	}
+	for _, orig := range allowedOrigins {
+		rec := httptest.NewRecorder()
+		req := newLocalBridgeReq(http.MethodOptions, "/print", nil)
+		req.Header.Set("Origin", orig)
+		req.Header.Set("Access-Control-Request-Private-Network", "true")
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed origin %q: expected 200, got %d (%s)", orig, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != orig {
+			t.Fatalf("allowed origin %q: expected echoed ACAO=%q, got %q", orig, orig, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
+			t.Fatalf("allowed origin %q: expected PNA true, got %q", orig, got)
+		}
+	}
+
+	blockedOrigins := []string{
+		"https://evil.example",
+		"http://retail.sirixo.com",
+		"https://retail.sirixo.com.evil.com",
+		"https://evil-retail.sirixo.com.attacker.test",
+		"null",
+	}
+	for _, bad := range blockedOrigins {
+		for _, method := range []string{http.MethodOptions, http.MethodGet, http.MethodPost} {
+			rec := httptest.NewRecorder()
+			req := newLocalBridgeReq(method, "/print", strings.NewReader(`{}`))
+			req.Header.Set("Origin", bad)
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("blocked origin %q (%s): expected 403, got %d", bad, method, rec.Code)
+			}
+			if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+				t.Fatalf("blocked origin %q (%s): must NOT emit ACAO header, got %q", bad, method, acao)
+			}
+			if pna := rec.Header().Get("Access-Control-Allow-Private-Network"); pna != "" {
+				t.Fatalf("blocked origin %q (%s): must NOT emit PNA header, got %q", bad, method, pna)
+			}
+		}
+	}
+
+	// DNS rebinding Host header rejection on local bridge :27182
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/status", nil)
+	req.Host = "rebind.evil.example:27182"
+	req.RemoteAddr = "127.0.0.1:54000"
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS-rebinding Host header, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurityDevTokenBypassDisabledByDefault(t *testing.T) {
+	resetTestState(t)
+	t.Setenv("SELFX_DRY_RUN", "true")
+	router := newRouter()
+
+	payload, _ := json.Marshal(map[string]interface{}{
+		"job_id":     "job-dev-auth-1",
+		"raw_base64": base64.StdEncoding.EncodeToString([]byte("AUTH CHECK\n")),
+	})
+
+	// 1. Unpaired agent: empty token & selfx_dev_* token MUST be rejected with 401
+	for _, tok := range []string{"", "selfx_dev_bypass_attempt", "Bearer selfx_dev_bypass"} {
+		rec := httptest.NewRecorder()
+		req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(payload))
+		if tok != "" {
+			req.Header.Set("X-Device-Token", tok)
+		}
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unpaired agent with token=%q: expected 401, got %d: %s", tok, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Paired agent: selfx_dev_* MUST STILL be rejected with 401 when SELFX_ALLOW_DEV_TOKEN is unset
+	validTok := seedTestDeviceToken(t, "prn_real_production_secret_987654")
+	recBypass := httptest.NewRecorder()
+	reqBypass := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(payload))
+	reqBypass.Header.Set("X-Device-Token", "selfx_dev_forged_token")
+	router.ServeHTTP(recBypass, reqBypass)
+	if recBypass.Code != http.StatusUnauthorized {
+		t.Fatalf("paired agent must reject selfx_dev_ token by default, got %d: %s", recBypass.Code, recBypass.Body.String())
+	}
+
+	// 3. Paired agent accepts exact valid token
+	recValid := httptest.NewRecorder()
+	reqValid := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(payload))
+	reqValid.Header.Set("X-Device-Token", validTok)
+	router.ServeHTTP(recValid, reqValid)
+	if recValid.Code != http.StatusOK {
+		t.Fatalf("paired agent must accept valid device token, got %d: %s", recValid.Code, recValid.Body.String())
+	}
+
+	// 4. Explicit opt-in SELFX_ALLOW_DEV_TOKEN=1 enables selfx_dev_ in local dev
+	t.Setenv("SELFX_ALLOW_DEV_TOKEN", "1")
+	payload2, _ := json.Marshal(map[string]interface{}{
+		"job_id":     "job-dev-auth-2",
+		"raw_base64": base64.StdEncoding.EncodeToString([]byte("DEV OPT-IN\n")),
+	})
+	recDev := httptest.NewRecorder()
+	reqDev := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(payload2))
+	reqDev.Header.Set("X-Device-Token", "selfx_dev_local_testing")
+	router.ServeHTTP(recDev, reqDev)
+	if recDev.Code != http.StatusOK {
+		t.Fatalf("expected 200 with SELFX_ALLOW_DEV_TOKEN=1, got %d: %s", recDev.Code, recDev.Body.String())
+	}
+}
+
+func TestSecurityHandoffAndAuthorizeCSRFAndUntrustedCloudProtection(t *testing.T) {
+	resetTestState(t)
+	router := newRouter()
+
+	// 1. POST /authorize from untrusted Origin -> 403
+	authPayload := `{"device_token":"prn_valid_token_123456","cloud_api_url":"https://retail.sirixo.com"}`
+	recEvilOrigin := httptest.NewRecorder()
+	reqEvilOrigin := newLocalBridgeReq(http.MethodPost, "/authorize", strings.NewReader(authPayload))
+	reqEvilOrigin.Header.Set("Content-Type", "application/json")
+	reqEvilOrigin.Header.Set("Origin", "https://evil.example")
+	router.ServeHTTP(recEvilOrigin, reqEvilOrigin)
+	if recEvilOrigin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /authorize from untrusted origin, got %d", recEvilOrigin.Code)
+	}
+
+	// 2. POST /authorize with non-JSON simple-POST Content-Type -> 415
+	recTextPlain := httptest.NewRecorder()
+	reqTextPlain := newLocalBridgeReq(http.MethodPost, "/authorize", strings.NewReader(authPayload))
+	reqTextPlain.Header.Set("Content-Type", "text/plain")
+	router.ServeHTTP(recTextPlain, reqTextPlain)
+	if recTextPlain.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 on text/plain /authorize, got %d", recTextPlain.Code)
+	}
+
+	// 3. POST /authorize targeting untrusted cloud_api_url -> 400
+	badCloudPayload := `{"device_token":"prn_valid_token_123456","cloud_api_url":"https://evil.example"}`
+	recBadCloud := httptest.NewRecorder()
+	reqBadCloud := newLocalBridgeReq(http.MethodPost, "/authorize", strings.NewReader(badCloudPayload))
+	reqBadCloud.Header.Set("Content-Type", "application/json")
+	reqBadCloud.Header.Set("Origin", "https://retail.sirixo.com")
+	router.ServeHTTP(recBadCloud, reqBadCloud)
+	if recBadCloud.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for untrusted cloud_api_url on /authorize, got %d: %s", recBadCloud.Code, recBadCloud.Body.String())
+	}
+
+	// 4. GET /handoff with untrusted Referer -> 403
+	recEvilRef := httptest.NewRecorder()
+	reqEvilRef := newLocalBridgeReq(http.MethodGet, "/handoff?cloud=https%3A%2F%2Fretail.sirixo.com&handoff=validnonce12345", nil)
+	reqEvilRef.Header.Set("Referer", "https://evil.example/hijack")
+	router.ServeHTTP(recEvilRef, reqEvilRef)
+	if recEvilRef.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /handoff with untrusted Referer, got %d", recEvilRef.Code)
+	}
+
+	// 5. GET /handoff with untrusted cloud domain -> 400
+	recEvilCloud := httptest.NewRecorder()
+	reqEvilCloud := newLocalBridgeReq(http.MethodGet, "/handoff?cloud=https%3A%2F%2Fevil.example&handoff=validnonce12345", nil)
+	router.ServeHTTP(recEvilCloud, reqEvilCloud)
+	if recEvilCloud.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on /handoff with untrusted cloud domain, got %d", recEvilCloud.Code)
+	}
+
+	// 6. GET /handoff with missing or short weak nonce -> 400
+	for _, badNonce := range []string{"", "abc", "bad space nonce", "../../etc"} {
+		recNonce := httptest.NewRecorder()
+		reqNonce := newLocalBridgeReq(http.MethodGet, "/handoff?cloud=https%3A%2F%2Fretail.sirixo.com&handoff="+url.QueryEscape(badNonce), nil)
+		router.ServeHTTP(recNonce, reqNonce)
+		if recNonce.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on /handoff with weak nonce %q, got %d", badNonce, recNonce.Code)
+		}
+	}
+
+	// 7. Verify writeHandoffSuccessHTML uses X-Frame-Options: DENY, frame-ancestors 'none', and exact targetOrigin (never "*")
+	htmlRec := httptest.NewRecorder()
+	writeHandoffSuccessHTML(htmlRec, "https://retail.sirixo.com", "store", "Demo Store", 1, []string{"Epson TM-T82"})
+	if htmlRec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("expected X-Frame-Options: DENY, got %q", htmlRec.Header().Get("X-Frame-Options"))
+	}
+	if !strings.Contains(htmlRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("expected frame-ancestors 'none', got %q", htmlRec.Header().Get("Content-Security-Policy"))
+	}
+	htmlStr := htmlRec.Body.String()
+	if strings.Contains(htmlStr, `postMessage({ type: "selfx-print-agent-paired", ok: true }, "*")`) {
+		t.Fatalf("handoff HTML must NEVER call postMessage with wildcard '*'")
+	}
+	if !strings.Contains(htmlStr, `"https://retail.sirixo.com"`) {
+		t.Fatalf("handoff HTML must pin postMessage targetOrigin to validated cloud origin")
+	}
+}
+
+func TestSecurityDevicePathAllowlistUnixAndWindows(t *testing.T) {
+	// Unix string allowlist validation
+	for _, good := range []string{"/dev/usb/lp0", "/dev/usb/lp12", "/dev/lp0", "/dev/ttyUSB0", "/dev/ttyACM1"} {
+		if _, err := validateUnixDevicePathString(good); err != nil {
+			t.Fatalf("expected unix device_path %q to be allowed, got error: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"/tmp/regular-file",
+		"/etc/passwd",
+		"/etc/cron.d/backdoor",
+		"/dev/null",
+		"/dev/sda",
+		"/dev/usb/lp0/../../etc/passwd",
+		"/dev/usb/../tty",
+		"/dev/usb/lp0\x00evil",
+		"C:\\Windows\\win.ini",
+	} {
+		if _, err := validateUnixDevicePathString(bad); err == nil {
+			t.Fatalf("expected unix device_path %q to be REJECTED", bad)
+		}
+	}
+
+	// Windows string allowlist validation
+	for _, good := range []string{"COM1", "COM12", "LPT1", `\\.\COM3`, `\\.\LPT1`, `\\.\USB001`} {
+		if _, err := validateWindowsDevicePathString(good); err != nil {
+			t.Fatalf("expected windows device_path %q to be allowed, got error: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		`C:\Windows\System32\drivers\etc\hosts`,
+		`\\.\C:\Windows\win.ini`,
+		`\\evil\share\payload.exe`,
+		`COM1\..\evil`,
+		`/etc/passwd`,
+		`CON`,
+	} {
+		if _, err := validateWindowsDevicePathString(bad); err == nil {
+			t.Fatalf("expected windows device_path %q to be REJECTED", bad)
+		}
+	}
+
+	// End-to-end HTTP POST /print attempt to overwrite a real regular file in /tmp -> 403 & file untouched!
+	if runtime.GOOS != "windows" {
+		resetTestState(t)
+		tok := seedTestDeviceToken(t, "")
+		router := newRouter()
+
+		victimFile := filepath.Join(t.TempDir(), "victim.txt")
+		originalContent := []byte("DO_NOT_OVERWRITE")
+		if err := os.WriteFile(victimFile, originalContent, 0o600); err != nil {
+			t.Fatalf("failed creating victim file: %v", err)
+		}
+
+		body, _ := json.Marshal(map[string]interface{}{
+			"job_id":      "job-rce-attempt",
+			"device_path": victimFile,
+			"raw_base64":  base64.StdEncoding.EncodeToString([]byte("PWNED")),
+		})
+		rec := httptest.NewRecorder()
+		req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(body))
+		req.Header.Set("X-Device-Token", tok)
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when attempting arbitrary file write via device_path, got %d: %s", rec.Code, rec.Body.String())
+		}
+		after, _ := os.ReadFile(victimFile)
+		if !bytes.Equal(after, originalContent) {
+			t.Fatalf("victim file was modified! got=%q want=%q", string(after), string(originalContent))
+		}
+	}
+}
+
+func TestSecurityTCPPrinterTargetSSRFGuard(t *testing.T) {
+	resetTestState(t)
+	prev := allowLoopbackTCPForTesting
+	allowLoopbackTCPForTesting = false
+	t.Cleanup(func() { allowLoopbackTCPForTesting = prev })
+
+	// Legitimate store LAN thermal printers MUST be allowed
+	for _, okTarget := range []struct{ ip, port string }{
+		{"192.168.1.50", "9100"},
+		{"10.0.1.25", "9100"},
+		{"172.16.0.10", "515"},
+		{"192.168.10.20", "631"},
+	} {
+		if _, err := validateTCPPrinterTarget(okTarget.ip, okTarget.port); err != nil {
+			t.Fatalf("expected valid LAN printer %s:%s to be allowed, got: %v", okTarget.ip, okTarget.port, err)
+		}
+	}
+
+	// SSRF targets & disallowed ports MUST be blocked before DialTimeout
+	blockedTargets := []struct{ ip, port string }{
+		{"127.0.0.1", "9100"},
+		{"127.0.0.2", "9100"},
+		{"::1", "9100"},
+		{"localhost", "9100"},
+		{"169.254.169.254", "9100"},
+		{"169.254.1.1", "9100"},
+		{"0.0.0.0", "9100"},
+		{"::", "9100"},
+		{"fe80::1", "9100"},
+		{"::ffff:127.0.0.1", "9100"},
+		{"::ffff:169.254.169.254", "9100"},
+		{"metadata.google.internal", "9100"},
+		{"192.168.1.50", "22"},
+		{"192.168.1.50", "80"},
+		{"192.168.1.50", "443"},
+	}
+	for _, bad := range blockedTargets {
+		if _, err := validateTCPPrinterTarget(bad.ip, bad.port); err == nil {
+			t.Fatalf("expected SSRF TCP target %s:%s to be BLOCKED", bad.ip, bad.port)
+		}
+	}
+
+	// End-to-end HTTP /print with cloud metadata IP -> 403 Forbidden
+	tok := seedTestDeviceToken(t, "")
+	router := newRouter()
+	body, _ := json.Marshal(map[string]interface{}{
+		"job_id":     "job-ssrf-meta",
+		"ip":         "169.254.169.254",
+		"port":       "9100",
+		"raw_base64": base64.StdEncoding.EncodeToString([]byte("GET / HTTP/1.0\r\n\r\n")),
+	})
+	rec := httptest.NewRecorder()
+	req := newLocalBridgeReq(http.MethodPost, "/print", bytes.NewReader(body))
+	req.Header.Set("X-Device-Token", tok)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on TCP SSRF /print, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

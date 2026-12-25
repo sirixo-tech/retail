@@ -11,16 +11,33 @@ function AcceptTicket() {
   const [message, setMessage] = useState("Opening the store");
 
   useEffect(() => {
-    const ticket = params.get("ticket");
+    const hashParams =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.hash.replace(/^#/, ""))
+        : null;
+    const ticket = (hashParams?.get("ticket") || params.get("ticket") || "").trim();
     if (!ticket) {
       setMessage("This viewing link is missing.");
       return;
     }
+    if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
+      window.history.replaceState(null, "", "/impersonate");
+    }
     if (started.has(ticket)) return;
     started.add(ticket);
     void (async () => {
-      await fetch("/api/v1/platform/plans", { credentials: "include" });
-      const token = decodeURIComponent(document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "");
+      const readXsrf = () =>
+        decodeURIComponent(
+          document.cookie
+            .split("; ")
+            .find((row) => row.startsWith("XSRF-TOKEN="))
+            ?.slice("XSRF-TOKEN=".length) ?? "",
+        );
+      let token = readXsrf();
+      if (!token) {
+        await fetch("/api/v1/health", { credentials: "include" }).catch(() => undefined);
+        token = readXsrf();
+      }
       const response = await fetch("/api/v1/auth/impersonation/accept", {
         method: "POST",
         credentials: "include",
@@ -29,7 +46,11 @@ function AcceptTicket() {
       });
       if (!response.ok) {
         started.delete(ticket);
-        setMessage("That viewing link has expired. Go back and choose View again.");
+        const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+        setMessage(
+          body?.error?.message ||
+            "That viewing link has expired or requires your active administrator session. Go back and choose View again.",
+        );
         return;
       }
       window.location.replace("/");

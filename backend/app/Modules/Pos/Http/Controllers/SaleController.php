@@ -56,6 +56,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -3816,6 +3817,16 @@ class SaleController
         $presentedToken = trim((string) ($data['tracking_token'] ?? ($data['token'] ?? $request->header('X-Order-Tracking-Token', ''))));
         $storeSlug = trim((string) ($data['store_slug'] ?? ''));
 
+        $rawPhoneInput = trim((string) ($data['phone'] ?? ''));
+        $phoneFailKey = 'public_order_track_phone_fail:'.hash('sha256', strtolower($orderRef).'|'.(string) $request->ip());
+        if ($rawPhoneInput !== '' && RateLimiter::tooManyAttempts($phoneFailKey, 10)) {
+            return ApiResponse::error(
+                'rate_limit.exceeded',
+                'Too many phone verification attempts for this order. Please wait a few minutes and try again.',
+                429
+            );
+        }
+
         $phoneProvided = false;
         $candidates = app(TenantContext::class)->withoutTenantScope(function () use ($data, $orderRef, &$phoneProvided) {
             $query = DB::table('orders')->where(function ($q) use ($orderRef) {
@@ -3841,7 +3852,15 @@ class SaleController
         });
 
         if ($candidates->isEmpty()) {
+            if ($rawPhoneInput !== '') {
+                RateLimiter::hit($phoneFailKey, 900);
+            }
+
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+
+        if ($phoneProvided) {
+            RateLimiter::clear($phoneFailKey);
         }
 
         $customerAuth = app(StorefrontCustomerAuthService::class);
@@ -3850,7 +3869,10 @@ class SaleController
         // 1. Disambiguate multi-tenant order numbers by valid tracking_token
         if ($presentedToken !== '') {
             foreach ($candidates as $cand) {
-                if ($customerAuth->verifyOrderTrackingToken((string) $cand->id, (string) $cand->tenant_id, $presentedToken)) {
+                if (
+                    $customerAuth->verifyOrderTrackingToken((string) $cand->id, (string) $cand->tenant_id, $presentedToken)
+                    || hash_equals(InvoicePdfController::trackingTokenForOrder((string) $cand->id, (string) $cand->number), $presentedToken)
+                ) {
                     $row = $cand;
                     break;
                 }
@@ -3865,7 +3887,25 @@ class SaleController
             }
         }
 
-        // 3. Fallback to most recent matching order
+        // 3. Disambiguate by authenticated storefront/global shopper session when multiple tenants share an order number
+        if (! $row && $candidates->count() > 1 && $customerAuth->extractRawToken($request) !== null) {
+            foreach ($candidates as $cand) {
+                $candAuth = $customerAuth->resolveForTenant($request, (string) $cand->tenant_id, (string) $cand->store_id);
+                if (! $candAuth) {
+                    continue;
+                }
+                $candAuthPhone10 = $customerAuth->normalizePhone10((string) ($candAuth['customer']->phone_e164 ?? ''));
+                $candOrderPhone10 = $customerAuth->normalizePhone10((string) ($cand->customer_phone ?? ''));
+                $matchesCustomer = (! empty($cand->customer_id) && (string) $cand->customer_id === (string) $candAuth['customer']->id)
+                    || (strlen($candAuthPhone10) === 10 && $candOrderPhone10 !== '' && $candAuthPhone10 === $candOrderPhone10);
+                if ($matchesCustomer) {
+                    $row = $cand;
+                    break;
+                }
+            }
+        }
+
+        // 4. Fallback to most recent matching order
         $row ??= $candidates->first();
 
         app(TenantContext::class)->setTenantId((string) $row->tenant_id);
@@ -3876,38 +3916,52 @@ class SaleController
                 $customerAuth->verifyOrderTrackingToken((string) $row->id, (string) $row->tenant_id, $presentedToken)
                 || hash_equals(InvoicePdfController::trackingTokenForOrder((string) $row->id, (string) $row->number), $presentedToken)
             );
-        $sessionVerified = $resolvedAuth && (string) $resolvedAuth['session']->tenant_id === (string) $row->tenant_id
-            && (! empty($row->customer_id) && (string) $row->customer_id === (string) $resolvedAuth['customer']->id);
+        $authCustomerPhone10 = $resolvedAuth
+            ? $customerAuth->normalizePhone10((string) ($resolvedAuth['customer']->phone_e164 ?? ''))
+            : '';
+        $orderPhone10 = $customerAuth->normalizePhone10((string) ($row->customer_phone ?? ''));
+        $sessionPhoneMatches = strlen($authCustomerPhone10) === 10 && $orderPhone10 !== '' && $authCustomerPhone10 === $orderPhone10;
+        $sessionVerified = $resolvedAuth
+            && (string) $resolvedAuth['session']->tenant_id === (string) $row->tenant_id
+            && (
+                (! empty($row->customer_id) && (string) $row->customer_id === (string) $resolvedAuth['customer']->id)
+                || $sessionPhoneMatches
+            );
         $strongVerified = $tokenVerified || $sessionVerified;
         $piiUnlocked = $phoneProvided || $strongVerified;
+        $isTerminalOrder = in_array((string) $row->status, ['delivered', 'cancelled', 'rejected', 'voided'], true);
 
         $events = DB::table('order_status_events')
             ->where('order_id', $row->id)
             ->orderBy('created_at')
             ->get(['from_status', 'to_status', 'created_at']);
 
-        $lines = DB::table('order_lines')
-            ->leftJoin('store_items', 'order_lines.store_item_id', '=', 'store_items.id')
-            ->where('order_lines.order_id', $row->id)
-            ->get([
-                'order_lines.id',
-                'order_lines.store_item_id',
-                'order_lines.name_snapshot',
-                'order_lines.qty',
-                'order_lines.unit_price_paise',
-                'order_lines.pick_result',
-                'order_lines.substitute_item_id',
-                'order_lines.substitution_decision',
-                'store_items.image',
-                'store_items.image_url',
-                'store_items.details',
-            ]);
+        // CRIT-06: Never query or expose purchased line items on unverified bare order-number lookups
+        $lines = $piiUnlocked
+            ? DB::table('order_lines')
+                ->leftJoin('store_items', 'order_lines.store_item_id', '=', 'store_items.id')
+                ->where('order_lines.order_id', $row->id)
+                ->get([
+                    'order_lines.id',
+                    'order_lines.store_item_id',
+                    'order_lines.name_snapshot',
+                    'order_lines.qty',
+                    'order_lines.unit_price_paise',
+                    'order_lines.pick_result',
+                    'order_lines.substitute_item_id',
+                    'order_lines.substitution_decision',
+                    'store_items.image',
+                    'store_items.image_url',
+                    'store_items.details',
+                ])
+            : collect();
 
         $store = DB::table('stores')->where('id', $row->store_id)->first();
         $storeSettings = $store && $store->settings ? (is_string($store->settings) ? json_decode($store->settings, true) : (array) $store->settings) : [];
         $onlineSettings = $storeSettings['online_store'] ?? ($storeSettings['online_store_settings'] ?? []);
         $showLiveMap = (bool) (TenantSettings::forTenant((string) $row->tenant_id)['show_tracking_live_map'] ?? true);
-        $mapsKey = $showLiveMap ? PlatformConfig::mapsKey() : null;
+        // CRIT-06: Never expose raw Google Maps API key on unauthenticated/unverified order-number lookups
+        $mapsKey = ($piiUnlocked && $showLiveMap) ? PlatformConfig::mapsKey() : null;
         $storeLat = $store?->lat ?: ($onlineSettings['contact']['storeLatitude'] ?? null);
         $storeLng = $store?->lng ?: ($onlineSettings['contact']['storeLongitude'] ?? null);
 
@@ -3922,7 +3976,7 @@ class SaleController
 
         // SEC (F-35): Never expose raw delivery OTP from bare phone/order-number lookup — require signed tracking token or authenticated session!
         $deliveryOtpHint = null;
-        if ($strongVerified && ($row->fulfillment ?? '') === 'delivery' && ! in_array((string) $row->status, ['delivered', 'cancelled', 'rejected', 'voided'], true)) {
+        if ($strongVerified && ($row->fulfillment ?? '') === 'delivery' && ! $isTerminalOrder) {
             $deliveryRow = Schema::hasTable('deliveries') ? DB::table('deliveries')->where('order_id', $row->id)->first() : null;
             if ($deliveryRow && ! empty($deliveryRow->otp_hash)) {
                 $encryptedOtp = Cache::get("delivery_otp:{$row->id}");
@@ -3949,9 +4003,6 @@ class SaleController
             ? (OrderFeedbackResolver::forOrderIds([(string) $row->id], (string) $row->tenant_id)[(string) $row->id] ?? null)
             : null;
 
-        $maskedPhone = ! empty($row->customer_phone)
-            ? '******'.substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -4)
-            : null;
         $resolvedStoreSlug = (string) ($store?->public_slug ?? ($store?->slug ?? 'bangalore'));
         $invoiceUrl = $strongVerified
             ? "/api/v1/public/stores/{$resolvedStoreSlug}/orders/{$row->id}/invoice-pdf?tracking_token=".InvoicePdfController::trackingTokenForOrder((string) $row->id, (string) $row->number)
@@ -3965,33 +4016,29 @@ class SaleController
         ])->values();
 
         return ApiResponse::ok([
-            // SEC-04: Never expose internal order UUID when PII is not unlocked
+            // SEC-04 & CRIT-06: Strictly redact all PII, phone digits, line items, driver identity & Maps key unless verified
             'id' => $piiUnlocked ? $row->id : null,
+            'verified' => $piiUnlocked,
             'number' => $row->number,
             'token_number' => $rawTrackToken ?? (int) ltrim($trackTokenDisplay, '0'),
             'token_display' => $trackTokenDisplay,
             'status' => $row->status,
             'fulfillment' => $row->fulfillment,
-            'customer_name' => $piiUnlocked ? $row->customer_name : Str::mask((string) $row->customer_name, '*', 2),
-            'customer_phone' => $piiUnlocked ? $row->customer_phone : $maskedPhone,
-            'address_snapshot' => $piiUnlocked ? $addressData : [
-                'city' => $addressData['city'] ?? null,
-                'pincode' => $addressData['pincode'] ?? null,
-                'delivery_slot' => $addressData['delivery_slot'] ?? null,
-                'estimated_delivery_label' => $row->estimated_delivery_label ?? ($addressData['estimated_delivery_label'] ?? null),
-            ],
-            'subtotal_paise' => (int) $row->subtotal_paise,
-            'delivery_fee_paise' => (int) $row->delivery_fee_paise,
-            'tip_paise' => (int) ($row->tip_paise ?? 0),
-            'discount_paise' => (int) ($row->discount_paise ?? 0),
-            'total_paise' => (int) $row->total_paise,
-            'payment_status' => $row->payment_status,
-            'payment_method' => $row->payment_method ?? 'cod',
+            'customer_name' => $piiUnlocked ? $row->customer_name : null,
+            'customer_phone' => $piiUnlocked ? $row->customer_phone : null,
+            'address_snapshot' => $piiUnlocked ? $addressData : null,
+            'subtotal_paise' => $piiUnlocked ? (int) $row->subtotal_paise : null,
+            'delivery_fee_paise' => $piiUnlocked ? (int) $row->delivery_fee_paise : null,
+            'tip_paise' => $piiUnlocked ? (int) ($row->tip_paise ?? 0) : null,
+            'discount_paise' => $piiUnlocked ? (int) ($row->discount_paise ?? 0) : null,
+            'total_paise' => $piiUnlocked ? (int) $row->total_paise : null,
+            'payment_status' => $piiUnlocked ? $row->payment_status : null,
+            'payment_method' => $piiUnlocked ? ($row->payment_method ?? 'cod') : null,
             'delivery_promise_mode' => $row->delivery_promise_mode ?? 'minutes',
             'estimated_delivery_start_date' => $row->estimated_delivery_start_date ?? null,
             'estimated_delivery_date' => $row->estimated_delivery_date ?? null,
             'estimated_delivery_label' => $row->estimated_delivery_label ?? ($addressData['estimated_delivery_label'] ?? null),
-            'estimated_delivery_note' => $row->estimated_delivery_note ?? null,
+            'estimated_delivery_note' => $piiUnlocked ? ($row->estimated_delivery_note ?? null) : null,
             'pickup_qr' => $strongVerified ? ($row->pickup_qr ?: ('SELFX-ORD-'.$row->number)) : null,
             'invoice_url' => $invoiceUrl,
             'qr_validated_at' => ! empty($row->qr_validated_at)
@@ -4004,17 +4051,17 @@ class SaleController
             'longitude' => ($piiUnlocked && $custLng) ? (float) $custLng : null,
             'live_location_url' => $piiUnlocked ? $liveLocUrl : null,
             'delivery_staff_id' => $strongVerified ? ($row->delivery_staff_id ?? null) : null,
-            'delivery_staff_name' => $staffName,
+            'delivery_staff_name' => $piiUnlocked ? $staffName : null,
             'delivery_staff_phone' => $strongVerified ? $staffPhone : null,
-            'masked_calling_enabled' => (bool) ($driverMeta['masked_calling_enabled'] ?? false),
+            'masked_calling_enabled' => $piiUnlocked ? (bool) ($driverMeta['masked_calling_enabled'] ?? false) : false,
             'can_call_driver' => ($strongVerified || ($piiUnlocked && (bool) ($driverMeta['masked_calling_enabled'] ?? false)))
                 ? (bool) ($driverMeta['can_call_driver'] ?? false)
                 : false,
-            'brand_caller_id' => $driverMeta['brand_caller_id'] ?? null,
+            'brand_caller_id' => $piiUnlocked ? ($driverMeta['brand_caller_id'] ?? null) : null,
             'delivery_vehicle_type' => $strongVerified ? $driverMeta['delivery_vehicle_type'] : null,
             'delivery_vehicle_number' => $strongVerified ? $driverMeta['delivery_vehicle_number'] : null,
-            'driver_lat' => $strongVerified ? $driverMeta['driver_lat'] : null,
-            'driver_lng' => $strongVerified ? $driverMeta['driver_lng'] : null,
+            'driver_lat' => ($strongVerified && ! $isTerminalOrder) ? $driverMeta['driver_lat'] : null,
+            'driver_lng' => ($strongVerified && ! $isTerminalOrder) ? $driverMeta['driver_lng'] : null,
             'delivery_otp_hint' => $deliveryOtpHint,
             'delivery_status' => $driverMeta['delivery_status'],
             'delivery_rating' => $deliveryRating,
@@ -4024,28 +4071,30 @@ class SaleController
                 'phone' => $store?->phone ?? null,
                 'address' => $store?->address_line ?? ($store?->address ?? null),
                 'city' => $store?->city ?? null,
-                'lat' => $storeLat ? (float) $storeLat : null,
-                'lng' => $storeLng ? (float) $storeLng : null,
-                'show_live_map' => $showLiveMap,
-                'google_maps_api_key' => $showLiveMap ? $mapsKey : null,
+                'lat' => ($piiUnlocked && $storeLat) ? (float) $storeLat : null,
+                'lng' => ($piiUnlocked && $storeLng) ? (float) $storeLng : null,
+                'show_live_map' => $piiUnlocked ? $showLiveMap : false,
+                'google_maps_api_key' => ($piiUnlocked && $showLiveMap) ? $mapsKey : null,
             ],
-            'lines' => $lines->map(function ($l) {
-                $rawDetails = ! empty($l->details) ? (is_string($l->details) ? json_decode($l->details, true) : (array) $l->details) : [];
-                $img = $l->image_url ?: ($l->image ?: ($rawDetails['images'][0] ?? ($rawDetails['image'] ?? null)));
+            'lines' => $piiUnlocked
+                ? $lines->map(function ($l) {
+                    $rawDetails = ! empty($l->details) ? (is_string($l->details) ? json_decode($l->details, true) : (array) $l->details) : [];
+                    $img = $l->image_url ?: ($l->image ?: ($rawDetails['images'][0] ?? ($rawDetails['image'] ?? null)));
 
-                return [
-                    'id' => $l->id,
-                    'store_item_id' => $l->store_item_id,
-                    'name' => $l->name_snapshot,
-                    'qty' => (float) $l->qty,
-                    'unit_price_paise' => (int) $l->unit_price_paise,
-                    'total_paise' => (int) ($l->qty * $l->unit_price_paise),
-                    'image_url' => $img,
-                    'pick_result' => $l->pick_result ?? null,
-                    'substitute_item_id' => $l->substitute_item_id ?? null,
-                    'substitution_decision' => $l->substitution_decision ?? null,
-                ];
-            }),
+                    return [
+                        'id' => $l->id,
+                        'store_item_id' => $l->store_item_id,
+                        'name' => $l->name_snapshot,
+                        'qty' => (float) $l->qty,
+                        'unit_price_paise' => (int) $l->unit_price_paise,
+                        'total_paise' => (int) ($l->qty * $l->unit_price_paise),
+                        'image_url' => $img,
+                        'pick_result' => $l->pick_result ?? null,
+                        'substitute_item_id' => $l->substitute_item_id ?? null,
+                        'substitution_decision' => $l->substitution_decision ?? null,
+                    ];
+                })->values()
+                : [],
             'timeline' => $timelineFormatted,
         ]);
     }

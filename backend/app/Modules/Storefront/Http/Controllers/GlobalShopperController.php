@@ -174,32 +174,17 @@ class GlobalShopperController extends Controller
                 return ApiResponse::error('validation.failed', 'Enter a 6-digit OTP code.', 422);
             }
 
-            $otpRow = DB::table('global_shopper_otps')
-                ->where('phone_e164', $phoneE164)
-                ->whereNull('consumed_at')
-                ->orderByDesc('created_at')
-                ->first();
-
-            if (! $otpRow || now()->greaterThan($otpRow->expires_at)) {
-                return ApiResponse::error('auth.invalid_code', 'That OTP code is invalid or has expired.', 422);
+            // CRIT-06: Atomic locked OTP verification prevents TOCTOU concurrent replay & brute-force races
+            $otpError = $this->consumePhoneOtpAtomic(
+                $phoneE164,
+                $rawCode,
+                'auth.invalid_code',
+                'auth.locked',
+                'auth.invalid_code',
+            );
+            if ($otpError !== null) {
+                return $otpError;
             }
-            if ((int) $otpRow->attempts >= 5) {
-                return ApiResponse::error('auth.locked', 'Too many invalid attempts. Please request a new OTP.', 423);
-            }
-
-            $expectedHash = hash_hmac('sha256', $rawCode, (string) config('app.key'));
-            if (! hash_equals((string) $otpRow->code_hash, $expectedHash)) {
-                DB::table('global_shopper_otps')
-                    ->where('id', $otpRow->id)
-                    ->increment('attempts', 1, ['updated_at' => now()]);
-
-                return ApiResponse::error('auth.invalid_code', 'That OTP code is not valid.', 422);
-            }
-
-            DB::table('global_shopper_otps')->where('id', $otpRow->id)->update([
-                'consumed_at' => now(),
-                'updated_at' => now(),
-            ]);
         }
 
         $providedName = trim((string) ($data['name'] ?? ''));
@@ -419,28 +404,59 @@ class GlobalShopperController extends Controller
 
         $now = now();
         $hasEmailVerifiedCol = Schema::hasColumn('global_shoppers', 'email_verified_at');
+        $hasPhoneVerifiedCol = Schema::hasColumn('global_shoppers', 'phone_verified_at');
         if ($shopper) {
             if (! empty($shopper->google_sub) && $shopper->google_sub !== $sub) {
                 return ApiResponse::error('auth.google_mismatch', 'This email is already linked to a different Google account.', 403);
             }
-            $updates = ['updated_at' => $now];
-            if (empty($shopper->google_sub)) {
-                $updates['google_sub'] = $sub;
-            }
-            if (empty($shopper->email)) {
-                $updates['email'] = $email;
-            }
-            if ($hasEmailVerifiedCol && empty($shopper->email_verified_at)) {
-                $updates['email_verified_at'] = $now;
-            }
-            if ((empty($shopper->name) || $shopper->name === 'Shopper') && $displayName !== '') {
-                $updates['name'] = $displayName;
-            }
-            if (empty($shopper->avatar_url) && $picture !== '') {
-                $updates['avatar_url'] = Str::limit($picture, 500, '');
-            }
-            DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
-            $shopper = DB::table('global_shoppers')->where('id', $shopper->id)->first();
+
+            // CRIT-06: Neutralize pre-account takeover when a verified Google login claims an unverified email/password pre-registration
+            $claimingUnverifiedEmail = empty($shopper->google_sub)
+                && (! $hasEmailVerifiedCol || empty($shopper->email_verified_at));
+
+            $shopper = DB::transaction(function () use ($shopper, $sub, $email, $displayName, $picture, $now, $hasEmailVerifiedCol, $hasPhoneVerifiedCol, $claimingUnverifiedEmail): object {
+                $updates = ['updated_at' => $now];
+                if (empty($shopper->google_sub)) {
+                    $updates['google_sub'] = $sub;
+                }
+                if (empty($shopper->email)) {
+                    $updates['email'] = $email;
+                }
+                if ($hasEmailVerifiedCol && empty($shopper->email_verified_at)) {
+                    $updates['email_verified_at'] = $now;
+                }
+                if ($claimingUnverifiedEmail) {
+                    $updates['password_hash'] = null;
+                    if ($hasPhoneVerifiedCol && empty($shopper->phone_verified_at)) {
+                        $updates['phone_e164'] = null;
+                    }
+                    if ($displayName !== '') {
+                        $updates['name'] = $displayName;
+                    }
+                    if ($picture !== '') {
+                        $updates['avatar_url'] = Str::limit($picture, 500, '');
+                    }
+                    if (Schema::hasTable('global_shopper_sessions')) {
+                        DB::table('global_shopper_sessions')
+                            ->where('shopper_id', $shopper->id)
+                            ->whereNull('revoked_at')
+                            ->update([
+                                'revoked_at' => $now,
+                                'updated_at' => $now,
+                            ]);
+                    }
+                } else {
+                    if ((empty($shopper->name) || $shopper->name === 'Shopper') && $displayName !== '') {
+                        $updates['name'] = $displayName;
+                    }
+                    if (empty($shopper->avatar_url) && $picture !== '') {
+                        $updates['avatar_url'] = Str::limit($picture, 500, '');
+                    }
+                }
+                DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
+
+                return DB::table('global_shoppers')->where('id', $shopper->id)->first();
+            });
         } else {
             $shopperId = (string) Str::uuid7();
             $insert = [
@@ -530,6 +546,7 @@ class GlobalShopperController extends Controller
 
         $hasAppleSubCol = Schema::hasColumn('global_shoppers', 'apple_sub');
         $hasEmailVerifiedCol = Schema::hasColumn('global_shoppers', 'email_verified_at');
+        $hasPhoneVerifiedCol = Schema::hasColumn('global_shoppers', 'phone_verified_at');
 
         $shopper = DB::table('global_shoppers')
             ->whereNull('deleted_at')
@@ -539,7 +556,7 @@ class GlobalShopperController extends Controller
                     if ($isVerifiedEmail && $resolvedEmail !== '') {
                         $q->orWhereRaw('LOWER(email) = ?', [$resolvedEmail]);
                     }
-                } elseif ($resolvedEmail !== '') {
+                } elseif ($isVerifiedEmail && $resolvedEmail !== '') {
                     $q->whereRaw('LOWER(email) = ?', [$resolvedEmail]);
                 } else {
                     $q->whereRaw('1 = 0');
@@ -552,21 +569,47 @@ class GlobalShopperController extends Controller
             if ($hasAppleSubCol && ! empty($shopper->apple_sub) && (string) $shopper->apple_sub !== $sub) {
                 return ApiResponse::error('auth.apple_mismatch', 'This email is already linked to a different Apple account.', 403);
             }
-            $updates = ['updated_at' => $now];
-            if ($hasAppleSubCol && empty($shopper->apple_sub)) {
-                $updates['apple_sub'] = $sub;
-            }
-            if (empty($shopper->email) && $resolvedEmail !== '') {
-                $updates['email'] = $resolvedEmail;
-            }
-            if ($hasEmailVerifiedCol && $isVerifiedEmail && empty($shopper->email_verified_at)) {
-                $updates['email_verified_at'] = $now;
-            }
-            if ((empty($shopper->name) || $shopper->name === 'Shopper') && $providedName !== '') {
-                $updates['name'] = $providedName;
-            }
-            DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
-            $shopper = DB::table('global_shoppers')->where('id', $shopper->id)->first();
+
+            // CRIT-06: Neutralize pre-account takeover when a verified Apple login claims an unverified email/password pre-registration
+            $claimingUnverifiedEmail = $isVerifiedEmail
+                && (! $hasAppleSubCol || empty($shopper->apple_sub))
+                && (! $hasEmailVerifiedCol || empty($shopper->email_verified_at));
+
+            $shopper = DB::transaction(function () use ($shopper, $sub, $resolvedEmail, $isVerifiedEmail, $providedName, $now, $hasAppleSubCol, $hasEmailVerifiedCol, $hasPhoneVerifiedCol, $claimingUnverifiedEmail): object {
+                $updates = ['updated_at' => $now];
+                if ($hasAppleSubCol && empty($shopper->apple_sub)) {
+                    $updates['apple_sub'] = $sub;
+                }
+                if (empty($shopper->email) && $resolvedEmail !== '') {
+                    $updates['email'] = $resolvedEmail;
+                }
+                if ($hasEmailVerifiedCol && $isVerifiedEmail && empty($shopper->email_verified_at)) {
+                    $updates['email_verified_at'] = $now;
+                }
+                if ($claimingUnverifiedEmail) {
+                    $updates['password_hash'] = null;
+                    if ($hasPhoneVerifiedCol && empty($shopper->phone_verified_at)) {
+                        $updates['phone_e164'] = null;
+                    }
+                    if ($providedName !== '') {
+                        $updates['name'] = Str::limit($providedName, 120, '');
+                    }
+                    if (Schema::hasTable('global_shopper_sessions')) {
+                        DB::table('global_shopper_sessions')
+                            ->where('shopper_id', $shopper->id)
+                            ->whereNull('revoked_at')
+                            ->update([
+                                'revoked_at' => $now,
+                                'updated_at' => $now,
+                            ]);
+                    }
+                } elseif ((empty($shopper->name) || $shopper->name === 'Shopper') && $providedName !== '') {
+                    $updates['name'] = Str::limit($providedName, 120, '');
+                }
+                DB::table('global_shoppers')->where('id', $shopper->id)->update($updates);
+
+                return DB::table('global_shoppers')->where('id', $shopper->id)->first();
+            });
         } else {
             $shopperId = (string) Str::uuid7();
             $fallbackName = $providedName !== ''
@@ -1578,40 +1621,71 @@ class GlobalShopperController extends Controller
 
     private function verifyAndConsumePhoneOtp(string $phoneE164, string $rawCode): ?JsonResponse
     {
+        return $this->consumePhoneOtpAtomic(
+            $phoneE164,
+            $rawCode,
+            'auth.otp_expired',
+            'auth.otp_locked',
+            'auth.otp_invalid',
+        );
+    }
+
+    /**
+     * CRIT-06: Atomic locked OTP verification/consumption preventing TOCTOU concurrent replay or attempt-limit bypass.
+     */
+    private function consumePhoneOtpAtomic(
+        string $phoneE164,
+        string $rawCode,
+        string $expiredCode,
+        string $lockedCode,
+        string $invalidCode,
+    ): ?JsonResponse {
         $cleanCode = trim($rawCode);
         if (strlen($cleanCode) !== 6) {
             return ApiResponse::error('validation.failed', 'Enter a 6-digit OTP code.', 422);
         }
 
-        $row = DB::table('global_shopper_otps')
-            ->where('phone_e164', $phoneE164)
-            ->whereNull('consumed_at')
-            ->orderByDesc('created_at')
-            ->first();
+        return DB::transaction(function () use ($phoneE164, $cleanCode, $expiredCode, $lockedCode, $invalidCode): ?JsonResponse {
+            $row = DB::table('global_shopper_otps')
+                ->where('phone_e164', $phoneE164)
+                ->whereNull('consumed_at')
+                ->orderByDesc('created_at')
+                ->lockForUpdate()
+                ->first();
 
-        if (! $row || Carbon::parse((string) $row->expires_at)->isPast()) {
-            return ApiResponse::error('auth.otp_expired', 'OTP expired or not found. Please request a new code.', 422);
-        }
+            if (! $row || Carbon::parse((string) $row->expires_at)->isPast()) {
+                return ApiResponse::error($expiredCode, 'That OTP code is invalid or has expired.', 422);
+            }
 
-        if ((int) $row->attempts >= 5) {
-            return ApiResponse::error('auth.otp_locked', 'Too many wrong attempts. Please request a new OTP.', 423);
-        }
+            if ((int) $row->attempts >= 5) {
+                return ApiResponse::error($lockedCode, 'Too many invalid attempts. Please request a new OTP.', 423);
+            }
 
-        $expectedHash = hash_hmac('sha256', $cleanCode, (string) config('app.key'));
-        if (! hash_equals((string) $row->code_hash, $expectedHash)) {
-            DB::table('global_shopper_otps')
+            $expectedHash = hash_hmac('sha256', $cleanCode, (string) config('app.key'));
+            if (! hash_equals((string) $row->code_hash, $expectedHash)) {
+                DB::table('global_shopper_otps')
+                    ->where('id', $row->id)
+                    ->whereNull('consumed_at')
+                    ->increment('attempts', 1, ['updated_at' => now()]);
+
+                return ApiResponse::error($invalidCode, 'That OTP code is not valid.', 422);
+            }
+
+            $consumed = DB::table('global_shopper_otps')
                 ->where('id', $row->id)
-                ->increment('attempts', 1, ['updated_at' => now()]);
+                ->whereNull('consumed_at')
+                ->where('attempts', '<', 5)
+                ->update([
+                    'consumed_at' => now(),
+                    'updated_at' => now(),
+                ]);
 
-            return ApiResponse::error('auth.otp_invalid', 'Incorrect OTP. Please try again.', 422);
-        }
+            if ($consumed !== 1) {
+                return ApiResponse::error($expiredCode, 'That OTP code has already been used.', 422);
+            }
 
-        DB::table('global_shopper_otps')->where('id', $row->id)->update([
-            'consumed_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        return null;
+            return null;
+        });
     }
 
     /**

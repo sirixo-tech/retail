@@ -2,6 +2,7 @@
 
 namespace App\Modules\Platform\Http\Controllers;
 
+use App\Http\Middleware\RequirePlatformPermission;
 use App\Modules\Identity\Support\PlatformPermissionCatalog;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -88,6 +89,9 @@ class PlatformRoleController
 
     public function show(string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
+        }
         $role = DB::table('platform_roles')->where('id', $id)->first();
         if (! $role) {
             return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
@@ -118,12 +122,37 @@ class PlatformRoleController
             'permissions.*' => ['string'],
         ]);
 
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
+        }
+
+        $rawPerms = array_values(array_unique(array_map(
+            static fn ($p): string => trim((string) $p),
+            $data['permissions']
+        )));
+        $cleanPerms = array_values(array_unique(array_intersect($rawPerms, $allKeys)));
+
+        if (! $actor['is_wildcard']) {
+            if (in_array('*', $rawPerms, true)) {
+                return ApiResponse::error('permission.denied', 'Only a root Platform Super Admin can grant wildcard permissions.', 403);
+            }
+            $excess = array_values(array_diff($cleanPerms, $actor['permissions']));
+            if ($excess !== []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'You cannot create a platform role with permissions you do not hold.',
+                    403,
+                    ['disallowed_permissions' => $excess],
+                );
+            }
+        }
+
         $slug = Str::slug(($data['slug'] ?? '') ?: $data['name']);
         if ($slug === '' || DB::table('platform_roles')->where('slug', $slug)->exists()) {
             return ApiResponse::error('validation.failed', 'A role with this slug already exists.', 422);
         }
 
-        $cleanPerms = array_values(array_unique(array_intersect($data['permissions'], $allKeys)));
         $id = (string) Str::uuid7();
         DB::table('platform_roles')->insert([
             'id' => $id,
@@ -143,6 +172,9 @@ class PlatformRoleController
 
     public function update(Request $request, string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
+        }
         $role = DB::table('platform_roles')->where('id', $id)->first();
         if (! $role) {
             return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
@@ -156,6 +188,28 @@ class PlatformRoleController
             'permissions.*' => ['string'],
         ]);
 
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
+        }
+
+        $existingPerms = $this->decodeRolePermissions($role->permissions);
+        $existingIsWildcard = in_array('*', $existingPerms, true) || $role->slug === 'platform-admin';
+
+        if (! $actor['is_wildcard']) {
+            if ($actor['role_id'] !== null && $actor['role_id'] === (string) $role->id) {
+                return ApiResponse::error('permission.denied', 'You cannot modify your own platform role.', 403);
+            }
+            $existingBeyondActor = array_values(array_diff(array_intersect($existingPerms, $allKeys), $actor['permissions']));
+            if ($existingIsWildcard || $existingBeyondActor !== []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'You cannot modify a platform role with permissions exceeding your own.',
+                    403,
+                );
+            }
+        }
+
         $patch = ['updated_at' => now()];
         if (isset($data['name'])) {
             $patch['name'] = trim($data['name']);
@@ -164,7 +218,28 @@ class PlatformRoleController
             $patch['description'] = $data['description'] !== null ? trim((string) $data['description']) : null;
         }
         if (isset($data['permissions']) && $role->slug !== 'platform-admin') {
-            $patch['permissions'] = json_encode(array_values(array_unique(array_intersect($data['permissions'], $allKeys))));
+            $rawPerms = array_values(array_unique(array_map(
+                static fn ($p): string => trim((string) $p),
+                $data['permissions']
+            )));
+            $cleanPerms = array_values(array_unique(array_intersect($rawPerms, $allKeys)));
+
+            if (! $actor['is_wildcard']) {
+                if (in_array('*', $rawPerms, true)) {
+                    return ApiResponse::error('permission.denied', 'Only a root Platform Super Admin can grant wildcard permissions.', 403);
+                }
+                $excess = array_values(array_diff($cleanPerms, $actor['permissions']));
+                if ($excess !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'You cannot grant platform permissions that you do not hold.',
+                        403,
+                        ['disallowed_permissions' => $excess],
+                    );
+                }
+            }
+
+            $patch['permissions'] = json_encode($cleanPerms);
         }
 
         DB::table('platform_roles')->where('id', $id)->update($patch);
@@ -175,6 +250,9 @@ class PlatformRoleController
 
     public function destroy(Request $request, string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
+        }
         $role = DB::table('platform_roles')->where('id', $id)->first();
         if (! $role) {
             return ApiResponse::error('resource.not_found', 'Platform role not found.', 404);
@@ -182,6 +260,22 @@ class PlatformRoleController
         if ($role->is_system) {
             return ApiResponse::error('validation.failed', 'Built-in system roles cannot be deleted.', 422);
         }
+
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
+        }
+        if (! $actor['is_wildcard']) {
+            if ($actor['role_id'] !== null && $actor['role_id'] === (string) $role->id) {
+                return ApiResponse::error('permission.denied', 'You cannot delete your own platform role.', 403);
+            }
+            $allKeys = PlatformPermissionCatalog::allKeys();
+            $existingPerms = $this->decodeRolePermissions($role->permissions);
+            if (in_array('*', $existingPerms, true) || array_diff(array_intersect($existingPerms, $allKeys), $actor['permissions']) !== []) {
+                return ApiResponse::error('permission.denied', 'You cannot delete a platform role with permissions exceeding your own.', 403);
+            }
+        }
+
         $assigned = DB::table('users')->where('platform_role_id', $id)->count();
         if ($assigned > 0) {
             return ApiResponse::error('validation.failed', "Reassign the {$assigned} staff member(s) before deleting this role.", 422);
@@ -191,5 +285,21 @@ class PlatformRoleController
         AuditLog::write(null, $request->user()?->id, 'platform.role_deleted', $id, ['name' => $role->name]);
 
         return ApiResponse::ok(['deleted' => true]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function decodeRolePermissions(mixed $raw): array
+    {
+        $decoded = is_string($raw) ? json_decode($raw, true) : (array) $raw;
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map(
+            static fn ($p): string => trim((string) $p),
+            $decoded
+        ), static fn (string $p): bool => $p !== '')));
     }
 }

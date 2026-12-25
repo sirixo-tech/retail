@@ -31,6 +31,17 @@ class FcmHttpV1Service
             return ['ok' => false, 'error' => 'Service Account JSON must contain project_id, client_email, and private_key.'];
         }
 
+        if (! preg_match('/^[a-z0-9][a-z0-9._:-]{1,126}$/i', $projectId)) {
+            return ['ok' => false, 'error' => 'Invalid Firebase project_id format.'];
+        }
+
+        // CRIT-09 / CRIT-23: Strictly allowlist Google OAuth2 token endpoint to prevent SSRF via untrusted service account JSON
+        $suppliedTokenUri = trim((string) ($serviceAccount['token_uri'] ?? ''));
+        if ($suppliedTokenUri !== '' && $suppliedTokenUri !== self::TOKEN_URI) {
+            return ['ok' => false, 'error' => 'Invalid Service Account token_uri. Only https://oauth2.googleapis.com/token is allowed.'];
+        }
+        $tokenUri = self::TOKEN_URI;
+
         $cacheKey = 'fcm_oauth2_token:'.hash('sha256', $projectId.'|'.$clientEmail);
         $cached = Cache::get($cacheKey);
         if (is_string($cached) && $cached !== '') {
@@ -42,7 +53,7 @@ class FcmHttpV1Service
         $claims = $this->base64UrlEncode((string) json_encode([
             'iss' => $clientEmail,
             'scope' => self::SCOPE,
-            'aud' => (string) ($serviceAccount['token_uri'] ?? self::TOKEN_URI),
+            'aud' => $tokenUri,
             'iat' => $now,
             'exp' => $now + 3600,
         ]));
@@ -64,7 +75,6 @@ class FcmHttpV1Service
         }
 
         $jwt = $signingInput.'.'.$this->base64UrlEncode($signature);
-        $tokenUri = (string) ($serviceAccount['token_uri'] ?? self::TOKEN_URI);
 
         try {
             $res = Http::asForm()

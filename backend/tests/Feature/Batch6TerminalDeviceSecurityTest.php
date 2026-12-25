@@ -237,25 +237,47 @@ class Batch6TerminalDeviceSecurityTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $ownerRoleId = DB::table('roles')->where('name', 'owner')->value('id');
-        if ($ownerRoleId) {
-            DB::table('model_has_roles')->insert([
-                'role_id' => $ownerRoleId,
-                'model_type' => User::class,
-                'model_id' => $owner->id,
+        $ownerRoleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', 'owner')->value('id');
+        if (! $ownerRoleId) {
+            $ownerRoleId = (string) Str::uuid7();
+            DB::table('roles')->insert([
+                'id' => $ownerRoleId,
                 'tenant_id' => $tenantId,
+                'name' => 'owner',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
             ]);
         }
+        DB::table('model_has_roles')->insert([
+            'id' => (string) Str::uuid7(),
+            'role_id' => $ownerRoleId,
+            'model_type' => User::class,
+            'model_id' => $owner->id,
+            'tenant_id' => $tenantId,
+            'store_id' => null,
+        ]);
 
-        $cashierRoleId = DB::table('roles')->where('name', 'cashier')->value('id');
-        if ($cashierRoleId) {
-            DB::table('model_has_roles')->insert([
-                'role_id' => $cashierRoleId,
-                'model_type' => User::class,
-                'model_id' => $cashier->id,
+        $cashierRoleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', 'cashier')->value('id');
+        if (! $cashierRoleId) {
+            $cashierRoleId = (string) Str::uuid7();
+            DB::table('roles')->insert([
+                'id' => $cashierRoleId,
                 'tenant_id' => $tenantId,
+                'name' => 'cashier',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
             ]);
         }
+        DB::table('model_has_roles')->insert([
+            'id' => (string) Str::uuid7(),
+            'role_id' => $cashierRoleId,
+            'model_type' => User::class,
+            'model_id' => $cashier->id,
+            'tenant_id' => $tenantId,
+            'store_id' => $storeId,
+        ]);
 
         return [
             'tenant_id' => $tenantId,

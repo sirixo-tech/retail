@@ -677,6 +677,15 @@ class PosAppController
             return $denied;
         }
 
+        $storeSettingsRaw = DB::table('stores')
+            ->where('id', $counter->store_id)
+            ->where('tenant_id', $tenantId)
+            ->value('settings');
+        $storeSettings = is_string($storeSettingsRaw)
+            ? (json_decode($storeSettingsRaw, true) ?: [])
+            : (is_array($storeSettingsRaw) ? $storeSettingsRaw : []);
+        $hasSupervisorPin = ! empty($storeSettings['pos']['supervisor_pin_hash']);
+
         return ApiResponse::ok([
             'id' => (string) $counter->id,
             'terminal_id' => (string) $counter->id,
@@ -685,6 +694,7 @@ class PosAppController
             'code' => (string) $counter->code,
             'kind' => (string) ($counter->kind ?? 'pos'),
             'has_pin' => ! empty($counter->pin_hash),
+            'has_supervisor_pin' => $hasSupervisorPin,
             'auto_lock_enabled' => (bool) ($counter->auto_lock_enabled ?? false),
             'auto_lock_minutes' => max(1, min(120, (int) ($counter->auto_lock_minutes ?? 5))),
         ]);
@@ -732,20 +742,68 @@ class PosAppController
             'clear_pin' => ['sometimes', 'boolean'],
         ]);
 
+        // CRIT-04: Enforce per-terminal/IP failed-PIN rate limit (5 attempts / 15 min -> 423 Locked)
+        $throttleKey = 'terminal_pin:'.$counter->id.':'.(string) $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            return ApiResponse::error(
+                'auth.locked',
+                "Too many failed PIN attempts. Try again in {$seconds} seconds.",
+                423,
+            );
+        }
+
+        $storeSettingsRaw = DB::table('stores')
+            ->where('id', $counter->store_id)
+            ->where('tenant_id', $tenantId)
+            ->value('settings');
+        $storeSettings = is_string($storeSettingsRaw)
+            ? (json_decode($storeSettingsRaw, true) ?: [])
+            : (is_array($storeSettingsRaw) ? $storeSettingsRaw : []);
+        $terminalPinHash = trim((string) ($counter->pin_hash ?? ''));
+        $storeSupervisorPinHash = trim((string) ($storeSettings['pos']['supervisor_pin_hash'] ?? ''));
+        $hasConfiguredPin = $terminalPinHash !== '' || $storeSupervisorPinHash !== '';
+
         $wantsPinMutation = ! empty($data['clear_pin'])
             || (isset($data['pin']) && $data['pin'] !== null && trim((string) $data['pin']) !== '');
-        if (! empty($counter->pin_hash) && $wantsPinMutation) {
+        $wantsAutoLockMutation = array_key_exists('auto_lock_enabled', $data)
+            || array_key_exists('auto_lock_minutes', $data);
+        $wantsSecurityMutation = $wantsPinMutation || $wantsAutoLockMutation;
+
+        $verifyCurrentPin = static function (string $candidate) use ($terminalPinHash, $storeSupervisorPinHash): bool {
+            if ($terminalPinHash !== '' && Hash::check($candidate, $terminalPinHash)) {
+                return true;
+            }
+            if ($storeSupervisorPinHash !== '' && Hash::check($candidate, $storeSupervisorPinHash)) {
+                return true;
+            }
+
+            return false;
+        };
+
+        if ($hasConfiguredPin && $wantsSecurityMutation) {
             $currentPin = trim((string) ($data['current_pin'] ?? ''));
             if ($currentPin === '') {
-                return ApiResponse::error('auth.pin_required', 'Current terminal PIN is required to change or clear the terminal PIN.', 401);
+                return ApiResponse::error(
+                    'auth.pin_required',
+                    'Current terminal or supervisor PIN is required to modify terminal security settings.',
+                    401,
+                );
             }
-            if (! Hash::check($currentPin, (string) $counter->pin_hash)) {
+            if (! $verifyCurrentPin($currentPin)) {
+                RateLimiter::hit($throttleKey, 900);
+
                 return ApiResponse::error('auth.invalid_pin', 'Current terminal PIN is incorrect.', 401);
             }
-        } elseif (! empty($data['current_pin']) && ! empty($counter->pin_hash)) {
-            if (! Hash::check((string) $data['current_pin'], (string) $counter->pin_hash)) {
+            RateLimiter::clear($throttleKey);
+        } elseif (! empty($data['current_pin']) && $hasConfiguredPin) {
+            if (! $verifyCurrentPin((string) $data['current_pin'])) {
+                RateLimiter::hit($throttleKey, 900);
+
                 return ApiResponse::error('auth.invalid_pin', 'Current terminal PIN is incorrect.', 401);
             }
+            RateLimiter::clear($throttleKey);
         }
 
         $now = now();
@@ -804,6 +862,7 @@ class PosAppController
             'code' => (string) $updated->code,
             'kind' => (string) ($updated->kind ?? 'pos'),
             'has_pin' => ! empty($updated->pin_hash),
+            'has_supervisor_pin' => $storeSupervisorPinHash !== '',
             'auto_lock_enabled' => (bool) ($updated->auto_lock_enabled ?? false),
             'auto_lock_minutes' => max(1, min(120, (int) ($updated->auto_lock_minutes ?? 5))),
             'updated' => true,
@@ -1355,7 +1414,8 @@ class PosAppController
                 'receipt' => is_array($storeSettings['receipt'] ?? null) ? $storeSettings['receipt'] : [],
                 'printer' => $printerCfg,
                 'printer_settings' => $printerCfg,
-                'pos' => is_array($storeSettings['pos'] ?? null) ? $storeSettings['pos'] : [],
+                'pos' => $this->sanitizePosSettings(is_array($storeSettings['pos'] ?? null) ? $storeSettings['pos'] : []),
+                'has_supervisor_pin' => ! empty($storeSettings['pos']['supervisor_pin_hash']),
                 'tender_flags' => $tenderFlags,
                 'loyalty' => $loyaltyCfg,
             ],
@@ -1845,7 +1905,7 @@ class PosAppController
 
         $activeStore = ($preferredStoreId !== null && $preferredStoreId !== '')
             ? ($stores->firstWhere('id', $preferredStoreId) ?? $stores->first())
-            : ($assignedStoreIds !== null
+            : ($assignedStoreIds !== null && $assignedStoreIds !== []
                 ? ($stores->firstWhere('id', $assignedStoreIds[0]) ?? $stores->first())
                 : ($stores->firstWhere('id', $primaryProfile->default_store_id ?? '') ?? $stores->first()));
 
@@ -2313,5 +2373,21 @@ class PosAppController
         }
 
         return 'supermarket';
+    }
+
+    /**
+     * Strip supervisor PIN secret hashes before returning POS settings in bootstrap responses.
+     *
+     * @param  array<string, mixed>  $pos
+     * @return array<string, mixed>
+     */
+    private function sanitizePosSettings(array $pos): array
+    {
+        $hasSupervisorPin = ! empty($pos['supervisor_pin_hash']);
+        unset($pos['supervisor_pin_hash'], $pos['posSupervisorPin'], $pos['clear_supervisor_pin']);
+        $pos['has_supervisor_pin'] = $hasSupervisorPin;
+        $pos['has_pos_pin'] = $hasSupervisorPin;
+
+        return $pos;
     }
 }

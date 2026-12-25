@@ -392,6 +392,7 @@ class FranchiseController
             // Agreement dates & proofs
             'agreement_start_date' => ['nullable', 'date'],
             'agreement_end_date' => ['nullable', 'date'],
+            'logo_url' => ['nullable', 'string', 'max:500'],
             'proofs' => ['nullable', 'array'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'copy_catalog' => ['nullable', 'boolean'],
@@ -494,12 +495,22 @@ class FranchiseController
             default => now()->addMonth()->toDateString(),
         };
 
+        if (! empty($data['map_url']) && ! $this->isSafeUrlOrDataUri((string) $data['map_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid map URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if (! empty($data['logo_url']) && ! $this->isSafeUrlOrDataUri((string) $data['logo_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid logo URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if ($proofUrlError = $this->validateProofUrls($data['proofs'] ?? [])) {
+            return $proofUrlError;
+        }
+
         $normalizedProofs = $this->normalizeProofs($data['proofs'] ?? [], [
             'pan_number' => $data['pan_number'] ?? null,
             'aadhaar_or_gov_id' => $data['aadhaar_or_gov_id'] ?? null,
             'trade_license_number' => $data['trade_license_number'] ?? null,
             'gstin' => $data['franchise_gstin'] ?? ($data['gstin'] ?? null),
-        ]);
+        ], true);
 
         $result = DB::transaction(function () use (
             $tenantId,
@@ -854,6 +865,7 @@ class FranchiseController
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'map_url' => ['nullable', 'string', 'max:500'],
+            'logo_url' => ['nullable', 'string', 'max:500'],
             'territory_name' => ['nullable', 'string', 'max:140'],
             'territory_radius_km' => ['nullable', 'numeric', 'min:0.5', 'max:500'],
             'agreement_start_date' => ['nullable', 'date'],
@@ -861,6 +873,16 @@ class FranchiseController
             'proofs' => ['nullable', 'array'],
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
+
+        if (! empty($data['map_url']) && ! $this->isSafeUrlOrDataUri((string) $data['map_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid map URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if (! empty($data['logo_url']) && ! $this->isSafeUrlOrDataUri((string) $data['logo_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid logo URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if (array_key_exists('proofs', $data) && ($proofUrlError = $this->validateProofUrls($data['proofs'] ?? []))) {
+            return $proofUrlError;
+        }
 
         $updates = ['updated_at' => now()];
         if (isset($data['status'])) {
@@ -1427,16 +1449,28 @@ class FranchiseController
         if ($resolved instanceof JsonResponse) {
             return $resolved;
         }
-        [$tenantId, $franchise] = $resolved;
+        [$tenantId, $franchise, $isImpersonating] = $resolved;
 
         $data = $request->validate([
             'owner_phone' => ['nullable', 'string', 'max:32'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'map_url' => ['nullable', 'string', 'max:500'],
+            'logo_url' => ['nullable', 'string', 'max:500'],
             'territory_name' => ['nullable', 'string', 'max:140'],
             'proofs' => ['nullable', 'array'],
             'new_password' => ['nullable', 'string', 'min:6', 'max:120'],
         ]);
+
+        if (! empty($data['map_url']) && ! $this->isSafeUrlOrDataUri((string) $data['map_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid map URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if (! empty($data['logo_url']) && ! $this->isSafeUrlOrDataUri((string) $data['logo_url'], false)) {
+            return ApiResponse::error('validation.invalid_url', 'Invalid logo URL scheme. Only http(s) or relative paths are allowed.', 422);
+        }
+        if (array_key_exists('proofs', $data) && ($proofUrlError = $this->validateProofUrls($data['proofs'] ?? []))) {
+            return $proofUrlError;
+        }
 
         $updates = ['updated_at' => now()];
         if (array_key_exists('owner_phone', $data)) {
@@ -1451,11 +1485,20 @@ class FranchiseController
         if (array_key_exists('territory_name', $data)) {
             $updates['territory_name'] = $data['territory_name'];
         }
-        if (isset($data['latitude']) && isset($data['longitude'])) {
+        if (array_key_exists('map_url', $data)) {
+            $updates['map_url'] = $data['map_url'];
+        } elseif (isset($data['latitude']) && isset($data['longitude'])) {
             $updates['map_url'] = "https://www.google.com/maps?q={$data['latitude']},{$data['longitude']}";
         }
         if (array_key_exists('proofs', $data)) {
-            $updates['proofs'] = json_encode($this->normalizeProofs($data['proofs'] ?? []));
+            // CRIT-07: Non-approver franchisees cannot self-verify documents (`verified: true` is stripped/ignored).
+            $existingProofs = $this->decodeJsonArray($franchise->proofs);
+            $updates['proofs'] = json_encode($this->normalizeProofs(
+                $data['proofs'] ?? [],
+                [],
+                (bool) $isImpersonating,
+                $existingProofs,
+            ));
         }
         DB::table('franchises')->where('id', $franchise->id)->update($updates);
 
@@ -1532,23 +1575,40 @@ class FranchiseController
      */
     private function resolvePortalContext(Request $request): array|JsonResponse
     {
+        $tenantContext = app(TenantContext::class);
+
         // 1. Dedicated X-Franchise-Token authentication (isolated from Tenant Console cookie session)
+        // CRIT-07: Wrap pre-tenant token lookup in withoutTenantScope() so PostgreSQL 16 FORCE RLS
+        // does not reject the initial franchises lookup with 0 rows before setTenantId() runs.
         $rawToken = $this->extractPortalToken($request);
         if ($rawToken !== '') {
             $claims = $this->verifyFranchiseToken($rawToken);
             if ($claims) {
-                $franchise = DB::table('franchises')
-                    ->where('id', $claims['franchise_id'])
-                    ->where('tenant_id', $claims['tenant_id'])
-                    ->first();
+                $franchise = $tenantContext->withoutTenantScope(
+                    static fn () => DB::table('franchises')
+                        ->where('id', $claims['franchise_id'])
+                        ->where('tenant_id', $claims['tenant_id'])
+                        ->first()
+                );
                 if ($franchise && $franchise->status !== 'suspended') {
-                    if (! BusinessModules::isEnabledForTenant((string) $franchise->tenant_id, 'franchise')) {
+                    $resolvedTenantId = (string) $franchise->tenant_id;
+                    $tenantActive = $tenantContext->withoutTenantScope(
+                        static fn () => DB::table('tenants')
+                            ->where('id', $resolvedTenantId)
+                            ->whereNull('deleted_at')
+                            ->where('status', '!=', 'suspended')
+                            ->exists()
+                    );
+                    if (! $tenantActive) {
+                        return ApiResponse::error('auth.unauthorized', 'Parent store account is currently inactive.', 401);
+                    }
+                    if (! BusinessModules::isEnabledForTenant($resolvedTenantId, 'franchise')) {
                         return ApiResponse::error('module.disabled', 'Franchise Partner Portal is disabled for this store.', 403);
                     }
-                    app(TenantContext::class)->setTenantId((string) $franchise->tenant_id);
+                    $tenantContext->setTenantId($resolvedTenantId);
                     $request->attributes->set('franchise_actor_id', (string) ($claims['user_id'] ?? $franchise->franchise_user_id));
 
-                    return [(string) $franchise->tenant_id, $franchise, (bool) ($claims['impersonating'] ?? false)];
+                    return [$resolvedTenantId, $franchise, (bool) ($claims['impersonating'] ?? false)];
                 }
             }
 
@@ -1564,34 +1624,41 @@ class FranchiseController
         $tenantId = $request->hasSession() ? (string) ($request->session()->get('tenant_id') ?? '') : '';
         $requestedId = trim((string) ($request->query('franchise_id') ?: ($request->hasSession() ? $request->session()->get('impersonating_franchise_id') : '') ?: ''));
         $isTenantOwner = $tenantId !== ''
-            && FranchiseAccess::isTenantOwner($tenantId, (string) $user->id);
+            && $tenantContext->withoutTenantScope(
+                static fn () => FranchiseAccess::isTenantOwner($tenantId, (string) $user->id)
+            );
 
         if (! $isTenantOwner) {
-            $direct = DB::table('franchises')
-                ->where('franchise_user_id', $user->id)
-                ->when($tenantId !== '', fn ($q) => $q->where('tenant_id', $tenantId))
-                ->first();
+            $direct = $tenantContext->withoutTenantScope(
+                static fn () => DB::table('franchises')
+                    ->where('franchise_user_id', $user->id)
+                    ->when($tenantId !== '', fn ($q) => $q->where('tenant_id', $tenantId))
+                    ->first()
+            );
             if ($direct && $direct->status !== 'suspended') {
-                if (! BusinessModules::isEnabledForTenant((string) $direct->tenant_id, 'franchise')) {
+                $resolvedTenantId = (string) $direct->tenant_id;
+                if (! BusinessModules::isEnabledForTenant($resolvedTenantId, 'franchise')) {
                     return ApiResponse::error('module.disabled', 'Franchise Partner Portal is disabled for this store.', 403);
                 }
-                app(TenantContext::class)->setTenantId((string) $direct->tenant_id);
+                $tenantContext->setTenantId($resolvedTenantId);
                 $request->attributes->set('franchise_actor_id', (string) $user->id);
 
-                return [(string) $direct->tenant_id, $direct, false];
+                return [$resolvedTenantId, $direct, false];
             }
         }
 
         if ($tenantId !== '' && $requestedId !== '' && ($isTenantOwner || $user->kind === 'platform')) {
-            $target = DB::table('franchises')
-                ->where('tenant_id', $tenantId)
-                ->where('id', $requestedId)
-                ->first();
+            $target = $tenantContext->withoutTenantScope(
+                static fn () => DB::table('franchises')
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $requestedId)
+                    ->first()
+            );
             if ($target) {
                 if (! BusinessModules::isEnabledForTenant($tenantId, 'franchise')) {
                     return ApiResponse::error('module.disabled', 'Franchise Partner Portal is disabled for this store.', 403);
                 }
-                app(TenantContext::class)->setTenantId($tenantId);
+                $tenantContext->setTenantId($tenantId);
                 $request->attributes->set('franchise_actor_id', (string) $user->id);
 
                 return [$tenantId, $target, true];
@@ -1599,15 +1666,17 @@ class FranchiseController
         }
 
         if ($isTenantOwner && $tenantId !== '') {
-            $first = DB::table('franchises')
-                ->where('tenant_id', $tenantId)
-                ->orderByDesc('created_at')
-                ->first();
+            $first = $tenantContext->withoutTenantScope(
+                static fn () => DB::table('franchises')
+                    ->where('tenant_id', $tenantId)
+                    ->orderByDesc('created_at')
+                    ->first()
+            );
             if ($first) {
                 if (! BusinessModules::isEnabledForTenant($tenantId, 'franchise')) {
                     return ApiResponse::error('module.disabled', 'Franchise Partner Portal is disabled for this store.', 403);
                 }
-                app(TenantContext::class)->setTenantId($tenantId);
+                $tenantContext->setTenantId($tenantId);
                 $request->attributes->set('franchise_actor_id', (string) $user->id);
 
                 return [$tenantId, $first, true];
@@ -1864,7 +1933,10 @@ class FranchiseController
         $estimatedRoyaltyPaise = (int) round($monthSalesPaise * ((int) $franchise->royalty_bps) / 10000);
 
         $tenantSettings = is_array($tenant?->settings) ? $tenant->settings : [];
-        $logoUrl = is_string($tenantSettings['logo_url'] ?? null) && $tenantSettings['logo_url'] !== '' ? $tenantSettings['logo_url'] : '/selfx-logo.png';
+        $rawLogoUrl = is_string($tenantSettings['logo_url'] ?? null) ? trim($tenantSettings['logo_url']) : '';
+        $logoUrl = ($rawLogoUrl !== '' && $this->isSafeUrlOrDataUri($rawLogoUrl, false))
+            ? $rawLogoUrl
+            : '/selfx-logo.png';
 
         return [
             'is_impersonating' => $isImpersonating,
@@ -2265,37 +2337,160 @@ class FranchiseController
     /**
      * @param  array<int, mixed>  $incoming
      * @param  array<string, mixed>  $ids
+     * @param  list<mixed>  $existingProofs
      * @return list<array<string, mixed>>
      */
-    private function normalizeProofs(array $incoming, array $ids = []): array
-    {
+    private function normalizeProofs(
+        array $incoming,
+        array $ids = [],
+        bool $allowVerifiedFlag = true,
+        array $existingProofs = [],
+    ): array {
         if (count($incoming) > 0) {
+            $existingByKey = [];
+            foreach ($existingProofs as $ex) {
+                if (is_array($ex) && ! empty($ex['key'])) {
+                    $existingByKey[(string) $ex['key']] = $ex;
+                }
+            }
+
             $out = [];
             foreach ($incoming as $entry) {
                 if (! is_array($entry)) {
                     continue;
                 }
-                $out[] = [
-                    'key' => (string) ($entry['key'] ?? Str::slug((string) ($entry['label'] ?? 'doc'))),
+                $key = (string) ($entry['key'] ?? Str::slug((string) ($entry['label'] ?? 'doc')));
+                $docNumber = (string) ($entry['document_number'] ?? '');
+                $fileData = $entry['file_data'] ?? null;
+                $url = $entry['url'] ?? null;
+                $fileUrl = $entry['file_url'] ?? null;
+                $documentUrl = $entry['document_url'] ?? null;
+
+                if ($allowVerifiedFlag) {
+                    $verified = (bool) ($entry['verified'] ?? false);
+                } else {
+                    // Non-approver clients cannot self-verify documents; preserve existing server-side
+                    // verified=true ONLY when the underlying document data is unchanged.
+                    $prev = $existingByKey[$key] ?? null;
+                    $unchanged = is_array($prev)
+                        && ! empty($prev['verified'])
+                        && (string) ($prev['document_number'] ?? '') === $docNumber
+                        && ($prev['file_data'] ?? null) === $fileData
+                        && ($prev['url'] ?? null) === $url
+                        && ($prev['file_url'] ?? null) === $fileUrl
+                        && ($prev['document_url'] ?? null) === $documentUrl;
+                    $verified = $unchanged;
+                }
+
+                $item = [
+                    'key' => $key,
                     'label' => (string) ($entry['label'] ?? 'Supporting Document'),
-                    'document_number' => (string) ($entry['document_number'] ?? ''),
-                    'file_data' => $entry['file_data'] ?? null,
+                    'document_number' => $docNumber,
+                    'file_data' => $fileData,
                     'file_name' => $entry['file_name'] ?? null,
-                    'verified' => (bool) ($entry['verified'] ?? false),
+                    'verified' => $verified,
                     'updated_at' => $entry['updated_at'] ?? now()->toIso8601String(),
                 ];
+                if ($url !== null) {
+                    $item['url'] = $url;
+                }
+                if ($fileUrl !== null) {
+                    $item['file_url'] = $fileUrl;
+                }
+                if ($documentUrl !== null) {
+                    $item['document_url'] = $documentUrl;
+                }
+                $out[] = $item;
             }
 
             return $out;
         }
 
         return [
-            ['key' => 'gov_id', 'label' => 'Government ID / Aadhaar', 'document_number' => (string) ($ids['aadhaar_or_gov_id'] ?? ''), 'file_data' => null, 'verified' => ! empty($ids['aadhaar_or_gov_id'])],
-            ['key' => 'pan', 'label' => 'PAN Card', 'document_number' => (string) ($ids['pan_number'] ?? ''), 'file_data' => null, 'verified' => ! empty($ids['pan_number'])],
-            ['key' => 'gstin', 'label' => 'GST Registration Certificate', 'document_number' => (string) ($ids['gstin'] ?? ''), 'file_data' => null, 'verified' => ! empty($ids['gstin'])],
-            ['key' => 'trade_license', 'label' => 'Shop / Trade License', 'document_number' => (string) ($ids['trade_license_number'] ?? ''), 'file_data' => null, 'verified' => ! empty($ids['trade_license_number'])],
+            ['key' => 'gov_id', 'label' => 'Government ID / Aadhaar', 'document_number' => (string) ($ids['aadhaar_or_gov_id'] ?? ''), 'file_data' => null, 'verified' => $allowVerifiedFlag && ! empty($ids['aadhaar_or_gov_id'])],
+            ['key' => 'pan', 'label' => 'PAN Card', 'document_number' => (string) ($ids['pan_number'] ?? ''), 'file_data' => null, 'verified' => $allowVerifiedFlag && ! empty($ids['pan_number'])],
+            ['key' => 'gstin', 'label' => 'GST Registration Certificate', 'document_number' => (string) ($ids['gstin'] ?? ''), 'file_data' => null, 'verified' => $allowVerifiedFlag && ! empty($ids['gstin'])],
+            ['key' => 'trade_license', 'label' => 'Shop / Trade License', 'document_number' => (string) ($ids['trade_license_number'] ?? ''), 'file_data' => null, 'verified' => $allowVerifiedFlag && ! empty($ids['trade_license_number'])],
             ['key' => 'agreement', 'label' => 'Signed Franchise Agreement & Lease Proof', 'document_number' => '', 'file_data' => null, 'verified' => false],
         ];
+    }
+
+    /**
+     * Validate all URL / file_data fields inside franchise proofs against an explicit scheme allowlist.
+     *
+     * @param  array<int, mixed>  $proofs
+     */
+    private function validateProofUrls(array $proofs): ?JsonResponse
+    {
+        foreach ($proofs as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+            if (isset($entry['file_data']) && is_string($entry['file_data']) && trim($entry['file_data']) !== '') {
+                if (! $this->isSafeUrlOrDataUri($entry['file_data'], true)) {
+                    return ApiResponse::error(
+                        'validation.invalid_url',
+                        'Invalid document file_data. Only http(s) URLs, relative paths, or base64 PNG/JPEG/WEBP/PDF data URIs are allowed.',
+                        422,
+                    );
+                }
+            }
+            foreach (['url', 'file_url', 'document_url', 'logo_url'] as $urlField) {
+                if (isset($entry[$urlField]) && is_string($entry[$urlField]) && trim($entry[$urlField]) !== '') {
+                    if (! $this->isSafeUrlOrDataUri($entry[$urlField], false)) {
+                        return ApiResponse::error(
+                            'validation.invalid_url',
+                            "Invalid {$urlField} scheme. Only http(s) URLs or relative paths are allowed.",
+                            422,
+                        );
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Allowlist-validate URLs and (optionally) base64 document/image data URIs.
+     * Rejects `javascript:`, `vbscript:`, `data:text/html`, `file:`, protocol-relative `//`, and control chars.
+     */
+    private function isSafeUrlOrDataUri(?string $raw, bool $allowDataUri = false): bool
+    {
+        if ($raw === null) {
+            return true;
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return true;
+        }
+
+        // Reject ASCII control characters / obfuscated whitespace inside scheme prefixes
+        if (preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return false;
+        }
+
+        if ($allowDataUri && str_starts_with(strtolower($trimmed), 'data:')) {
+            if (strlen($trimmed) > 3_000_000) {
+                return false;
+            }
+
+            return preg_match('/^data:(image\/(png|jpe?g|webp)|application\/pdf);base64,[A-Za-z0-9+\/=]+$/i', $trimmed) === 1;
+        }
+
+        // Allow safe single-slash relative paths (never protocol-relative `//evil.com`)
+        if (str_starts_with($trimmed, '/')) {
+            return ! str_starts_with($trimmed, '//') && ! str_contains($trimmed, '\\');
+        }
+
+        if (filter_var($trimmed, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        $scheme = strtolower((string) parse_url($trimmed, PHP_URL_SCHEME));
+        $host = (string) parse_url($trimmed, PHP_URL_HOST);
+
+        return in_array($scheme, ['http', 'https'], true) && $host !== '';
     }
 
     /**

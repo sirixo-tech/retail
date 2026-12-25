@@ -164,11 +164,6 @@ class RlsHelper
         'marketing_automations',
         'marketing_automation_logs',
         'marketing_campaign_recipients',
-        'shelf_replenishment_tasks',
-        'shelf_stock_locations',
-        'vendors',
-        'vendor_payments',
-        'vendor_catalog_requests',
         'tenant_import_jobs',
         'fleet_vehicles',
         'fleet_trips',
@@ -186,6 +181,19 @@ class RlsHelper
         'product_reviews',
         'gift_cards',
         'gift_card_transactions',
+    ];
+
+    /**
+     * Pre-authentication tables carrying a nullable/contextual tenant_id that MUST NOT
+     * have PostgreSQL FORCE RLS enabled, because login/OTP verification and session
+     * resolution query them before app.current_tenant_id is bound.
+     *
+     * @see 2026_12_19_140001_disable_rls_on_pre_auth_tables.php
+     */
+    public const PRE_AUTH_EXCLUDED_TABLES = [
+        'sessions',
+        'phone_otps',
+        'portal_otp_codes',
     ];
 
     /**

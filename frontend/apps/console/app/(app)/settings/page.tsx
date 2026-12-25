@@ -2462,7 +2462,8 @@ export function SettingsWorkspace({
         },
         body: JSON.stringify({
           pos_settings: {
-            supervisor_pin_hash: null,
+            clear_supervisor_pin: true,
+            has_supervisor_pin: false,
             has_pos_pin: false,
           },
         }),
@@ -2474,8 +2475,8 @@ export function SettingsWorkspace({
       }
       setPosCfg((prev) => {
         const next = { ...prev } as Record<string, unknown>;
+        next.has_supervisor_pin = false;
         next.has_pos_pin = false;
-        delete next.supervisor_pin_hash;
         delete next.posSupervisorPin;
         try {
           localStorage.setItem("selfx-pos-settings-v2", JSON.stringify(next));
@@ -2515,7 +2516,7 @@ export function SettingsWorkspace({
     try {
       const posPatchRecord: Record<string, unknown> = { ...posCfg, weighingScale: scaleCfg };
       delete posPatchRecord.posSupervisorPin;
-      delete posPatchRecord.supervisor_pin_hash;
+      delete posPatchRecord.clear_supervisor_pin;
       saveWeighingScaleConfig(scaleCfg);
       try {
         const existing = JSON.parse(localStorage.getItem("selfx-pos-settings-v2") ?? "{}");
@@ -2577,7 +2578,11 @@ export function SettingsWorkspace({
         setSettingsDirty(false);
         if (settingNewPin) {
           setPosCfg((prev) => {
-            const next = { ...prev, has_pos_pin: true } as Record<string, unknown>;
+            const next = {
+              ...prev,
+              has_supervisor_pin: true,
+              has_pos_pin: true,
+            } as Record<string, unknown>;
             delete next.posSupervisorPin;
             try {
               localStorage.setItem("selfx-pos-settings-v2", JSON.stringify(next));
@@ -4960,8 +4965,8 @@ export function SettingsWorkspace({
               {/* 3.1 Redesigned Web POS Supervisor Lock Card */}
               {(() => {
                 const hasWebPosPin = Boolean(
-                  (posCfg as Record<string, unknown>).has_pos_pin ||
-                    (posCfg as Record<string, unknown>).supervisor_pin_hash,
+                  (posCfg as Record<string, unknown>).has_supervisor_pin ??
+                    (posCfg as Record<string, unknown>).has_pos_pin,
                 );
                 const pinLengthValid = /^\d{4}$/.test(webPosPinDraft);
                 const pinMismatch =

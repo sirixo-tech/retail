@@ -76,6 +76,27 @@ class TenantIsolationTest extends TestCase
             'status' => 'active',
         ]);
 
+        $ownerRoleId = DB::table('roles')->where('tenant_id', $this->tenantA->id)->where('name', 'owner')->value('id');
+        if (! $ownerRoleId) {
+            $ownerRoleId = (string) Str::uuid7();
+            DB::table('roles')->insert([
+                'id' => $ownerRoleId,
+                'tenant_id' => $this->tenantA->id,
+                'name' => 'owner',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        DB::table('model_has_roles')->insert([
+            'id' => (string) Str::uuid7(),
+            'role_id' => $ownerRoleId,
+            'model_type' => User::class,
+            'model_id' => $this->staffUserA->id,
+            'tenant_id' => $this->tenantA->id,
+            'store_id' => null,
+        ]);
+
         // Create Tenant B
         $this->tenantB = Tenant::create([
             'id' => (string) Str::uuid7(),

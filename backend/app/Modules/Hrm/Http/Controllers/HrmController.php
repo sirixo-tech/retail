@@ -4,8 +4,10 @@ namespace App\Modules\Hrm\Http\Controllers;
 
 use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
+use App\Modules\Identity\Support\PermissionCatalog;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use Carbon\Carbon;
@@ -433,6 +435,7 @@ class HrmController
     public function employees(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
         $rows = DB::table('hrm_employees')
             ->leftJoin('hrm_companies', 'hrm_companies.id', '=', 'hrm_employees.company_id')
             ->leftJoin('hrm_departments', 'hrm_departments.id', '=', 'hrm_employees.department_id')
@@ -440,6 +443,7 @@ class HrmController
             ->leftJoin('hrm_office_shifts', 'hrm_office_shifts.id', '=', 'hrm_employees.office_shift_id')
             ->leftJoin('stores', 'stores.id', '=', 'hrm_employees.store_id')
             ->where('hrm_employees.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('hrm_employees.store_id', $assignedStoreIds))
             ->orderBy('hrm_employees.first_name')
             ->get([
                 'hrm_employees.id',
@@ -514,10 +518,34 @@ class HrmController
         ]);
 
         $email = strtolower(trim($data['email']));
-        $roleName = trim((string) ($data['role_name'] ?? 'cashier'));
-        if ($roleName === 'owner') {
-            return ApiResponse::error('validation.failed', 'The owner role cannot be assigned to HRM employees.', 422);
+        $roleName = strtolower(trim((string) ($data['role_name'] ?? 'cashier')));
+        if ($roleName === '') {
+            $roleName = 'cashier';
         }
+        $actorIsOwnerOrPlatform = $this->isActorOwnerOrPlatform($request, $tenantId);
+        if ($this->isOwnerRoleName($roleName)) {
+            return ApiResponse::error(
+                $actorIsOwnerOrPlatform ? 'validation.failed' : 'permission.denied',
+                'The owner role cannot be assigned to HRM employees.',
+                $actorIsOwnerOrPlatform ? 422 : 403,
+            );
+        }
+        if (! $this->canActorAssignRole($request, $tenantId, $roleName)) {
+            return ApiResponse::error('permission.denied', 'You cannot assign a role with permissions you do not hold.', 403);
+        }
+
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
+        $targetStoreId = isset($data['store_id']) && trim((string) $data['store_id']) !== '' ? trim((string) $data['store_id']) : null;
+        if ($assignedStoreIds !== null) {
+            if ($targetStoreId === null || ! in_array($targetStoreId, $assignedStoreIds, true)) {
+                return ApiResponse::error(
+                    'permission.branch_denied',
+                    'You can only onboard employees within your assigned store branches.',
+                    403,
+                );
+            }
+        }
+        $pinToStoreId = $assignedStoreIds !== null ? $targetStoreId : null;
 
         if (DB::table('hrm_employees')->where('tenant_id', $tenantId)->where('email', $email)->exists()) {
             return ApiResponse::error('validation.failed', 'An employee with this email already exists.', 422);
@@ -536,8 +564,14 @@ class HrmController
                 return ApiResponse::error('validation.failed', 'That email is already registered under another tenant.', 422);
             }
             // SEC-06: Subordinate HRM staff cannot overwrite a Tenant Owner's credentials/role via employee onboarding
-            if ($this->isTargetOwnerOrPlatform((string) $existingUser->id, $tenantId) && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
+            if ($this->isTargetOwnerOrPlatform((string) $existingUser->id, $tenantId) && ! $actorIsOwnerOrPlatform) {
                 return ApiResponse::error('permission.denied', 'Only a store owner can modify an owner account.', 403);
+            }
+            if ($assignedStoreIds !== null) {
+                $existingTargetBranches = app(PermissionResolver::class)->assignedStoreIds((string) $existingUser->id, $tenantId, false);
+                if ($existingTargetBranches === null || ($existingTargetBranches !== [] && array_diff($existingTargetBranches, $assignedStoreIds) !== [])) {
+                    return ApiResponse::error('permission.branch_denied', 'You cannot modify staff assigned outside your store branches.', 403);
+                }
             }
         } elseif (empty($data['password'])) {
             return ApiResponse::error(
@@ -564,7 +598,7 @@ class HrmController
         $fullName = trim($data['first_name'].' '.($data['last_name'] ?? ''));
         $normalizedPhone = $this->normalizePhoneE164($data['phone'] ?? null);
 
-        $employeeId = DB::transaction(function () use ($tenantId, $data, $email, $roleName, $existingUser, $fullName, $normalizedPhone) {
+        $employeeId = DB::transaction(function () use ($tenantId, $data, $email, $roleName, $existingUser, $fullName, $normalizedPhone, $pinToStoreId) {
             $user = $existingUser;
             if (! $user) {
                 $user = User::query()->create([
@@ -605,7 +639,7 @@ class HrmController
                 ]);
             }
 
-            $this->syncUserRole($tenantId, $user->id, $roleName);
+            $this->syncUserRole($tenantId, $user->id, $roleName, $pinToStoreId);
 
             $code = trim((string) ($data['employee_code'] ?? ''));
             if ($code === '') {
@@ -673,6 +707,9 @@ class HrmController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
         }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $row)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot modify employees outside your assigned store branches.', 403);
+        }
 
         $data = $request->validate([
             'employee_code' => ['nullable', 'string', 'max:40'],
@@ -704,13 +741,47 @@ class HrmController
         ]);
 
         $email = strtolower(trim($data['email']));
-        $roleName = trim((string) ($data['role_name'] ?? $row->role_name ?? 'cashier'));
-        if ($roleName === 'owner') {
-            return ApiResponse::error('validation.failed', 'The owner role cannot be assigned manually.', 422);
+        $actorIsOwnerOrPlatform = $this->isActorOwnerOrPlatform($request, $tenantId);
+        $currentRoleName = strtolower(trim((string) ($row->role_name ?? 'cashier')));
+        $roleName = strtolower(trim((string) ($data['role_name'] ?? $row->role_name ?? 'cashier')));
+        if ($roleName === '') {
+            $roleName = 'cashier';
         }
 
-        if ($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId) && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
+        if ((($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId)) || $this->isOwnerRoleName($row->role_name ?? null))
+            && ! $actorIsOwnerOrPlatform) {
             return ApiResponse::error('permission.denied', 'Only a store owner can modify an owner account.', 403);
+        }
+
+        if ($this->isOwnerRoleName($roleName)) {
+            return ApiResponse::error(
+                $actorIsOwnerOrPlatform ? 'validation.failed' : 'permission.denied',
+                'The owner role cannot be assigned manually.',
+                $actorIsOwnerOrPlatform ? 422 : 403,
+            );
+        }
+
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
+        $targetStoreId = array_key_exists('store_id', $data)
+            ? (trim((string) ($data['store_id'] ?? '')) !== '' ? trim((string) $data['store_id']) : null)
+            : ($row->store_id ? (string) $row->store_id : null);
+        if ($assignedStoreIds !== null) {
+            if ($targetStoreId === null || ! in_array($targetStoreId, $assignedStoreIds, true)) {
+                return ApiResponse::error(
+                    'permission.branch_denied',
+                    'You cannot assign or clear an employee branch outside your authorized store branches.',
+                    403,
+                );
+            }
+        }
+
+        if (! $actorIsOwnerOrPlatform) {
+            if ($row->user_id && (string) $row->user_id === (string) $request->user()?->id && $roleName !== $currentRoleName) {
+                return ApiResponse::error('permission.denied', 'You cannot change your own role.', 403);
+            }
+            if (! $this->canActorAssignRole($request, $tenantId, $roleName)) {
+                return ApiResponse::error('permission.denied', 'You cannot assign a role with permissions you do not hold.', 403);
+            }
         }
 
         if ($row->user_id && User::query()->whereRaw('LOWER(email) = ?', [$email])->where('id', '!=', $row->user_id)->exists()) {
@@ -723,8 +794,9 @@ class HrmController
         $normalizedPhone = array_key_exists('phone', $data)
             ? $this->normalizePhoneE164($data['phone'])
             : ($row->phone ?? null);
+        $pinToStoreId = $assignedStoreIds !== null ? $targetStoreId : null;
 
-        DB::transaction(function () use ($tenantId, $employee, $row, $data, $email, $roleName, $fullName, $empStatus, $userStatus, $normalizedPhone) {
+        DB::transaction(function () use ($tenantId, $employee, $row, $data, $email, $roleName, $fullName, $empStatus, $userStatus, $normalizedPhone, $targetStoreId, $pinToStoreId) {
             $updates = [
                 'employee_code' => trim((string) ($data['employee_code'] ?? $row->employee_code)),
                 'first_name' => trim($data['first_name']),
@@ -738,7 +810,7 @@ class HrmController
                 'department_id' => $data['department_id'] ?? null,
                 'designation_id' => $data['designation_id'] ?? null,
                 'office_shift_id' => $data['office_shift_id'] ?? null,
-                'store_id' => $data['store_id'] ?? null,
+                'store_id' => $targetStoreId,
                 'role_name' => $roleName,
                 'employment_type' => $data['employment_type'] ?? $row->employment_type,
                 'base_salary_paise' => (int) ($data['base_salary_paise'] ?? $row->base_salary_paise),
@@ -781,7 +853,7 @@ class HrmController
                         'updated_at' => now(),
                     ]);
 
-                $this->syncUserRole($tenantId, $row->user_id, $roleName);
+                $this->syncUserRole($tenantId, $row->user_id, $roleName, $pinToStoreId);
             }
         });
 
@@ -804,8 +876,12 @@ class HrmController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
         }
-        if ($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId) && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
+        if ((($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId)) || $this->isOwnerRoleName($row->role_name ?? null))
+            && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
             return ApiResponse::error('permission.denied', 'Only a store owner can terminate an owner account.', 403);
+        }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $row)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot terminate employees outside your assigned store branches.', 403);
         }
 
         DB::table('hrm_employees')->where('id', $employee)->update([
@@ -829,8 +905,12 @@ class HrmController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
         }
-        if ($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId) && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
+        if ((($row->user_id && $this->isTargetOwnerOrPlatform((string) $row->user_id, $tenantId)) || $this->isOwnerRoleName($row->role_name ?? null))
+            && ! $this->isActorOwnerOrPlatform($request, $tenantId)) {
             return ApiResponse::error('permission.denied', 'Only a store owner can reset an owner password.', 403);
+        }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $row)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot reset passwords for employees outside your assigned store branches.', 403);
         }
 
         $data = $request->validate([
@@ -870,7 +950,7 @@ class HrmController
             return true;
         }
 
-        return app(PermissionResolver::class)->roleForUser((string) $actor->id, $tenantId) === 'owner';
+        return $this->isOwnerRoleName(app(PermissionResolver::class)->roleForUser((string) $actor->id, $tenantId));
     }
 
     private function isTargetOwnerOrPlatform(string $userId, string $tenantId): bool
@@ -880,7 +960,95 @@ class HrmController
             return true;
         }
 
-        return app(PermissionResolver::class)->roleForUser($userId, $tenantId) === 'owner';
+        return $this->isOwnerRoleName(app(PermissionResolver::class)->roleForUser($userId, $tenantId));
+    }
+
+    private function isOwnerRoleName(?string $roleName): bool
+    {
+        $normalized = strtolower(trim((string) ($roleName ?? '')));
+        if ($normalized === '') {
+            return false;
+        }
+
+        return $normalized === 'owner'
+            || Str::snake($normalized) === 'owner'
+            || Str::slug($normalized) === 'owner';
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    private function actorAssignedStoreIds(Request $request, string $tenantId): ?array
+    {
+        return app(PermissionResolver::class)->assignedStoreIdsForRequest($request, $tenantId);
+    }
+
+    private function canActorManageEmployeeBranch(Request $request, string $tenantId, object $employeeRow): bool
+    {
+        if ($this->isActorOwnerOrPlatform($request, $tenantId)) {
+            return true;
+        }
+
+        $assigned = $this->actorAssignedStoreIds($request, $tenantId);
+        if ($assigned === null) {
+            return true;
+        }
+        if ($assigned === []) {
+            return false;
+        }
+
+        $empStoreId = isset($employeeRow->store_id) ? trim((string) $employeeRow->store_id) : '';
+        if ($empStoreId === '' || ! in_array($empStoreId, $assigned, true)) {
+            return false;
+        }
+
+        if (! empty($employeeRow->user_id) && (string) $employeeRow->user_id !== (string) $request->user()?->id) {
+            $targetAssigned = app(PermissionResolver::class)->assignedStoreIds((string) $employeeRow->user_id, $tenantId, false);
+            if ($targetAssigned === null || ($targetAssigned !== [] && array_diff($targetAssigned, $assigned) !== [])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function canActorAssignRole(Request $request, string $tenantId, string $roleName): bool
+    {
+        if ($this->isActorOwnerOrPlatform($request, $tenantId)) {
+            return true;
+        }
+
+        $key = strtolower(trim($roleName));
+        if ($key === '' || $this->isOwnerRoleName($key)) {
+            return false;
+        }
+
+        $actor = $request->user();
+        if (! $actor) {
+            return false;
+        }
+
+        $resolver = app(PermissionResolver::class);
+        $activeStoreId = $request->hasSession() ? ($request->session()->get('active_store_id') ?: null) : null;
+        $impersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+        $actorPerms = $resolver->permissionsForUser(
+            (string) $actor->id,
+            $tenantId,
+            $activeStoreId ? (string) $activeStoreId : null,
+            $impersonating,
+        );
+
+        $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
+        $savedPerms = is_array($store?->settings['role_permissions'] ?? null) ? $store->settings['role_permissions'] : [];
+        $rawRolePerms = (array_key_exists($key, $savedPerms) && is_array($savedPerms[$key]))
+            ? $savedPerms[$key]
+            : (PermissionCatalog::defaultRolePermissions()[$key] ?? ['pos.sell', 'catalog.view', 'orders.view', 'customers.view']);
+        $rolePerms = array_values(array_intersect(
+            PermissionCatalog::allKeys(),
+            PermissionCatalog::expandAliases(array_map('strval', $rawRolePerms), true),
+        ));
+
+        return array_diff($rolePerms, $actorPerms) === [];
     }
 
     private function revokeUserSessionsAndTokens(string $userId): void
@@ -952,6 +1120,8 @@ class HrmController
             }
         }
 
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
+
         $rows = DB::table('attendance_punches')
             ->join('users', 'users.id', '=', 'attendance_punches.user_id')
             ->leftJoin('hrm_employees', function ($join) use ($tenantId) {
@@ -960,6 +1130,12 @@ class HrmController
             ->leftJoin('hrm_office_shifts', 'hrm_office_shifts.id', '=', 'attendance_punches.office_shift_id')
             ->leftJoin('stores', 'stores.id', '=', 'attendance_punches.store_id')
             ->where('attendance_punches.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, function ($q) use ($assignedStoreIds): void {
+                $q->where(function ($inner) use ($assignedStoreIds): void {
+                    $inner->whereIn('hrm_employees.store_id', $assignedStoreIds)
+                        ->orWhereIn('attendance_punches.store_id', $assignedStoreIds);
+                });
+            })
             ->when($date !== '', function ($q) use ($date) {
                 $q->where(function ($inner) use ($date) {
                     $inner->where('attendance_punches.work_date', $date)
@@ -1041,6 +1217,9 @@ class HrmController
         if (! $emp || ! $emp->user_id) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
         }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot record attendance for employees outside your assigned store branches.', 403);
+        }
 
         try {
             $inAt = Carbon::parse($data['work_date'].' '.($data['punched_in_time'] ?: '09:00'));
@@ -1077,6 +1256,12 @@ class HrmController
         $row = DB::table('attendance_punches')->where('id', $punch)->where('tenant_id', $tenantId)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Attendance record not found.', 404);
+        }
+        $emp = $row->employee_id
+            ? DB::table('hrm_employees')->where('id', $row->employee_id)->where('tenant_id', $tenantId)->first()
+            : ($row->user_id ? DB::table('hrm_employees')->where('user_id', $row->user_id)->where('tenant_id', $tenantId)->first() : null);
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot edit attendance for employees outside your assigned store branches.', 403);
         }
 
         $data = $request->validate([
@@ -1172,11 +1357,13 @@ class HrmController
     public function leaveRequests(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
         $rows = DB::table('hrm_leave_requests')
             ->join('hrm_employees', 'hrm_employees.id', '=', 'hrm_leave_requests.employee_id')
             ->join('hrm_leave_types', 'hrm_leave_types.id', '=', 'hrm_leave_requests.leave_type_id')
             ->leftJoin('users as reviewers', 'reviewers.id', '=', 'hrm_leave_requests.reviewed_by')
             ->where('hrm_leave_requests.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('hrm_employees.store_id', $assignedStoreIds))
             ->orderByDesc('hrm_leave_requests.created_at')
             ->get([
                 'hrm_leave_requests.*',
@@ -1207,6 +1394,9 @@ class HrmController
         $emp = DB::table('hrm_employees')->where('id', $data['employee_id'])->where('tenant_id', $tenantId)->first();
         if (! $emp) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
+        }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot manage leave requests for employees outside your assigned store branches.', 403);
         }
 
         $leaveType = DB::table('hrm_leave_types')
@@ -1304,6 +1494,10 @@ class HrmController
         $row = DB::table('hrm_leave_requests')->where('id', $leaveRequest)->where('tenant_id', $tenantId)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Leave request not found.', 404);
+        }
+        $emp = DB::table('hrm_employees')->where('id', $row->employee_id)->where('tenant_id', $tenantId)->first();
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot review leave requests for employees outside your assigned store branches.', 403);
         }
 
         $data = $request->validate([
@@ -1421,11 +1615,13 @@ class HrmController
     {
         $tenantId = (string) $request->session()->get('tenant_id');
         $payMonth = trim((string) $request->query('pay_month', ''));
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
 
         $rows = DB::table('hrm_payrolls')
             ->join('hrm_employees', 'hrm_employees.id', '=', 'hrm_payrolls.employee_id')
             ->leftJoin('hrm_departments', 'hrm_departments.id', '=', 'hrm_employees.department_id')
             ->where('hrm_payrolls.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('hrm_employees.store_id', $assignedStoreIds))
             ->when($payMonth !== '', fn ($q) => $q->where('hrm_payrolls.pay_month', $payMonth))
             ->orderByDesc('hrm_payrolls.pay_month')
             ->orderBy('hrm_employees.first_name')
@@ -1482,9 +1678,18 @@ class HrmController
         }
         $workingDays = max(1, $workingDays);
 
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
+        if (! empty($data['employee_id']) && $assignedStoreIds !== null) {
+            $targetEmp = DB::table('hrm_employees')->where('tenant_id', $tenantId)->where('id', $data['employee_id'])->first();
+            if ($targetEmp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $targetEmp)) {
+                return ApiResponse::error('permission.branch_denied', 'You cannot generate payroll for employees outside your assigned store branches.', 403);
+            }
+        }
+
         $employees = DB::table('hrm_employees')
             ->where('tenant_id', $tenantId)
             ->where('status', '!=', 'terminated')
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('store_id', $assignedStoreIds))
             ->when(! empty($data['employee_id']), fn ($q) => $q->where('id', $data['employee_id']))
             ->get();
 
@@ -1665,6 +1870,10 @@ class HrmController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Payroll entry not found.', 404);
         }
+        $emp = DB::table('hrm_employees')->where('id', $row->employee_id)->where('tenant_id', $tenantId)->first();
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot update payroll for employees outside your assigned store branches.', 403);
+        }
         if ($row->status === 'paid') {
             return ApiResponse::error('conflict.locked', 'Paid payroll runs cannot be modified.', 409);
         }
@@ -1698,8 +1907,13 @@ class HrmController
     public function markPayrollPaid(Request $request, string $payroll): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        if (! DB::table('hrm_payrolls')->where('id', $payroll)->where('tenant_id', $tenantId)->exists()) {
+        $payrollRow = DB::table('hrm_payrolls')->where('id', $payroll)->where('tenant_id', $tenantId)->first();
+        if (! $payrollRow) {
             return ApiResponse::error('resource.not_found', 'Payroll entry not found.', 404);
+        }
+        $emp = DB::table('hrm_employees')->where('id', $payrollRow->employee_id)->where('tenant_id', $tenantId)->first();
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot pay payroll for employees outside your assigned store branches.', 403);
         }
 
         $data = $request->validate([
@@ -1757,9 +1971,11 @@ class HrmController
     public function contracts(Request $request): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
+        $assignedStoreIds = $this->actorAssignedStoreIds($request, $tenantId);
         $rows = DB::table('hrm_contracts')
             ->join('hrm_employees', 'hrm_employees.id', '=', 'hrm_contracts.employee_id')
             ->where('hrm_contracts.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('hrm_employees.store_id', $assignedStoreIds))
             ->orderByDesc('hrm_contracts.created_at')
             ->get([
                 'hrm_contracts.*',
@@ -1791,6 +2007,9 @@ class HrmController
         $emp = DB::table('hrm_employees')->where('id', $data['employee_id'])->where('tenant_id', $tenantId)->first();
         if (! $emp) {
             return ApiResponse::error('resource.not_found', 'Employee not found.', 404);
+        }
+        if (! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot create contracts for employees outside your assigned store branches.', 403);
         }
 
         $seq = DB::table('hrm_contracts')->where('tenant_id', $tenantId)->count() + 1;
@@ -1825,6 +2044,10 @@ class HrmController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Contract not found.', 404);
         }
+        $emp = DB::table('hrm_employees')->where('id', $row->employee_id)->where('tenant_id', $tenantId)->first();
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot modify contracts for employees outside your assigned store branches.', 403);
+        }
 
         $data = $request->validate([
             'title' => ['required', 'string', 'max:160'],
@@ -1855,17 +2078,30 @@ class HrmController
     public function destroyContract(Request $request, string $contract): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        $deleted = DB::table('hrm_contracts')->where('id', $contract)->where('tenant_id', $tenantId)->delete();
-        if (! $deleted) {
+        $row = DB::table('hrm_contracts')->where('id', $contract)->where('tenant_id', $tenantId)->first();
+        if (! $row) {
             return ApiResponse::error('resource.not_found', 'Contract not found.', 404);
         }
+        $emp = DB::table('hrm_employees')->where('id', $row->employee_id)->where('tenant_id', $tenantId)->first();
+        if ($emp && ! $this->canActorManageEmployeeBranch($request, $tenantId, $emp)) {
+            return ApiResponse::error('permission.branch_denied', 'You cannot delete contracts for employees outside your assigned store branches.', 403);
+        }
+        DB::table('hrm_contracts')->where('id', $contract)->where('tenant_id', $tenantId)->delete();
 
         return ApiResponse::ok(['deleted' => true]);
     }
 
-    private function syncUserRole(string $tenantId, string $userId, string $roleName): void
+    private function syncUserRole(string $tenantId, string $userId, string $roleName, ?string $pinToStoreId = null): void
     {
-        $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
+        $roleName = strtolower(trim($roleName));
+        if ($roleName === '' || $this->isOwnerRoleName($roleName)) {
+            throw new \InvalidArgumentException('The owner role cannot be synced through HRM.');
+        }
+
+        $roleId = DB::table('roles')
+            ->where('tenant_id', $tenantId)
+            ->whereRaw('LOWER(name) = ?', [$roleName])
+            ->value('id');
         if (! $roleId) {
             $roleId = (string) Str::uuid7();
             DB::table('roles')->insert([
@@ -1883,7 +2119,7 @@ class HrmController
             ->where('model_id', $userId)
             ->get(['id', 'store_id']);
 
-        $hrmStoreId = DB::table('hrm_employees')
+        $hrmStoreId = $pinToStoreId ?: DB::table('hrm_employees')
             ->where('tenant_id', $tenantId)
             ->where('user_id', $userId)
             ->value('store_id');
@@ -1894,7 +2130,8 @@ class HrmController
                 static fn ($r): bool => is_string($r->store_id) && trim($r->store_id) !== ''
             );
 
-            if ($roleName === 'warehouse_manager' && ! $hasPinnedStore && $hrmStoreId !== null) {
+            if (($roleName === 'warehouse_manager' && ! $hasPinnedStore && $hrmStoreId !== null)
+                || ($pinToStoreId !== null && $hrmStoreId !== null)) {
                 $firstId = (string) $existingRows->first()->id;
                 DB::table('model_has_roles')
                     ->where('tenant_id', $tenantId)
@@ -1927,7 +2164,7 @@ class HrmController
             'model_id' => $userId,
             'model_type' => User::class,
             'tenant_id' => $tenantId,
-            'store_id' => $roleName === 'warehouse_manager' ? $hrmStoreId : null,
+            'store_id' => ($pinToStoreId !== null || $roleName === 'warehouse_manager') ? $hrmStoreId : null,
             'created_at' => now(),
             'updated_at' => now(),
         ]);

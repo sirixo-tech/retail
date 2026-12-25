@@ -2315,21 +2315,47 @@ class BillingController
 
     public function purgeStorage(): JsonResponse
     {
-        $storageDir = storage_path('app');
-        $files = File::exists($storageDir) ? File::allFiles($storageDir) : [];
+        // CRIT-09 / CRIT-22: Restrict deletion strictly to explicit ephemeral temp directories — NEVER scan storage/app/ by substring
+        $allowedTempDirs = array_values(array_filter([
+            storage_path('app/temp'),
+            storage_path('app/tmp'),
+            storage_path('app/private/temp'),
+            storage_path('app/private/tmp'),
+            storage_path('app/imports/tmp'),
+        ], static fn (string $dir): bool => File::isDirectory($dir)));
+
         $purgedCount = 0;
         $reclaimedBytes = 0;
 
-        foreach ($files as $file) {
-            $path = $file->getRelativePathname();
-            if (str_contains($path, 'temp') || str_contains($path, 'cache') || str_contains($path, 'pre_restore') || str_contains($path, 'tmp')) {
+        foreach ($allowedTempDirs as $dir) {
+            $realBase = realpath($dir);
+            if ($realBase === false) {
+                continue;
+            }
+            $normalizedBase = rtrim($realBase, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+
+            foreach (File::allFiles($realBase) as $file) {
+                if (is_link($file->getPathname())) {
+                    continue;
+                }
+                $realFile = $file->getRealPath();
+                if ($realFile === false || ! str_starts_with($realFile, $normalizedBase)) {
+                    continue;
+                }
                 $size = $file->getSize();
-                if (@unlink($file->getRealPath())) {
+                if (@unlink($realFile)) {
                     $purgedCount++;
                     $reclaimedBytes += $size;
                 }
             }
         }
+
+        AuditLog::write(
+            null,
+            request()->user()?->id ? (string) request()->user()->id : null,
+            'platform.storage_purged',
+            (string) $purgedCount,
+        );
 
         $formattedReclaimed = $reclaimedBytes > (1024 * 1024)
             ? round($reclaimedBytes / (1024 * 1024), 1).' MB'

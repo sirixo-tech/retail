@@ -12,10 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
+
+var handoffNonceRe = regexp.MustCompile(`^[A-Za-z0-9._~-]{8,512}$`)
 
 type handoffClaimResult struct {
 	DeviceToken string
@@ -33,10 +37,16 @@ func isCGNATIP(ip net.IP) bool {
 	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
 }
 
-// validateHandoffCloudURL strictly validates a cloud base URL for zero-browser handoff
-// and local connect flows, preventing SSRF against link-local metadata endpoints and
-// private LAN hosts while allowing public HTTPS origins and local dev loopback URLs.
+// validateHandoffCloudURL validates a cloud base URL against the default global AgentState.
 func validateHandoffCloudURL(raw string) (string, error) {
+	return validateHandoffCloudURLForState(raw, state)
+}
+
+// validateHandoffCloudURLForState strictly validates a cloud base URL for zero-browser handoff,
+// /authorize, and /connect-local flows, preventing SSRF against link-local metadata endpoints,
+// private LAN hosts, and untrusted external domains while allowing retail.sirixo.com,
+// configured custom tenant origins, and local dev loopback URLs.
+func validateHandoffCloudURLForState(raw string, s *AgentState) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
 		return "", errors.New("missing cloud URL")
@@ -51,6 +61,9 @@ func validateHandoffCloudURL(raw string) (string, error) {
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("cloud URL must not contain query parameters or fragments")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", errors.New("cloud URL must be a bare origin without path segments")
 	}
 
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
@@ -83,7 +96,61 @@ func validateHandoffCloudURL(raw string) (string, error) {
 		return "", errors.New("cloud URL must start with https:// (or http://127.0.0.1 / http://localhost)")
 	}
 
+	if !isOriginAllowed(trimmed, s) {
+		return "", errors.New("cloud URL origin is not in the trusted allowlist (configure --allowed-origins for custom domains)")
+	}
+
 	return trimmed, nil
+}
+
+func isBlockedHandoffRemoteIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() ||
+		isCGNATIP(ip)
+}
+
+func newSafeHandoffTransport(cloudURL string) *http.Transport {
+	u, _ := url.Parse(cloudURL)
+	targetHost := ""
+	if u != nil {
+		targetHost = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	}
+	isExplicitLoopback := targetHost == "127.0.0.1" || targetHost == "localhost" || targetHost == "::1"
+
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 15 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			if isExplicitLoopback {
+				return nil
+			}
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return errors.New("invalid cloud dial address")
+			}
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			if isBlockedHandoffRemoteIP(ip) {
+				return fmt.Errorf("blocked DNS-rebinding or private IP target %s", host)
+			}
+			return nil
+		},
+	}
+
+	return &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+	}
 }
 
 func extractCloudErrorDetail(raw []byte) string {
@@ -125,7 +192,8 @@ func claimHandoffFromCloud(ctx context.Context, cloudURL, nonce, fingerprint str
 	req.Header.Set("Accept", "application/json")
 
 	client := &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout:   10 * time.Second,
+		Transport: newSafeHandoffTransport(cloudURL),
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")
@@ -251,6 +319,29 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 		return
 	}
 
+	// Reject cross-site handoff triggers from untrusted Origin or Referer headers.
+	if rawOrigin := strings.TrimSpace(r.Header.Get("Origin")); rawOrigin != "" && !isOriginAllowed(rawOrigin, s) {
+		if asJSON {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: untrusted handoff origin"})
+		} else {
+			writeHandoffErrorHTML(w, http.StatusForbidden, "Access Denied", "Handoff request originated from an untrusted origin.")
+		}
+		return
+	}
+	if rawRef := strings.TrimSpace(r.Header.Get("Referer")); rawRef != "" {
+		if refURL, refErr := url.Parse(rawRef); refErr == nil && refURL.Scheme != "" && refURL.Host != "" {
+			refOrigin := refURL.Scheme + "://" + refURL.Host
+			if !isOriginAllowed(refOrigin, s) {
+				if asJSON {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: untrusted handoff referer"})
+				} else {
+					writeHandoffErrorHTML(w, http.StatusForbidden, "Access Denied", "Handoff request originated from an untrusted page.")
+				}
+				return
+			}
+		}
+	}
+
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		if asJSON {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})
@@ -264,7 +355,7 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
 		rawCloud = firstNonEmpty(q.Get("cloud"), q.Get("cloud_api_url"))
-		nonce = firstNonEmpty(q.Get("handoff"), q.Get("handoff_code"), q.Get("code"))
+		nonce = firstNonEmpty(q.Get("handoff"), q.Get("handoff_code"), q.Get("nonce"), q.Get("state"), q.Get("code"))
 	} else {
 		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 		if strings.Contains(ct, "application/json") {
@@ -273,6 +364,8 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 				CloudAPIURL string `json:"cloud_api_url"`
 				Handoff     string `json:"handoff"`
 				HandoffCode string `json:"handoff_code"`
+				Nonce       string `json:"nonce"`
+				State       string `json:"state"`
 				Code        string `json:"code"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
@@ -280,7 +373,7 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 				return
 			}
 			rawCloud = firstNonEmpty(body.Cloud, body.CloudAPIURL)
-			nonce = firstNonEmpty(body.Handoff, body.HandoffCode, body.Code)
+			nonce = firstNonEmpty(body.Handoff, body.HandoffCode, body.Nonce, body.State, body.Code)
 		} else {
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			if err := r.ParseForm(); err != nil {
@@ -293,11 +386,22 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 			}
 			q := r.URL.Query()
 			rawCloud = firstNonEmpty(r.FormValue("cloud"), r.FormValue("cloud_api_url"), q.Get("cloud"), q.Get("cloud_api_url"))
-			nonce = firstNonEmpty(r.FormValue("handoff"), r.FormValue("handoff_code"), r.FormValue("code"), q.Get("handoff"), q.Get("handoff_code"), q.Get("code"))
+			nonce = firstNonEmpty(
+				r.FormValue("handoff"),
+				r.FormValue("handoff_code"),
+				r.FormValue("nonce"),
+				r.FormValue("state"),
+				r.FormValue("code"),
+				q.Get("handoff"),
+				q.Get("handoff_code"),
+				q.Get("nonce"),
+				q.Get("state"),
+				q.Get("code"),
+			)
 		}
 	}
 
-	cloudURL, err := validateHandoffCloudURL(rawCloud)
+	cloudURL, err := validateHandoffCloudURLForState(rawCloud, s)
 	if err != nil {
 		if asJSON {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -308,8 +412,8 @@ func handleHandoff(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	}
 
 	nonce = strings.TrimSpace(nonce)
-	if nonce == "" || len(nonce) > 512 {
-		msg := "Missing or invalid handoff code."
+	if !handoffNonceRe.MatchString(nonce) {
+		msg := "Missing or invalid cryptographic handoff nonce."
 		if asJSON {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		} else {
@@ -370,12 +474,20 @@ func setHandoffHTMLHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
 func writeHandoffSuccessHTML(w http.ResponseWriter, cloudURL, scope, storeName string, printerCount int, printerNames []string) {
 	setHandoffHTMLHeaders(w)
 	w.WriteHeader(http.StatusOK)
+
+	_, _, targetOrigin, ok := normalizeOrigin(cloudURL)
+	if !ok {
+		targetOrigin = "https://retail.sirixo.com"
+	}
+	targetOriginJSON, _ := json.Marshal(targetOrigin)
 
 	storeRow := ""
 	if strings.TrimSpace(storeName) != "" {
@@ -445,7 +557,7 @@ func writeHandoffSuccessHTML(w http.ResponseWriter, cloudURL, scope, storeName s
   <script>
     try {
       if (window.opener) {
-        window.opener.postMessage({ type: "selfx-print-agent-paired", ok: true }, "*");
+        window.opener.postMessage({ type: "selfx-print-agent-paired", ok: true }, %s);
       }
     } catch (_) {}
     window.setTimeout(() => window.close(), 1200);
@@ -458,6 +570,7 @@ func writeHandoffSuccessHTML(w http.ResponseWriter, cloudURL, scope, storeName s
 		html.EscapeString(scope),
 		html.EscapeString(printerLabel),
 		printerList,
+		string(targetOriginJSON),
 	)
 
 	_, _ = io.WriteString(w, page)

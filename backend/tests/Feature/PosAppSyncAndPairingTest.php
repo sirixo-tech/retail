@@ -191,16 +191,27 @@ class PosAppSyncAndPairingTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $ownerRoleId = DB::table('roles')->where('name', 'owner')->value('id');
-        if ($ownerRoleId) {
-            foreach ([$owner, $cashier] as $u) {
-                DB::table('model_has_roles')->insert([
-                    'role_id' => $ownerRoleId,
-                    'model_type' => User::class,
-                    'model_id' => $u->id,
-                    'tenant_id' => $tenantId,
-                ]);
-            }
+        $ownerRoleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', 'owner')->value('id');
+        if (! $ownerRoleId) {
+            $ownerRoleId = (string) Str::uuid7();
+            DB::table('roles')->insert([
+                'id' => $ownerRoleId,
+                'tenant_id' => $tenantId,
+                'name' => 'owner',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        foreach ([$owner, $cashier] as $u) {
+            DB::table('model_has_roles')->insert([
+                'id' => (string) Str::uuid7(),
+                'role_id' => $ownerRoleId,
+                'model_type' => User::class,
+                'model_id' => $u->id,
+                'tenant_id' => $tenantId,
+                'store_id' => null,
+            ]);
         }
 
         return [

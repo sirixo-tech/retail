@@ -299,7 +299,7 @@ export default function TenantDetailPage() {
         method: "POST",
         body: "{}",
       });
-      window.location.href = resolveConsolePath(`/impersonate?ticket=${encodeURIComponent(body.data.ticket)}`);
+      window.location.href = resolveConsolePath(`/impersonate#ticket=${encodeURIComponent(body.data.ticket)}`);
     } catch (err: any) {
       notify.error(err?.error?.message ?? "Could not initiate impersonation session.");
     }

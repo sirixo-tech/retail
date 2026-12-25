@@ -61,29 +61,60 @@ func isIPPSafeToFallback(err error) bool {
 	return false
 }
 
+// validatePlatformDevicePath enforces the strict Unix printer device allowlist,
+// rejects symlinks escaping /dev/ or pointing to non-printer devices, and requires a real character device.
+func validatePlatformDevicePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if testAllowedDevicePathOverride != nil && testAllowedDevicePathOverride(trimmed) {
+		return trimmed, nil
+	}
+
+	cleaned, err := validateUnixDevicePathString(trimmed)
+	if err != nil {
+		return "", err
+	}
+
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("device_path %q not available: %w", cleaned, err)
+	}
+	resolvedSlash := filepath.ToSlash(filepath.Clean(resolved))
+	if !strings.HasPrefix(resolvedSlash, "/dev/") || !unixDevicePathRe.MatchString(resolvedSlash) {
+		return "", fmt.Errorf("%w: device_path %q resolves outside allowed /dev printer devices (%q)", errBlockedTarget, raw, resolvedSlash)
+	}
+
+	info, statErr := os.Stat(resolvedSlash)
+	if statErr != nil {
+		return "", fmt.Errorf("device_path %q not available: %w", resolvedSlash, statErr)
+	}
+	if info.IsDir() || info.Mode()&os.ModeCharDevice == 0 {
+		return "", fmt.Errorf("%w: device_path %q is not a character printer device", errBlockedTarget, resolvedSlash)
+	}
+
+	return resolvedSlash, nil
+}
+
 func dispatchLocalPlatform(payload []byte, target PrintTarget) (string, error) {
 	devicePath := strings.TrimSpace(target.DevicePath)
 	spoolerName := strings.TrimSpace(target.SpoolerName)
 
 	if devicePath != "" {
-		info, statErr := os.Stat(devicePath)
-		if statErr == nil && !info.IsDir() {
-			f, err := os.OpenFile(devicePath, os.O_WRONLY, 0)
+		safePath, valErr := validatePlatformDevicePath(devicePath)
+		if valErr != nil {
+			if errors.Is(valErr, errBlockedTarget) || spoolerName == "" {
+				return "", valErr
+			}
+		} else {
+			f, err := os.OpenFile(safePath, os.O_WRONLY, 0)
 			if err != nil {
-				return "", fmt.Errorf("open device_path %q failed: %w", devicePath, err)
+				return "", fmt.Errorf("open device_path %q failed: %w", safePath, err)
 			}
 			defer f.Close()
 
 			if err := writePacedChunks(f, payload, defaultPacedChunkSize, defaultPacedPause); err != nil {
-				return "", fmt.Errorf("write device_path %q failed: %w", devicePath, err)
+				return "", fmt.Errorf("write device_path %q failed: %w", safePath, err)
 			}
 			return "usb", nil
-		}
-		if spoolerName == "" {
-			if statErr != nil {
-				return "", fmt.Errorf("device_path %q not available: %w", devicePath, statErr)
-			}
-			return "", fmt.Errorf("device_path %q is a directory", devicePath)
 		}
 	}
 

@@ -334,8 +334,10 @@ final class PermissionResolver
 
     /**
      * Returns distinct assigned store/warehouse UUIDs when a staff member is location-scoped
-     * via `model_has_roles.store_id`, or null when unrestricted (platform admin, impersonating,
-     * tenant owner, or holding any tenant-wide role row where `store_id IS NULL` / `''`).
+     * via `model_has_roles.store_id`, `[]` (fail-closed: zero branch access) when a non-owner,
+     * non-platform staff user has zero role assignments, or `null` when unrestricted (platform
+     * admin, impersonating, tenant owner, or holding any tenant-wide role row where
+     * `store_id IS NULL` / `''`).
      *
      * @return list<string>|null
      */
@@ -377,7 +379,8 @@ final class PermissionResolver
             ->pluck('store_id');
 
         if ($rows->isEmpty()) {
-            return null;
+            // CRIT-08: Fail closed for non-owner, non-platform staff with zero role assignments
+            return [];
         }
 
         if ($rows->contains(static fn ($s): bool => $s === null || trim((string) $s) === '')) {
@@ -391,7 +394,7 @@ final class PermissionResolver
             ->values()
             ->all();
 
-        return $explicit === [] ? null : $explicit;
+        return $explicit === [] ? [] : $explicit;
     }
 
     /**
@@ -429,8 +432,12 @@ final class PermissionResolver
         if ($assigned === null) {
             return true;
         }
+        $trimmed = trim($storeId);
+        if (strtoupper($trimmed) === 'ALL') {
+            return false;
+        }
 
-        return in_array(trim($storeId), $assigned, true);
+        return in_array($trimmed, $assigned, true);
     }
 
     public function assertStoreAllowed(Request $request, ?string $storeId, ?string $tenantId = null): ?JsonResponse

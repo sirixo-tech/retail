@@ -149,7 +149,7 @@ export default function OrganizationsPage() {
         method: "POST",
         body: "{}",
       });
-      window.location.href = resolveConsolePath(`/impersonate?ticket=${encodeURIComponent(body.data.ticket)}`);
+      window.location.href = resolveConsolePath(`/impersonate#ticket=${encodeURIComponent(body.data.ticket)}`);
     } catch (err: unknown) {
       const apiError = err as ApiError;
       notify.error(apiError.error?.message ?? "Could not initiate impersonation session for organization");

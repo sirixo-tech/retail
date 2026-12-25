@@ -176,6 +176,7 @@ func TestDispatch6000BytePacedTransportsFidelity(t *testing.T) {
 		if err := os.WriteFile(devFile, nil, 0o600); err != nil {
 			t.Fatalf("failed to create mock device file: %v", err)
 		}
+		allowTestDevicePath(t, devFile)
 		transport, err := dispatchLocalPlatform(payload, PrintTarget{DevicePath: devFile})
 		if err != nil {
 			t.Fatalf("dispatchLocalPlatform usb failed: %v", err)

@@ -22,23 +22,12 @@ class RequirePlatformPermission
             return $next($request);
         }
 
-        $roleId = $user->platform_role_id ?? null;
-        if (! $roleId) {
-            // Legacy platform admin before role backfill retains root access
-            return $next($request);
+        $resolved = self::resolvePermissions($user);
+        if (! $resolved['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
         }
 
-        $role = DB::table('platform_roles')->where('id', $roleId)->first();
-        if (! $role) {
-            return ApiResponse::error('auth.forbidden', 'Assigned platform role not found.', 403);
-        }
-
-        $granted = is_string($role->permissions) ? json_decode($role->permissions, true) : (array) $role->permissions;
-        if (! is_array($granted)) {
-            $granted = [];
-        }
-
-        if (in_array('*', $granted, true)) {
+        if ($resolved['is_wildcard']) {
             return $next($request);
         }
 
@@ -52,7 +41,7 @@ class RequirePlatformPermission
             }
         }
 
-        if (count(array_intersect($needed, $granted)) === 0) {
+        if (count(array_intersect($needed, $resolved['permissions'])) === 0) {
             return ApiResponse::error(
                 'auth.forbidden',
                 'Your platform role does not have permission to perform this action.',
@@ -61,5 +50,111 @@ class RequirePlatformPermission
         }
 
         return $next($request);
+    }
+
+    /**
+     * Determine whether a platform user with `platform_role_id === null` is the single
+     * legacy/bootstrap root Super Admin (never a subsequent unassigned sub-admin).
+     */
+    public static function isLegacyBootstrapRoot(object $user): bool
+    {
+        if (($user->kind ?? null) !== 'platform') {
+            return false;
+        }
+
+        if (! Schema::hasTable('platform_roles') || ! Schema::hasColumn('users', 'platform_role_id')) {
+            return true;
+        }
+
+        if (! empty($user->platform_role_id)) {
+            return false;
+        }
+
+        $email = strtolower(trim((string) ($user->email ?? '')));
+        $configuredRootEmail = strtolower(trim((string) env('PLATFORM_ADMIN_EMAIL', '')));
+        if ($configuredRootEmail !== '' && $email === $configuredRootEmail) {
+            return true;
+        }
+
+        if (! app()->isProduction() && $email === 'admin@selfx.test') {
+            return true;
+        }
+
+        // Only allow an unassigned platform user when it is the sole platform account
+        // (e.g. fresh bootstrap/test fixture before any sub-admins exist).
+        return DB::table('users')->where('kind', 'platform')->count() === 1;
+    }
+
+    /**
+     * Resolve effective platform permissions for an authenticated platform user.
+     * Fails closed (`has_valid_role: false`) for any non-root platform user whose
+     * `platform_role_id` is null or references a nonexistent role.
+     *
+     * @return array{is_wildcard: bool, permissions: list<string>, role_id: ?string, has_valid_role: bool}
+     */
+    public static function resolvePermissions(?object $user): array
+    {
+        if (! $user || ($user->kind ?? null) !== 'platform') {
+            return [
+                'is_wildcard' => false,
+                'permissions' => [],
+                'role_id' => null,
+                'has_valid_role' => false,
+            ];
+        }
+
+        if (! Schema::hasTable('platform_roles') || ! Schema::hasColumn('users', 'platform_role_id')) {
+            return [
+                'is_wildcard' => true,
+                'permissions' => ['*'],
+                'role_id' => null,
+                'has_valid_role' => true,
+            ];
+        }
+
+        $roleId = $user->platform_role_id ?? null;
+        if (! is_string($roleId) || trim($roleId) === '') {
+            if (self::isLegacyBootstrapRoot($user)) {
+                return [
+                    'is_wildcard' => true,
+                    'permissions' => ['*'],
+                    'role_id' => null,
+                    'has_valid_role' => true,
+                ];
+            }
+
+            return [
+                'is_wildcard' => false,
+                'permissions' => [],
+                'role_id' => null,
+                'has_valid_role' => false,
+            ];
+        }
+
+        $role = DB::table('platform_roles')->where('id', $roleId)->first();
+        if (! $role) {
+            return [
+                'is_wildcard' => false,
+                'permissions' => [],
+                'role_id' => $roleId,
+                'has_valid_role' => false,
+            ];
+        }
+
+        $granted = is_string($role->permissions) ? json_decode($role->permissions, true) : (array) $role->permissions;
+        if (! is_array($granted)) {
+            $granted = [];
+        }
+        $normalized = array_values(array_unique(array_filter(array_map(
+            static fn ($p): string => trim((string) $p),
+            $granted
+        ), static fn (string $p): bool => $p !== '')));
+
+        return [
+            'is_wildcard' => in_array('*', $normalized, true),
+            'permissions' => $normalized,
+            'role_id' => $roleId,
+            'has_valid_role' => true,
+        ];
     }
 }

@@ -34,6 +34,11 @@ class Printer extends Model
         'last_printed_at',
     ];
 
+    protected $hidden = [
+        'device_token',
+        'device_token_hash',
+    ];
+
     protected $casts = [
         'connection_params' => 'array',
         'is_active' => 'boolean',

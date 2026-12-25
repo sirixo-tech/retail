@@ -29,6 +29,24 @@ use Throwable;
 
 class PrintJobController
 {
+    /** @var list<string> */
+    private const UNTRUSTED_METADATA_ROUTING_KEYS = [
+        'printer_id',
+        'printer_ip',
+        'ip',
+        'host',
+        'printer_port',
+        'port',
+        'device_path',
+        'usb_path',
+        'serial_port',
+        'spooler_name',
+        'queue_name',
+        'os_printer',
+        'printer_transport',
+        'transport',
+    ];
+
     public function __construct(
         private PrintJobCreator $jobCreator,
         private PrintJobFailureHandler $failureHandler,
@@ -452,6 +470,11 @@ class PrintJobController
             if (! $saleRow) {
                 return ApiResponse::error('resource.not_found', 'Sale not found.', 404);
             }
+            if (! empty($saleRow->store_id) && (string) $saleRow->store_id !== (string) $storeId) {
+                if ($denied = $this->assertStoreAccess($request, (string) $saleRow->store_id, $tenantId)) {
+                    return $denied;
+                }
+            }
 
             $copyMode = $data['copy_type'] ?? null;
             if (! $copyMode) {
@@ -501,6 +524,9 @@ class PrintJobController
         if (($data['purpose'] ?? null) === 'test') {
             $storeModel = Store::query()->withoutGlobalScopes()->find($storeId);
             $printerModel = $this->resolveTargetPrinter((string) $storeId, $data['printer_id'] ?? null, 'receipt');
+            if ($ssrfDenied = $this->validatePrinterModelTarget($printerModel)) {
+                return $ssrfDenied;
+            }
             if ($storeModel && $printerModel) {
                 $job = app(ReceiptDispatch::class)->forTestPrint($printerModel, $storeModel);
             } else {
@@ -517,9 +543,31 @@ class PrintJobController
         $printerModel = $this->resolveTargetPrinter((string) $storeId, $data['printer_id'] ?? null, $data['kind']);
         $resolvedPrinterId = $printerModel ? (string) $printerModel->id : ($data['printer_id'] ?? null);
 
+        // CRIT-03: Validate target printer TCP host/port against SSRF (loopback, metadata, unspecified, invalid ports)
+        if ($ssrfDenied = $this->validatePrinterModelTarget($printerModel)) {
+            return $ssrfDenied;
+        }
+
         // 4. Real Product Label compilation
         $labelItemId = $data['store_item_id'] ?? ($data['payload']['store_item_id'] ?? null);
         $commandPlan = $data['command_plan'] ?? null;
+
+        // CRIT-03: Reject explicit SSRF metadata overrides and strip all untrusted routing keys from caller command_plan
+        if (is_array($commandPlan) && is_array($commandPlan['metadata'] ?? null)) {
+            $callerMeta = $commandPlan['metadata'];
+            $callerHost = trim((string) ($callerMeta['printer_ip'] ?? $callerMeta['ip'] ?? $callerMeta['host'] ?? ''));
+            $callerPort = $callerMeta['printer_port'] ?? $callerMeta['port'] ?? 9100;
+            if ($callerHost !== '') {
+                $ssrfError = self::validateTcpPrinterTarget($callerHost, $callerPort);
+                if ($ssrfError !== null) {
+                    return ApiResponse::error('validation.failed', $ssrfError, 422);
+                }
+            }
+            foreach (self::UNTRUSTED_METADATA_ROUTING_KEYS as $routingKey) {
+                unset($callerMeta[$routingKey]);
+            }
+            $commandPlan['metadata'] = $callerMeta;
+        }
 
         if ($data['kind'] === 'label' && empty($commandPlan) && is_string($labelItemId) && $labelItemId !== '') {
             $commandPlan = $this->compileProductLabelPlan(
@@ -957,6 +1005,9 @@ class PrintJobController
             $plan['printer_id'] = $resolvedPrinterId;
         }
         $meta = is_array($plan['metadata'] ?? null) ? $plan['metadata'] : [];
+        foreach (self::UNTRUSTED_METADATA_ROUTING_KEYS as $routingKey) {
+            unset($meta[$routingKey]);
+        }
         if ($printer) {
             $params = is_array($printer->connection_params) ? $printer->connection_params : [];
             $paperWidthMm = ReceiptDispatch::parsePaperWidthMm($params['paper_width'] ?? $params['paper_mm'] ?? null) ?? 80;
@@ -967,22 +1018,197 @@ class PrintJobController
             $meta['paper_width_mm'] = $meta['paper_width_mm'] ?? $paperWidthMm;
 
             $ip = trim((string) ($params['ip'] ?? $params['host'] ?? ''));
-            if ($ip !== '' && empty($meta['printer_ip'])) {
+            $port = $params['port'] ?? 9100;
+            if ($ip !== '' && self::validateTcpPrinterTarget($ip, $port) === null) {
                 $meta['printer_ip'] = $ip;
                 $meta['printer_port'] = (string) ($params['port'] ?? '9100');
             }
             $devicePath = trim((string) ($params['device_path'] ?? $params['usb_path'] ?? $params['serial_port'] ?? ''));
-            if ($devicePath !== '' && empty($meta['device_path'])) {
+            if ($devicePath !== '') {
                 $meta['device_path'] = $devicePath;
             }
             $spoolerName = trim((string) ($params['spooler_name'] ?? $params['queue_name'] ?? $params['os_printer'] ?? ''));
-            if ($spoolerName !== '' && empty($meta['spooler_name'])) {
+            if ($spoolerName !== '') {
                 $meta['spooler_name'] = $spoolerName;
             }
         }
         $plan['metadata'] = $meta;
 
         return $plan;
+    }
+
+    private function validatePrinterModelTarget(?Printer $printer): ?JsonResponse
+    {
+        if (! $printer) {
+            return null;
+        }
+
+        $printerParams = is_array($printer->connection_params) ? $printer->connection_params : [];
+        $connType = strtolower(trim((string) ($printerParams['connection_type'] ?? $printer->transport ?? '')));
+        $printerHost = trim((string) ($printerParams['ip'] ?? $printerParams['host'] ?? ''));
+        $printerPort = $printerParams['port'] ?? 9100;
+
+        if ($printerHost !== '' || in_array($connType, ['network', 'lan', 'tcp'], true)) {
+            $ssrfError = self::validateTcpPrinterTarget($printerHost, $printerPort);
+            if ($ssrfError !== null) {
+                return ApiResponse::error('validation.failed', $ssrfError, 422);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Validate a TCP/LAN printer host and port against SSRF targets:
+     * blocks loopback (127.0.0.0/8, ::1, localhost), link-local/cloud metadata (169.254.0.0/16, fe80::/10),
+     * unspecified (0.0.0.0, ::), multicast/reserved ranges, and disallowed ports.
+     * Returns an error message when invalid, or null when valid.
+     */
+    public static function validateTcpPrinterTarget(string $host, mixed $port = 9100): ?string
+    {
+        $cleanHost = strtolower(trim($host, " \t\n\r\0\x0B[]"));
+        if ($cleanHost === '') {
+            return 'A valid network printer IP or hostname is required.';
+        }
+        if (strlen($cleanHost) > 253 || preg_match('/[\s\/\\\\@?#]/', $cleanHost) === 1) {
+            return 'Invalid network printer host format.';
+        }
+
+        // Reject blocked loopback and cloud metadata hostnames
+        if (
+            in_array($cleanHost, [
+                'localhost',
+                'localhost.localdomain',
+                'ip6-localhost',
+                'ip6-loopback',
+                'metadata.google.internal',
+                'metadata.goog',
+                'metadata',
+                'instance-data',
+            ], true)
+            || str_ends_with($cleanHost, '.localhost')
+            || str_ends_with($cleanHost, '.localdomain')
+            || str_ends_with($cleanHost, '.internal')
+        ) {
+            return 'Network printer host cannot target loopback or cloud metadata endpoints.';
+        }
+
+        // Validate port: allow standard LAN printer ports (515, 631, 9100) and non-privileged 1024-65535
+        $portVal = 9100;
+        if ($port !== null && $port !== '') {
+            if (is_int($port)) {
+                $portVal = $port;
+            } elseif (is_string($port) && preg_match('/^\d+$/', trim($port)) === 1) {
+                $portVal = (int) trim($port);
+            } else {
+                return 'Network printer port must be a valid port number.';
+            }
+        }
+        $portAllowed = in_array($portVal, [515, 631, 9100], true) || ($portVal >= 1024 && $portVal <= 65535);
+        if (! $portAllowed) {
+            return 'Network printer port is not allowed (permitted: 515, 631, or 1024-65535).';
+        }
+
+        // Validate IP literal directly (IPv4 or IPv6)
+        if (filter_var($cleanHost, FILTER_VALIDATE_IP) !== false) {
+            return self::validateTcpPrinterIp($cleanHost);
+        }
+
+        // Reject integer/hex/octal obfuscated IP literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+        if (
+            preg_match('/^(?:0x[0-9a-f]+|\d+)$/', $cleanHost) === 1
+            || preg_match('/^0\d+\./', $cleanHost) === 1
+        ) {
+            return 'Invalid numeric or obfuscated IP format for network printer host.';
+        }
+
+        if (preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $cleanHost) !== 1) {
+            return 'Invalid network printer hostname.';
+        }
+
+        // Check resolved DNS records when available
+        $v4 = @gethostbynamel($cleanHost);
+        if (is_array($v4)) {
+            foreach ($v4 as $ip) {
+                if (is_string($ip) && ($err = self::validateTcpPrinterIp($ip)) !== null) {
+                    return $err;
+                }
+            }
+        }
+        if (function_exists('dns_get_record')) {
+            $aaaa = @dns_get_record($cleanHost, DNS_AAAA);
+            if (is_array($aaaa)) {
+                foreach ($aaaa as $rec) {
+                    $ip = $rec['ipv6'] ?? null;
+                    if (is_string($ip) && ($err = self::validateTcpPrinterIp($ip)) !== null) {
+                        return $err;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function validateTcpPrinterIp(string $ip): ?string
+    {
+        $packed = @inet_pton($ip);
+        if ($packed === false) {
+            return 'Invalid network printer IP address.';
+        }
+
+        if (strlen($packed) === 16) {
+            // IPv4-mapped IPv6 (::ffff:0:0/96)
+            if (substr($packed, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+                $mappedV4 = @inet_ntop(substr($packed, 12, 4));
+
+                return is_string($mappedV4)
+                    ? self::validateTcpPrinterIp($mappedV4)
+                    : 'Invalid IPv4-mapped IPv6 printer address.';
+            }
+
+            // IPv4-compatible / unspecified / loopback (::/96 -> covers :: and ::1)
+            if (substr($packed, 0, 12) === str_repeat("\x00", 12)) {
+                return 'Network printer host cannot target loopback or unspecified IPv6 addresses.';
+            }
+
+            // Link-local fe80::/10 and multicast ff00::/8
+            $b0 = ord($packed[0]);
+            $b1 = ord($packed[1]);
+            if ($b0 === 0xFE && ($b1 & 0xC0) === 0x80) {
+                return 'Network printer host cannot target link-local IPv6 addresses.';
+            }
+            if ($b0 === 0xFF) {
+                return 'Network printer host cannot target multicast IPv6 addresses.';
+            }
+
+            return null;
+        }
+
+        if (strlen($packed) === 4) {
+            $b0 = ord($packed[0]);
+            $b1 = ord($packed[1]);
+            // Unspecified 0.0.0.0/8
+            if ($b0 === 0) {
+                return 'Network printer host cannot target unspecified address 0.0.0.0/8.';
+            }
+            // Loopback 127.0.0.0/8
+            if ($b0 === 127) {
+                return 'Network printer host cannot target loopback address 127.0.0.0/8.';
+            }
+            // Link-local / Cloud metadata 169.254.0.0/16
+            if ($b0 === 169 && $b1 === 254) {
+                return 'Network printer host cannot target link-local or cloud metadata address 169.254.0.0/16.';
+            }
+            // Multicast (224.0.0.0/4) and reserved (240.0.0.0/4)
+            if ($b0 >= 224) {
+                return 'Network printer host cannot target multicast or reserved IP addresses.';
+            }
+
+            return null;
+        }
+
+        return 'Invalid network printer IP address.';
     }
 
     /**

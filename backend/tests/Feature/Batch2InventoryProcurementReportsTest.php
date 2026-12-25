@@ -681,9 +681,15 @@ class Batch2InventoryProcurementReportsTest extends TestCase
             ->assertStatus(403)
             ->assertJsonPath('error.code', 'permission.branch_denied');
 
-        // 2) reorderSuggestions with store_id=all -> intersected to ONLY storeA
-        $allRes = $this->actingAs($managerA)->withSession(['tenant_id' => $m['tenant_id']])
+        // 2) reorderSuggestions with explicit store_id=all -> 403 permission.branch_denied (CRIT-08)
+        $this->actingAs($managerA)->withSession(['tenant_id' => $m['tenant_id']])
             ->getJson('/api/v1/purchases/reorder-suggestions?store_id=all')
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'permission.branch_denied');
+
+        // 2b) reorderSuggestions with omitted store_id -> intersected to ONLY storeA
+        $allRes = $this->actingAs($managerA)->withSession(['tenant_id' => $m['tenant_id']])
+            ->getJson('/api/v1/purchases/reorder-suggestions')
             ->assertOk();
         $skus = collect($allRes->json('data.suggestions'))->pluck('sku')->all();
         $this->assertContains('REORD-A', $skus);

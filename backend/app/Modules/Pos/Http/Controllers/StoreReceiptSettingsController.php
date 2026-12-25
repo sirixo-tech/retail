@@ -125,7 +125,8 @@ class StoreReceiptSettingsController
 
         return ApiResponse::ok([
             'receipt_footer' => (string) ($model->settings['receipt_footer'] ?? ''),
-            'pos_settings' => $model->settings['pos'] ?? null,
+            'pos_settings' => $this->sanitizePosSettings(is_array($model->settings['pos'] ?? null) ? $model->settings['pos'] : null),
+            'has_supervisor_pin' => ! empty($model->settings['pos']['supervisor_pin_hash']),
             'printer_settings' => $model->settings['printer'] ?? null,
             'store_display' => $storeDisplay,
             'online_store_settings' => PlatformConfig::injectMaps($receiptOnlineCfg),
@@ -289,7 +290,17 @@ class StoreReceiptSettingsController
             $settings['store_display'] = $existingDisplay;
         }
         if (isset($data['pos_settings']) && is_array($data['pos_settings'])) {
+            $existingPos = is_array($settings['pos'] ?? null) ? $settings['pos'] : [];
             $incomingPos = $data['pos_settings'];
+            $wantsClearPin = ! empty($incomingPos['clear_supervisor_pin'])
+                || (array_key_exists('supervisor_pin_hash', $incomingPos) && $incomingPos['supervisor_pin_hash'] === null);
+            unset(
+                $incomingPos['supervisor_pin_hash'],
+                $incomingPos['clear_supervisor_pin'],
+                $incomingPos['has_supervisor_pin'],
+                $incomingPos['has_pos_pin'],
+            );
+            $newPinHash = null;
             if (array_key_exists('posSupervisorPin', $incomingPos)) {
                 $rawPin = trim((string) ($incomingPos['posSupervisorPin'] ?? ''));
                 unset($incomingPos['posSupervisorPin']);
@@ -297,11 +308,25 @@ class StoreReceiptSettingsController
                     if (! preg_match('/^\d{4}$/', $rawPin)) {
                         return ApiResponse::error('validation.failed', 'POS PIN must be exactly 4 digits.', 422);
                     }
-                    $incomingPos['supervisor_pin_hash'] = Hash::make($rawPin);
-                    $incomingPos['has_pos_pin'] = true;
+                    $newPinHash = Hash::make($rawPin);
+                    $wantsClearPin = false;
                 }
             }
-            $settings['pos'] = array_merge(is_array($settings['pos'] ?? null) ? $settings['pos'] : [], $incomingPos);
+            $mergedPos = array_merge($existingPos, $incomingPos);
+            if ($newPinHash !== null) {
+                $mergedPos['supervisor_pin_hash'] = $newPinHash;
+                $mergedPos['has_supervisor_pin'] = true;
+                $mergedPos['has_pos_pin'] = true;
+            } elseif ($wantsClearPin) {
+                unset($mergedPos['supervisor_pin_hash']);
+                $mergedPos['has_supervisor_pin'] = false;
+                $mergedPos['has_pos_pin'] = false;
+            } else {
+                $hasExistingPin = ! empty($mergedPos['supervisor_pin_hash']);
+                $mergedPos['has_supervisor_pin'] = $hasExistingPin;
+                $mergedPos['has_pos_pin'] = $hasExistingPin;
+            }
+            $settings['pos'] = $mergedPos;
         }
         if (isset($data['printer_settings']) && is_array($data['printer_settings'])) {
             $incomingPrinter = $data['printer_settings'];
@@ -712,7 +737,8 @@ class StoreReceiptSettingsController
 
         return ApiResponse::ok([
             'receipt_footer' => (string) ($settings['receipt_footer'] ?? ''),
-            'pos_settings' => $settings['pos'] ?? null,
+            'pos_settings' => $this->sanitizePosSettings(is_array($settings['pos'] ?? null) ? $settings['pos'] : null),
+            'has_supervisor_pin' => ! empty($settings['pos']['supervisor_pin_hash']),
             'printer_settings' => $settings['printer'] ?? null,
             'store_display' => [
                 'show_kiosk_pickup' => (bool) ($settings['store_display']['show_kiosk_pickup'] ?? false),
@@ -910,5 +936,22 @@ class StoreReceiptSettingsController
         }
 
         return $hydrated !== [] ? $hydrated : null;
+    }
+
+    /**
+     * Strip supervisor PIN secret hashes before returning POS settings in API responses.
+     *
+     * @param  array<string, mixed>|null  $pos
+     * @return array<string, mixed>
+     */
+    private function sanitizePosSettings(?array $pos): array
+    {
+        $clean = is_array($pos) ? $pos : [];
+        $hasSupervisorPin = ! empty($clean['supervisor_pin_hash']);
+        unset($clean['supervisor_pin_hash'], $clean['posSupervisorPin'], $clean['clear_supervisor_pin']);
+        $clean['has_supervisor_pin'] = $hasSupervisorPin;
+        $clean['has_pos_pin'] = $hasSupervisorPin;
+
+        return $clean;
     }
 }

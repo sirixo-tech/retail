@@ -2,10 +2,12 @@
 
 namespace App\Modules\Identity\Http\Controllers;
 
+use App\Http\Middleware\RequirePlatformPermission;
 use App\Modules\Identity\Models\StaffProfile;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionCatalog;
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Identity\Support\PlatformPermissionCatalog;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
@@ -187,6 +189,30 @@ class StaffController
             return $validatedStores;
         }
 
+        $auth = $this->actorTenantAuthority($request, $tenantId);
+        if (! $auth['is_owner_or_platform']) {
+            $targetRolePerms = $this->effectiveCanonicalPermissionsForRole($tenantId, $roleName);
+            $excessPerms = array_values(array_diff($targetRolePerms, $auth['permissions']));
+            if ($excessPerms !== []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'You cannot assign a role with permissions you do not hold.',
+                    403,
+                    ['disallowed_permissions' => $excessPerms],
+                );
+            }
+
+            if ($auth['assigned_store_ids'] !== null) {
+                if ($validatedStores === [] || array_diff($validatedStores, $auth['assigned_store_ids']) !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'Branch-scoped staff managers can only assign staff within their own authorized store branches.',
+                        403,
+                    );
+                }
+            }
+        }
+
         $roleId = DB::table('roles')->where('tenant_id', $tenantId)->where('name', $roleName)->value('id');
         if (! $roleId) {
             if (in_array($roleName, self::ASSIGNABLE_SYSTEM_ROLES, true)) {
@@ -240,6 +266,9 @@ class StaffController
         if (! $this->canManageStaff($request->user()->id, $tenantId, $request)) {
             return ApiResponse::error('permission.denied', 'You do not have permission to manage store staff.', 403);
         }
+        if (! Str::isUuid($staff)) {
+            return ApiResponse::error('resource.not_found', 'Staff member not found.', 404);
+        }
         $profile = StaffProfile::query()->where('tenant_id', $tenantId)->where('user_id', $staff)->first();
         if (! $profile) {
             return ApiResponse::error('resource.not_found', 'Staff member not found.', 404);
@@ -270,9 +299,9 @@ class StaffController
             ->first(['r.id as role_id', 'r.name as role_name']);
 
         $targetRoleName = strtolower(trim((string) ($currentRoleRow->role_name ?? 'cashier')));
-        $actorRole = app(PermissionResolver::class)->roleForUser((string) $request->user()->id, $tenantId);
-        $impersonating = (bool) $request->session()->get('impersonator_id');
-        $actorIsOwnerOrPlatform = $impersonating || in_array($actorRole, ['owner', 'platform'], true) || ($request->user()?->kind === 'platform');
+        $auth = $this->actorTenantAuthority($request, $tenantId);
+        $actorIsOwnerOrPlatform = $auth['is_owner_or_platform'];
+        $isSelf = (string) $user->id === (string) $request->user()->id;
 
         // SEC-06: Subordinate staff cannot modify, reset credentials of, or demote a Tenant Owner or Platform Admin
         if (($targetRoleName === 'owner' || $user->kind === 'platform') && ! $actorIsOwnerOrPlatform) {
@@ -283,10 +312,8 @@ class StaffController
             ? strtolower(trim($data['role']))
             : $targetRoleName;
 
-        if (isset($data['role'])) {
-            if ($effectiveRoleName === 'owner' && ! $actorIsOwnerOrPlatform) {
-                return ApiResponse::error('validation.failed', 'The owner role cannot be manually assigned to staff.', 422);
-            }
+        if (isset($data['role']) && $effectiveRoleName === 'owner' && ! $actorIsOwnerOrPlatform) {
+            return ApiResponse::error('permission.denied', 'The owner role cannot be manually assigned to staff.', 403);
         }
 
         $hasStoreIdsPayload = array_key_exists('store_ids', $data) || array_key_exists('store_id', $data);
@@ -314,6 +341,61 @@ class StaffController
             $validated = $this->validateAssignedStores($tenantId, $effectiveRoleName, $existingStoreIds);
             if ($validated instanceof JsonResponse) {
                 return $validated;
+            }
+        }
+
+        if (! $actorIsOwnerOrPlatform) {
+            if ($isSelf) {
+                if (isset($data['role']) && $effectiveRoleName !== $targetRoleName) {
+                    return ApiResponse::error('permission.denied', 'You cannot change your own role.', 403);
+                }
+                if ($hasStoreIdsPayload && $auth['assigned_store_ids'] !== null) {
+                    return ApiResponse::error('permission.denied', 'You cannot modify your own branch access restrictions.', 403);
+                }
+            } else {
+                $targetCurrentPerms = $this->effectiveCanonicalPermissionsForRole($tenantId, $targetRoleName);
+                if (array_diff($targetCurrentPerms, $auth['permissions']) !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'You cannot modify a staff member whose role has permissions exceeding your own.',
+                        403,
+                    );
+                }
+            }
+
+            if (isset($data['role'])) {
+                $requestedRolePerms = $this->effectiveCanonicalPermissionsForRole($tenantId, $effectiveRoleName);
+                $excessPerms = array_values(array_diff($requestedRolePerms, $auth['permissions']));
+                if ($excessPerms !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'You cannot assign a role with permissions you do not hold.',
+                        403,
+                        ['disallowed_permissions' => $excessPerms],
+                    );
+                }
+            }
+
+            if ($auth['assigned_store_ids'] !== null) {
+                if (! $isSelf) {
+                    $targetAssigned = app(PermissionResolver::class)->assignedStoreIds((string) $user->id, $tenantId, false);
+                    if ($targetAssigned === null || ($targetAssigned !== [] && array_diff($targetAssigned, $auth['assigned_store_ids']) !== [])) {
+                        return ApiResponse::error(
+                            'permission.denied',
+                            'You cannot modify staff assigned outside your authorized store branches.',
+                            403,
+                        );
+                    }
+                }
+                if ($hasStoreIdsPayload) {
+                    if ($validatedStoreIds === [] || array_diff($validatedStoreIds ?? [], $auth['assigned_store_ids']) !== []) {
+                        return ApiResponse::error(
+                            'permission.denied',
+                            'You cannot clear or expand branch access outside your own authorized store branches.',
+                            403,
+                        );
+                    }
+                }
             }
         }
 
@@ -467,17 +549,30 @@ class StaffController
         if ($staff === $request->user()->id) {
             return ApiResponse::error('validation.failed', 'You cannot remove your own account.', 422);
         }
+        if (! Str::isUuid($staff)) {
+            return ApiResponse::error('resource.not_found', 'Staff member not found.', 404);
+        }
 
         // SEC-06: Subordinate staff cannot delete a Tenant Owner or Platform Admin
         $targetUser = User::query()->find($staff);
         $targetRole = app(PermissionResolver::class)->roleForUser($staff, $tenantId);
-        $actorRole = app(PermissionResolver::class)->roleForUser((string) $request->user()->id, $tenantId);
-        $impersonating = (bool) $request->session()->get('impersonator_id');
-        if (($targetRole === 'owner' || $targetUser?->kind === 'platform')
-            && ! $impersonating
-            && ! in_array($actorRole, ['owner', 'platform'], true)
-            && $request->user()?->kind !== 'platform') {
+        $auth = $this->actorTenantAuthority($request, $tenantId);
+        if (($targetRole === 'owner' || $targetUser?->kind === 'platform') && ! $auth['is_owner_or_platform']) {
             return ApiResponse::error('permission.denied', 'Only a store owner can remove an owner account.', 403);
+        }
+        if (! $auth['is_owner_or_platform']) {
+            if ($targetRole !== null) {
+                $targetPerms = $this->effectiveCanonicalPermissionsForRole($tenantId, $targetRole);
+                if (array_diff($targetPerms, $auth['permissions']) !== []) {
+                    return ApiResponse::error('permission.denied', 'You cannot remove a staff member whose role has permissions exceeding your own.', 403);
+                }
+            }
+            if ($auth['assigned_store_ids'] !== null) {
+                $targetAssigned = app(PermissionResolver::class)->assignedStoreIds($staff, $tenantId, false);
+                if ($targetAssigned === null || ($targetAssigned !== [] && array_diff($targetAssigned, $auth['assigned_store_ids']) !== [])) {
+                    return ApiResponse::error('permission.denied', 'You cannot remove staff assigned outside your authorized store branches.', 403);
+                }
+            }
         }
 
         $deleted = StaffProfile::query()->where('tenant_id', $tenantId)->where('user_id', $staff)->delete();
@@ -590,18 +685,38 @@ class StaffController
 
         $rawCode = ! empty($data['code']) ? $data['code'] : $data['name'];
         $slug = Str::snake(strtolower(trim($rawCode)));
+        if ($slug === '' || $slug === 'owner') {
+            return ApiResponse::error('validation.failed', 'That role name is reserved.', 422);
+        }
         if (DB::table('roles')->where('tenant_id', $tenantId)->where('name', $slug)->exists()) {
             return ApiResponse::error('conflict.duplicate', 'A role with that name already exists.', 422);
         }
 
         $resolver = app(PermissionResolver::class);
+        $auth = $this->actorTenantAuthority($request, $tenantId);
         $ceiling = $request->session()->get('impersonator_id') ? null : $resolver->tenantAllowedCeiling($tenantId);
         $allowedKeys = PermissionCatalog::allKeys();
         if ($ceiling !== null) {
             $allowedKeys = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $ceiling, true)));
         }
-        $expanded = PermissionCatalog::expandAliases(array_map('strval', $data['permissions']));
+        $rawPerms = array_values(array_unique(array_map(static fn ($p): string => trim((string) $p), $data['permissions'])));
+        $expanded = PermissionCatalog::expandAliases($rawPerms);
         $cleanPerms = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $expanded, true)));
+
+        if (! $auth['is_owner_or_platform']) {
+            if (in_array('*', $rawPerms, true)) {
+                return ApiResponse::error('permission.denied', 'Only a store owner can grant wildcard permissions.', 403);
+            }
+            $excess = array_values(array_diff($cleanPerms, $auth['permissions']));
+            if ($excess !== []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'You cannot create a role with permissions you do not hold.',
+                    403,
+                    ['disallowed_permissions' => $excess],
+                );
+            }
+        }
 
         $id = (string) Str::uuid7();
         DB::table('roles')->insert([
@@ -644,15 +759,27 @@ class StaffController
         if (! $this->canManageStaff($request->user()->id, $tenantId)) {
             return ApiResponse::error('permission.denied', 'You do not have permission to manage store roles.', 403);
         }
-        $row = DB::table('roles')->where('tenant_id', $tenantId)->where(function ($q) use ($role) {
-            $q->where('id', $role)->orWhere('name', $role);
-        })->first();
+        $row = DB::table('roles')
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($role) {
+                if (Str::isUuid($role)) {
+                    $q->where('id', $role)->orWhere('name', $role);
+                } else {
+                    $q->where('name', $role);
+                }
+            })
+            ->first();
 
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Role not found.', 404);
         }
-        if ($row->name === 'owner') {
-            return ApiResponse::error('validation.failed', 'The Owner role always retains full store permissions.', 422);
+        $auth = $this->actorTenantAuthority($request, $tenantId);
+        if (strtolower(trim((string) $row->name)) === 'owner') {
+            return ApiResponse::error(
+                $auth['is_owner_or_platform'] ? 'validation.failed' : 'permission.denied',
+                'The Owner role always retains full store permissions.',
+                $auth['is_owner_or_platform'] ? 422 : 403,
+            );
         }
 
         $data = $request->validate([
@@ -668,8 +795,31 @@ class StaffController
         if ($ceiling !== null) {
             $allowedKeys = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $ceiling, true)));
         }
-        $expanded = PermissionCatalog::expandAliases(array_map('strval', $data['permissions']));
+        $rawPerms = array_values(array_unique(array_map(static fn ($p): string => trim((string) $p), $data['permissions'])));
+        $expanded = PermissionCatalog::expandAliases($rawPerms);
         $cleanPerms = array_values(array_filter($allowedKeys, static fn (string $k): bool => in_array($k, $expanded, true)));
+
+        if (! $auth['is_owner_or_platform']) {
+            if ($auth['role'] !== null && strtolower((string) $row->name) === strtolower($auth['role'])) {
+                return ApiResponse::error('permission.denied', 'You cannot modify your own role permissions.', 403);
+            }
+            $existingPerms = $this->effectiveCanonicalPermissionsForRole($tenantId, (string) $row->name);
+            if (array_diff($existingPerms, $auth['permissions']) !== []) {
+                return ApiResponse::error('permission.denied', 'You cannot modify a role with permissions exceeding your own.', 403);
+            }
+            if (in_array('*', $rawPerms, true)) {
+                return ApiResponse::error('permission.denied', 'Only a store owner can grant wildcard permissions.', 403);
+            }
+            $excess = array_values(array_diff($cleanPerms, $auth['permissions']));
+            if ($excess !== []) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'You cannot grant permissions that you do not hold.',
+                    403,
+                    ['disallowed_permissions' => $excess],
+                );
+            }
+        }
 
         $label = $data['label'] ?? ($data['name'] ?? null);
 
@@ -697,12 +847,25 @@ class StaffController
         if (! $this->canManageStaff($request->user()->id, $tenantId)) {
             return ApiResponse::error('permission.denied', 'You do not have permission to manage store roles.', 403);
         }
+        if (! Str::isUuid($role)) {
+            return ApiResponse::error('resource.not_found', 'Role not found.', 404);
+        }
         $row = DB::table('roles')->where('tenant_id', $tenantId)->where('id', $role)->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Role not found.', 404);
         }
         if (in_array($row->name, self::SYSTEM_ROLES, true)) {
             return ApiResponse::error('validation.failed', 'Default system roles cannot be deleted.', 422);
+        }
+        $auth = $this->actorTenantAuthority($request, $tenantId);
+        if (! $auth['is_owner_or_platform']) {
+            if ($auth['role'] !== null && strtolower((string) $row->name) === strtolower($auth['role'])) {
+                return ApiResponse::error('permission.denied', 'You cannot delete your own role.', 403);
+            }
+            $existingPerms = $this->effectiveCanonicalPermissionsForRole($tenantId, (string) $row->name);
+            if (array_diff($existingPerms, $auth['permissions']) !== []) {
+                return ApiResponse::error('permission.denied', 'You cannot delete a role with permissions exceeding your own.', 403);
+            }
         }
         if (DB::table('model_has_roles')->where('role_id', $row->id)->exists()) {
             return ApiResponse::error('conflict.in_use', 'Reassign staff members before deleting this role.', 422);
@@ -792,14 +955,46 @@ class StaffController
             return ApiResponse::error('validation.failed', 'That email address is already registered.', 422);
         }
 
-        $roleId = $data['platform_role_id'] ?? null;
-        if (! $roleId && Schema::hasTable('platform_roles')) {
-            $roleId = DB::table('platform_roles')->where('slug', 'platform-admin')->value('id');
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
         }
 
-        // SEC-06: Only a wildcard '*' Super Admin may create a '*' Super Admin account
-        if (($roleId === null || $this->platformRoleHasWildcard((string) $roleId)) && ! $this->isPlatformSuperAdmin($request->user())) {
-            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+        $roleId = $data['platform_role_id'] ?? null;
+        if (Schema::hasTable('platform_roles') && Schema::hasColumn('users', 'platform_role_id')) {
+            if (! $roleId) {
+                if (! $actor['is_wildcard']) {
+                    return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+                }
+                $roleId = DB::table('platform_roles')->where('slug', 'platform-admin')->value('id');
+            }
+
+            $roleRow = $roleId ? DB::table('platform_roles')->where('id', $roleId)->first() : null;
+            if (! $roleRow) {
+                return ApiResponse::error('validation.failed', 'Selected platform role does not exist.', 422);
+            }
+
+            $rolePerms = $this->decodePlatformRolePermissions($roleRow->permissions);
+            $roleIsWildcard = in_array('*', $rolePerms, true) || $roleRow->slug === 'platform-admin';
+
+            // CRIT-02: Non-wildcard platform staff can ONLY assign roles whose permissions are a subset of their own
+            if (! $actor['is_wildcard']) {
+                if ($roleIsWildcard) {
+                    return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+                }
+                $excess = array_values(array_diff(
+                    array_intersect($rolePerms, PlatformPermissionCatalog::allKeys()),
+                    $actor['permissions'],
+                ));
+                if ($excess !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'You cannot assign a platform role with permissions you do not hold.',
+                        403,
+                        ['disallowed_permissions' => $excess],
+                    );
+                }
+            }
         }
 
         $attrs = [
@@ -827,6 +1022,9 @@ class StaffController
 
     public function updatePlatformAdmin(Request $request, string $adminId): JsonResponse
     {
+        if (! Str::isUuid($adminId)) {
+            return ApiResponse::error('resource.not_found', 'Super Admin not found.', 404);
+        }
         $admin = User::query()->where('kind', 'platform')->find($adminId);
         if (! $admin) {
             return ApiResponse::error('resource.not_found', 'Super Admin not found.', 404);
@@ -840,15 +1038,64 @@ class StaffController
             'platform_role_id' => ['sometimes', 'nullable', 'uuid'],
         ]);
 
-        // SEC-06: Non-super-admin platform staff cannot modify a '*' Super Admin or assign '*' role
-        $actorIsSuperAdmin = $this->isPlatformSuperAdmin($request->user());
-        if ($this->isPlatformSuperAdmin($admin) && ! $actorIsSuperAdmin) {
-            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can modify a Super Admin account.', 403);
+        // CRIT-02: Enforce strict permission subset and block self-role escalation on platform staff updates
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
         }
-        if (array_key_exists('platform_role_id', $data)) {
+        $target = RequirePlatformPermission::resolvePermissions($admin);
+        $actorIsSuperAdmin = $actor['is_wildcard'];
+        $isSelf = (string) $request->user()?->id === (string) $admin->id;
+
+        if (! $actorIsSuperAdmin) {
+            if ($target['is_wildcard']) {
+                return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can modify a Super Admin account.', 403);
+            }
+            if (! $isSelf) {
+                $targetBeyondActor = array_values(array_diff(
+                    array_intersect($target['permissions'], PlatformPermissionCatalog::allKeys()),
+                    $actor['permissions'],
+                ));
+                if ($targetBeyondActor !== []) {
+                    return ApiResponse::error('permission.denied', 'You cannot modify a platform staff member whose role exceeds your permissions.', 403);
+                }
+            }
+        }
+
+        if (array_key_exists('platform_role_id', $data) && Schema::hasTable('platform_roles') && Schema::hasColumn('users', 'platform_role_id')) {
+            if ($isSelf && ! $actorIsSuperAdmin) {
+                return ApiResponse::error('permission.denied', 'You cannot change your own platform role.', 403);
+            }
             $requestedRoleId = $data['platform_role_id'];
-            if (($requestedRoleId === null || $this->platformRoleHasWildcard((string) $requestedRoleId)) && ! $actorIsSuperAdmin) {
-                return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+            if ($requestedRoleId === null || trim((string) $requestedRoleId) === '') {
+                return ApiResponse::error(
+                    $actorIsSuperAdmin ? 'validation.failed' : 'permission.denied',
+                    'A valid platform role must be assigned.',
+                    $actorIsSuperAdmin ? 422 : 403,
+                );
+            }
+            $roleRow = DB::table('platform_roles')->where('id', $requestedRoleId)->first();
+            if (! $roleRow) {
+                return ApiResponse::error('validation.failed', 'Selected platform role does not exist.', 422);
+            }
+            $rolePerms = $this->decodePlatformRolePermissions($roleRow->permissions);
+            $roleIsWildcard = in_array('*', $rolePerms, true) || $roleRow->slug === 'platform-admin';
+            if (! $actorIsSuperAdmin) {
+                if ($roleIsWildcard) {
+                    return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can assign the wildcard super-admin role.', 403);
+                }
+                $excess = array_values(array_diff(
+                    array_intersect($rolePerms, PlatformPermissionCatalog::allKeys()),
+                    $actor['permissions'],
+                ));
+                if ($excess !== []) {
+                    return ApiResponse::error(
+                        'permission.denied',
+                        'You cannot assign a platform role with permissions you do not hold.',
+                        403,
+                        ['disallowed_permissions' => $excess],
+                    );
+                }
             }
         }
 
@@ -894,12 +1141,25 @@ class StaffController
         if ($request->user()?->id === $adminId) {
             return ApiResponse::error('validation.failed', 'You cannot delete your own active Super Admin account.', 422);
         }
+        if (! Str::isUuid($adminId)) {
+            return ApiResponse::error('resource.not_found', 'Super Admin not found.', 404);
+        }
         $target = User::query()->where('kind', 'platform')->find($adminId);
         if (! $target) {
             return ApiResponse::error('resource.not_found', 'Super Admin not found.', 404);
         }
-        if ($this->isPlatformSuperAdmin($target) && ! $this->isPlatformSuperAdmin($request->user())) {
-            return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can remove a Super Admin account.', 403);
+        $actor = RequirePlatformPermission::resolvePermissions($request->user());
+        if (! $actor['has_valid_role']) {
+            return ApiResponse::error('auth.forbidden', 'A valid platform role assignment is required.', 403);
+        }
+        $targetPerms = RequirePlatformPermission::resolvePermissions($target);
+        if (! $actor['is_wildcard']) {
+            if ($targetPerms['is_wildcard']) {
+                return ApiResponse::error('permission.denied', 'Only a Platform Super Admin can remove a Super Admin account.', 403);
+            }
+            if (array_diff(array_intersect($targetPerms['permissions'], PlatformPermissionCatalog::allKeys()), $actor['permissions']) !== []) {
+                return ApiResponse::error('permission.denied', 'You cannot remove a platform staff member whose role exceeds your permissions.', 403);
+            }
         }
         $count = User::query()->where('kind', 'platform')->count();
         if ($count <= 1) {
@@ -924,32 +1184,88 @@ class StaffController
 
     private function isPlatformSuperAdmin(?User $user): bool
     {
-        if (! $user || $user->kind !== 'platform') {
-            return false;
-        }
-        if (! Schema::hasTable('platform_roles') || ! Schema::hasColumn('users', 'platform_role_id')) {
-            return true;
-        }
-        $roleId = $user->platform_role_id ?? null;
-        if (! $roleId) {
-            return true;
-        }
+        $resolved = RequirePlatformPermission::resolvePermissions($user);
 
-        return $this->platformRoleHasWildcard((string) $roleId);
+        return $resolved['has_valid_role'] && $resolved['is_wildcard'];
     }
 
-    private function platformRoleHasWildcard(string $roleId): bool
+    /**
+     * @return list<string>
+     */
+    private function decodePlatformRolePermissions(mixed $raw): array
     {
-        if ($roleId === '' || ! Schema::hasTable('platform_roles')) {
-            return false;
+        $perms = is_string($raw) ? json_decode($raw, true) : (array) $raw;
+        if (! is_array($perms)) {
+            return [];
         }
-        $role = DB::table('platform_roles')->where('id', $roleId)->first();
-        if (! $role) {
-            return false;
-        }
-        $perms = is_string($role->permissions) ? json_decode($role->permissions, true) : (array) $role->permissions;
 
-        return is_array($perms) && in_array('*', $perms, true);
+        return array_values(array_unique(array_filter(array_map(
+            static fn ($p): string => trim((string) $p),
+            $perms
+        ), static fn (string $p): bool => $p !== '')));
+    }
+
+    /**
+     * Resolve effective tenant authority, expanded permissions, and branch restrictions for the actor.
+     *
+     * @return array{is_owner_or_platform: bool, role: ?string, permissions: list<string>, assigned_store_ids: list<string>|null}
+     */
+    private function actorTenantAuthority(Request $request, string $tenantId): array
+    {
+        $actor = $request->user();
+        $impersonating = $request->hasSession() && (bool) $request->session()->get('impersonator_id');
+        $resolver = app(PermissionResolver::class);
+        $actorRole = $actor ? $resolver->roleForUser((string) $actor->id, $tenantId) : null;
+        $isOwnerOrPlatform = $impersonating
+            || in_array($actorRole, ['owner', 'platform'], true)
+            || ($actor?->kind === 'platform');
+
+        $activeStoreId = $request->hasSession() ? ($request->session()->get('active_store_id') ?: null) : null;
+        $permissions = $actor
+            ? $resolver->permissionsForUser(
+                (string) $actor->id,
+                $tenantId,
+                $activeStoreId ? (string) $activeStoreId : null,
+                $impersonating,
+            )
+            : [];
+        $assignedStoreIds = $actor
+            ? $resolver->assignedStoreIds((string) $actor->id, $tenantId, $impersonating)
+            : [];
+
+        return [
+            'is_owner_or_platform' => $isOwnerOrPlatform,
+            'role' => $actorRole,
+            'permissions' => $permissions,
+            'assigned_store_ids' => $assignedStoreIds,
+        ];
+    }
+
+    /**
+     * Resolve canonical permissions currently granted to a tenant role name.
+     *
+     * @return list<string>
+     */
+    private function effectiveCanonicalPermissionsForRole(string $tenantId, string $roleName): array
+    {
+        $key = strtolower(trim($roleName));
+        $allKeys = PermissionCatalog::allKeys();
+        if ($key === 'owner') {
+            return $allKeys;
+        }
+
+        $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
+        $savedPerms = is_array($store?->settings['role_permissions'] ?? null)
+            ? $store->settings['role_permissions']
+            : [];
+
+        $raw = (array_key_exists($key, $savedPerms) && is_array($savedPerms[$key]))
+            ? $savedPerms[$key]
+            : (PermissionCatalog::defaultRolePermissions()[$key] ?? ['pos.sell', 'catalog.view', 'orders.view', 'customers.view']);
+
+        $expanded = PermissionCatalog::expandAliases(array_map('strval', $raw), true);
+
+        return array_values(array_intersect($allKeys, $expanded));
     }
 
     private function defaultRoleDescription(string $name): string

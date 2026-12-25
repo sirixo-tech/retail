@@ -353,7 +353,7 @@ class SupportTicketController
 
             $row = DB::table('support_tickets')->where('id', $ticketId)->first();
 
-            return $this->presentTicket($row, includeMessages: true, publicView: true);
+            return $this->presentTicket($row, includeMessages: true, viewerScope: 'public');
         });
 
         return ApiResponse::ok($ticket, 201);
@@ -421,7 +421,7 @@ class SupportTicketController
 
             $rows = $query->orderByDesc('updated_at')->limit(25)->get();
 
-            return $rows->map(fn ($r) => $this->presentTicket($r, includeMessages: true, publicView: true))->all();
+            return $rows->map(fn ($r) => $this->presentTicket($r, includeMessages: true, viewerScope: 'public'))->all();
         });
 
         return ApiResponse::ok(['tickets' => $tickets]);
@@ -506,7 +506,7 @@ class SupportTicketController
 
             $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-            return $this->presentTicket($fresh, includeMessages: true, publicView: true);
+            return $this->presentTicket($fresh, includeMessages: true, viewerScope: 'public');
         });
 
         if ($ticket === null) {
@@ -570,7 +570,7 @@ class SupportTicketController
             return true;
         })->values();
 
-        $presented = $this->presentMany($filtered, publicView: false);
+        $presented = $this->presentMany($filtered, viewerScope: 'tenant');
 
         return ApiResponse::ok([
             'tickets' => $presented,
@@ -644,7 +644,7 @@ class SupportTicketController
 
         $row = DB::table('support_tickets')->where('id', $ticketId)->first();
 
-        return ApiResponse::ok($this->presentTicket($row, includeMessages: true, publicView: false), 201);
+        return ApiResponse::ok($this->presentTicket($row, includeMessages: true, viewerScope: 'tenant'), 201);
     }
 
     public function tenantShow(Request $request, string $ticketId): JsonResponse
@@ -655,7 +655,7 @@ class SupportTicketController
             return ApiResponse::error('resource.not_found', 'Ticket not found.', 404);
         }
 
-        return ApiResponse::ok($this->presentTicket($row, includeMessages: true, publicView: false));
+        return ApiResponse::ok($this->presentTicket($row, includeMessages: true, viewerScope: 'tenant'));
     }
 
     public function tenantReply(Request $request, string $ticketId): JsonResponse
@@ -705,7 +705,7 @@ class SupportTicketController
 
         $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, publicView: false));
+        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, viewerScope: 'tenant'));
     }
 
     public function tenantUpdate(Request $request, string $ticketId): JsonResponse
@@ -738,7 +738,7 @@ class SupportTicketController
         DB::table('support_tickets')->where('id', $row->id)->update($updates);
         $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, publicView: false));
+        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, viewerScope: 'tenant'));
     }
 
     public function tenantEscalate(Request $request, string $ticketId): JsonResponse
@@ -783,7 +783,7 @@ class SupportTicketController
 
         $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, publicView: false));
+        return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, viewerScope: 'tenant'));
     }
 
     public function platformIndex(Request $request): JsonResponse
@@ -838,7 +838,7 @@ class SupportTicketController
             })->values();
 
             return [
-                'tickets' => $this->presentMany($filtered, publicView: false),
+                'tickets' => $this->presentMany($filtered, viewerScope: 'platform'),
                 'summary' => $summary,
                 'categories' => [
                     'tenant' => array_values(self::TENANT_CATEGORIES),
@@ -858,7 +858,7 @@ class SupportTicketController
                 return null;
             }
 
-            return $this->presentTicket($row, includeMessages: true, publicView: false);
+            return $this->presentTicket($row, includeMessages: true, viewerScope: 'platform');
         });
 
         if (! $ticket) {
@@ -915,7 +915,7 @@ class SupportTicketController
 
             $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-            return $this->presentTicket($fresh, includeMessages: true, publicView: false);
+            return $this->presentTicket($fresh, includeMessages: true, viewerScope: 'platform');
         });
 
         if (! $ticket) {
@@ -959,7 +959,7 @@ class SupportTicketController
             DB::table('support_tickets')->where('id', $row->id)->update($updates);
             $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
 
-            return $this->presentTicket($fresh, includeMessages: true, publicView: false);
+            return $this->presentTicket($fresh, includeMessages: true, viewerScope: 'platform');
         });
 
         if (! $ticket) {
@@ -971,14 +971,16 @@ class SupportTicketController
 
     /**
      * @param  Collection<int, object>  $rows
+     * @param  'public'|'tenant'|'platform'  $viewerScope
      * @return list<array<string, mixed>>
      */
-    private function presentMany($rows, bool $publicView): array
+    private function presentMany($rows, string $viewerScope = 'public'): array
     {
         if ($rows->isEmpty()) {
             return [];
         }
 
+        $publicView = $viewerScope === 'public';
         $tenantIds = $rows->pluck('tenant_id')->filter()->unique()->values();
         $storeIds = $rows->pluck('store_id')->filter()->unique()->values();
         $ticketIds = $rows->pluck('id')->values();
@@ -990,9 +992,14 @@ class SupportTicketController
             ? DB::table('stores')->whereIn('id', $storeIds)->get(['id', 'name', 'public_slug'])->keyBy('id')
             : collect();
 
+        // CRIT-09 / CRIT-31: Public hides ALL internal notes; Tenant hides ALL non-tenant (e.g. platform Super Admin) internal notes
         $msgsByTicket = DB::table('support_ticket_messages')
             ->whereIn('ticket_id', $ticketIds)
-            ->when($publicView, fn ($q) => $q->where('is_internal_note', false))
+            ->when($viewerScope === 'public', fn ($q) => $q->where('is_internal_note', false))
+            ->when($viewerScope === 'tenant', fn ($q) => $q->where(function ($sub): void {
+                $sub->where('is_internal_note', false)
+                    ->orWhere('sender_type', 'tenant');
+            }))
             ->orderBy('created_at')
             ->get()
             ->groupBy('ticket_id');
@@ -1017,16 +1024,25 @@ class SupportTicketController
         })->all();
     }
 
-    private function presentTicket(object $row, bool $includeMessages, bool $publicView): array
+    /**
+     * @param  'public'|'tenant'|'platform'  $viewerScope
+     */
+    private function presentTicket(object $row, bool $includeMessages, string $viewerScope = 'public'): array
     {
+        $publicView = $viewerScope === 'public';
         $tenant = $row->tenant_id ? DB::table('tenants')->where('id', $row->tenant_id)->first(['id', 'name', 'slug']) : null;
         $store = $row->store_id ? DB::table('stores')->where('id', $row->store_id)->first(['id', 'name', 'public_slug']) : null;
 
         $msgs = [];
         if ($includeMessages) {
+            // CRIT-09 / CRIT-31: Public hides ALL internal notes; Tenant hides ALL non-tenant (e.g. platform Super Admin) internal notes
             $msgs = DB::table('support_ticket_messages')
                 ->where('ticket_id', $row->id)
-                ->when($publicView, fn ($q) => $q->where('is_internal_note', false))
+                ->when($viewerScope === 'public', fn ($q) => $q->where('is_internal_note', false))
+                ->when($viewerScope === 'tenant', fn ($q) => $q->where(function ($sub): void {
+                    $sub->where('is_internal_note', false)
+                        ->orWhere('sender_type', 'tenant');
+                }))
                 ->orderBy('created_at')
                 ->get()
                 ->map(fn ($m) => [
