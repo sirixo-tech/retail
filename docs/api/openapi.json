@@ -4520,7 +4520,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/ai/bulk-jobs/{job}": {
@@ -4662,12 +4662,43 @@
                     }
                 },
                 "requestBody": {
-                    "required": false,
+                    "required": true,
                     "description": "JSON request payload for Bulk run (Ai Assistant).",
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/GenericMutationPayload"
+                                "type": "object",
+                                "properties": {
+                                    "action": {
+                                        "type": "string"
+                                    },
+                                    "category_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "limit": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1,
+                                        "maximum": 50
+                                    },
+                                    "style_preset": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "action"
+                                ]
                             }
                         }
                     }
@@ -4680,7 +4711,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-bulk"
             }
         },
         "/api/v1/ai/bulk-summary": {
@@ -4860,7 +4891,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-bulk"
             }
         },
         "/api/v1/ai/generate-image": {
@@ -4982,7 +5013,7 @@
                     "ai.tools",
                     "catalog.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-media"
             }
         },
         "/api/v1/ai/generate-image/bulk": {
@@ -5062,6 +5093,13 @@
                                             "string",
                                             "null"
                                         ]
+                                    },
+                                    "custom_prompt": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 300
                                     }
                                 },
                                 "additionalProperties": true,
@@ -5082,7 +5120,7 @@
                     "ai.tools",
                     "catalog.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-bulk"
             }
         },
         "/api/v1/ai/generate-image/{media}": {
@@ -5420,7 +5458,7 @@
                     "ai.tools",
                     "catalog.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/ai/generate-product-image": {
@@ -5539,7 +5577,7 @@
                     "ai.tools",
                     "catalog.manage"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-media"
             }
         },
         "/api/v1/ai/publish-products": {
@@ -5549,7 +5587,7 @@
                     "AI Assistant & Media"
                 ],
                 "summary": "Publish products (Ai Assistant)",
-                "description": "Processes or creates `/api/v1/ai/publish-products` under AI Assistant & Media (`AiAssistantController@publishProducts`). Requires authenticated Bearer token or session cookie. Required tenant permissions: ai.tools.",
+                "description": "Processes or creates `/api/v1/ai/publish-products` under AI Assistant & Media (`AiAssistantController@publishProducts`). Requires authenticated Bearer token or session cookie. Required tenant permissions: ai.tools, catalog.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -5601,12 +5639,21 @@
                     }
                 },
                 "requestBody": {
-                    "required": false,
+                    "required": true,
                     "description": "JSON request payload for Publish products (Ai Assistant).",
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/GenericMutationPayload"
+                                "type": "object",
+                                "properties": {
+                                    "items": {
+                                        "type": "array"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "items"
+                                ]
                             }
                         }
                     }
@@ -5617,7 +5664,8 @@
                     }
                 ],
                 "x-permissions": [
-                    "ai.tools"
+                    "ai.tools",
+                    "catalog.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -5691,6 +5739,13 @@
                                     "question": {
                                         "type": "string",
                                         "maxLength": 240
+                                    },
+                                    "store_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 80
                                     }
                                 },
                                 "additionalProperties": true,
@@ -5709,7 +5764,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/ai/reports/saved": {
@@ -6050,7 +6105,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-bulk"
             }
         },
         "/api/v1/ai/translate-product": {
@@ -6163,6 +6218,77 @@
                 ],
                 "x-permissions": [
                     "ai.tools"
+                ],
+                "x-rate-limit": "ai-chat"
+            }
+        },
+        "/api/v1/ai/usage": {
+            "get": {
+                "operationId": "get_ai_usage",
+                "tags": [
+                    "AI Assistant & Media"
+                ],
+                "summary": "Tenant usage (Ai Assistant)",
+                "description": "Retrieves `/api/v1/ai/usage` under AI Assistant & Media (`AiAssistantController@tenantUsage`). Requires authenticated Bearer token or session cookie. Required tenant permissions: ai.tools, reports.view, settings.billing.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "ai.tools",
+                    "reports.view",
+                    "settings.billing"
                 ],
                 "x-rate-limit": "api"
             }
@@ -53225,7 +53351,103 @@
                     "settings.view",
                     "settings.manage",
                     "support.view"
-                ]
+                ],
+                "x-rate-limit": "ai-platform"
+            }
+        },
+        "/api/v1/platform/ai/models": {
+            "post": {
+                "operationId": "post_platform_ai_models",
+                "tags": [
+                    "Super Admin (Ai)"
+                ],
+                "summary": "Discover models (Ai Assistant)",
+                "description": "Processes or creates `/api/v1/platform/ai/models` under Super Admin (Ai) (`AiAssistantController@discoverModels`). Requires authenticated Bearer token or session cookie. Required platform permissions: settings.view, settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Discover models (Ai Assistant).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "provider": {
+                                        "type": "string"
+                                    },
+                                    "api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 300
+                                    },
+                                    "force_refresh": {
+                                        "type": "boolean"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "provider"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "settings.view",
+                    "settings.manage"
+                ],
+                "x-rate-limit": "ai-platform"
             }
         },
         "/api/v1/platform/ai/settings": {
@@ -53374,6 +53596,9 @@
                                     "admin_ai_enabled": {
                                         "type": "boolean"
                                     },
+                                    "fallback_to_local_rag": {
+                                        "type": "boolean"
+                                    },
                                     "active_provider": {
                                         "type": "string"
                                     },
@@ -53386,7 +53611,7 @@
                                     },
                                     "gemini_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
                                     },
                                     "openai_api_key": {
                                         "type": [
@@ -53397,7 +53622,7 @@
                                     },
                                     "openai_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
                                     },
                                     "anthropic_api_key": {
                                         "type": [
@@ -53408,7 +53633,7 @@
                                     },
                                     "anthropic_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
                                     },
                                     "groq_api_key": {
                                         "type": [
@@ -53419,15 +53644,18 @@
                                     },
                                     "groq_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
                                     },
                                     "vision_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
                                     },
                                     "image_model": {
                                         "type": "string",
-                                        "maxLength": 100
+                                        "maxLength": 120
+                                    },
+                                    "clear_keys": {
+                                        "type": "array"
                                     },
                                     "temperature": {
                                         "type": "number",
@@ -53536,14 +53764,44 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/GenericMutationPayload"
+                                "type": "object",
+                                "properties": {
+                                    "provider": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "api_key": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 300
+                                    },
+                                    "model": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "capability": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true
                             }
                         }
                     }
                 },
                 "x-platform-permissions": [
                     "settings.manage"
-                ]
+                ],
+                "x-rate-limit": "ai-platform"
             }
         },
         "/api/v1/platform/ai/usage": {
@@ -64556,7 +64814,8 @@
                 },
                 "x-platform-permissions": [
                     "support.manage"
-                ]
+                ],
+                "x-rate-limit": "ai-platform"
             }
         },
         "/api/v1/platform/support/tickets": {
@@ -74611,7 +74870,8 @@
                             }
                         }
                     }
-                }
+                },
+                "x-rate-limit": "ai-public-status"
             }
         },
         "/api/v1/public/apps": {
@@ -79121,7 +79381,7 @@
                         }
                     }
                 ],
-                "x-rate-limit": "20,1"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/public/stores/{slug}/auth/request-otp": {
@@ -82285,7 +82545,7 @@
                         }
                     }
                 ],
-                "x-rate-limit": "20,1"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/public/stores/{slug}/support/categories": {
@@ -82749,13 +83009,15 @@
                                         "type": [
                                             "string",
                                             "null"
-                                        ]
+                                        ],
+                                        "maxLength": 7000000
                                     },
                                     "user_image_url": {
                                         "type": [
                                             "string",
                                             "null"
-                                        ]
+                                        ],
+                                        "maxLength": 7000000
                                     },
                                     "selected_size": {
                                         "type": [
@@ -82868,7 +83130,7 @@
                         }
                     }
                 ],
-                "x-rate-limit": "20,1"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/public/terminal-pairings": {
@@ -85817,7 +86079,7 @@
                 "x-permissions": [
                     "reports.view"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/reports/ai/saved": {
@@ -111096,7 +111358,7 @@
                 "x-permissions": [
                     "ai.tools"
                 ],
-                "x-rate-limit": "api"
+                "x-rate-limit": "ai-chat"
             }
         },
         "/api/v1/support/tickets": {
@@ -116351,7 +116613,7 @@
             }
         }
     },
-    "x-total-endpoints": 958,
-    "x-total-paths": 958,
-    "x-total-operations": 1193
+    "x-total-endpoints": 960,
+    "x-total-paths": 960,
+    "x-total-operations": 1195
 }

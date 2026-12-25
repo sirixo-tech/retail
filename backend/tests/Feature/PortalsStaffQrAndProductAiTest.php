@@ -715,7 +715,7 @@ class PortalsStaffQrAndProductAiTest extends TestCase
             'ai_enabled' => true,
             'active_provider' => 'gemini',
             'gemini_api_key' => 'test-gemini-key-123456',
-            'gemini_model' => 'gemini-2.0-flash',
+            'gemini_model' => 'gemini-3.8-flash',
             'openai_api_key' => 'test-openai-key-123456',
             'openai_model' => 'gpt-4o-mini',
             'image_model' => 'gpt-image-1',
@@ -760,7 +760,7 @@ class PortalsStaffQrAndProductAiTest extends TestCase
         $this->assertSame(1, (int) $descRes->json('data.credits_charged'));
         $this->assertSame($creditsBefore - 1, (int) $descRes->json('data.credits_left'));
         $this->assertSame('gemini', $descRes->json('data.provider'));
-        $this->assertSame('gemini-2.0-flash', $descRes->json('data.model'));
+        $this->assertSame('gemini-3.8-flash', $descRes->json('data.model'));
 
         $this->assertDatabaseHas('ai_usage_logs', [
             'tenant_id' => $this->tenantId,

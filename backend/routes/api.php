@@ -194,8 +194,8 @@ Route::get('public/stores/{slug}/support/tickets', [SupportTicketController::cla
 Route::post('public/stores/{slug}/support/tickets', [SupportTicketController::class, 'publicCreate'])->middleware('throttle:20,1');
 Route::get('public/stores/{slug}/support/tickets/lookup', [SupportTicketController::class, 'publicLookup'])->middleware('throttle:30,1');
 Route::post('public/stores/{slug}/support/tickets/{ticketNumber}/messages', [SupportTicketController::class, 'publicReply'])->middleware('throttle:30,1');
-Route::post('public/stores/{slug}/support/ai', [AiAssistantController::class, 'storefrontSupportAi'])->middleware('throttle:20,1');
-Route::post('public/stores/{slug}/voice-agent', [AiAssistantController::class, 'storefrontVoiceCommand'])->middleware('throttle:20,1');
+Route::post('public/stores/{slug}/support/ai', [AiAssistantController::class, 'storefrontSupportAi'])->middleware('throttle:ai-chat');
+Route::post('public/stores/{slug}/voice-agent', [AiAssistantController::class, 'storefrontVoiceCommand'])->middleware('throttle:ai-chat');
 Route::post('public/stores/{slug}/orders/{order}/returns', [OrderReturnController::class, 'publicRequestReturn'])->middleware(['throttle:20,1', 'idempotent:public.return']);
 Route::post('public/stores/{slug}/orders/{order}/feedback', [StorefrontCustomerController::class, 'submitOrderFeedback'])->middleware('throttle:30,1');
 Route::post('public/stores/{slug}/returns/evidence', [OrderReturnController::class, 'publicUploadEvidence'])->middleware('throttle:20,1');
@@ -231,8 +231,8 @@ Route::get('public/stores/{slug}/loyalty', [StorefrontPublicCatalogController::c
 Route::post('public/stores/{slug}/favourites', [StorefrontPublicCatalogController::class, 'saveFavourite'])->middleware('throttle:30,1');
 Route::delete('public/stores/{slug}/favourites/{storeItemId}', [StorefrontPublicCatalogController::class, 'removeFavourite'])->middleware('throttle:30,1');
 Route::post('public/stores/{slug}/favourites/sync', [StorefrontPublicCatalogController::class, 'syncFavourites'])->middleware('throttle:30,1');
-Route::post('public/stores/{slug}/ai', [AiAssistantController::class, 'storefrontChat'])->middleware('throttle:20,1');
-Route::get('public/ai/status', [AiAssistantController::class, 'status']);
+Route::post('public/stores/{slug}/ai', [AiAssistantController::class, 'storefrontChat'])->middleware('throttle:ai-chat');
+Route::get('public/ai/status', [AiAssistantController::class, 'status'])->middleware('throttle:ai-public-status');
 Route::get('public/stores/{slug}/time-slot-restrictions', [TimeSlotController::class, 'currentRestrictions']);
 Route::get('public/stores/{slug}/delivery-slots', [DeliveryTimeSlotController::class, 'publicAvailable']);
 Route::get('open/items', [ApiKeyController::class, 'items']);
@@ -579,9 +579,10 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::put('platform/ai', [ReportAnswerController::class, 'kill'])->middleware('platform.perm:settings.manage');
     Route::get('platform/ai/settings', [AiAssistantController::class, 'platformSettings'])->middleware('platform.perm:settings.view,settings.manage');
     Route::put('platform/ai/settings', [AiAssistantController::class, 'updatePlatformSettings'])->middleware('platform.perm:settings.manage');
+    Route::post('platform/ai/models', [AiAssistantController::class, 'discoverModels'])->middleware(['platform.perm:settings.view,settings.manage', 'throttle:ai-platform']);
     Route::get('platform/ai/usage', [AiAssistantController::class, 'usageStats'])->middleware('platform.perm:settings.view,settings.manage,logs.view');
-    Route::post('platform/ai/test', [AiAssistantController::class, 'testConnection'])->middleware('platform.perm:settings.manage');
-    Route::post('platform/ai/chat', [AiAssistantController::class, 'platformAdminChat'])->middleware('platform.perm:settings.view,settings.manage,support.view');
+    Route::post('platform/ai/test', [AiAssistantController::class, 'testConnection'])->middleware(['platform.perm:settings.manage', 'throttle:ai-platform']);
+    Route::post('platform/ai/chat', [AiAssistantController::class, 'platformAdminChat'])->middleware(['platform.perm:settings.view,settings.manage,support.view', 'throttle:ai-platform']);
     Route::post('platform/pages', [ReportAnswerController::class, 'storePage'])->middleware('platform.perm:settings.manage');
 
     // Health, Apps & Updates
@@ -637,7 +638,7 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::get('platform/support/tickets/{ticketId}', [SupportTicketController::class, 'platformShow'])->middleware('platform.perm:support.view,support.manage');
     Route::post('platform/support/tickets/{ticketId}/reply', [SupportTicketController::class, 'platformReply'])->middleware('platform.perm:support.manage');
     Route::patch('platform/support/tickets/{ticketId}', [SupportTicketController::class, 'platformUpdate'])->middleware('platform.perm:support.manage');
-    Route::post('platform/support/ai-assist', [AiAssistantController::class, 'platformSupportAssist'])->middleware('platform.perm:support.manage');
+    Route::post('platform/support/ai-assist', [AiAssistantController::class, 'platformSupportAssist'])->middleware(['platform.perm:support.manage', 'throttle:ai-platform']);
 });
 
 Route::get('public/apps', [PlatformAppController::class, 'index']);
@@ -1054,21 +1055,22 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::delete('notifications/{id}', [NotificationController::class, 'destroy']);
     Route::post('notifications/clear', [NotificationController::class, 'clearAll']);
     Route::middleware('module:ai_assistant')->group(function () {
-        Route::post('ai/reports', [ReportAnswerController::class, 'ask'])->middleware('perm:ai.tools');
-        Route::post('ai/assistant', [AiAssistantController::class, 'tenantChat'])->middleware('perm:ai.tools');
+        Route::post('ai/reports', [ReportAnswerController::class, 'ask'])->middleware(['perm:ai.tools', 'throttle:ai-chat']);
+        Route::post('ai/assistant', [AiAssistantController::class, 'tenantChat'])->middleware(['perm:ai.tools', 'throttle:ai-chat']);
         Route::get('ai/status', [AiAssistantController::class, 'status']);
-        Route::post('ai/extract-products', [AiAssistantController::class, 'extractProducts'])->middleware('perm:ai.tools');
-        Route::post('ai/publish-products', [AiAssistantController::class, 'publishProducts'])->middleware('perm:ai.tools');
-        Route::get('ai/bulk-summary', [AiAssistantController::class, 'bulkSummary'])->middleware('perm:ai.tools');
-        Route::post('ai/bulk-run', [AiAssistantController::class, 'bulkRun'])->middleware('perm:ai.tools');
-        Route::post('ai/translate-product', [AiAssistantController::class, 'translateProduct'])->middleware('perm:ai.tools');
-        Route::post('ai/translate-all-products', [AiAssistantController::class, 'translateAllProducts'])->middleware('perm:ai.tools');
-        Route::post('ai/generate-product-description', [AiAssistantController::class, 'generateProductDescription'])->middleware('perm:ai.tools,catalog.manage');
-        Route::post('ai/generate-product-image', [AiAssistantController::class, 'generateProductImage'])->middleware('perm:ai.tools,catalog.manage');
-        Route::post('ai/generate-image', [AiMediaController::class, 'generate'])->middleware('perm:ai.tools,catalog.manage');
+        Route::get('ai/usage', [AiAssistantController::class, 'tenantUsage'])->middleware('perm:ai.tools,reports.view,settings.billing');
+        Route::post('ai/extract-products', [AiAssistantController::class, 'extractProducts'])->middleware(['perm:ai.tools', 'feature:products.ai_upload', 'throttle:ai-bulk']);
+        Route::post('ai/publish-products', [AiAssistantController::class, 'publishProducts'])->middleware(['perm:ai.tools', 'perm:catalog.manage', 'feature:products.ai_upload']);
+        Route::get('ai/bulk-summary', [AiAssistantController::class, 'bulkSummary'])->middleware(['perm:ai.tools', 'feature:products.ai_bulk']);
+        Route::post('ai/bulk-run', [AiAssistantController::class, 'bulkRun'])->middleware(['perm:ai.tools', 'feature:products.ai_bulk', 'throttle:ai-bulk']);
+        Route::post('ai/translate-product', [AiAssistantController::class, 'translateProduct'])->middleware(['perm:ai.tools', 'throttle:ai-chat']);
+        Route::post('ai/translate-all-products', [AiAssistantController::class, 'translateAllProducts'])->middleware(['perm:ai.tools', 'throttle:ai-bulk']);
+        Route::post('ai/generate-product-description', [AiAssistantController::class, 'generateProductDescription'])->middleware(['perm:ai.tools,catalog.manage', 'throttle:ai-chat']);
+        Route::post('ai/generate-product-image', [AiAssistantController::class, 'generateProductImage'])->middleware(['perm:ai.tools,catalog.manage', 'throttle:ai-media']);
+        Route::post('ai/generate-image', [AiMediaController::class, 'generate'])->middleware(['perm:ai.tools,catalog.manage', 'throttle:ai-media']);
         Route::post('ai/generate-image/{media}/apply', [AiMediaController::class, 'apply'])->middleware('perm:ai.tools,catalog.manage');
         Route::delete('ai/generate-image/{media}', [AiMediaController::class, 'reject'])->middleware('perm:ai.tools,catalog.manage');
-        Route::post('ai/generate-image/bulk', [AiMediaController::class, 'bulkGenerate'])->middleware('perm:ai.tools,catalog.manage');
+        Route::post('ai/generate-image/bulk', [AiMediaController::class, 'bulkGenerate'])->middleware(['perm:ai.tools,catalog.manage', 'throttle:ai-bulk']);
         Route::get('ai/bulk-jobs/{job}', [AiMediaController::class, 'bulkJobStatus'])->middleware('perm:ai.tools,catalog.manage');
         Route::get('ai/reports/saved', [ReportAnswerController::class, 'saved'])->middleware('perm:ai.tools');
         Route::post('ai/reports/saved', [ReportAnswerController::class, 'save'])->middleware('perm:ai.tools');
@@ -1410,7 +1412,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
 
     // Governed AI Reports (Part B1)
     Route::middleware(['module:ai_assistant', 'feature:reports.ai'])->group(function () {
-        Route::post('reports/ai/run', [AiReportV2Controller::class, 'run'])->middleware('perm:reports.view');
+        Route::post('reports/ai/run', [AiReportV2Controller::class, 'run'])->middleware(['perm:reports.view', 'throttle:ai-chat']);
         Route::get('reports/ai/suggestions', [AiReportV2Controller::class, 'suggestions'])->middleware('perm:reports.view');
         Route::get('reports/ai/saved', [AiReportV2Controller::class, 'saved'])->middleware('perm:reports.view');
         Route::post('reports/ai/saved', [AiReportV2Controller::class, 'save'])->middleware('perm:reports.manage');
@@ -1507,7 +1509,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('support/tickets/{ticketId}/reply', [SupportTicketController::class, 'tenantReply'])->middleware('perm:settings.manage,orders.manage,customers.manage');
         Route::patch('support/tickets/{ticketId}', [SupportTicketController::class, 'tenantUpdate'])->middleware('perm:settings.manage,orders.manage,customers.manage');
         Route::post('support/tickets/{ticketId}/escalate', [SupportTicketController::class, 'tenantEscalate'])->middleware('perm:settings.manage,orders.manage');
-        Route::post('support/ai-assist', [AiAssistantController::class, 'tenantSupportAssist'])->middleware(['perm:ai.tools', 'module:ai_assistant']);
+        Route::post('support/ai-assist', [AiAssistantController::class, 'tenantSupportAssist'])->middleware(['perm:ai.tools', 'module:ai_assistant', 'throttle:ai-chat']);
     });
     Route::middleware('module:pos')->group(function () {
         Route::get('stores/{store}/holds', [PosHoldController::class, 'holds'])->middleware('perm:pos.sell');

@@ -2,8 +2,10 @@
 
 namespace App\Modules\Ai\Services;
 
+use App\Modules\Catalog\Models\Product;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 class ProductTranslationService
@@ -39,13 +41,20 @@ class ProductTranslationService
     }
 
     /**
-     * Translate a list of store products into the target language in batches via AiGateway.
+     * Translate a list of store products into the target language in batches of 15 via AiGateway.
+     * Supports an optional `$onChunkTranslated` callback invoked immediately after each chunk so
+     * callers can commit chunk-by-chunk transactions without losing paid work if a later chunk fails.
      *
      * @param  list<array{id: string, name: string, description?: ?string}>  $items
+     * @param  (callable(array<string, array{name: string, description: string, provider: string}>, string): void)|null  $onChunkTranslated
      * @return array<string, array{name: string, description: string, provider: string}>
      */
-    public function translateBatch(array $items, string $targetLanguage, ?string $tenantId = null): array
-    {
+    public function translateBatch(
+        array $items,
+        string $targetLanguage,
+        ?string $tenantId = null,
+        ?callable $onChunkTranslated = null,
+    ): array {
         if ($items === []) {
             return [];
         }
@@ -87,8 +96,8 @@ class ProductTranslationService
                     'feature' => 'product_translation',
                     'credits' => 1,
                     'temperature' => 0.2,
-                    'max_tokens' => 2048,
-                    'timeout' => 25,
+                    'max_tokens' => 2400,
+                    'timeout' => 30,
                     'json_mode' => true,
                 ],
             );
@@ -108,6 +117,7 @@ class ProductTranslationService
             $provider = (string) ($response['provider'] ?? 'gemini');
             $decoded = $this->parseJsonObject($rawText);
 
+            $chunkResults = [];
             foreach ($payloadItems as $entry) {
                 $id = $entry['id'];
                 $translated = is_array($decoded[$id] ?? null) ? $decoded[$id] : null;
@@ -115,12 +125,18 @@ class ProductTranslationService
                 $translatedDesc = trim((string) ($translated['description'] ?? ''));
 
                 if ($translatedName !== '') {
-                    $results[$id] = [
+                    $row = [
                         'name' => $translatedName,
                         'description' => $translatedDesc,
                         'provider' => $provider,
                     ];
+                    $chunkResults[$id] = $row;
+                    $results[$id] = $row;
                 }
+            }
+
+            if ($onChunkTranslated !== null && $chunkResults !== []) {
+                $onChunkTranslated($chunkResults, $provider);
             }
         }
 
@@ -128,13 +144,136 @@ class ProductTranslationService
     }
 
     /**
+     * Load tenant store items with resolved names (`COALESCE(name_override, master product name, sku)`)
+     * and translate + commit chunk-by-chunk (15 items per DB transaction) so earlier paid chunks
+     * are preserved if a later chunk fails.
+     *
+     * @return array{translated_count: int, skipped_count: int, total_count: int, provider: ?string}
+     */
+    public function translateAndCommitTenantCatalog(
+        string $tenantId,
+        string $targetLanguage,
+        string $languageCode,
+        bool $overwrite = false,
+        ?string $storeId = null,
+        ?string $categoryId = null,
+    ): array {
+        $productsTable = (new Product)->getTable();
+        $langCode = strtolower(trim($languageCode));
+
+        $query = DB::table('store_items as si')
+            ->leftJoin("{$productsTable} as p", 'p.id', '=', 'si.master_product_id')
+            ->where('si.tenant_id', $tenantId)
+            ->whereNull('si.deleted_at');
+
+        if ($storeId !== null && $storeId !== '') {
+            $query->where('si.store_id', $storeId);
+        }
+        if ($categoryId !== null && $categoryId !== '') {
+            $query->where('si.category_id', $categoryId);
+        }
+
+        $rows = $query
+            ->orderBy('si.sku')
+            ->get([
+                'si.id',
+                'si.sku',
+                'si.name_override',
+                DB::raw("COALESCE(NULLIF(si.name_override, ''), NULLIF(p.name, ''), si.sku) as resolved_name"),
+                'si.details',
+                'si.translations',
+            ]);
+
+        $toTranslate = [];
+        $skipped = 0;
+        $rowMeta = [];
+
+        foreach ($rows as $row) {
+            $details = is_string($row->details) ? (json_decode($row->details, true) ?: []) : (array) ($row->details ?? []);
+            $existingTrans = ! empty($row->translations)
+                ? (is_string($row->translations) ? (json_decode($row->translations, true) ?: []) : (array) $row->translations)
+                : (is_array($details['translations'] ?? null) ? $details['translations'] : []);
+
+            $hasExisting = ! empty($existingTrans[$langCode]['name']);
+            if ($hasExisting && ! $overwrite) {
+                $skipped++;
+
+                continue;
+            }
+
+            $id = (string) $row->id;
+            $toTranslate[] = [
+                'id' => $id,
+                'name' => trim((string) ($row->resolved_name ?: $row->sku)),
+                'description' => (string) ($details['description'] ?? ''),
+            ];
+            $rowMeta[$id] = [
+                'details' => $details,
+                'translations' => $existingTrans,
+            ];
+        }
+
+        if ($toTranslate === []) {
+            return [
+                'translated_count' => 0,
+                'skipped_count' => $skipped,
+                'total_count' => $rows->count(),
+                'provider' => null,
+            ];
+        }
+
+        $translatedCount = 0;
+        $usedProvider = null;
+
+        $this->translateBatch(
+            $toTranslate,
+            $targetLanguage,
+            $tenantId,
+            function (array $chunkResults, string $provider) use ($tenantId, $langCode, $rowMeta, &$translatedCount, &$usedProvider): void {
+                DB::transaction(function () use ($chunkResults, $provider, $tenantId, $langCode, $rowMeta, &$translatedCount, &$usedProvider): void {
+                    foreach ($chunkResults as $itemId => $tr) {
+                        if (! isset($rowMeta[$itemId])) {
+                            continue;
+                        }
+                        $meta = $rowMeta[$itemId];
+                        $translations = $meta['translations'];
+                        $translations[$langCode] = [
+                            'name' => $tr['name'],
+                            'description' => $tr['description'],
+                        ];
+                        $details = $meta['details'];
+                        $details['translations'] = $translations;
+
+                        DB::table('store_items')
+                            ->where('id', $itemId)
+                            ->where('tenant_id', $tenantId)
+                            ->update([
+                                'translations' => json_encode($translations, JSON_UNESCAPED_UNICODE),
+                                'details' => json_encode($details, JSON_UNESCAPED_UNICODE),
+                                'updated_at' => now(),
+                            ]);
+
+                        $translatedCount++;
+                        $usedProvider = $provider;
+                    }
+                });
+            },
+        );
+
+        return [
+            'translated_count' => $translatedCount,
+            'skipped_count' => $skipped,
+            'total_count' => $rows->count(),
+            'provider' => $usedProvider,
+        ];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function parseJsonObject(string $raw): array
     {
-        $clean = trim($raw);
-        $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', $clean) ?? $clean;
-        $clean = trim($clean);
+        $clean = AiGateway::stripMarkdownJsonFences($raw);
 
         $decoded = json_decode($clean, true);
         if (is_array($decoded)) {

@@ -3,8 +3,11 @@
 namespace App\Modules\Ai\Http\Controllers;
 
 use App\Modules\Ai\Services\AiConfigStore;
+use App\Modules\Ai\Services\SemanticReportEngine;
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,34 +15,43 @@ use Illuminate\Support\Str;
 
 class ReportAnswerController
 {
-    public function __construct(private Entitlement $entitlements) {}
+    public function __construct(
+        private Entitlement $entitlements,
+        private SemanticReportEngine $semanticEngine,
+    ) {}
 
     public function ask(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
         if (! $this->entitlements->allows($tenantId, 'module.ai_reports') && $this->entitlements->value($tenantId, 'limit.ai_credits_per_month') <= 0) {
             return ApiResponse::error('entitlement.module_disabled', 'AI reports are not on this plan.', 403);
         }
         $data = $request->validate([
             'question' => ['required', 'string', 'max:240'],
+            'store_id' => ['nullable', 'string', 'max:80'],
         ]);
         if (preg_match('/\b(select|insert|update|delete|drop|alter)\b/i', $data['question'])) {
             return ApiResponse::error('ai.refused', 'That question cannot be answered.', 422);
         }
-        $enabled = DB::table('platform_settings')->value('ai_enabled');
-        if ($enabled !== null && ! (int) $enabled) {
+        if (! AiConfigStore::isEnabled()) {
             return ApiResponse::error('ai.disabled', 'AI reports are switched off.', 403);
         }
-        $total = (int) DB::table('sales')
-            ->where('tenant_id', $tenantId)
-            ->where('status', '!=', 'voided')
-            ->where('created_at', '>=', now()->startOfDay())
-            ->sum('total_paise');
-        $rupees = number_format($total / 100, 2, '.', '');
+
+        $storeId = isset($data['store_id']) && strtoupper(trim($data['store_id'])) !== 'ALL' && trim($data['store_id']) !== ''
+            ? trim($data['store_id'])
+            : null;
+
+        $report = $this->semanticEngine->run($request, $data['question'], $storeId, []);
+        $summary = (string) ($report['summary'] ?? '');
+        $answer = str_replace('₹', 'INR ', $summary);
+        if ($answer === '') {
+            $answer = 'Computed retail report in INR 0.00.';
+        }
 
         return ApiResponse::ok([
-            'answer' => "Sales so far today are INR {$rupees}.",
-            'citation' => 'Completed bills dated today',
+            'answer' => $answer,
+            'citation' => (string) ($report['query_definition']['formula'] ?? 'Governed semantic report'),
+            'report' => $report,
         ]);
     }
 
@@ -53,7 +65,7 @@ class ReportAnswerController
         $id = (string) Str::uuid7();
         DB::table('saved_reports')->insert([
             'id' => $id,
-            'tenant_id' => $request->session()->get('tenant_id'),
+            'tenant_id' => $this->resolveTenantId($request),
             'question' => $data['question'],
             'answer' => $data['answer'],
             'citation' => $data['citation'],
@@ -66,7 +78,7 @@ class ReportAnswerController
     public function saved(Request $request): JsonResponse
     {
         $rows = DB::table('saved_reports')
-            ->where('tenant_id', $request->session()->get('tenant_id'))
+            ->where('tenant_id', $this->resolveTenantId($request))
             ->orderByDesc('created_at')
             ->limit(20)
             ->get(['id', 'question', 'answer', 'citation']);
@@ -77,9 +89,18 @@ class ReportAnswerController
     public function kill(Request $request): JsonResponse
     {
         $data = $request->validate(['enabled' => ['required', 'boolean']]);
-        AiConfigStore::update(['ai_enabled' => (bool) $data['enabled']]);
+        $enabled = (bool) $data['enabled'];
+        AiConfigStore::update(['ai_enabled' => $enabled]);
 
-        return ApiResponse::ok(['enabled' => (bool) $data['enabled']]);
+        AuditLog::write(
+            null,
+            $request->user()?->id ? (string) $request->user()->id : null,
+            'platform.ai_kill_switch_updated',
+            null,
+            ['enabled' => $enabled],
+        );
+
+        return ApiResponse::ok(['enabled' => $enabled]);
     }
 
     public function storePage(Request $request): JsonResponse
@@ -105,5 +126,15 @@ class ReportAnswerController
         ]);
 
         return ApiResponse::ok(['id' => $id, 'slug' => $data['slug']], 201);
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
+            ?: (app(TenantContext::class)->id() ?: '')
+            ?: ($request->user()?->tenant_id ?: '')
+        );
     }
 }

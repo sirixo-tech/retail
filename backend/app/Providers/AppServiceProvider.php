@@ -73,6 +73,42 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(120)->by((string) $request->ip());
         });
 
+        RateLimiter::for('ai-chat', function (Request $request) {
+            $userId = $request->user()?->id;
+            $key = $userId ? 'ai-chat:u:'.$userId : 'ai-chat:ip:'.(string) $request->ip();
+
+            return Limit::perMinute(30)->by($key);
+        });
+
+        RateLimiter::for('ai-media', function (Request $request) {
+            $tenantId = (string) ($request->attributes->get('token_tenant_id')
+                ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+                ?: ($request->user()?->tenant_id ?? ''));
+            $key = $tenantId !== '' ? 'ai-media:t:'.$tenantId : 'ai-media:ip:'.(string) $request->ip();
+
+            return Limit::perMinute(12)->by($key);
+        });
+
+        RateLimiter::for('ai-bulk', function (Request $request) {
+            $tenantId = (string) ($request->attributes->get('token_tenant_id')
+                ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+                ?: ($request->user()?->tenant_id ?? ''));
+            $key = $tenantId !== '' ? 'ai-bulk:t:'.$tenantId : 'ai-bulk:ip:'.(string) $request->ip();
+
+            return Limit::perMinute(8)->by($key);
+        });
+
+        RateLimiter::for('ai-public-status', function (Request $request) {
+            return Limit::perMinute(120)->by('ai-status:'.(string) $request->ip());
+        });
+
+        RateLimiter::for('ai-platform', function (Request $request) {
+            $userId = $request->user()?->id;
+            $key = $userId ? 'ai-platform:u:'.$userId : 'ai-platform:ip:'.(string) $request->ip();
+
+            return Limit::perMinute(30)->by($key);
+        });
+
         Event::listen(
             SaleCompleted::class,
             PrintSaleReceiptListener::class

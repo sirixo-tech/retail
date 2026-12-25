@@ -236,6 +236,8 @@ class SemanticReportEngine
         ];
     }
 
+    private const ALLOWED_PRESETS = ['today', 'yesterday', '7d', '30d', 'mtd', 'last_month'];
+
     /**
      * Step 1: Resolve question to an allow-listed intent (LLM JSON planner + safe deterministic matcher).
      *
@@ -251,14 +253,31 @@ class SemanticReportEngine
             return ['intent' => 'out_of_scope', 'reason' => 'Non-retail or disallowed query.'];
         }
 
-        // Fast deterministic matching for known report intents
+        $detectedPreset = $this->detectTimePreset($q);
+
+        // Specific metric intents MUST run BEFORE broad date-period regexes so queries like
+        // "top selling products yesterday" or "payment modes yesterday" keep their true metric intent.
         if (preg_match('/(why.*profit|profit.*drop|profit.*change|margin.*drop)/i', $q)) {
-            return ['intent' => 'profit_drop_investigation', 'preset' => 'yesterday'];
+            return ['intent' => 'profit_drop_investigation', 'preset' => $detectedPreset ?? 'yesterday'];
         }
-        if (preg_match('/(yesterday)/i', $q)) {
+        if (preg_match('/(top.*product|best.*sell|highest.*product|product.*performance)/i', $q)) {
+            return ['intent' => 'top_products', 'preset' => $detectedPreset ?? '30d'];
+        }
+        if (preg_match('/(payment|upi|cash|card|mode)/i', $q)) {
+            return ['intent' => 'payment_breakdown', 'preset' => $detectedPreset ?? '30d'];
+        }
+        if (preg_match('/(stock|inventory|low stock|out of stock)/i', $q)) {
+            return ['intent' => 'stock_health', 'preset' => $detectedPreset ?? '30d'];
+        }
+        if (preg_match('/(expir|batch|shelf life)/i', $q)) {
+            return ['intent' => 'expiring_batches', 'preset' => $detectedPreset ?? '30d'];
+        }
+
+        // Date-period sales summary intents
+        if (preg_match('/\b(yesterday)\b/i', $q)) {
             return ['intent' => 'yesterday_sales', 'preset' => 'yesterday'];
         }
-        if (preg_match('/(today)/i', $q) && preg_match('/(sale|revenue|profit|summary|order|bill)/i', $q)) {
+        if (preg_match('/\b(today)\b/i', $q) && preg_match('/(sale|sold|revenue|profit|summary|order|bill|turnover)/i', $q)) {
             return ['intent' => 'today_sales', 'preset' => 'today'];
         }
         if (preg_match('/(this week|last week|week vs)/i', $q)) {
@@ -269,18 +288,6 @@ class SemanticReportEngine
         }
         if (preg_match('/(this month|month to date|mtd)/i', $q)) {
             return ['intent' => 'this_month_sales', 'preset' => 'mtd'];
-        }
-        if (preg_match('/(top.*product|best.*sell|highest.*product|product.*performance)/i', $q)) {
-            return ['intent' => 'top_products', 'preset' => '30d'];
-        }
-        if (preg_match('/(payment|upi|cash|card|mode)/i', $q)) {
-            return ['intent' => 'payment_breakdown', 'preset' => '30d'];
-        }
-        if (preg_match('/(stock|inventory|low stock|out of stock)/i', $q)) {
-            return ['intent' => 'stock_health', 'preset' => '30d'];
-        }
-        if (preg_match('/(expir|batch|shelf life)/i', $q)) {
-            return ['intent' => 'expiring_batches', 'preset' => '30d'];
         }
 
         // Otherwise ask Cloud AI to classify into our allow-listed intents (strict JSON)
@@ -300,13 +307,18 @@ class SemanticReportEngine
         );
 
         if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
-            $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim((string) $aiRes['text']));
-            $decoded = json_decode((string) $clean, true);
+            $clean = AiGateway::stripMarkdownJsonFences((string) $aiRes['text']);
+            $decoded = json_decode($clean, true);
             $picked = (string) ($decoded['intent'] ?? '');
             if (isset(self::ALLOWED_INTENTS[$picked])) {
+                $rawPreset = strtolower(trim((string) ($decoded['preset'] ?? '')));
+                $validPreset = in_array($rawPreset, self::ALLOWED_PRESETS, true)
+                    ? $rawPreset
+                    : self::ALLOWED_INTENTS[$picked]['preset'];
+
                 return [
                     'intent' => $picked,
-                    'preset' => (string) ($decoded['preset'] ?? self::ALLOWED_INTENTS[$picked]['preset']),
+                    'preset' => $validPreset,
                 ];
             }
             if ($picked === 'out_of_scope') {
@@ -315,11 +327,35 @@ class SemanticReportEngine
         }
 
         // If question mentions general sales/profit/revenue, default to this_week_vs_last_week
-        if (preg_match('/(sale|revenue|profit|turnover|bill|order)/i', $q)) {
-            return ['intent' => 'this_week_vs_last_week', 'preset' => '7d'];
+        if (preg_match('/(sale|sold|revenue|profit|turnover|bill|order)/i', $q)) {
+            return ['intent' => 'this_week_vs_last_week', 'preset' => $detectedPreset ?? '7d'];
         }
 
         return ['intent' => 'out_of_scope', 'reason' => 'Question does not match any supported retail metric.'];
+    }
+
+    private function detectTimePreset(string $q): ?string
+    {
+        if (preg_match('/\byesterday\b/i', $q)) {
+            return 'yesterday';
+        }
+        if (preg_match('/\btoday\b/i', $q)) {
+            return 'today';
+        }
+        if (preg_match('/(this week|last week|past 7 days|last 7 days|7d)/i', $q)) {
+            return '7d';
+        }
+        if (preg_match('/(last month)/i', $q)) {
+            return 'last_month';
+        }
+        if (preg_match('/(this month|month to date|\bmtd\b)/i', $q)) {
+            return 'mtd';
+        }
+        if (preg_match('/(last 30 days|past 30 days|30d)/i', $q)) {
+            return '30d';
+        }
+
+        return null;
     }
 
     /**
@@ -380,7 +416,10 @@ class SemanticReportEngine
         if ($intent === 'top_products') {
             $rows = DB::table('sale_lines as sl')
                 ->join('sales as s', 's.id', '=', 'sl.sale_id')
-                ->leftJoin('store_items as si', 'si.id', '=', 'sl.store_item_id')
+                ->leftJoin('store_items as si', function ($j) use ($ctx): void {
+                    $j->on('si.id', '=', 'sl.store_item_id')
+                        ->where('si.tenant_id', '=', $ctx->tenantId);
+                })
                 ->where('s.tenant_id', $ctx->tenantId)
                 ->where('s.status', '!=', 'voided')
                 ->whereBetween('s.created_at', [$ctx->from, $ctx->to])
@@ -463,7 +502,10 @@ class SemanticReportEngine
 
         if ($intent === 'expiring_batches') {
             $batches = DB::table('stock_batches as b')
-                ->join('store_items as si', 'si.id', '=', 'b.store_item_id')
+                ->join('store_items as si', function ($j) use ($ctx): void {
+                    $j->on('si.id', '=', 'b.store_item_id')
+                        ->where('si.tenant_id', '=', $ctx->tenantId);
+                })
                 ->where('b.tenant_id', $ctx->tenantId)
                 ->where('b.qty_remaining', '>', 0)
                 ->whereNotNull('b.expiry_date')
@@ -564,7 +606,12 @@ class SemanticReportEngine
 
         $cogs = ! empty($ids)
             ? (int) round((float) DB::table('sale_lines as sl')
-                ->leftJoin('store_items as si', 'si.id', '=', 'sl.store_item_id')
+                ->join('sales as s', 's.id', '=', 'sl.sale_id')
+                ->leftJoin('store_items as si', function ($j) use ($tenantId): void {
+                    $j->on('si.id', '=', 'sl.store_item_id')
+                        ->where('si.tenant_id', '=', $tenantId);
+                })
+                ->where('s.tenant_id', $tenantId)
                 ->whereIn('sl.sale_id', $ids)
                 ->selectRaw('COALESCE(SUM(sl.qty * COALESCE(sl.unit_cost_paise, si.cost_paise, 0)), 0) as cogs')
                 ->value('cogs'))

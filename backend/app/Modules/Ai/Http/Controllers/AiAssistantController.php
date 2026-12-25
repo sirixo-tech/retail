@@ -2,25 +2,33 @@
 
 namespace App\Modules\Ai\Http\Controllers;
 
+use App\Modules\Ai\Jobs\RunAiBulkMediaJob;
 use App\Modules\Ai\Services\AiConfigStore;
 use App\Modules\Ai\Services\AiGateway;
+use App\Modules\Ai\Services\AiModelCatalogService;
 use App\Modules\Ai\Services\AiUsageMeter;
 use App\Modules\Ai\Services\ProductTranslationService;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Support\Gtin;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\ImageUploadService;
 use App\Support\ApiResponse;
+use App\Support\AuditLog;
+use App\Support\BusinessFeatures;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use RuntimeException;
 
 class AiAssistantController
 {
@@ -29,7 +37,8 @@ class AiAssistantController
     ) {}
 
     /**
-     * Check if AI features are enabled and a valid API key is present for the active provider.
+     * Check if AI features are enabled and a valid API key is present for the active provider
+     * (or `local_rag` is selected).
      */
     public static function isAiReady(): bool
     {
@@ -39,7 +48,7 @@ class AiAssistantController
         }
 
         $provider = $config['active_provider'] ?? 'gemini';
-        if ($provider === 'local_rag' || ! empty($config['fallback_to_local_rag'])) {
+        if ($provider === 'local_rag') {
             return true;
         }
 
@@ -74,21 +83,43 @@ class AiAssistantController
     }
 
     /**
-     * Public / Tenant AI Readiness Status
+     * Public / Tenant AI Readiness Status.
+     * Strips internal provider & credit allowance metadata for anonymous public requests.
      */
     public function status(Request $request): JsonResponse
     {
         $config = self::getAiConfig();
         $ready = self::isAiReady();
         $cloudReady = self::isCloudAiReady();
-        $provider = $config['active_provider'] ?? 'gemini';
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
+        $provider = (string) ($config['active_provider'] ?? 'gemini');
+        $tenantId = $this->resolveTenantId($request);
+        $isAnonymous = $request->user() === null && $tenantId === '';
+
+        if ($isAnonymous) {
+            return ApiResponse::ok([
+                'ready' => $ready,
+                'ai_ready' => $ready,
+                'cloud_ready' => $cloudReady,
+                'image_ai_ready' => AiConfigStore::resolveImageProviders($config) !== [],
+                'ai_enabled' => (bool) ($config['ai_enabled'] ?? true),
+                'guest_chat_enabled' => $ready && ! empty($config['guest_chat_enabled']),
+                'storefront_ai_enabled' => $ready && ! empty($config['storefront_ai_enabled'] ?? true),
+                'voice_agent_enabled' => $ready && ! empty($config['voice_agent_enabled'] ?? true),
+                'support_ai_enabled' => $ready && ! empty($config['support_ai_enabled'] ?? true),
+                'admin_ai_enabled' => $ready && ! empty($config['admin_ai_enabled'] ?? true),
+                'message' => $ready
+                    ? 'AI features active.'
+                    : 'AI features are currently unavailable.',
+            ]);
+        }
+
+        $scopeTenantId = $tenantId !== '' ? $tenantId : null;
 
         return ApiResponse::ok([
             'ready' => $ready,
             'ai_ready' => $ready,
             'cloud_ready' => $cloudReady,
-            'image_ai_ready' => AiConfigStore::resolveImageProvider() !== null,
+            'image_ai_ready' => AiConfigStore::resolveImageProviders($config) !== [],
             'ai_enabled' => (bool) ($config['ai_enabled'] ?? true),
             'provider' => $ready ? $provider : null,
             'guest_chat_enabled' => $ready && ! empty($config['guest_chat_enabled']),
@@ -96,7 +127,8 @@ class AiAssistantController
             'voice_agent_enabled' => $ready && ! empty($config['voice_agent_enabled'] ?? true),
             'support_ai_enabled' => $ready && ! empty($config['support_ai_enabled'] ?? true),
             'admin_ai_enabled' => $ready && ! empty($config['admin_ai_enabled'] ?? true),
-            'credits_left' => AiUsageMeter::creditsRemaining($tenantId !== '' ? $tenantId : null),
+            'credits_left' => AiUsageMeter::creditsRemaining($scopeTenantId),
+            'unlimited' => AiUsageMeter::isUnlimited($scopeTenantId),
             'message' => $ready
                 ? "AI features active (Provider: {$provider})."
                 : 'AI features are disabled. Super Admin must configure an AI API key in Super Admin > AI Settings.',
@@ -104,10 +136,26 @@ class AiAssistantController
     }
 
     /**
+     * Tenant AI Usage Summary & Recent Activity History (`GET /api/v1/ai/usage`).
+     */
+    public function tenantUsage(Request $request): JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
+        }
+
+        $limit = max(1, min(100, (int) $request->query('limit', 30)));
+
+        return ApiResponse::ok(AiUsageMeter::tenantUsageHistory($tenantId, $limit));
+    }
+
+    /**
      * Tenant & Staff Operations Assistant (Console)
      */
     public function tenantChat(Request $request): JsonResponse
     {
+        $config = self::getAiConfig();
         if (! self::isAiReady()) {
             return ApiResponse::error(
                 'ai.not_configured',
@@ -116,8 +164,8 @@ class AiAssistantController
             );
         }
 
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
@@ -130,14 +178,14 @@ class AiAssistantController
         $lower = strtolower($message);
 
         // Fetch live store context
-        $activeStoreId = (string) $request->session()->get('active_store_id');
+        $activeStoreId = $this->resolveActiveStoreId($request);
         $store = Store::query()->where('tenant_id', $tenantId);
-        if ($activeStoreId) {
+        if ($activeStoreId !== '') {
             $store = $store->where('id', $activeStoreId);
         }
         $store = $store->first();
 
-        // 1. Live Sales Metrics
+        // 1. Live Sales Metrics (net cash = amount_paise - change_paise)
         $salesQuery = DB::table('sales')
             ->where('tenant_id', $tenantId)
             ->where('status', '!=', 'voided')
@@ -156,7 +204,8 @@ class AiAssistantController
             ->where('s.created_at', '>=', now()->startOfDay())
             ->when($store, fn ($q) => $q->where('s.store_id', $store->id))
             ->where('sp.method', 'cash')
-            ->sum('sp.amount_paise');
+            ->selectRaw('COALESCE(SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END), 0) as net_paise')
+            ->value('net_paise');
         $upiPaise = (int) DB::table('sale_payments as sp')
             ->join('sales as s', 's.id', '=', 'sp.sale_id')
             ->where('s.tenant_id', $tenantId)
@@ -164,7 +213,8 @@ class AiAssistantController
             ->where('s.created_at', '>=', now()->startOfDay())
             ->when($store, fn ($q) => $q->where('s.store_id', $store->id))
             ->whereIn('sp.method', ['upi', 'qr'])
-            ->sum('sp.amount_paise');
+            ->selectRaw('COALESCE(SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END), 0) as net_paise')
+            ->value('net_paise');
         $cardPaise = (int) DB::table('sale_payments as sp')
             ->join('sales as s', 's.id', '=', 'sp.sale_id')
             ->where('s.tenant_id', $tenantId)
@@ -172,10 +222,13 @@ class AiAssistantController
             ->where('s.created_at', '>=', now()->startOfDay())
             ->when($store, fn ($q) => $q->where('s.store_id', $store->id))
             ->where('sp.method', 'card')
-            ->sum('sp.amount_paise');
+            ->selectRaw('COALESCE(SUM(CASE WHEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) > 0 THEN (sp.amount_paise - COALESCE(sp.change_paise, 0)) ELSE 0 END), 0) as net_paise')
+            ->value('net_paise');
 
-        // 2. Live Inventory Metrics
+        // 2. Live Inventory Metrics (compute true low-stock total BEFORE taking top 5 examples)
+        $productsTable = (new Product)->getTable();
         $itemsQuery = DB::table('store_items as si')
+            ->leftJoin("{$productsTable} as p", 'p.id', '=', 'si.master_product_id')
             ->leftJoin('stock_balances as sb', function ($join) {
                 $join->on('sb.store_item_id', '=', 'si.id')
                     ->on('sb.store_id', '=', 'si.store_id');
@@ -185,19 +238,21 @@ class AiAssistantController
         if ($store) {
             $itemsQuery->where('si.store_id', $store->id);
         }
-        $lowStockRows = (clone $itemsQuery)
+        $lowStockBase = (clone $itemsQuery)
             ->whereNotNull('si.reorder_point')
-            ->whereRaw('CAST(COALESCE(sb.on_hand, 0) AS REAL) <= CAST(si.reorder_point AS REAL)')
+            ->whereRaw('CAST(COALESCE(sb.on_hand, 0) AS REAL) <= CAST(si.reorder_point AS REAL)');
+
+        $lowStockCount = (int) (clone $lowStockBase)->count();
+        $lowStockRows = (clone $lowStockBase)
             ->orderByRaw('CAST(COALESCE(sb.on_hand, 0) AS REAL) ASC')
             ->limit(5)
             ->select([
-                'si.name_override',
+                DB::raw("COALESCE(NULLIF(si.name_override, ''), NULLIF(p.name, ''), si.sku) as resolved_name"),
                 'si.sku',
                 DB::raw('COALESCE(sb.on_hand, 0) as on_hand'),
                 'si.reorder_point',
             ])
             ->get();
-        $lowStockCount = $lowStockRows->count();
 
         $storeName = $store?->name ?? 'Primary Branch';
 
@@ -207,7 +262,7 @@ class AiAssistantController
             ['label' => 'Low Stock Items', 'value' => "{$lowStockCount} items"],
         ];
 
-        $lowStockNames = $lowStockRows->map(fn ($r) => ($r->name_override ?: $r->sku)." ({$r->on_hand} left)")->implode(', ');
+        $lowStockNames = $lowStockRows->map(fn ($r) => ($r->resolved_name ?: $r->sku)." ({$r->on_hand} left)")->implode(', ');
         $sysPrompt = "You are SelfX Retail Operations Copilot for branch {$storeName}. "
             ."Live metrics today: Revenue ₹{$todayRevenueRupees}, Bills {$todayBillsCount}, Cash ₹".number_format($cashPaise / 100, 2)
             .', UPI ₹'.number_format($upiPaise / 100, 2).', Card ₹'.number_format($cardPaise / 100, 2)
@@ -220,6 +275,16 @@ class AiAssistantController
             'feature' => 'tenant_chat',
             'credits' => 1,
         ]);
+
+        if (empty($aiRes['ok']) && ($config['active_provider'] ?? 'gemini') !== 'local_rag' && empty($config['fallback_to_local_rag'])) {
+            $errCode = (string) ($aiRes['error'] ?? 'ai.provider_unavailable');
+
+            return ApiResponse::error(
+                $errCode,
+                (string) ($aiRes['message'] ?? 'AI Assistant is temporarily unavailable.'),
+                $this->mapAiErrorStatus($errCode)
+            );
+        }
 
         if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
             $reply = (string) $aiRes['text'];
@@ -293,17 +358,7 @@ class AiAssistantController
             );
         }
 
-        $cleanSlug = trim($slug);
-        $store = Store::query()
-            ->where(function ($q) use ($cleanSlug): void {
-                $q->where('public_slug', $cleanSlug)
-                    ->orWhere('code', $cleanSlug);
-                if (Str::isUuid($cleanSlug)) {
-                    $q->orWhere('id', $cleanSlug);
-                }
-            })
-            ->first();
-
+        $store = Store::resolvePublic($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
@@ -318,29 +373,43 @@ class AiAssistantController
         $message = trim($data['message']);
         $lower = strtolower($message);
 
-        $items = $this->loadStorefrontCatalog($store->id, 40);
+        $items = $this->loadStorefrontCatalog((string) $store->id, (string) $store->tenant_id, 60);
 
         $settings = is_array($store->settings) ? $store->settings : [];
         $hours = $settings['hours'] ?? 'Mon–Sun: 8:00 AM – 10:00 PM';
         $contactPhone = $settings['contact_phone'] ?? ($store->phone ?? 'Contact store counter');
         $address = $store->address_line ? "{$store->address_line}, {$store->city} - {$store->pincode}" : "Main Market, {$store->city}";
 
-        $catalogSummary = $items->take(15)->map(fn ($p) => "{$p->name} (₹".number_format($p->selling_price_paise / 100, 2).')')->implode(', ');
+        $catalogSummary = $items->take(20)->map(fn ($p) => "{$p->name} (₹".number_format($p->selling_price_paise / 100, 2).')')->implode(', ');
         $sysPrompt = "You are the public shopping assistant for a retail store. Only answer about this store's public products, prices, timings, and ordering steps.\n"
             .AiGateway::wrapUntrustedContext('store_profile', "Store: {$store->name}\nAddress: {$address}\nHours: {$hours}\nPhone: {$contactPhone}")
             ."\n"
             .AiGateway::wrapUntrustedContext('public_catalog', $catalogSummary);
 
         $aiRes = app(AiGateway::class)->chat($sysPrompt, $message, $data['history'] ?? [], [
-            'tenant_id' => $store->tenant_id,
+            'tenant_id' => (string) $store->tenant_id,
             'feature' => 'storefront_chat',
             'credits' => 1,
         ]);
-        $suggestedProducts = $items->filter(fn ($p) => str_contains(strtolower($p->name), $lower))->take(4)->map(fn ($p) => [
-            'id' => $p->id,
-            'name' => $p->name,
-            'price' => '₹'.number_format($p->selling_price_paise / 100, 2),
-        ])->values()->all();
+
+        if (empty($aiRes['ok']) && ($config['active_provider'] ?? 'gemini') !== 'local_rag' && empty($config['fallback_to_local_rag'])) {
+            $errCode = (string) ($aiRes['error'] ?? 'ai.provider_unavailable');
+
+            return ApiResponse::error(
+                $errCode,
+                (string) ($aiRes['message'] ?? 'Storefront AI assistant is temporarily unavailable.'),
+                $this->mapAiErrorStatus($errCode)
+            );
+        }
+
+        // Token-based product search (scores items matching any meaningful query token)
+        $tokens = $this->extractSearchTokens($lower);
+        $suggestedProducts = $this->matchProductsByTokens($items, $tokens, $lower, 4)
+            ->map(fn ($p) => [
+                'id' => $p->id,
+                'name' => $p->name,
+                'price' => '₹'.number_format($p->selling_price_paise / 100, 2),
+            ])->values()->all();
 
         if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
             $reply = (string) $aiRes['text'];
@@ -605,7 +674,9 @@ class AiAssistantController
     }
 
     /**
-     * Storefront Top AI Voice Shopping Agent: parses natural speech / text transcript into structured storefront actions.
+     * Storefront Top AI Voice Shopping Agent (Q2 Option A):
+     * Hybrid Fast-Path for exact navigation commands + Real Configured LLM JSON Intent Engine
+     * with clean deterministic catalog fallback.
      */
     public function storefrontVoiceCommand(Request $request, string $slug): JsonResponse
     {
@@ -614,9 +685,13 @@ class AiAssistantController
             return ApiResponse::error('ai.voice_disabled', 'Voice AI Agent is currently disabled.', 403);
         }
 
-        $store = Store::resolvePublic($slug) ?? Store::query()->where('public_slug', trim($slug))->first();
+        $store = Store::resolvePublic($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+        }
+
+        if (! BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.voice_assistant')) {
+            return ApiResponse::error('ai.voice_disabled', 'Voice AI Agent is disabled for this store.', 403);
         }
 
         $storeSettings = is_array($store->settings) ? $store->settings : [];
@@ -633,117 +708,234 @@ class AiAssistantController
 
         $transcript = trim($data['transcript']);
         $lower = strtolower($transcript);
-        $items = $this->loadStorefrontCatalog($store->id, 120);
 
+        // 1. Fast-path ONLY exact navigation commands (never hijacks natural or multilingual shopping queries)
+        if (preg_match('/^(?:please\s+)?(?:(?:open|show|view|go to)\s+(?:my\s+)?)?(?:cart|bag|basket|checkout)\s*[.!?]*$/i', $lower)) {
+            return ApiResponse::ok([
+                'transcript' => $transcript,
+                'reply' => 'Opening your cart now.',
+                'spoken_reply' => 'Opening your cart now.',
+                'actions' => [['type' => 'open_cart']],
+                'matched_products' => [],
+                'engine' => 'fast_path',
+            ]);
+        }
+        if (preg_match('/^(?:please\s+)?(?:track\s+(?:my\s+)?orders?|where is my order|my orders)\s*[.!?]*$/i', $lower)) {
+            return ApiResponse::ok([
+                'transcript' => $transcript,
+                'reply' => 'Opening your order tracker.',
+                'spoken_reply' => 'Opening your order tracker.',
+                'actions' => [['type' => 'track_order']],
+                'matched_products' => [],
+                'engine' => 'fast_path',
+            ]);
+        }
+        if (preg_match('/^(?:please\s+)?(?:clear|empty)\s+(?:my\s+)?cart\s*[.!?]*$/i', $lower)) {
+            return ApiResponse::ok([
+                'transcript' => $transcript,
+                'reply' => 'Clearing your cart.',
+                'spoken_reply' => 'Clearing your cart.',
+                'actions' => [['type' => 'clear_cart']],
+                'matched_products' => [],
+                'engine' => 'fast_path',
+            ]);
+        }
+        if (preg_match('/^(?:please\s+)?(?:clear search|reset search|show all(?:\s+products)?)\s*[.!?]*$/i', $lower)) {
+            return ApiResponse::ok([
+                'transcript' => $transcript,
+                'reply' => 'Showing all products in stock.',
+                'spoken_reply' => 'Showing all products in stock.',
+                'actions' => [['type' => 'clear_search']],
+                'matched_products' => [],
+                'engine' => 'fast_path',
+            ]);
+        }
+        if (preg_match('/^(?:please\s+)?(?:open\s+)?(?:customer\s+)?(?:support|help)\s*[.!?]*$/i', $lower)) {
+            return ApiResponse::ok([
+                'transcript' => $transcript,
+                'reply' => 'Opening customer support for you.',
+                'spoken_reply' => 'Opening customer support for you.',
+                'actions' => [['type' => 'open_support']],
+                'matched_products' => [],
+                'engine' => 'fast_path',
+            ]);
+        }
+
+        // Load compact in-stock storefront catalog & online-visible categories only
+        $items = $this->loadStorefrontCatalog((string) $store->id, (string) $store->tenant_id, 120);
         $categories = DB::table('store_items as si')
             ->join('tenant_categories as c', 'c.id', '=', 'si.category_id')
             ->where('si.store_id', $store->id)
+            ->where('si.tenant_id', $store->tenant_id)
             ->whereNull('si.deleted_at')
+            ->where('si.online_visible', true)
+            ->where('c.online_visible', true)
             ->distinct()
             ->pluck('c.name', 'c.id');
 
+        $itemsById = $items->keyBy(fn ($p) => (string) $p->id);
+        $categoryLookup = [];
+        foreach ($categories as $catId => $catName) {
+            $categoryLookup[strtolower(trim((string) $catName))] = (string) $catName;
+        }
+
+        // 2. Real Configured LLM Intent Engine for natural / multilingual / shopping utterances
+        $compactCatalog = $items->take(50)->map(fn ($p) => [
+            'id' => (string) $p->id,
+            'name' => (string) $p->name,
+            'price_rupees' => round(((int) $p->selling_price_paise) / 100, 2),
+            'category' => $p->category_name ?? null,
+        ])->values()->all();
+
+        $voiceSystemPrompt = "You are the multilingual Voice Shopping Intent Engine for retail store \"{$store->name}\".\n"
+            ."Interpret the customer's spoken transcript (in English, Hindi, Hinglish, or regional Indian languages) and return STRICT JSON ONLY:\n"
+            ."{\"reply\": \"<1-2 concise friendly spoken sentences in the shopper's language>\", \"actions\": [{\"type\": \"add_to_cart|search|filter_category|open_cart|track_order|open_support|clear_search|clear_cart\", \"product_id\": \"<exact catalog id for add_to_cart>\", \"product_name\": \"<exact product name>\", \"qty\": 1, \"category\": \"<exact category name for filter_category>\", \"query\": \"<search keyword for search>\"}]}\n"
+            ."RULES:\n"
+            ."- For add_to_cart, ONLY pick product_id values that exist verbatim in the provided catalog.\n"
+            ."- For filter_category, ONLY pick category names from the provided categories list.\n"
+            ."- If the user asks to add multiple items, emit multiple add_to_cart actions.\n"
+            .'- If the user asks a general shopping or recommendation question, emit relevant search/filter_category actions if helpful and a concise helpful reply.';
+
+        $voiceUserPrompt = AiGateway::wrapUntrustedContext('voice_transcript', $transcript)
+            ."\n\n"
+            .AiGateway::wrapUntrustedContext('visible_categories', (string) json_encode(array_values($categoryLookup), JSON_UNESCAPED_UNICODE))
+            ."\n\n"
+            .AiGateway::wrapUntrustedContext('in_stock_catalog', (string) json_encode($compactCatalog, JSON_UNESCAPED_UNICODE));
+
+        $aiRes = app(AiGateway::class)->chat($voiceSystemPrompt, $voiceUserPrompt, [], [
+            'tenant_id' => (string) $store->tenant_id,
+            'feature' => 'storefront_voice',
+            'credits' => 1,
+            'json_mode' => true,
+            'max_tokens' => 450,
+            'temperature' => 0.2,
+            'timeout' => 15,
+        ]);
+
+        if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
+            $cleanJson = AiGateway::stripMarkdownJsonFences((string) $aiRes['text']);
+            $parsed = json_decode($cleanJson, true);
+            if (is_array($parsed) && isset($parsed['reply']) && is_string($parsed['reply']) && trim($parsed['reply']) !== '') {
+                $validatedActions = [];
+                $matchedMap = [];
+                $rawActions = is_array($parsed['actions'] ?? null) ? $parsed['actions'] : [];
+
+                foreach (array_slice($rawActions, 0, 8) as $act) {
+                    if (! is_array($act)) {
+                        continue;
+                    }
+                    $type = strtolower(trim((string) ($act['type'] ?? '')));
+                    if ($type === 'add_to_cart') {
+                        $pid = trim((string) ($act['product_id'] ?? ($act['store_item_id'] ?? '')));
+                        $product = $pid !== '' ? ($itemsById[$pid] ?? null) : null;
+                        if (! $product && ! empty($act['product_name'])) {
+                            $needle = strtolower(trim((string) $act['product_name']));
+                            $product = $items->first(fn ($p) => str_contains(strtolower((string) $p->name), $needle));
+                        }
+                        if ($product) {
+                            $qty = max(1, min(20, (int) ($act['qty'] ?? 1)));
+                            $validatedActions[] = [
+                                'type' => 'add_to_cart',
+                                'product_id' => (string) $product->id,
+                                'store_item_id' => (string) $product->id,
+                                'product_name' => (string) $product->name,
+                                'item_name' => (string) $product->name,
+                                'qty' => $qty,
+                            ];
+                            $matchedMap[(string) $product->id] = $this->formatVoiceProduct($product);
+                        }
+                    } elseif ($type === 'filter_category') {
+                        $catRaw = strtolower(trim((string) ($act['category'] ?? '')));
+                        if ($catRaw !== '' && isset($categoryLookup[$catRaw])) {
+                            $validatedActions[] = [
+                                'type' => 'filter_category',
+                                'category' => $categoryLookup[$catRaw],
+                            ];
+                        }
+                    } elseif ($type === 'search') {
+                        $qStr = trim((string) ($act['query'] ?? ''));
+                        if ($qStr !== '') {
+                            $validatedActions[] = [
+                                'type' => 'search',
+                                'query' => mb_substr($qStr, 0, 120),
+                            ];
+                            $qTokens = $this->extractSearchTokens(strtolower($qStr));
+                            foreach ($this->matchProductsByTokens($items, $qTokens, strtolower($qStr), 4) as $mp) {
+                                $matchedMap[(string) $mp->id] = $this->formatVoiceProduct($mp);
+                            }
+                        }
+                    } elseif (in_array($type, ['open_cart', 'track_order', 'open_support', 'clear_search', 'clear_cart'], true)) {
+                        $validatedActions[] = ['type' => $type];
+                    }
+                }
+
+                $spokenReply = trim($parsed['reply']);
+
+                return ApiResponse::ok([
+                    'transcript' => $transcript,
+                    'reply' => $spokenReply,
+                    'spoken_reply' => $spokenReply,
+                    'actions' => $validatedActions,
+                    'matched_products' => array_values($matchedMap),
+                    'provider' => $aiRes['provider'] ?? null,
+                    'engine' => 'llm',
+                ]);
+            }
+        }
+
+        // 3. Deterministic fallback when Cloud LLM is unavailable, blocked, or in local_rag mode
         $actions = [];
         $matchedProducts = [];
         $spokenReply = '';
 
-        // Fast deterministic parse + fuzzy catalog match (guaranteed instant execution alongside optional Cloud LLM)
-        if (preg_match('/\b(open|show|view|go to)\b.*\b(cart|bag|basket|checkout)\b/i', $lower)) {
-            $actions[] = ['type' => 'open_cart'];
-            $spokenReply = 'Opening your cart now.';
-        } elseif (preg_match('/\b(track|status|where is my order|my orders)\b/i', $lower)) {
-            $actions[] = ['type' => 'track_order'];
-            $spokenReply = 'Opening your order tracker.';
-        } elseif (preg_match('/\b(support|help|complaint|issue|ticket)\b/i', $lower)) {
-            $actions[] = ['type' => 'open_support'];
-            $spokenReply = 'Opening customer support for you.';
-        } elseif (preg_match('/\b(clear|reset|show all)\b/i', $lower)) {
-            $actions[] = ['type' => 'clear_search'];
-            $spokenReply = 'Showing all products in stock.';
+        $matchedCategory = null;
+        foreach ($categories as $catId => $catName) {
+            if (str_contains($lower, strtolower((string) $catName))) {
+                $matchedCategory = ['id' => $catId, 'name' => (string) $catName];
+                break;
+            }
+        }
+
+        $isAddIntent = preg_match('/\b(add|buy|order|put|want|get)\b/i', $lower) === 1;
+        $qty = 1;
+        if (preg_match('/\b(\d+)\b/', $lower, $m)) {
+            $qty = max(1, min(20, (int) $m[1]));
+        }
+
+        $cleanQuery = trim((string) preg_replace('/\b(add|buy|order|put|want|get|search|find|show|me|in|the|cart|bag|please|for|to|of|\d+)\b/i', ' ', $lower));
+        $cleanQuery = trim((string) preg_replace('/\s+/', ' ', $cleanQuery));
+
+        $tokens = $this->extractSearchTokens($cleanQuery !== '' ? $cleanQuery : $lower);
+        $ranked = $this->matchProductsByTokens($items, $tokens, $cleanQuery !== '' ? $cleanQuery : $lower, 4);
+        $matchedProducts = $ranked->map(fn ($p) => $this->formatVoiceProduct($p))->values()->all();
+
+        if ($isAddIntent && count($matchedProducts) > 0) {
+            $top = $matchedProducts[0];
+            $actions[] = [
+                'type' => 'add_to_cart',
+                'product_id' => $top['id'],
+                'store_item_id' => $top['id'],
+                'product_name' => $top['name'],
+                'item_name' => $top['name'],
+                'qty' => $qty,
+            ];
+            $spokenReply = "Added {$qty} {$top['name']} to your cart.";
+        } elseif ($matchedCategory !== null) {
+            $actions[] = [
+                'type' => 'filter_category',
+                'category' => $matchedCategory['name'],
+            ];
+            $spokenReply = "Filtering products in {$matchedCategory['name']}.";
+        } elseif ($cleanQuery !== '') {
+            $actions[] = [
+                'type' => 'search',
+                'query' => $cleanQuery,
+            ];
+            $spokenReply = count($matchedProducts) > 0
+                ? 'Found '.count($matchedProducts)." results for {$cleanQuery}."
+                : "Searching the store for {$cleanQuery}.";
         } else {
-            // Check category match
-            $matchedCategory = null;
-            foreach ($categories as $catId => $catName) {
-                if (str_contains($lower, strtolower((string) $catName))) {
-                    $matchedCategory = ['id' => $catId, 'name' => $catName];
-                    break;
-                }
-            }
-
-            // Check add-to-cart intent ("add 2 basmati rice", "put milk in cart")
-            $isAddIntent = preg_match('/\b(add|buy|order|put|want|get)\b/i', $lower) === 1;
-            $qty = 1;
-            if (preg_match('/\b(\d+)\b/', $lower, $m)) {
-                $qty = max(1, min(20, (int) $m[1]));
-            }
-
-            // Clean query tokens
-            $cleanQuery = trim((string) preg_replace('/\b(add|buy|order|put|want|get|search|find|show|me|in|the|cart|bag|please|for|to|of|\d+)\b/i', ' ', $lower));
-            $cleanQuery = trim((string) preg_replace('/\s+/', ' ', $cleanQuery));
-
-            $ranked = $items->filter(function ($p) use ($cleanQuery, $lower) {
-                $name = strtolower((string) $p->name);
-                if ($cleanQuery !== '' && str_contains($name, $cleanQuery)) {
-                    return true;
-                }
-                foreach (explode(' ', $cleanQuery ?: $lower) as $tok) {
-                    if (strlen($tok) >= 3 && str_contains($name, $tok)) {
-                        return true;
-                    }
-                }
-
-                return false;
-            })->take(4)->values();
-
-            $matchedProducts = $ranked->map(fn ($p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'price_paise' => (int) $p->selling_price_paise,
-                'selling_price_paise' => (int) $p->selling_price_paise,
-                'price' => '₹'.number_format($p->selling_price_paise / 100, 2),
-                'price_formatted' => '₹'.number_format($p->selling_price_paise / 100, 2),
-            ])->all();
-
-            if ($isAddIntent && count($matchedProducts) > 0) {
-                $top = $matchedProducts[0];
-                $actions[] = [
-                    'type' => 'add_to_cart',
-                    'product_id' => $top['id'],
-                    'store_item_id' => $top['id'],
-                    'item_name' => $top['name'],
-                    'qty' => $qty,
-                ];
-                $spokenReply = "Added {$qty} {$top['name']} to your cart.";
-            } elseif ($matchedCategory !== null) {
-                $actions[] = [
-                    'type' => 'filter_category',
-                    'category' => $matchedCategory['name'],
-                ];
-                $spokenReply = "Filtering products in {$matchedCategory['name']}.";
-            } elseif ($cleanQuery !== '') {
-                $actions[] = [
-                    'type' => 'search',
-                    'query' => $cleanQuery,
-                ];
-                $spokenReply = count($matchedProducts) > 0
-                    ? 'Found '.count($matchedProducts)." results for {$cleanQuery}."
-                    : "Searching the store for {$cleanQuery}.";
-            } else {
-                // Ask Cloud AI if configured for open-ended conversational reply
-                $sampleList = $items->take(10)->map(fn ($p) => $p->name)->implode(', ');
-                $aiRes = app(AiGateway::class)->chat(
-                    "You are the friendly Voice Shopping Agent for {$store->name}. In-stock examples: {$sampleList}. Reply in 1-2 short spoken sentences.",
-                    $transcript,
-                    [],
-                    [
-                        'tenant_id' => (string) $store->tenant_id,
-                        'feature' => 'storefront_voice',
-                        'credits' => 1,
-                    ]
-                );
-                $spokenReply = ! empty($aiRes['ok']) && ! empty($aiRes['text'])
-                    ? (string) $aiRes['text']
-                    : "I heard \"{$transcript}\". Try saying \"search rice\", \"add 2 milk\", \"open cart\", or \"track order\".";
-            }
+            $spokenReply = "I heard \"{$transcript}\". Try saying \"search rice\", \"add 2 milk\", \"open cart\", or \"track order\".";
         }
 
         return ApiResponse::ok([
@@ -752,6 +944,8 @@ class AiAssistantController
             'spoken_reply' => $spokenReply,
             'actions' => $actions,
             'matched_products' => $matchedProducts,
+            'provider' => 'local_rag',
+            'engine' => 'deterministic_fallback',
         ]);
     }
 
@@ -765,7 +959,11 @@ class AiAssistantController
             return ApiResponse::error('ai.not_configured', 'Support AI Copilot is disabled.', 403);
         }
 
-        $tenantId = (string) ($request->session()->get('tenant_id') ?? '');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
+        }
+
         $data = $request->validate([
             'ticket_id' => ['nullable', 'uuid'],
             'mode' => ['nullable', 'in:draft_reply,summarize,triage'],
@@ -791,14 +989,21 @@ class AiAssistantController
             ? "Ticket {$ticket->ticket_number} | Category: {$ticket->category} | Priority: {$ticket->priority} | Subject: {$ticket->subject} | Order: ".($ticket->order_number ?: 'N/A')."\nThread:\n{$threadText}"
             : ($data['prompt'] ?? 'General tenant support enquiry');
 
-        $mode = $data['mode'] ?? 'draft_reply';
+        $mode = (string) ($data['mode'] ?? 'draft_reply');
         $sys = 'You are SelfX Support AI Copilot helping a retail store manager handle a customer/operations support ticket cleanly and empathetically.';
-        $aiRes = app(AiGateway::class)->chat($sys, "Mode: {$mode}\n\n{$ticketSummary}", [], [
-            'tenant_id' => $tenantId !== '' ? $tenantId : null,
+        $userContent = "Mode: {$mode}\n\n".AiGateway::wrapUntrustedContext('support_ticket', $ticketSummary);
+        $aiRes = app(AiGateway::class)->chat($sys, $userContent, [], [
+            'tenant_id' => $tenantId,
             'user_id' => $request->user()?->id,
             'feature' => 'support_assist',
             'credits' => 1,
         ]);
+
+        if (! empty($aiRes['blocked'])) {
+            $errCode = (string) ($aiRes['error'] ?? 'ai.quota_exceeded');
+
+            return ApiResponse::error($errCode, (string) ($aiRes['message'] ?? 'AI quota exceeded.'), $this->mapAiErrorStatus($errCode));
+        }
 
         $recommendEscalate = $ticket && in_array($ticket->category, ['billing_plan', 'hardware_printer', 'pos_bug', 'technical_bug'], true);
         if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
@@ -836,6 +1041,8 @@ class AiAssistantController
             'mode' => ['nullable', 'in:draft_reply,summarize,root_cause'],
         ]);
 
+        $mode = (string) ($data['mode'] ?? 'draft_reply');
+
         $ticket = app(TenantContext::class)->withoutTenantScope(fn () => ! empty($data['ticket_id'])
             ? DB::table('support_tickets')->where('id', $data['ticket_id'])->first()
             : null);
@@ -845,20 +1052,30 @@ class AiAssistantController
             : collect();
 
         $thread = $messages->map(fn ($m) => "{$m->sender_name} ({$m->sender_type}): {$m->body}")->implode("\n");
+        $ticketBody = "Subject: {$ticket?->subject}\nCategory: {$ticket?->category}\nThread:\n{$thread}";
         $sys = 'You are SelfX Platform L2/Engineering Support AI Copilot assisting the Super Admin with escalated retail SaaS & tenant tickets.';
-        $aiRes = app(AiGateway::class)->chat($sys, "Mode: {$data['mode']}\nSubject: {$ticket?->subject}\nCategory: {$ticket?->category}\nThread:\n{$thread}");
+        $aiRes = app(AiGateway::class)->chat(
+            $sys,
+            "Mode: {$mode}\n\n".AiGateway::wrapUntrustedContext('support_ticket', $ticketBody),
+            [],
+            [
+                'user_id' => $request->user()?->id,
+                'feature' => 'platform_support_assist',
+            ]
+        );
 
         if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
             $suggestion = (string) $aiRes['text'];
         } else {
             $tNo = $ticket?->ticket_number ?? 'TICKET';
-            $suggestion = ($data['mode'] ?? 'draft_reply') === 'root_cause'
+            $suggestion = $mode === 'root_cause'
                 ? "Diagnostic checklist for {$tNo} ({$ticket?->category}):\n1. Verify tenant module flags & plan entitlements.\n2. Inspect webhook/gateway logs or device offline queue.\n3. Confirm RLS tenant context session & resend status update."
                 : "Hello {$ticket?->requester_name},\n\nPlatform Engineering has reviewed escalated ticket {$tNo} (\"{$ticket?->subject}\"). We are applying the resolution and monitoring stability from the Super Admin desk.\n\nBest regards,\nSelfX Platform Support";
         }
 
         return ApiResponse::ok([
             'suggestion' => $suggestion,
+            'mode' => $mode,
             'provider' => $aiRes['provider'] ?? 'local_rag',
         ]);
     }
@@ -926,22 +1143,53 @@ class AiAssistantController
         ]);
     }
 
-    private function loadStorefrontCatalog(string $storeId, int $limit = 40)
+    private function loadStorefrontCatalog(string $storeId, ?string $tenantId = null, int $limit = 40)
     {
-        $rows = DB::table('store_items as si')
-            ->leftJoin('store_item_prices as sip', 'sip.store_item_id', '=', 'si.id')
+        $resolvedTenantId = $tenantId ?: (string) (DB::table('stores')->where('id', $storeId)->value('tenant_id') ?? '');
+        $defaultPriceListId = $resolvedTenantId !== ''
+            ? (DB::table('price_lists')->where('tenant_id', $resolvedTenantId)->where('is_default', true)->value('id')
+                ?: DB::table('price_lists')->where('tenant_id', $resolvedTenantId)->value('id'))
+            : null;
+
+        $nowTs = now();
+        $query = DB::table('store_items as si')
+            ->leftJoin('tenant_categories as tc', function ($join): void {
+                $join->on('tc.id', '=', 'si.category_id')
+                    ->where('tc.online_visible', '=', true);
+            })
+            ->leftJoin('store_item_prices as sip', function ($join) use ($defaultPriceListId, $nowTs): void {
+                $join->on('sip.store_item_id', '=', 'si.id');
+                if ($defaultPriceListId) {
+                    $join->where('sip.price_list_id', '=', $defaultPriceListId);
+                }
+                $join->where(function ($w) use ($nowTs): void {
+                    $w->whereNull('sip.ends_at')->orWhere('sip.ends_at', '>=', $nowTs);
+                });
+            })
             ->where('si.store_id', $storeId)
+            ->when($resolvedTenantId !== '', fn ($q) => $q->where('si.tenant_id', $resolvedTenantId))
             ->whereNull('si.deleted_at')
-            ->where('si.online_visible', true)
+            ->where('si.online_visible', true);
+
+        if (Schema::hasColumn('store_items', 'is_available')) {
+            $query->where(function ($w): void {
+                $w->whereNull('si.is_available')->orWhere('si.is_available', true);
+            });
+        }
+
+        $rows = $query
             ->select([
                 'si.id',
                 'si.sku',
                 'si.name_override',
                 'si.master_product_id',
+                'tc.name as category_name',
                 DB::raw('COALESCE(sip.selling_price_paise, si.cost_paise, 0) as selling_price_paise'),
             ])
             ->limit($limit)
-            ->get();
+            ->get()
+            ->unique('id')
+            ->values();
 
         $masterIds = $rows->pluck('master_product_id')->filter()->unique();
         $masterNames = $masterIds->isNotEmpty()
@@ -964,12 +1212,12 @@ class AiAssistantController
             return ApiResponse::error(
                 'ai.not_configured',
                 'AI product extraction is unavailable. Super Admin has not configured an AI API key yet.',
-                400
+                503
             );
         }
 
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
@@ -979,21 +1227,6 @@ class AiAssistantController
             'text' => ['nullable', 'string', 'max:25000'],
             'image_base64' => ['nullable', 'string', 'max:7000000'],
         ]);
-
-        $quota = AiUsageMeter::checkTenantQuota($tenantId, 'ai_upload', 2);
-        if (! $quota['allowed']) {
-            return ApiResponse::error($quota['code'] ?? 'ai.quota_exceeded', $quota['message'] ?? 'AI quota exceeded.', 429);
-        }
-
-        $config = self::getAiConfig();
-        $provider = (string) ($config['active_provider'] ?? 'gemini');
-        $apiKey = trim((string) match ($provider) {
-            'gemini' => $config['gemini_api_key'] ?? '',
-            'openai' => $config['openai_api_key'] ?? '',
-            'anthropic' => $config['anthropic_api_key'] ?? '',
-            'groq' => $config['groq_api_key'] ?? '',
-            default => '',
-        });
 
         $file = $request->file('file');
         $rawText = trim((string) ($request->input('raw_text') ?: $request->input('text') ?: ''));
@@ -1009,8 +1242,18 @@ class AiAssistantController
             } else {
                 $base64Data = base64_encode((string) file_get_contents($file->getRealPath()));
             }
-        } elseif ($imageB64) {
-            $base64Data = preg_replace('/^data:image\/\w+;base64,/', '', (string) $imageB64);
+        } elseif (is_string($imageB64) && trim($imageB64) !== '') {
+            $trimmedB64 = trim($imageB64);
+            if (preg_match('/^data:([a-zA-Z0-9.+\/-]+);base64,(.+)$/s', $trimmedB64, $matches)) {
+                $detectedMime = strtolower(trim($matches[1]));
+                $allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+                $mimeType = in_array($detectedMime, $allowedMimes, true)
+                    ? ($detectedMime === 'image/jpg' ? 'image/jpeg' : $detectedMime)
+                    : 'image/jpeg';
+                $base64Data = preg_replace('/\s+/', '', $matches[2]);
+            } else {
+                $base64Data = preg_replace('/\s+/', '', $trimmedB64);
+            }
         }
 
         if ($rawText === '' && ! $base64Data) {
@@ -1018,39 +1261,42 @@ class AiAssistantController
         }
 
         $extractedItems = [];
+        $usedProvider = (string) (self::getAiConfig()['active_provider'] ?? 'gemini');
         $promptText = 'You are a professional retail catalog extractor. '
             .'Extract all products, their category, selling price in Rupees, MRP if shown, unit (e.g. 500g, 1 Pack, 1 Unit), concise 1-sentence description, and estimated GST rate percent (0, 5, 12, 18, or 28). '
             .'Return ONLY valid JSON: {"items": [{"name": "...", "category": "...", "selling_price_rupees": 120, "mrp_rupees": 130, "unit": "1 Unit", "description": "...", "tax_rate_percent": 5}]}';
 
-        // 1. Multimodal Vision Extraction (Image / PDF) centralized via AiGateway (AI-01)
+        // Single atomic quota reservation ('ai_upload', 2 credits) executed inside AiGateway
         if ($base64Data) {
             $visionResult = app(AiGateway::class)->visionJson(
                 promptText: $promptText,
-                base64Data: $base64Data,
+                base64Data: (string) $base64Data,
                 mimeType: $mimeType,
                 extraUntrustedText: $rawText,
                 options: [
                     'tenant_id' => $tenantId,
                     'user_id' => $request->user()?->id,
-                    'feature' => 'ai_upload_vision',
+                    'feature' => 'ai_upload',
                     'credits' => 2,
                     'timeout' => 30,
                 ],
             );
 
-            if (! empty($visionResult['blocked'])) {
+            if (! empty($visionResult['blocked']) || ($visionResult['error'] ?? null) === 'ai.disabled') {
+                $errCode = (string) ($visionResult['error'] ?? 'ai.quota_exceeded');
+
                 return ApiResponse::error(
-                    (string) ($visionResult['error'] ?? 'ai.quota_exceeded'),
+                    $errCode,
                     (string) ($visionResult['message'] ?? 'AI quota exceeded.'),
-                    402
+                    $this->mapAiErrorStatus($errCode)
                 );
             }
 
             if (! empty($visionResult['ok']) && isset($visionResult['data']['items']) && is_array($visionResult['data']['items'])) {
                 $extractedItems = $visionResult['data']['items'];
+                $usedProvider = (string) ($visionResult['provider'] ?? $usedProvider);
             }
         } elseif ($rawText !== '') {
-            // 2. Text / CSV Extraction routed through unified AiGateway (supports Gemini, OpenAI, Anthropic, Groq)
             $aiRes = app(AiGateway::class)->chat(
                 $promptText,
                 AiGateway::wrapUntrustedContext('catalog_text', $rawText),
@@ -1058,18 +1304,30 @@ class AiAssistantController
                 [
                     'tenant_id' => $tenantId,
                     'user_id' => $request->user()?->id,
-                    'feature' => 'ai_upload_text',
+                    'feature' => 'ai_upload',
                     'credits' => 2,
                     'json_mode' => true,
                     'timeout' => 30,
                     'max_tokens' => 2000,
                 ]
             );
+
+            if (! empty($aiRes['blocked']) || ($aiRes['error'] ?? null) === 'ai.disabled') {
+                $errCode = (string) ($aiRes['error'] ?? 'ai.quota_exceeded');
+
+                return ApiResponse::error(
+                    $errCode,
+                    (string) ($aiRes['message'] ?? 'AI quota exceeded.'),
+                    $this->mapAiErrorStatus($errCode)
+                );
+            }
+
             if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
-                $cleanJson = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim((string) $aiRes['text']));
-                $parsed = json_decode((string) $cleanJson, true);
+                $cleanJson = AiGateway::stripMarkdownJsonFences((string) $aiRes['text']);
+                $parsed = json_decode($cleanJson, true);
                 if (isset($parsed['items']) && is_array($parsed['items'])) {
                     $extractedItems = $parsed['items'];
+                    $usedProvider = (string) ($aiRes['provider'] ?? $usedProvider);
                 }
             }
         }
@@ -1085,7 +1343,7 @@ class AiAssistantController
         return ApiResponse::ok([
             'items' => $extractedItems,
             'count' => count($extractedItems),
-            'provider' => $provider,
+            'provider' => $usedProvider,
         ]);
     }
 
@@ -1094,14 +1352,14 @@ class AiAssistantController
      */
     public function publishProducts(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
-        $activeStoreId = (string) $request->session()->get('active_store_id');
+        $activeStoreId = $this->resolveActiveStoreId($request);
         $store = Store::query()->where('tenant_id', $tenantId);
-        if ($activeStoreId) {
+        if ($activeStoreId !== '') {
             $store = $store->where('id', $activeStoreId);
         }
         $store = $store->first();
@@ -1110,10 +1368,21 @@ class AiAssistantController
             return ApiResponse::error('resource.not_found', 'Active store branch required.', 404);
         }
 
-        $items = $request->input('items', []);
-        if (! is_array($items) || empty($items)) {
-            return ApiResponse::error('validation.failed', 'At least one product item is required.', 422);
-        }
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.name' => ['required', 'string', 'max:200'],
+            'items.*.category' => ['nullable', 'string', 'max:120'],
+            'items.*.selling_price_rupees' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'items.*.mrp_rupees' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'items.*.sku' => ['nullable', 'string', 'max:80'],
+            'items.*.unit' => ['nullable', 'string', 'max:40'],
+            'items.*.description' => ['nullable', 'string', 'max:2000'],
+            'items.*.is_veg' => ['nullable', 'boolean'],
+            'items.*.tax_rate_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'items.*.hsn' => ['nullable', 'string', 'max:20'],
+        ]);
+
+        $items = $validated['items'];
 
         $priceListId = DB::table('price_lists')->where('tenant_id', $tenantId)->where('is_default', true)->value('id')
             ?: DB::table('price_lists')->where('tenant_id', $tenantId)->value('id');
@@ -1133,25 +1402,26 @@ class AiAssistantController
         DB::beginTransaction();
         try {
             foreach ($items as $row) {
-                $name = trim((string) ($row['name'] ?? 'Product'));
-                if (empty($name)) {
+                $name = trim((string) ($row['name'] ?? ''));
+                if ($name === '') {
                     continue;
                 }
 
                 $catName = trim((string) ($row['category'] ?? 'General'));
                 $categoryId = null;
-                if (! empty($catName)) {
+                if ($catName !== '') {
                     $cat = DB::table('tenant_categories')
                         ->where('tenant_id', $tenantId)
                         ->whereRaw('LOWER(name) = ?', [strtolower($catName)])
                         ->first();
                     if (! $cat) {
                         $categoryId = (string) Str::uuid();
+                        $catCode = $this->generateUniqueCategoryCode($tenantId, $catName);
                         DB::table('tenant_categories')->insert([
                             'id' => $categoryId,
                             'tenant_id' => $tenantId,
                             'name' => $catName,
-                            'code' => Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $catName) ?: 'CAT', 0, 8)),
+                            'code' => $catCode,
                             'created_at' => now(),
                             'updated_at' => now(),
                         ]);
@@ -1160,14 +1430,18 @@ class AiAssistantController
                     }
                 }
 
-                $sellingRupees = (float) ($row['selling_price_rupees'] ?? 100);
-                $mrpRupees = (float) ($row['mrp_rupees'] ?? $sellingRupees);
-                $sellingPaise = (int) round($sellingRupees * 100);
-                $mrpPaise = (int) round($mrpRupees * 100);
+                $sellingRupees = isset($row['selling_price_rupees']) ? (float) $row['selling_price_rupees'] : 100.0;
+                $mrpRupees = isset($row['mrp_rupees']) ? (float) $row['mrp_rupees'] : $sellingRupees;
+                $sellingPaise = max(0, (int) round($sellingRupees * 100));
+                $mrpPaise = max(0, (int) round($mrpRupees * 100));
                 $costPaise = (int) round($sellingPaise * 0.7);
+                $taxRatePct = isset($row['tax_rate_percent']) && is_numeric($row['tax_rate_percent'])
+                    ? max(0.0, min(100.0, (float) $row['tax_rate_percent']))
+                    : 0.0;
+                $gstBps = (int) round($taxRatePct * 100);
 
-                $sku = (string) ($row['sku'] ?? '');
-                if (empty($sku)) {
+                $sku = trim((string) ($row['sku'] ?? ''));
+                if ($sku === '') {
                     $sku = 'SKU-'.strtoupper(Str::random(6));
                 }
 
@@ -1178,6 +1452,9 @@ class AiAssistantController
                     'description' => (string) ($row['description'] ?? ''),
                     'ai_generated' => true,
                 ];
+                if (! empty($row['hsn'])) {
+                    $details['hsn'] = preg_replace('/[^0-9]/', '', (string) $row['hsn']);
+                }
 
                 DB::table('store_items')->insert([
                     'id' => $itemId,
@@ -1187,6 +1464,7 @@ class AiAssistantController
                     'name_override' => $name,
                     'category_id' => $categoryId,
                     'cost_paise' => $costPaise,
+                    'gst_bps' => $gstBps,
                     'details' => json_encode($details),
                     'created_at' => now(),
                     'updated_at' => now(),
@@ -1209,15 +1487,16 @@ class AiAssistantController
                     'name' => $name,
                     'sku' => $sku,
                     'price' => $sellingRupees,
+                    'gst_bps' => $gstBps,
                 ];
             }
 
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();
-            Log::error('Publish products error: '.$e->getMessage());
+            Log::error('Publish products error', ['tenant_id' => $tenantId, 'error' => $e->getMessage()]);
 
-            return ApiResponse::error('database.error', 'Failed to publish products: '.$e->getMessage(), 500);
+            return ApiResponse::error('database.error', 'Failed to publish products. Please check the item fields and try again.', 500);
         }
 
         return ApiResponse::ok([
@@ -1228,41 +1507,49 @@ class AiAssistantController
     }
 
     /**
-     * AI Bulk Actions: Summary of missing catalog fields
+     * AI Bulk Actions: Summary of missing catalog fields (PG16-safe JSON casting + optional category filter)
      */
     public function bulkSummary(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
-        $activeStoreId = (string) $request->session()->get('active_store_id');
+        $validated = $request->validate([
+            'category_id' => ['nullable', 'uuid'],
+        ]);
+        $categoryId = $validated['category_id'] ?? null;
+
+        $activeStoreId = $this->resolveActiveStoreId($request);
         $itemsQuery = DB::table('store_items')
             ->where('tenant_id', $tenantId)
             ->whereNull('deleted_at');
-        if ($activeStoreId) {
+        if ($activeStoreId !== '') {
             $itemsQuery->where('store_id', $activeStoreId);
+        }
+        if ($categoryId) {
+            $itemsQuery->where('category_id', $categoryId);
         }
 
         $totalItems = (clone $itemsQuery)->count();
         $missingDescriptions = (clone $itemsQuery)
-            ->where(function ($q) {
+            ->where(function ($q): void {
                 $q->whereNull('details')
-                    ->orWhere('details', 'not like', '%description%')
-                    ->orWhere('details', 'like', '%"description":""%')
-                    ->orWhere('details', 'like', '%"description":null%');
+                    ->orWhereRaw("CAST(store_items.details AS TEXT) NOT LIKE '%description%'")
+                    ->orWhereRaw("CAST(store_items.details AS TEXT) LIKE '%\"description\":\"\"%'")
+                    ->orWhereRaw("CAST(store_items.details AS TEXT) LIKE '%\"description\":null%'");
             })
             ->count();
 
         $missingItemImages = (clone $itemsQuery)
-            ->where(function ($q) {
+            ->where(function ($q): void {
                 $q->whereNull('image')->orWhere('image', '');
             })
             ->count();
 
         $missingBarcodes = (clone $itemsQuery)
-            ->where(function ($q) {
+            ->where(function ($q): void {
                 $q->whereNull('sku')
                     ->orWhere('sku', '')
                     ->orWhere('sku', 'like', 'SKU-%')
@@ -1271,16 +1558,16 @@ class AiAssistantController
             ->count();
 
         $missingHsnGst = (clone $itemsQuery)
-            ->where(function ($q) {
+            ->where(function ($q): void {
                 $q->whereNull('gst_bps')
                     ->orWhere('gst_bps', 0)
                     ->orWhereNull('details')
-                    ->orWhere('details', 'not like', '%hsn%');
+                    ->orWhereRaw("CAST(store_items.details AS TEXT) NOT LIKE '%hsn%'");
             })
             ->count();
 
         $missingReorderPoints = (clone $itemsQuery)
-            ->where(function ($q) {
+            ->where(function ($q): void {
                 $q->whereNull('reorder_point')
                     ->orWhere('reorder_point', '<=', 0);
             })
@@ -1289,7 +1576,8 @@ class AiAssistantController
         $catQuery = DB::table('tenant_categories')->where('tenant_id', $tenantId);
         $totalCats = (clone $catQuery)->count();
         $missingCategoryImages = (clone $catQuery)
-            ->where(function ($q) {
+            ->when($categoryId, fn ($q) => $q->where('id', $categoryId))
+            ->where(function ($q): void {
                 $q->whereNull('image')->orWhere('image', '');
             })
             ->count();
@@ -1298,8 +1586,9 @@ class AiAssistantController
 
         return ApiResponse::ok([
             'is_ai_ready' => self::isAiReady(),
-            'image_ai_ready' => AiConfigStore::resolveImageProvider() !== null,
+            'image_ai_ready' => AiConfigStore::resolveImageProviders() !== [],
             'credits_left' => AiUsageMeter::creditsRemaining($tenantId),
+            'unlimited' => AiUsageMeter::isUnlimited($tenantId),
             'resets_on' => now()->addMonth()->startOfMonth()->format('M d'),
             'total_items' => $totalItems,
             'total_categories' => $totalCats,
@@ -1324,87 +1613,123 @@ class AiAssistantController
             return ApiResponse::error(
                 'ai.not_configured',
                 'AI Bulk Actions are unavailable. Super Admin has not configured an AI API key yet.',
-                400
+                503
             );
         }
 
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
-        $action = $request->input('action');
-        $categoryId = $request->input('category_id');
-        $limit = min(50, max(1, (int) $request->input('limit', 25)));
+        $validated = $request->validate([
+            'action' => ['required', 'string', Rule::in([
+                'fill_descriptions',
+                'assign_barcodes',
+                'infer_hsn_gst',
+                'generate_item_images',
+                'generate_category_images',
+                'smart_reorder_points',
+            ])],
+            'category_id' => ['nullable', 'uuid'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'style_preset' => ['nullable', 'string', 'max:40'],
+        ]);
 
-        $activeStoreId = (string) $request->session()->get('active_store_id');
+        $action = $validated['action'];
+        $categoryId = $validated['category_id'] ?? null;
+        $limit = min(50, max(1, (int) ($validated['limit'] ?? 25)));
+
+        $activeStoreId = $this->resolveActiveStoreId($request);
+        $productsTable = (new Product)->getTable();
         $updatedCount = 0;
 
         if ($action === 'fill_descriptions') {
             $q = DB::table('store_items')
-                ->where('tenant_id', $tenantId)
-                ->whereNull('deleted_at')
-                ->where(function ($sub) {
-                    $sub->whereNull('details')
-                        ->orWhere('details', 'not like', '%description%')
-                        ->orWhere('details', 'like', '%"description":""%')
-                        ->orWhere('details', 'like', '%"description":null%');
+                ->leftJoin("{$productsTable} as p", 'p.id', '=', 'store_items.master_product_id')
+                ->where('store_items.tenant_id', $tenantId)
+                ->whereNull('store_items.deleted_at')
+                ->where(function ($sub): void {
+                    $sub->whereNull('store_items.details')
+                        ->orWhereRaw("CAST(store_items.details AS TEXT) NOT LIKE '%description%'")
+                        ->orWhereRaw("CAST(store_items.details AS TEXT) LIKE '%\"description\":\"\"%'")
+                        ->orWhereRaw("CAST(store_items.details AS TEXT) LIKE '%\"description\":null%'");
                 });
-            if ($activeStoreId) {
-                $q->where('store_id', $activeStoreId);
+            if ($activeStoreId !== '') {
+                $q->where('store_items.store_id', $activeStoreId);
             }
             if ($categoryId) {
-                $q->where('category_id', $categoryId);
+                $q->where('store_items.category_id', $categoryId);
             }
 
-            $items = $q->limit($limit)->get();
-            if ($items->isNotEmpty()) {
-                $payloadList = $items->map(fn ($i) => ['id' => $i->id, 'name' => $i->name_override ?: $i->sku])->values()->all();
+            $items = $q->limit($limit)->get([
+                'store_items.id',
+                'store_items.sku',
+                'store_items.details',
+                DB::raw("COALESCE(NULLIF(store_items.name_override, ''), NULLIF(p.name, ''), store_items.sku) as resolved_name"),
+            ]);
+
+            foreach ($items->chunk(10) as $chunk) {
+                $payloadList = $chunk->map(fn ($i) => ['id' => (string) $i->id, 'name' => (string) ($i->resolved_name ?: $i->sku)])->values()->all();
                 $aiRes = app(AiGateway::class)->chat(
                     'Write a concise, factual 1-sentence retail product description for each item. Return JSON: {"descriptions": {"<id>": "<sentence>"}}.',
-                    AiGateway::wrapUntrustedContext('products', (string) json_encode($payloadList)),
+                    AiGateway::wrapUntrustedContext('products', (string) json_encode($payloadList, JSON_UNESCAPED_UNICODE)),
                     [],
                     [
                         'tenant_id' => $tenantId,
                         'user_id' => $request->user()?->id,
                         'feature' => 'ai_bulk_descriptions',
-                        'credits' => max(1, (int) ceil($items->count() / 5)),
+                        'credits' => max(1, (int) ceil($chunk->count() / 5)),
                         'json_mode' => true,
+                        'max_tokens' => 2400,
                         'timeout' => 30,
                     ]
                 );
-                if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
-                    $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim((string) $aiRes['text']));
-                    $decoded = json_decode((string) $clean, true);
-                    $map = is_array($decoded['descriptions'] ?? null) ? $decoded['descriptions'] : [];
-                    foreach ($items as $item) {
+
+                if (! empty($aiRes['blocked'])) {
+                    $errCode = (string) ($aiRes['error'] ?? 'ai.quota_exceeded');
+
+                    return ApiResponse::error($errCode, (string) ($aiRes['message'] ?? 'AI quota exceeded.'), $this->mapAiErrorStatus($errCode));
+                }
+
+                if (empty($aiRes['ok']) || empty($aiRes['text'])) {
+                    return ApiResponse::error('ai.provider_unavailable', 'Cloud AI provider is unavailable for bulk descriptions. Verify Super Admin AI Settings.', 503);
+                }
+
+                $clean = AiGateway::stripMarkdownJsonFences((string) $aiRes['text']);
+                $decoded = json_decode($clean, true);
+                $map = is_array($decoded['descriptions'] ?? null) ? $decoded['descriptions'] : [];
+
+                DB::transaction(function () use ($chunk, $map, $tenantId, &$updatedCount): void {
+                    foreach ($chunk as $item) {
                         $desc = trim((string) ($map[$item->id] ?? ''));
                         if ($desc === '') {
                             continue;
                         }
-                        $details = json_decode($item->details ?? '{}', true) ?: [];
+                        $details = json_decode((string) ($item->details ?? '{}'), true) ?: [];
                         $details['description'] = $desc;
-                        DB::table('store_items')->where('id', $item->id)->update([
-                            'details' => json_encode($details),
-                            'updated_at' => now(),
-                        ]);
+                        DB::table('store_items')
+                            ->where('id', $item->id)
+                            ->where('tenant_id', $tenantId)
+                            ->update([
+                                'details' => json_encode($details, JSON_UNESCAPED_UNICODE),
+                                'updated_at' => now(),
+                            ]);
                         $updatedCount++;
                     }
-                } else {
-                    return ApiResponse::error('ai.provider_unavailable', 'Cloud AI provider is unavailable for bulk descriptions. Verify Super Admin AI Settings.', 503);
-                }
+                });
             }
         } elseif ($action === 'assign_barcodes') {
             $q = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
                 ->whereNull('deleted_at')
-                ->where(function ($sub) {
+                ->where(function ($sub): void {
                     $sub->whereNull('sku')
                         ->orWhere('sku', '')
                         ->orWhere('sku', 'like', 'SKU-%')
                         ->orWhere('sku', 'like', 'TEMP%');
                 });
-            if ($activeStoreId) {
+            if ($activeStoreId !== '') {
                 $q->where('store_id', $activeStoreId);
             }
             if ($categoryId) {
@@ -1414,51 +1739,78 @@ class AiAssistantController
             $items = $q->limit($limit)->get();
             foreach ($items as $item) {
                 $ean = Gtin::generateInternalEan13();
-                DB::table('store_items')->where('id', $item->id)->update([
-                    'sku' => $ean,
-                    'updated_at' => now(),
-                ]);
+                DB::table('store_items')
+                    ->where('id', $item->id)
+                    ->where('tenant_id', $tenantId)
+                    ->update([
+                        'sku' => $ean,
+                        'updated_at' => now(),
+                    ]);
                 $updatedCount++;
             }
         } elseif ($action === 'infer_hsn_gst') {
             $q = DB::table('store_items')
-                ->where('tenant_id', $tenantId)
-                ->whereNull('deleted_at')
-                ->where(function ($sub) {
-                    $sub->whereNull('gst_bps')->orWhere('gst_bps', 0);
+                ->leftJoin("{$productsTable} as p", 'p.id', '=', 'store_items.master_product_id')
+                ->where('store_items.tenant_id', $tenantId)
+                ->whereNull('store_items.deleted_at')
+                ->where(function ($sub): void {
+                    $sub->whereNull('store_items.gst_bps')
+                        ->orWhere('store_items.gst_bps', 0)
+                        ->orWhereNull('store_items.details')
+                        ->orWhereRaw("CAST(store_items.details AS TEXT) NOT LIKE '%hsn%'");
                 });
-            if ($activeStoreId) {
-                $q->where('store_id', $activeStoreId);
+            if ($activeStoreId !== '') {
+                $q->where('store_items.store_id', $activeStoreId);
             }
             if ($categoryId) {
-                $q->where('category_id', $categoryId);
+                $q->where('store_items.category_id', $categoryId);
             }
 
-            $items = $q->limit($limit)->get()->filter(function ($item) {
+            $items = $q->limit($limit)->get([
+                'store_items.id',
+                'store_items.sku',
+                'store_items.gst_bps',
+                'store_items.details',
+                DB::raw("COALESCE(NULLIF(store_items.name_override, ''), NULLIF(p.name, ''), store_items.sku) as resolved_name"),
+            ])->filter(function ($item) {
                 $details = json_decode((string) ($item->details ?? '{}'), true) ?: [];
 
-                return empty(trim((string) ($details['hsn'] ?? '')));
+                return empty(trim((string) ($details['hsn'] ?? ''))) || (int) ($item->gst_bps ?? 0) === 0;
             })->values();
-            if ($items->isNotEmpty()) {
-                $payloadList = $items->map(fn ($i) => ['id' => $i->id, 'name' => $i->name_override ?: $i->sku])->values()->all();
+
+            foreach ($items->chunk(10) as $chunk) {
+                $payloadList = $chunk->map(fn ($i) => ['id' => (string) $i->id, 'name' => (string) ($i->resolved_name ?: $i->sku)])->values()->all();
                 $aiRes = app(AiGateway::class)->chat(
                     'Classify each Indian retail product with its 4-digit or 6-digit HSN code and GST rate percent (0, 5, 12, 18, or 28). Return JSON: {"items": {"<id>": {"hsn": "1006", "gst_percent": 5}}}.',
-                    AiGateway::wrapUntrustedContext('products', (string) json_encode($payloadList)),
+                    AiGateway::wrapUntrustedContext('products', (string) json_encode($payloadList, JSON_UNESCAPED_UNICODE)),
                     [],
                     [
                         'tenant_id' => $tenantId,
                         'user_id' => $request->user()?->id,
                         'feature' => 'ai_bulk_hsn_gst',
-                        'credits' => max(1, (int) ceil($items->count() / 5)),
+                        'credits' => max(1, (int) ceil($chunk->count() / 5)),
                         'json_mode' => true,
+                        'max_tokens' => 2400,
                         'timeout' => 30,
                     ]
                 );
-                if (! empty($aiRes['ok']) && ! empty($aiRes['text'])) {
-                    $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim((string) $aiRes['text']));
-                    $decoded = json_decode((string) $clean, true);
-                    $map = is_array($decoded['items'] ?? null) ? $decoded['items'] : [];
-                    foreach ($items as $item) {
+
+                if (! empty($aiRes['blocked'])) {
+                    $errCode = (string) ($aiRes['error'] ?? 'ai.quota_exceeded');
+
+                    return ApiResponse::error($errCode, (string) ($aiRes['message'] ?? 'AI quota exceeded.'), $this->mapAiErrorStatus($errCode));
+                }
+
+                if (empty($aiRes['ok']) || empty($aiRes['text'])) {
+                    return ApiResponse::error('ai.provider_unavailable', 'Cloud AI provider is unavailable for HSN/GST classification. Verify Super Admin AI Settings.', 503);
+                }
+
+                $clean = AiGateway::stripMarkdownJsonFences((string) $aiRes['text']);
+                $decoded = json_decode($clean, true);
+                $map = is_array($decoded['items'] ?? null) ? $decoded['items'] : [];
+
+                DB::transaction(function () use ($chunk, $map, $tenantId, &$updatedCount): void {
+                    foreach ($chunk as $item) {
                         $row = $map[$item->id] ?? null;
                         if (! is_array($row) || empty($row['hsn'])) {
                             continue;
@@ -1466,83 +1818,126 @@ class AiAssistantController
                         $gstPct = in_array((int) ($row['gst_percent'] ?? 18), [0, 5, 12, 18, 28], true)
                             ? (int) $row['gst_percent']
                             : 18;
-                        $details = json_decode($item->details ?? '{}', true) ?: [];
+                        $details = json_decode((string) ($item->details ?? '{}'), true) ?: [];
                         $details['hsn'] = preg_replace('/[^0-9]/', '', (string) $row['hsn']);
-                        DB::table('store_items')->where('id', $item->id)->update([
-                            'gst_bps' => $gstPct * 100,
-                            'details' => json_encode($details),
-                            'updated_at' => now(),
-                        ]);
+                        DB::table('store_items')
+                            ->where('id', $item->id)
+                            ->where('tenant_id', $tenantId)
+                            ->update([
+                                'gst_bps' => $gstPct * 100,
+                                'details' => json_encode($details, JSON_UNESCAPED_UNICODE),
+                                'updated_at' => now(),
+                            ]);
                         $updatedCount++;
                     }
-                } else {
-                    return ApiResponse::error('ai.provider_unavailable', 'Cloud AI provider is unavailable for HSN/GST classification. Verify Super Admin AI Settings.', 503);
-                }
-            }
-        } elseif ($action === 'generate_item_images') {
-            $q = DB::table('store_items')
-                ->where('tenant_id', $tenantId)
-                ->whereNull('deleted_at')
-                ->where(function ($sub) {
-                    $sub->whereNull('image')->orWhere('image', '');
                 });
-            if ($activeStoreId) {
-                $q->where('store_id', $activeStoreId);
             }
-            if ($categoryId) {
-                $q->where('category_id', $categoryId);
+        } elseif ($action === 'generate_item_images' || $action === 'generate_category_images') {
+            if (AiConfigStore::resolveImageProviders() === []) {
+                return ApiResponse::error(
+                    'ai.image_provider_unconfigured',
+                    'No image-capable Super Admin AI key (Gemini or OpenAI) is configured.',
+                    503
+                );
             }
 
-            $items = $q->limit(min($limit, 10))->get();
-            $gw = app(AiGateway::class);
-            $uploader = app(ImageUploadService::class);
-            foreach ($items as $item) {
-                $name = $item->name_override ?: $item->sku;
-                $gen = $gw->generateImage("Clean studio product photography of {$name} on a pure white background, commercial retail catalog style, sharp focus, no text watermark.", $tenantId, $request->user()?->id, 5);
-                if (empty($gen['ok']) || empty($gen['binary'])) {
-                    return ApiResponse::error($gen['error'] ?? 'ai.image_generation_failed', $gen['message'] ?? 'Image generation failed.', 422);
+            $isCategory = $action === 'generate_category_images';
+            $entityType = $isCategory ? 'category' : 'product';
+            $maxBatch = min($limit, 20);
+
+            if ($isCategory) {
+                $q = DB::table('tenant_categories')
+                    ->where('tenant_id', $tenantId)
+                    ->where(function ($sub): void {
+                        $sub->whereNull('image')->orWhere('image', '');
+                    });
+                if ($categoryId) {
+                    $q->where('id', $categoryId);
                 }
-                $stored = $uploader->storeBinary($gen['binary'], "tenants/{$tenantId}/products");
-                DB::table('store_items')->where('id', $item->id)->update([
-                    'image' => $stored['image_url'],
-                    'image_url' => $stored['image_url'],
-                    'updated_at' => now(),
-                ]);
-                $updatedCount++;
-            }
-        } elseif ($action === 'generate_category_images') {
-            $q = DB::table('tenant_categories')
-                ->where('tenant_id', $tenantId)
-                ->where(function ($sub) {
-                    $sub->whereNull('image')->orWhere('image', '');
-                });
-            if ($categoryId) {
-                $q->where('id', $categoryId);
+                $entityIds = $q->limit($maxBatch)->pluck('id')->map('strval')->all();
+                $stylePreset = (string) ($validated['style_preset'] ?? 'minimal_icon');
+            } else {
+                $q = DB::table('store_items')
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->where(function ($sub): void {
+                        $sub->whereNull('image')->orWhere('image', '');
+                    });
+                if ($activeStoreId !== '') {
+                    $q->where('store_id', $activeStoreId);
+                }
+                if ($categoryId) {
+                    $q->where('category_id', $categoryId);
+                }
+                $entityIds = $q->limit($maxBatch)->pluck('id')->map('strval')->all();
+                $stylePreset = (string) ($validated['style_preset'] ?? 'clean_catalog');
             }
 
-            $cats = $q->limit(min($limit, 10))->get();
-            $gw = app(AiGateway::class);
-            $uploader = app(ImageUploadService::class);
-            foreach ($cats as $cat) {
-                $gen = $gw->generateImage("Clean minimalist retail category thumbnail for {$cat->name}, studio lighting, soft neutral background, modern e-commerce icon photography, no text.", $tenantId, $request->user()?->id, 5);
-                if (empty($gen['ok']) || empty($gen['binary'])) {
-                    return ApiResponse::error($gen['error'] ?? 'ai.image_generation_failed', $gen['message'] ?? 'Image generation failed.', 422);
-                }
-                $stored = $uploader->storeBinary($gen['binary'], "tenants/{$tenantId}/categories");
-                DB::table('tenant_categories')->where('id', $cat->id)->update([
-                    'image' => $stored['image_url'],
-                    'updated_at' => now(),
+            if ($entityIds === []) {
+                return ApiResponse::ok([
+                    'action' => $action,
+                    'updated_count' => 0,
+                    'queued' => false,
+                    'message' => 'No items are missing images.',
                 ]);
-                $updatedCount++;
             }
+
+            $jobId = (string) Str::uuid7();
+            $insert = [
+                'id' => $jobId,
+                'tenant_id' => $tenantId,
+                'user_id' => $request->user()?->id,
+                'job_type' => 'bulk_image_'.$entityType,
+                'total_items' => count($entityIds),
+                'processed_items' => 0,
+                'failed_items' => 0,
+                'status' => 'queued',
+                'errors_json' => json_encode([]),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+            if (Schema::hasColumn('ai_bulk_jobs', 'results_json')) {
+                $insert['results_json'] = json_encode([]);
+            }
+            DB::table('ai_bulk_jobs')->insert($insert);
+
+            RunAiBulkMediaJob::dispatch(
+                jobId: $jobId,
+                tenantId: $tenantId,
+                userId: $request->user()?->id ? (string) $request->user()->id : null,
+                entityType: $entityType,
+                entityIds: $entityIds,
+                stylePreset: $stylePreset,
+            );
+
+            $jobRow = DB::table('ai_bulk_jobs')->where('id', $jobId)->where('tenant_id', $tenantId)->first();
+            $processedNow = (int) ($jobRow->processed_items ?? 0);
+            $failedNow = (int) ($jobRow->failed_items ?? 0);
+            $statusNow = (string) ($jobRow->status ?? 'queued');
+
+            return ApiResponse::ok([
+                'action' => $action,
+                'queued' => true,
+                'job_id' => $jobId,
+                'status' => $statusNow,
+                'total_items' => count($entityIds),
+                'processed_items' => $processedNow,
+                'completed_items' => $processedNow,
+                'failed_items' => $failedNow,
+                'updated_count' => $processedNow,
+                'poll_url' => "/api/v1/ai/bulk-jobs/{$jobId}",
+                'message' => $statusNow === 'completed'
+                    ? "Generated {$processedNow} images successfully."
+                    : 'Queued AI image generation for '.count($entityIds).' items. Poll job status for progress.',
+            ], 202);
         } elseif ($action === 'smart_reorder_points') {
             $q = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
                 ->whereNull('deleted_at')
-                ->where(function ($sub) {
+                ->where(function ($sub): void {
                     $sub->whereNull('reorder_point')->orWhere('reorder_point', '<=', 0);
                 });
-            if ($activeStoreId) {
+            if ($activeStoreId !== '') {
                 $q->where('store_id', $activeStoreId);
             }
             if ($categoryId) {
@@ -1567,10 +1962,13 @@ class AiAssistantController
                 // Real 7-day lead-time safety stock from 30-day sales velocity (minimum 5 units)
                 $sold30 = (float) ($sales30d[$item->id] ?? 0);
                 $recommended = max(5.0, (float) ceil(($sold30 / 30.0) * 7.0));
-                DB::table('store_items')->where('id', $item->id)->update([
-                    'reorder_point' => $recommended,
-                    'updated_at' => now(),
-                ]);
+                DB::table('store_items')
+                    ->where('id', $item->id)
+                    ->where('tenant_id', $tenantId)
+                    ->update([
+                        'reorder_point' => $recommended,
+                        'updated_at' => now(),
+                    ]);
                 $updatedCount++;
             }
         }
@@ -1587,8 +1985,8 @@ class AiAssistantController
      */
     public function translateProduct(Request $request, ProductTranslationService $translator): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
@@ -1604,7 +2002,8 @@ class AiAssistantController
             $result = $translator->translateSingle(
                 $data['name'],
                 $data['description'] ?? '',
-                $data['target_language']
+                $data['target_language'],
+                $tenantId,
             );
         } catch (\Throwable $e) {
             return ApiResponse::error('ai.translation_failed', $e->getMessage(), 422);
@@ -1620,12 +2019,12 @@ class AiAssistantController
     }
 
     /**
-     * Tenant AI Bulk Product Translation (Translate All Items)
+     * Tenant AI Bulk Product Translation (Translate All Items — chunk-by-chunk DB commits)
      */
     public function translateAllProducts(Request $request, ProductTranslationService $translator): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
-        if (! $tenantId) {
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
 
@@ -1638,96 +2037,28 @@ class AiAssistantController
 
         $langCode = strtolower(trim($data['language_code']));
         $overwrite = (bool) ($data['overwrite'] ?? false);
-        $activeStoreId = (string) $request->session()->get('active_store_id');
-
-        $query = DB::table('store_items')
-            ->where('tenant_id', $tenantId)
-            ->whereNull('deleted_at');
-        if ($activeStoreId !== '') {
-            $query->where('store_id', $activeStoreId);
-        }
-        if (! empty($data['category_id'])) {
-            $query->where('category_id', $data['category_id']);
-        }
-
-        $rows = $query->orderBy('sku')->get(['id', 'name_override', 'sku', 'details', 'translations']);
-        $toTranslate = [];
-        $skipped = 0;
-        $rowMeta = [];
-
-        foreach ($rows as $row) {
-            $details = is_string($row->details) ? (json_decode($row->details, true) ?: []) : (array) ($row->details ?? []);
-            $existingTrans = ! empty($row->translations)
-                ? (is_string($row->translations) ? (json_decode($row->translations, true) ?: []) : (array) $row->translations)
-                : (is_array($details['translations'] ?? null) ? $details['translations'] : []);
-
-            $hasExisting = ! empty($existingTrans[$langCode]['name']);
-            if ($hasExisting && ! $overwrite) {
-                $skipped++;
-
-                continue;
-            }
-
-            $toTranslate[] = [
-                'id' => (string) $row->id,
-                'name' => (string) ($row->name_override ?: $row->sku),
-                'description' => (string) ($details['description'] ?? ''),
-            ];
-            $rowMeta[(string) $row->id] = [
-                'details' => $details,
-                'translations' => $existingTrans,
-            ];
-        }
-
-        if ($toTranslate === []) {
-            return ApiResponse::ok([
-                'translated_count' => 0,
-                'skipped_count' => $skipped,
-                'total_count' => $rows->count(),
-                'target_language' => $data['target_language'],
-                'language_code' => $langCode,
-                'provider' => null,
-            ]);
-        }
+        $activeStoreId = $this->resolveActiveStoreId($request);
 
         try {
-            $results = $translator->translateBatch($toTranslate, $data['target_language']);
+            $summary = $translator->translateAndCommitTenantCatalog(
+                tenantId: $tenantId,
+                targetLanguage: $data['target_language'],
+                languageCode: $langCode,
+                overwrite: $overwrite,
+                storeId: $activeStoreId !== '' ? $activeStoreId : null,
+                categoryId: $data['category_id'] ?? null,
+            );
         } catch (\Throwable $e) {
             return ApiResponse::error('ai.translation_failed', $e->getMessage(), 422);
         }
 
-        $translatedCount = 0;
-        $usedProvider = null;
-
-        foreach ($results as $itemId => $tr) {
-            if (! isset($rowMeta[$itemId])) {
-                continue;
-            }
-            $meta = $rowMeta[$itemId];
-            $translations = $meta['translations'];
-            $translations[$langCode] = [
-                'name' => $tr['name'],
-                'description' => $tr['description'],
-            ];
-            $details = $meta['details'];
-            $details['translations'] = $translations;
-
-            DB::table('store_items')->where('id', $itemId)->update([
-                'translations' => json_encode($translations, JSON_UNESCAPED_UNICODE),
-                'details' => json_encode($details, JSON_UNESCAPED_UNICODE),
-                'updated_at' => now(),
-            ]);
-            $translatedCount++;
-            $usedProvider = $tr['provider'];
-        }
-
         return ApiResponse::ok([
-            'translated_count' => $translatedCount,
-            'skipped_count' => $skipped,
-            'total_count' => $rows->count(),
+            'translated_count' => $summary['translated_count'],
+            'skipped_count' => $summary['skipped_count'],
+            'total_count' => $summary['total_count'],
             'target_language' => $data['target_language'],
             'language_code' => $langCode,
-            'provider' => $usedProvider,
+            'provider' => $summary['provider'],
         ]);
     }
 
@@ -1899,14 +2230,9 @@ class AiAssistantController
     /**
      * Tenant Studio: Generate a real AI product image via configured Cloud Image AI (5 credits).
      */
-    public function generateProductImage(Request $request, ImageUploadService $uploader): JsonResponse
+    public function generateProductImage(Request $request, ImageUploadService $uploader, Entitlement $entitlement): JsonResponse
     {
-        $tenantId = (string) (
-            $request->attributes->get('token_tenant_id')
-            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
-            ?: (app(TenantContext::class)->id() ?: '')
-            ?: ($request->user()?->tenant_id ?: '')
-        );
+        $tenantId = $this->resolveTenantId($request);
         if ($tenantId === '') {
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
@@ -1918,6 +2244,17 @@ class AiAssistantController
             'style_label' => ['nullable', 'string', 'max:120'],
             'custom_prompt' => ['nullable', 'string', 'max:400'],
         ]);
+
+        // Pre-flight storage check BEFORE charging 5 AI credits
+        try {
+            $entitlement->assertStorage($tenantId, 512 * 1024);
+        } catch (RuntimeException) {
+            return ApiResponse::error(
+                'entitlement.limit_exceeded',
+                'Storage quota exceeded. Free up space or upgrade your plan before generating new images.',
+                422
+            );
+        }
 
         $productName = trim((string) ($data['name'] ?? '')) ?: 'Retail Product';
         $categoryName = trim((string) ($data['category'] ?? '')) ?: 'General Retail';
@@ -1943,16 +2280,11 @@ class AiAssistantController
         $gen = $this->gateway->generateImage($prompt, $tenantId, $userId, 5);
         if (empty($gen['ok']) || empty($gen['binary'])) {
             $errCode = (string) ($gen['error'] ?? 'ai.image_generation_failed');
-            $status = match ($errCode) {
-                'ai.credits_exhausted' => 402,
-                'ai.disabled', 'module.disabled', 'ai.image_provider_unconfigured' => 503,
-                default => 422,
-            };
 
             return ApiResponse::error(
                 $errCode,
                 (string) ($gen['message'] ?? 'AI image generation failed.'),
-                $status
+                $this->mapAiErrorStatus($errCode)
             );
         }
 
@@ -1973,14 +2305,54 @@ class AiAssistantController
     }
 
     /**
-     * Platform Super Admin: Get AI & LLM Gateway Settings (Image 5)
+     * Platform Super Admin: Discover Live Provider Models (`POST /api/v1/platform/ai/models`)
+     */
+    public function discoverModels(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'provider' => ['required', 'string', Rule::in(['gemini', 'openai', 'anthropic', 'groq'])],
+            'api_key' => ['nullable', 'string', 'max:300'],
+            'force_refresh' => ['sometimes', 'boolean'],
+        ]);
+
+        $provider = (string) $data['provider'];
+        $apiKey = trim((string) ($data['api_key'] ?? ''));
+
+        if ($apiKey === '' || str_contains($apiKey, '••••') || str_contains($apiKey, '****')) {
+            $config = self::getAiConfig();
+            $apiKey = trim((string) match ($provider) {
+                'gemini' => $config['gemini_api_key'] ?? '',
+                'openai' => $config['openai_api_key'] ?? '',
+                'anthropic' => $config['anthropic_api_key'] ?? '',
+                'groq' => $config['groq_api_key'] ?? '',
+                default => '',
+            });
+        }
+
+        $catalog = AiModelCatalogService::discoverModels(
+            provider: $provider,
+            apiKey: $apiKey !== '' ? $apiKey : null,
+            forceRefresh: (bool) ($data['force_refresh'] ?? false),
+        );
+
+        return ApiResponse::ok($catalog);
+    }
+
+    /**
+     * Platform Super Admin: Get AI & LLM Gateway Settings
      */
     public function platformSettings(): JsonResponse
     {
         $config = self::getAiConfig();
-        $usedTokens = AiUsageMeter::tokensUsedThisMonth();
+        $usedTokens = AiUsageMeter::tokensUsedThisMonth(null);
+        $catalog = AiModelCatalogService::curatedCatalog();
+        $warnings = AiModelCatalogService::deprecatedWarningsForConfig($config);
 
         $maskKey = fn (?string $key) => AiConfigStore::maskKey((string) $key);
+        $chatIds = static fn (string $p): array => array_values(array_map(
+            static fn (array $m): string => (string) $m['id'],
+            (array) ($catalog[$p]['models']['chat'] ?? [])
+        ));
 
         return ApiResponse::ok([
             'ai_enabled' => (bool) ($config['ai_enabled'] ?? true),
@@ -1989,6 +2361,8 @@ class AiAssistantController
             'voice_agent_enabled' => (bool) ($config['voice_agent_enabled'] ?? true),
             'support_ai_enabled' => (bool) ($config['support_ai_enabled'] ?? true),
             'admin_ai_enabled' => (bool) ($config['admin_ai_enabled'] ?? true),
+            'fallback_to_local_rag' => (bool) ($config['fallback_to_local_rag'] ?? true),
+            'system_prompt_prefix' => (string) ($config['system_prompt_prefix'] ?? ''),
             'active_provider' => $config['active_provider'],
             'providers' => [
                 [
@@ -1998,7 +2372,7 @@ class AiAssistantController
                     'configured' => ! empty($config['gemini_api_key']),
                     'masked_key' => $maskKey($config['gemini_api_key']),
                     'model' => $config['gemini_model'],
-                    'available_models' => ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'],
+                    'available_models' => $chatIds('gemini'),
                     'features' => ['Shopper support', 'Document OCR', 'E-commerce images'],
                 ],
                 [
@@ -2008,7 +2382,7 @@ class AiAssistantController
                     'configured' => ! empty($config['openai_api_key']),
                     'masked_key' => $maskKey($config['openai_api_key']),
                     'model' => $config['openai_model'],
-                    'available_models' => ['gpt-4o-mini', 'gpt-4o', 'gpt-3.5-turbo'],
+                    'available_models' => $chatIds('openai'),
                     'features' => ['Shopper support', 'Document OCR', 'E-commerce images'],
                 ],
                 [
@@ -2018,7 +2392,7 @@ class AiAssistantController
                     'configured' => ! empty($config['anthropic_api_key']),
                     'masked_key' => $maskKey($config['anthropic_api_key']),
                     'model' => $config['anthropic_model'],
-                    'available_models' => ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+                    'available_models' => $chatIds('anthropic'),
                     'features' => ['Shopper support', 'Document OCR', 'Attribute mapping'],
                 ],
                 [
@@ -2028,7 +2402,7 @@ class AiAssistantController
                     'configured' => ! empty($config['groq_api_key']),
                     'masked_key' => $maskKey($config['groq_api_key']),
                     'model' => $config['groq_model'],
-                    'available_models' => ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+                    'available_models' => $chatIds('groq'),
                     'features' => ['Shopper support', 'Fast chat'],
                 ],
             ],
@@ -2037,8 +2411,8 @@ class AiAssistantController
             'anthropic_api_key' => $maskKey($config['anthropic_api_key']),
             'groq_api_key' => $maskKey($config['groq_api_key']),
             'gemini_model' => $config['gemini_model'],
-            'vision_model' => $config['vision_model'] ?? 'gemini-2.0-flash',
-            'image_model' => $config['image_model'] ?? 'imagen-3.0-generate-002',
+            'vision_model' => $config['vision_model'] ?? 'gemini-3.8-flash',
+            'image_model' => $config['image_model'] ?? 'gemini-3.1-flash-image',
             'openai_model' => $config['openai_model'],
             'anthropic_model' => $config['anthropic_model'],
             'groq_model' => $config['groq_model'],
@@ -2050,12 +2424,14 @@ class AiAssistantController
             'monthly_token_budget' => (int) ($config['monthly_token_budget'] ?? 10000000),
             'tokens_used_this_month' => $usedTokens,
             'is_ready' => self::isAiReady(),
-            'image_ai_ready' => AiConfigStore::resolveImageProvider() !== null,
+            'image_ai_ready' => AiConfigStore::resolveImageProviders($config) !== [],
+            'deprecated_warnings' => $warnings,
+            'model_catalog' => $catalog,
         ]);
     }
 
     /**
-     * Platform Super Admin: Update AI Settings (validated & encrypted in DB)
+     * Platform Super Admin: Update AI Settings (validated & encrypted in DB + AuditLog)
      */
     public function updatePlatformSettings(Request $request): JsonResponse
     {
@@ -2066,17 +2442,20 @@ class AiAssistantController
             'voice_agent_enabled' => ['sometimes', 'boolean'],
             'support_ai_enabled' => ['sometimes', 'boolean'],
             'admin_ai_enabled' => ['sometimes', 'boolean'],
+            'fallback_to_local_rag' => ['sometimes', 'boolean'],
             'active_provider' => ['sometimes', 'string', Rule::in(['gemini', 'openai', 'anthropic', 'groq', 'local_rag'])],
             'gemini_api_key' => ['sometimes', 'nullable', 'string', 'max:300'],
-            'gemini_model' => ['sometimes', 'string', 'max:100'],
+            'gemini_model' => ['sometimes', 'string', 'max:120'],
             'openai_api_key' => ['sometimes', 'nullable', 'string', 'max:300'],
-            'openai_model' => ['sometimes', 'string', 'max:100'],
+            'openai_model' => ['sometimes', 'string', 'max:120'],
             'anthropic_api_key' => ['sometimes', 'nullable', 'string', 'max:300'],
-            'anthropic_model' => ['sometimes', 'string', 'max:100'],
+            'anthropic_model' => ['sometimes', 'string', 'max:120'],
             'groq_api_key' => ['sometimes', 'nullable', 'string', 'max:300'],
-            'groq_model' => ['sometimes', 'string', 'max:100'],
-            'vision_model' => ['sometimes', 'string', 'max:100'],
-            'image_model' => ['sometimes', 'string', 'max:100'],
+            'groq_model' => ['sometimes', 'string', 'max:120'],
+            'vision_model' => ['sometimes', 'string', 'max:120'],
+            'image_model' => ['sometimes', 'string', 'max:120'],
+            'clear_keys' => ['sometimes', 'array', 'max:4'],
+            'clear_keys.*' => ['string', Rule::in(['gemini', 'openai', 'anthropic', 'groq'])],
             'temperature' => ['sometimes', 'numeric', 'min:0', 'max:2'],
             'max_tokens' => ['sometimes', 'integer', 'min:100', 'max:8192'],
             'per_tenant_daily_limit' => ['sometimes', 'integer', 'min:10', 'max:100000'],
@@ -2085,12 +2464,58 @@ class AiAssistantController
             'system_prompt_prefix' => ['sometimes', 'nullable', 'string', 'max:1000'],
         ]);
 
+        // Strict model ID validation (reject path traversal / whitespace / URL control characters)
+        $modelErrors = [];
+        foreach (['gemini_model', 'openai_model', 'anthropic_model', 'groq_model', 'vision_model', 'image_model'] as $mf) {
+            if (array_key_exists($mf, $validated)) {
+                $val = (string) $validated[$mf];
+                if (! AiModelCatalogService::isValidModelId($val)) {
+                    $modelErrors[$mf] = ['Invalid AI model identifier format.'];
+                }
+            }
+        }
+        if ($modelErrors !== []) {
+            return ApiResponse::error('validation.failed', 'One or more model IDs contain invalid characters.', 422, $modelErrors);
+        }
+
         // HIGH-04: 0 (from Super Admin "Set 0 for unlimited") maps to -1 in AiConfigStore so AiUsageMeter treats it as unlimited.
         if (array_key_exists('credits_per_store', $validated) && (int) $validated['credits_per_store'] === 0) {
             $validated['credits_per_store'] = -1;
         }
 
+        $auditMeta = [
+            'updated_fields' => array_values(array_diff(
+                array_keys($validated),
+                ['gemini_api_key', 'openai_api_key', 'anthropic_api_key', 'groq_api_key']
+            )),
+            'rotated_providers' => array_values(array_filter(
+                ['gemini', 'openai', 'anthropic', 'groq'],
+                static fn (string $p): bool => ! empty($validated["{$p}_api_key"])
+                    && ! str_contains((string) $validated["{$p}_api_key"], '••••')
+                    && ! str_contains((string) $validated["{$p}_api_key"], '****')
+            )),
+            'cleared_providers' => $validated['clear_keys'] ?? [],
+        ];
+        if (array_key_exists('active_provider', $validated)) {
+            $auditMeta['active_provider'] = $validated['active_provider'];
+        }
+        if (array_key_exists('ai_enabled', $validated)) {
+            $auditMeta['ai_enabled'] = (bool) $validated['ai_enabled'];
+        }
+
         AiConfigStore::update($validated);
+
+        try {
+            AuditLog::write(
+                null,
+                $request->user()?->id ? (string) $request->user()->id : null,
+                'platform.ai_settings_updated',
+                null,
+                $auditMeta,
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Failed to write AI settings audit log', ['error' => $e->getMessage()]);
+        }
 
         return $this->platformSettings();
     }
@@ -2106,97 +2531,216 @@ class AiAssistantController
     }
 
     /**
-     * Platform Super Admin: Test Live Connection (Header auth + secret scrubbing)
+     * Platform Super Admin: Test Live Connection (supports chat / vision / image capabilities,
+     * tests exact model, Header auth + secret scrubbing, clean message without duplicate latency text)
      */
     public function testConnection(Request $request): JsonResponse
     {
-        $provider = (string) $request->input('provider', 'gemini');
-        $apiKey = (string) ($request->input('api_key') ?? '');
-        $model = (string) ($request->input('model') ?? '');
+        $data = $request->validate([
+            'provider' => ['nullable', 'string', Rule::in(['gemini', 'openai', 'anthropic', 'groq', 'local_rag'])],
+            'api_key' => ['nullable', 'string', 'max:300'],
+            'model' => ['nullable', 'string', 'max:120'],
+            'capability' => ['nullable', 'string', Rule::in(['chat', 'vision', 'image'])],
+        ]);
+
+        $provider = (string) ($data['provider'] ?? 'gemini');
+        $apiKey = trim((string) ($data['api_key'] ?? ''));
+        $model = trim((string) ($data['model'] ?? ''));
+        $capability = (string) ($data['capability'] ?? 'chat');
 
         if ($provider === 'local_rag') {
             return ApiResponse::ok([
                 'success' => true,
                 'provider' => 'local_rag',
+                'capability' => $capability,
                 'latency_ms' => 12,
                 'message' => 'Built-in SelfX Enterprise Operational RAG Engine is active, indexed, and healthy.',
             ]);
         }
 
-        if ($apiKey === '' || str_contains($apiKey, '••••')) {
-            $config = self::getAiConfig();
-            $apiKey = (string) match ($provider) {
+        if ($model !== '' && ! AiModelCatalogService::isValidModelId($model)) {
+            return ApiResponse::error('validation.failed', 'Invalid model identifier format.', 422);
+        }
+
+        $config = self::getAiConfig();
+        if ($apiKey === '' || str_contains($apiKey, '••••') || str_contains($apiKey, '****')) {
+            $apiKey = trim((string) match ($provider) {
                 'gemini' => $config['gemini_api_key'] ?? '',
                 'openai' => $config['openai_api_key'] ?? '',
                 'anthropic' => $config['anthropic_api_key'] ?? '',
                 'groq' => $config['groq_api_key'] ?? '',
                 default => '',
-            };
+            });
         }
 
         if ($apiKey === '') {
             return ApiResponse::error('validation.failed', 'API Key is required to test connection.', 422);
         }
 
+        if ($capability === 'image' && ! in_array($provider, ['gemini', 'openai'], true)) {
+            return ApiResponse::error('validation.failed', strtoupper($provider).' does not support image generation.', 422);
+        }
+
+        $targetModel = $model !== ''
+            ? $model
+            : match ($capability) {
+                'image' => AiConfigStore::resolveImageProviders(array_merge($config, ['active_provider' => $provider]))[0]['model']
+                    ?? AiModelCatalogService::defaultModelFor($provider, 'image'),
+                'vision' => (AiModelCatalogService::isCompatibleWithProvider($provider, (string) ($config['vision_model'] ?? ''))
+                    ? (string) $config['vision_model']
+                    : AiModelCatalogService::defaultModelFor($provider, 'vision')),
+                default => match ($provider) {
+                    'gemini' => (string) ($config['gemini_model'] ?: AiModelCatalogService::defaultModelFor('gemini', 'chat')),
+                    'openai' => (string) ($config['openai_model'] ?: AiModelCatalogService::defaultModelFor('openai', 'chat')),
+                    'anthropic' => (string) ($config['anthropic_model'] ?: AiModelCatalogService::defaultModelFor('anthropic', 'chat')),
+                    'groq' => (string) ($config['groq_model'] ?: AiModelCatalogService::defaultModelFor('groq', 'chat')),
+                    default => '',
+                },
+            };
+
+        $tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
         $start = microtime(true);
+
         try {
             if ($provider === 'gemini') {
-                $targetModel = $model ?: 'gemini-2.0-flash';
-                $res = Http::timeout(10)
-                    ->withHeaders(['x-goog-api-key' => $apiKey])
-                    ->post("https://generativelanguage.googleapis.com/v1beta/models/{$targetModel}:generateContent", [
-                        'contents' => [['parts' => [['text' => 'Ping: reply with OK']]]],
-                    ]);
-                $ms = round((microtime(true) - $start) * 1000);
+                if ($capability === 'image') {
+                    if (str_starts_with(strtolower($targetModel), 'imagen')) {
+                        $res = Http::timeout(25)
+                            ->withHeaders(['x-goog-api-key' => $apiKey])
+                            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$targetModel}:predict", [
+                                'instances' => [['prompt' => 'Minimal white product icon']],
+                                'parameters' => ['sampleCount' => 1, 'aspectRatio' => '1:1'],
+                            ]);
+                    } else {
+                        $res = Http::timeout(25)
+                            ->withHeaders(['x-goog-api-key' => $apiKey])
+                            ->post("https://generativelanguage.googleapis.com/v1beta/models/{$targetModel}:generateContent", [
+                                'contents' => [['role' => 'user', 'parts' => [['text' => 'Generate a minimal solid blue square icon']]]],
+                                'generationConfig' => ['responseModalities' => ['IMAGE', 'TEXT']],
+                            ]);
+                    }
+                } elseif ($capability === 'vision') {
+                    $res = Http::timeout(15)
+                        ->withHeaders(['x-goog-api-key' => $apiKey])
+                        ->post("https://generativelanguage.googleapis.com/v1beta/models/{$targetModel}:generateContent", [
+                            'contents' => [[
+                                'role' => 'user',
+                                'parts' => [
+                                    ['text' => 'Reply OK'],
+                                    ['inlineData' => ['mimeType' => 'image/png', 'data' => $tinyPngBase64]],
+                                ],
+                            ]],
+                        ]);
+                } else {
+                    $res = Http::timeout(10)
+                        ->withHeaders(['x-goog-api-key' => $apiKey])
+                        ->post("https://generativelanguage.googleapis.com/v1beta/models/{$targetModel}:generateContent", [
+                            'contents' => [['role' => 'user', 'parts' => [['text' => 'Ping: reply with OK']]]],
+                        ]);
+                }
+
+                $ms = (int) round((microtime(true) - $start) * 1000);
                 if ($res->successful()) {
                     return ApiResponse::ok([
                         'success' => true,
                         'provider' => 'gemini',
+                        'model' => $targetModel,
+                        'capability' => $capability,
                         'latency_ms' => $ms,
-                        'message' => "Successfully connected to Google Gemini ({$targetModel}) in {$ms}ms.",
+                        'deprecated' => AiModelCatalogService::isDeprecated($targetModel),
+                        'recommended_replacement' => AiModelCatalogService::replacementFor($targetModel),
+                        'message' => "Connected to Google Gemini ({$targetModel}) for {$capability}.",
                     ]);
                 }
 
                 return ApiResponse::error('ai.connection_failed', 'Gemini error: '.AiConfigStore::scrubSecrets((string) ($res->json('error.message') ?? $res->status())), 400);
-            } elseif ($provider === 'openai' || $provider === 'groq') {
-                $endpoint = $provider === 'groq'
-                    ? 'https://api.groq.com/openai/v1/chat/completions'
-                    : 'https://api.openai.com/v1/chat/completions';
-                $targetModel = $model ?: ($provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini');
-                $res = Http::timeout(10)->withToken($apiKey)->post($endpoint, [
-                    'model' => $targetModel,
-                    'messages' => [['role' => 'user', 'content' => 'Ping: reply OK']],
-                    'max_tokens' => 10,
-                ]);
-                $ms = round((microtime(true) - $start) * 1000);
+            }
+
+            if ($provider === 'openai' || $provider === 'groq') {
+                if ($provider === 'openai' && $capability === 'image') {
+                    $imgBody = [
+                        'model' => $targetModel,
+                        'prompt' => 'Minimal white product icon',
+                        'n' => 1,
+                        'size' => '1024x1024',
+                    ];
+                    if ($targetModel !== 'gpt-image-1' && ! str_starts_with(strtolower($targetModel), 'gpt-image-')) {
+                        $imgBody['response_format'] = 'b64_json';
+                    }
+                    $res = Http::timeout(25)->withToken($apiKey)->post('https://api.openai.com/v1/images/generations', $imgBody);
+                } else {
+                    $endpoint = $provider === 'groq'
+                        ? 'https://api.groq.com/openai/v1/chat/completions'
+                        : 'https://api.openai.com/v1/chat/completions';
+
+                    $msgContent = $capability === 'vision'
+                        ? [
+                            ['type' => 'text', 'text' => 'Reply OK'],
+                            ['type' => 'image_url', 'image_url' => ['url' => "data:image/png;base64,{$tinyPngBase64}"]],
+                        ]
+                        : 'Ping: reply OK';
+
+                    $body = [
+                        'model' => $targetModel,
+                        'messages' => [['role' => 'user', 'content' => $msgContent]],
+                    ];
+                    if ($provider === 'openai' && AiGateway::isOpenAiReasoningModel($targetModel)) {
+                        $body['max_completion_tokens'] = 16;
+                    } else {
+                        $body['max_tokens'] = 16;
+                    }
+
+                    $res = Http::timeout(15)->withToken($apiKey)->post($endpoint, $body);
+                }
+
+                $ms = (int) round((microtime(true) - $start) * 1000);
                 if ($res->successful()) {
+                    $label = $provider === 'openai' ? 'OpenAI' : 'Groq';
+
                     return ApiResponse::ok([
                         'success' => true,
                         'provider' => $provider,
+                        'model' => $targetModel,
+                        'capability' => $capability,
                         'latency_ms' => $ms,
-                        'message' => 'Successfully connected to '.strtoupper($provider)." ({$targetModel}) in {$ms}ms.",
+                        'deprecated' => AiModelCatalogService::isDeprecated($targetModel),
+                        'recommended_replacement' => AiModelCatalogService::replacementFor($targetModel),
+                        'message' => "Connected to {$label} ({$targetModel}) for {$capability}.",
                     ]);
                 }
 
                 return ApiResponse::error('ai.connection_failed', strtoupper($provider).' error: '.AiConfigStore::scrubSecrets((string) ($res->json('error.message') ?? $res->status())), 400);
-            } elseif ($provider === 'anthropic') {
-                $targetModel = $model ?: 'claude-3-5-sonnet-20241022';
-                $res = Http::timeout(10)->withHeaders([
+            }
+
+            if ($provider === 'anthropic') {
+                $content = $capability === 'vision'
+                    ? [
+                        ['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => 'image/png', 'data' => $tinyPngBase64]],
+                        ['type' => 'text', 'text' => 'Reply OK'],
+                    ]
+                    : 'Ping: reply OK';
+
+                $res = Http::timeout(15)->withHeaders([
                     'x-api-key' => $apiKey,
                     'anthropic-version' => '2023-06-01',
                     'content-type' => 'application/json',
                 ])->post('https://api.anthropic.com/v1/messages', [
                     'model' => $targetModel,
-                    'messages' => [['role' => 'user', 'content' => 'Ping: reply OK']],
-                    'max_tokens' => 10,
+                    'messages' => [['role' => 'user', 'content' => $content]],
+                    'max_tokens' => 16,
                 ]);
-                $ms = round((microtime(true) - $start) * 1000);
+
+                $ms = (int) round((microtime(true) - $start) * 1000);
                 if ($res->successful()) {
                     return ApiResponse::ok([
                         'success' => true,
                         'provider' => 'anthropic',
+                        'model' => $targetModel,
+                        'capability' => $capability,
                         'latency_ms' => $ms,
-                        'message' => "Successfully connected to Anthropic ({$targetModel}) in {$ms}ms.",
+                        'deprecated' => AiModelCatalogService::isDeprecated($targetModel),
+                        'recommended_replacement' => AiModelCatalogService::replacementFor($targetModel),
+                        'message' => "Connected to Anthropic ({$targetModel}) for {$capability}.",
                     ]);
                 }
 
@@ -2212,5 +2756,136 @@ class AiAssistantController
     public static function getAiConfig(): array
     {
         return AiConfigStore::get();
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
+            ?: (app(TenantContext::class)->id() ?: '')
+            ?: ($request->user()?->tenant_id ?: '')
+        );
+    }
+
+    private function resolveActiveStoreId(Request $request): string
+    {
+        $headerStore = trim((string) $request->header('X-Store-Id', ''));
+        if ($headerStore !== '' && Str::isUuid($headerStore)) {
+            return $headerStore;
+        }
+        $ctxStore = app(TenantContext::class)->storeId();
+        if ($ctxStore) {
+            return $ctxStore;
+        }
+
+        return $request->hasSession() ? (string) ($request->session()->get('active_store_id') ?: '') : '';
+    }
+
+    private function mapAiErrorStatus(string $errorCode): int
+    {
+        return match ($errorCode) {
+            'ai.credits_exhausted' => 402,
+            'ai.daily_limit_exceeded', 'ai.token_budget_exceeded' => 429,
+            'ai.disabled', 'module.disabled', 'ai.image_provider_unconfigured', 'ai.not_configured', 'ai.provider_unavailable' => 503,
+            default => 422,
+        };
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractSearchTokens(string $text): array
+    {
+        $stopWords = [
+            'the', 'and', 'for', 'you', 'your', 'with', 'this', 'that', 'from', 'have',
+            'what', 'where', 'when', 'how', 'can', 'are', 'show', 'find', 'please', 'store',
+            'price', 'items', 'item', 'products', 'product', 'about', 'want', 'need', 'give',
+        ];
+        $parts = preg_split('/[^a-z0-9]+/i', strtolower($text)) ?: [];
+        $tokens = [];
+        foreach ($parts as $tok) {
+            $tok = trim($tok);
+            if (strlen($tok) >= 3 && ! in_array($tok, $stopWords, true)) {
+                $tokens[] = $tok;
+            }
+        }
+
+        return array_values(array_unique($tokens));
+    }
+
+    /**
+     * @param  Collection<int, object>  $items
+     * @param  list<string>  $tokens
+     * @return Collection<int, object>
+     */
+    private function matchProductsByTokens($items, array $tokens, string $phrase, int $limit = 4)
+    {
+        $cleanPhrase = trim(strtolower($phrase));
+        if ($cleanPhrase === '' && $tokens === []) {
+            return collect();
+        }
+
+        return $items
+            ->map(function ($p) use ($tokens, $cleanPhrase) {
+                $name = strtolower((string) ($p->name ?? ''));
+                $cat = strtolower((string) ($p->category_name ?? ''));
+                $score = 0;
+
+                if ($cleanPhrase !== '' && str_contains($name, $cleanPhrase)) {
+                    $score += 10;
+                }
+                foreach ($tokens as $tok) {
+                    if (str_contains($name, $tok)) {
+                        $score += 3;
+                    } elseif ($cat !== '' && str_contains($cat, $tok)) {
+                        $score += 1;
+                    }
+                }
+
+                return ['item' => $p, 'score' => $score];
+            })
+            ->filter(fn (array $row): bool => $row['score'] > 0)
+            ->sortByDesc('score')
+            ->take($limit)
+            ->pluck('item')
+            ->values();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function formatVoiceProduct(object $product): array
+    {
+        $paise = (int) ($product->selling_price_paise ?? 0);
+        $formatted = '₹'.number_format($paise / 100, 2);
+
+        return [
+            'id' => (string) $product->id,
+            'name' => (string) $product->name,
+            'category' => $product->category_name ?? null,
+            'price_paise' => $paise,
+            'selling_price_paise' => $paise,
+            'price' => $formatted,
+            'price_formatted' => $formatted,
+        ];
+    }
+
+    private function generateUniqueCategoryCode(string $tenantId, string $catName): string
+    {
+        $base = Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $catName) ?: 'CAT', 0, 8));
+        $candidate = $base;
+        $attempt = 0;
+
+        while (DB::table('tenant_categories')
+            ->where('tenant_id', $tenantId)
+            ->where('code', $candidate)
+            ->exists()) {
+            $attempt++;
+            $suffix = $attempt <= 9 ? (string) $attempt : strtoupper(Str::random(3));
+            $candidate = Str::substr($base, 0, max(1, 8 - strlen($suffix) - 1)).'-'.$suffix;
+        }
+
+        return $candidate;
     }
 }

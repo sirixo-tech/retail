@@ -5,20 +5,26 @@ namespace App\Modules\Ai\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
  * Single encrypted source of truth for Super Admin AI configuration.
  * Persists to platform_config_store (with Crypt::encryptString on API keys),
- * caches decrypted settings in-memory/cache for low-latency reads, and keeps
+ * caches encrypted settings (60s) + in-memory decrypted snapshot for low-latency reads,
+ * supports key revocation via `clear_keys`, preserves `.env` fallback cleanly, and keeps
  * platform_settings.ai_enabled synchronized.
  */
 class AiConfigStore
 {
     private const DB_KEY = 'platform_ai_config_v2';
 
+    private const CONFIG_CACHE_KEY = 'selfx_ai_config_v2_cache';
+
     private const LEGACY_CACHE_KEY = 'selfx_platform_ai_config';
+
+    private const CACHE_TTL_SECONDS = 60;
 
     private const SECRET_FIELDS = [
         'gemini_api_key',
@@ -26,6 +32,18 @@ class AiConfigStore
         'anthropic_api_key',
         'groq_api_key',
     ];
+
+    private const PROVIDERS = ['gemini', 'openai', 'anthropic', 'groq'];
+
+    /**
+     * In-memory decrypted snapshot synchronized with Cache stamp so Cache::flush()
+     * or multi-worker updates invalidate stale PHP state automatically.
+     *
+     * @var array<string, mixed>|null
+     */
+    private static ?array $memoryCache = null;
+
+    private static ?string $memoryStamp = null;
 
     /**
      * @return array<string, mixed>
@@ -39,17 +57,18 @@ class AiConfigStore
             'voice_agent_enabled' => true,
             'support_ai_enabled' => true,
             'admin_ai_enabled' => true,
+            'fallback_to_local_rag' => true,
             'active_provider' => 'gemini',
             'gemini_api_key' => (string) config('ai.gemini_api_key', ''),
-            'gemini_model' => 'gemini-2.0-flash',
+            'gemini_model' => 'gemini-3.8-flash',
             'openai_api_key' => (string) config('ai.openai_api_key', ''),
             'openai_model' => 'gpt-4o-mini',
             'anthropic_api_key' => (string) config('ai.anthropic_api_key', ''),
-            'anthropic_model' => 'claude-3-5-sonnet-20241022',
+            'anthropic_model' => 'claude-sonnet-4-5',
             'groq_api_key' => (string) config('ai.groq_api_key', ''),
             'groq_model' => 'llama-3.3-70b-versatile',
-            'vision_model' => 'gemini-2.0-flash',
-            'image_model' => 'imagen-3.0-generate-002',
+            'vision_model' => 'gemini-3.8-flash',
+            'image_model' => 'gemini-3.1-flash-image',
             'temperature' => 0.3,
             'max_tokens' => 900,
             'per_tenant_daily_limit' => 500,
@@ -61,50 +80,95 @@ class AiConfigStore
     }
 
     /**
+     * Clear both in-memory static cache and Laravel Cache entry.
+     */
+    public static function forgetCache(): void
+    {
+        self::$memoryCache = null;
+        self::$memoryStamp = null;
+        try {
+            Cache::forget(self::CONFIG_CACHE_KEY);
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore::forgetCache failed', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
      * Load decrypted platform AI configuration.
      *
      * @return array<string, mixed>
      */
     public static function get(): array
     {
-        $defaults = self::defaults();
-        $stored = null;
-
+        // One-time transparent migration from legacy Cache::put('selfx_platform_ai_config', ...)
         try {
-            if (Schema::hasTable('platform_config_store')) {
-                $row = DB::table('platform_config_store')->where('key', self::DB_KEY)->first();
-                if ($row && is_string($row->value) && $row->value !== '') {
-                    $decoded = json_decode($row->value, true);
-                    if (is_array($decoded)) {
-                        $stored = self::decryptSecrets($decoded);
-                    }
-                }
-            }
-        } catch (\Throwable) {
-            // Fall through to legacy cache if DB unavailable
-        }
-
-        // One-time transparent migration from legacy Cache::forever('selfx_platform_ai_config')
-        if ($stored === null) {
             $legacy = Cache::get(self::LEGACY_CACHE_KEY);
             if (is_array($legacy) && $legacy !== []) {
-                $stored = $legacy;
-                self::persist($stored);
+                $existingRaw = self::loadEncryptedFromDb() ?? [];
+                $existingDecrypted = self::decryptSecrets($existingRaw);
+                $migrated = array_merge($existingDecrypted, $legacy);
+                self::persist($migrated);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore legacy cache check failed', ['error' => $e->getMessage()]);
+        }
+
+        $envelope = null;
+        try {
+            $cached = Cache::get(self::CONFIG_CACHE_KEY);
+            if (is_array($cached) && isset($cached['stamp'])) {
+                $envelope = $cached;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore cache read failed', ['error' => $e->getMessage()]);
+        }
+
+        if ($envelope !== null && self::$memoryCache !== null && self::$memoryStamp === $envelope['stamp']) {
+            return self::$memoryCache;
+        }
+
+        if ($envelope === null) {
+            $rawEncrypted = self::loadEncryptedFromDb();
+            $platformAiEnabled = self::loadPlatformMasterSwitch();
+            $stamp = (string) Str::uuid();
+            $envelope = [
+                'raw' => $rawEncrypted,
+                'platform_ai_enabled' => $platformAiEnabled,
+                'stamp' => $stamp,
+            ];
+            try {
+                Cache::put(self::CONFIG_CACHE_KEY, $envelope, self::CACHE_TTL_SECONDS);
+            } catch (\Throwable $e) {
+                Log::warning('AiConfigStore cache write failed', ['error' => $e->getMessage()]);
             }
         }
 
-        $merged = array_merge($defaults, is_array($stored) ? $stored : []);
+        $defaults = self::defaults();
+        $rawStored = is_array($envelope['raw'] ?? null) ? $envelope['raw'] : null;
+        $stored = $rawStored !== null ? self::decryptSecrets($rawStored) : [];
+        $clearedMap = is_array($stored['_cleared_keys'] ?? null) ? $stored['_cleared_keys'] : [];
+        unset($stored['_cleared_keys']);
+
+        $merged = array_merge($defaults, $stored);
+
+        // Preserve .env fallback (`config('ai.*')`) when DB key is empty AND NOT explicitly cleared via clear_keys
+        foreach (self::PROVIDERS as $provider) {
+            $field = "{$provider}_api_key";
+            $isCleared = ! empty($clearedMap[$provider]);
+            if ($isCleared) {
+                $merged[$field] = '';
+            } elseif (trim((string) ($merged[$field] ?? '')) === '') {
+                $merged[$field] = (string) config("ai.{$field}", '');
+            }
+        }
 
         // Sync master kill-switch if platform_settings.ai_enabled is explicitly false
-        try {
-            if (Schema::hasTable('platform_settings')) {
-                $row = DB::table('platform_settings')->first();
-                if ($row && isset($row->ai_enabled) && ! (bool) $row->ai_enabled) {
-                    $merged['ai_enabled'] = false;
-                }
-            }
-        } catch (\Throwable) {
+        if ($envelope['platform_ai_enabled'] === false) {
+            $merged['ai_enabled'] = false;
         }
+
+        self::$memoryCache = $merged;
+        self::$memoryStamp = (string) $envelope['stamp'];
 
         return $merged;
     }
@@ -119,14 +183,9 @@ class AiConfigStore
             return false;
         }
 
-        try {
-            if (Schema::hasTable('platform_settings')) {
-                $enabled = DB::table('platform_settings')->value('ai_enabled');
-                if ($enabled !== null && ! (int) $enabled) {
-                    return false;
-                }
-            }
-        } catch (\Throwable) {
+        $master = self::loadPlatformMasterSwitch();
+        if ($master === false) {
+            return false;
         }
 
         return true;
@@ -134,36 +193,75 @@ class AiConfigStore
 
     /**
      * Save validated settings to encrypted DB storage + sync platform_settings.ai_enabled.
+     * Supports `clear_keys` (list of provider names to permanently revoke) and preserves `.env`
+     * fallbacks without writing empty strings over them on unrelated saves.
      *
      * @param  array<string, mixed>  $incoming
      * @return array<string, mixed>
      */
     public static function update(array $incoming): array
     {
-        $current = self::get();
+        $rawStored = self::loadEncryptedFromDb() ?? [];
+        $storedDecrypted = self::decryptSecrets($rawStored);
+        $clearedMap = is_array($storedDecrypted['_cleared_keys'] ?? null) ? $storedDecrypted['_cleared_keys'] : [];
+        unset($storedDecrypted['_cleared_keys']);
 
-        // Preserve existing secret keys if incoming value is empty or masked
-        foreach (self::SECRET_FIELDS as $field) {
+        $clearKeys = [];
+        if (isset($incoming['clear_keys']) && is_array($incoming['clear_keys'])) {
+            foreach ($incoming['clear_keys'] as $p) {
+                $norm = strtolower(trim((string) $p));
+                if (in_array($norm, self::PROVIDERS, true)) {
+                    $clearKeys[] = $norm;
+                }
+            }
+        }
+        unset($incoming['clear_keys']);
+
+        // Handle explicit key revocations and secret preservation cleanly
+        foreach (self::PROVIDERS as $provider) {
+            $field = "{$provider}_api_key";
+            if (in_array($provider, $clearKeys, true)) {
+                $incoming[$field] = '';
+                $clearedMap[$provider] = true;
+
+                continue;
+            }
+
             if (! array_key_exists($field, $incoming)) {
                 continue;
             }
+
             $val = trim((string) ($incoming[$field] ?? ''));
             if ($val === '' || str_contains($val, '••••') || str_contains($val, '****')) {
-                $incoming[$field] = $current[$field] ?? '';
+                // Keep whatever was previously stored in DB (do not overwrite or copy .env secret into DB)
+                unset($incoming[$field]);
             } else {
                 $incoming[$field] = $val;
+                unset($clearedMap[$provider]);
             }
         }
 
-        $merged = array_merge($current, $incoming);
-        self::persist($merged);
-
-        // Keep platform_settings.ai_enabled synchronized
-        if (array_key_exists('ai_enabled', $merged)) {
-            self::syncMasterSwitch((bool) $merged['ai_enabled']);
+        // Build base persisted document from non-secret defaults + existing DB values + incoming patch
+        $nonSecretDefaults = self::defaults();
+        foreach (self::SECRET_FIELDS as $sf) {
+            $nonSecretDefaults[$sf] = '';
         }
 
-        return $merged;
+        $toPersist = array_merge($nonSecretDefaults, $storedDecrypted, $incoming);
+        if ($clearedMap !== []) {
+            $toPersist['_cleared_keys'] = $clearedMap;
+        } else {
+            unset($toPersist['_cleared_keys']);
+        }
+
+        self::persist($toPersist);
+
+        // Keep platform_settings.ai_enabled synchronized
+        if (array_key_exists('ai_enabled', $toPersist)) {
+            self::syncMasterSwitch((bool) $toPersist['ai_enabled']);
+        }
+
+        return self::get();
     }
 
     public static function syncMasterSwitch(bool $enabled): void
@@ -185,8 +283,11 @@ class AiConfigStore
                     ]);
                 }
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore::syncMasterSwitch failed', ['error' => $e->getMessage()]);
         }
+
+        self::forgetCache();
     }
 
     /**
@@ -220,25 +321,29 @@ class AiConfigStore
     }
 
     /**
-     * Resolve an image-capable Super Admin provider ('gemini' or 'openai').
-     * When active_provider is groq/anthropic, falls back to whichever image-capable key is configured.
+     * Resolve an ordered list of ALL configured image-capable Super Admin providers
+     * ('gemini' and/or 'openai') with validated, live model IDs so AiGateway::generateImage()
+     * can cleanly fail over from primary to secondary image providers.
      *
-     * @return array{provider: string, api_key: string, model: string}|null
+     * @param  array<string, mixed>|null  $config
+     * @return list<array{provider: string, api_key: string, model: string}>
      */
-    public static function resolveImageProvider(): ?array
+    public static function resolveImageProviders(?array $config = null): array
     {
-        $cfg = self::get();
+        $cfg = $config ?? self::get();
         if (empty($cfg['ai_enabled'])) {
-            return null;
+            return [];
         }
 
         $active = (string) ($cfg['active_provider'] ?? 'gemini');
         $configuredModel = trim((string) ($cfg['image_model'] ?? ''));
+        $lowerModel = strtolower($configuredModel);
         $geminiKey = trim((string) ($cfg['gemini_api_key'] ?? ''));
         $openaiKey = trim((string) ($cfg['openai_api_key'] ?? ''));
 
-        $isOpenAiModel = str_starts_with($configuredModel, 'dall-e') || str_starts_with($configuredModel, 'gpt-image');
-        $isGeminiModel = str_starts_with($configuredModel, 'imagen');
+        $isOpenAiModel = str_starts_with($lowerModel, 'dall-e') || str_starts_with($lowerModel, 'gpt-image');
+        $isGeminiModel = str_starts_with($lowerModel, 'imagen')
+            || (str_starts_with($lowerModel, 'gemini') && str_contains($lowerModel, 'image'));
 
         if ($isOpenAiModel) {
             $order = ['openai', 'gemini'];
@@ -248,20 +353,24 @@ class AiConfigStore
             $order = $active === 'openai' ? ['openai', 'gemini'] : ['gemini', 'openai'];
         }
 
+        $providers = [];
         foreach ($order as $candidate) {
             if ($candidate === 'gemini' && $geminiKey !== '' && ! str_contains($geminiKey, '••••')) {
-                $model = $isGeminiModel ? $configuredModel : 'imagen-3.0-generate-002';
+                $model = $isGeminiModel
+                    ? AiModelCatalogService::resolveActiveModel('gemini', $configuredModel, 'image')
+                    : 'gemini-3.1-flash-image';
 
-                return [
+                $providers[] = [
                     'provider' => 'gemini',
                     'api_key' => $geminiKey,
                     'model' => $model,
                 ];
-            }
-            if ($candidate === 'openai' && $openaiKey !== '' && ! str_contains($openaiKey, '••••')) {
-                $model = $isOpenAiModel ? $configuredModel : 'gpt-image-1';
+            } elseif ($candidate === 'openai' && $openaiKey !== '' && ! str_contains($openaiKey, '••••')) {
+                $model = $isOpenAiModel
+                    ? AiModelCatalogService::resolveActiveModel('openai', $configuredModel, 'image')
+                    : 'gpt-image-1';
 
-                return [
+                $providers[] = [
                     'provider' => 'openai',
                     'api_key' => $openaiKey,
                     'model' => $model,
@@ -269,7 +378,18 @@ class AiConfigStore
             }
         }
 
-        return null;
+        return $providers;
+    }
+
+    /**
+     * Resolve the highest-priority image-capable Super Admin provider ('gemini' or 'openai').
+     *
+     * @param  array<string, mixed>|null  $config
+     * @return array{provider: string, api_key: string, model: string}|null
+     */
+    public static function resolveImageProvider(?array $config = null): ?array
+    {
+        return self::resolveImageProviders($config)[0] ?? null;
     }
 
     /**
@@ -286,6 +406,44 @@ class AiConfigStore
         }
 
         return preg_replace('/([?&]key=)[^&\s]+/i', '$1[REDACTED]', $message) ?? $message;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private static function loadEncryptedFromDb(): ?array
+    {
+        try {
+            if (Schema::hasTable('platform_config_store')) {
+                $row = DB::table('platform_config_store')->where('key', self::DB_KEY)->first();
+                if ($row && is_string($row->value) && $row->value !== '') {
+                    $decoded = json_decode($row->value, true);
+                    if (is_array($decoded)) {
+                        return $decoded;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore::loadEncryptedFromDb failed', ['error' => $e->getMessage()]);
+        }
+
+        return null;
+    }
+
+    private static function loadPlatformMasterSwitch(): ?bool
+    {
+        try {
+            if (Schema::hasTable('platform_settings')) {
+                $val = DB::table('platform_settings')->value('ai_enabled');
+                if ($val !== null) {
+                    return (bool) (int) $val;
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore::loadPlatformMasterSwitch failed', ['error' => $e->getMessage()]);
+        }
+
+        return null;
     }
 
     /**
@@ -306,11 +464,18 @@ class AiConfigStore
                     ]
                 );
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore::persist failed', ['error' => $e->getMessage()]);
         }
 
-        // Remove legacy plaintext cache entry so keys are never left unencrypted in cache
-        Cache::forget(self::LEGACY_CACHE_KEY);
+        // Remove legacy plaintext cache entry and clear active config caches
+        try {
+            Cache::forget(self::LEGACY_CACHE_KEY);
+        } catch (\Throwable $e) {
+            Log::warning('AiConfigStore failed to forget legacy cache key', ['error' => $e->getMessage()]);
+        }
+
+        self::forgetCache();
     }
 
     /**
@@ -340,7 +505,11 @@ class AiConfigStore
             if (str_starts_with($val, 'enc:')) {
                 try {
                     $data[$field] = Crypt::decryptString(substr($val, 4));
-                } catch (\Throwable) {
+                } catch (\Throwable $e) {
+                    Log::warning('AiConfigStore failed to decrypt secret field', [
+                        'field' => $field,
+                        'error' => $e->getMessage(),
+                    ]);
                     $data[$field] = '';
                 }
             }

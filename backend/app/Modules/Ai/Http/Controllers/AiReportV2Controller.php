@@ -6,6 +6,7 @@ use App\Modules\Ai\Services\AiConfigStore;
 use App\Modules\Ai\Services\SemanticReportEngine;
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\ApiResponse;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,14 +21,17 @@ class AiReportV2Controller
             return ApiResponse::error('ai.disabled', 'AI reports are switched off.', 403);
         }
 
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
-        if ($tenantId !== '' && ! ($request->user()?->kind === 'platform' && ! $request->session()->get('impersonator_id'))) {
-            $hasSub = DB::table('subscriptions')
-                ->where('tenant_id', $tenantId)
-                ->whereIn('status', ['active', 'trialing'])
-                ->exists();
-            if ($hasSub) {
-                $entitlement = app(Entitlement::class);
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId !== '' && ! ($request->user()?->kind === 'platform' && ! ($request->hasSession() && $request->session()->get('impersonator_id')))) {
+            $entitlement = app(Entitlement::class);
+            $hasActivePlan = $entitlement->activePlanId($tenantId) !== null;
+            if (! $hasActivePlan) {
+                $context = $entitlement->billingContext($tenantId);
+                if (! empty($context['organization_id']) && $context['is_tenant_covered']) {
+                    $hasActivePlan = $entitlement->activePlanId((string) $context['organization_id']) !== null;
+                }
+            }
+            if ($hasActivePlan) {
                 if (! $entitlement->allows($tenantId, 'module.ai_reports')
                     && $entitlement->value($tenantId, 'limit.ai_credits_per_month') <= 0) {
                     return ApiResponse::error(
@@ -51,6 +55,12 @@ class AiReportV2Controller
             ? trim($data['store_id'])
             : null;
 
+        if ($storeId !== null && $tenantId !== '') {
+            if (! Str::isUuid($storeId) || ! DB::table('stores')->where('id', $storeId)->where('tenant_id', $tenantId)->whereNull('deleted_at')->exists()) {
+                return ApiResponse::error('resource.not_found', 'Store branch not found for this tenant.', 404);
+            }
+        }
+
         $report = $engine->run($request, $data['question'], $storeId, $data['history'] ?? []);
 
         return ApiResponse::ok($report);
@@ -63,7 +73,7 @@ class AiReportV2Controller
 
     public function saved(Request $request): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
+        $tenantId = $this->resolveTenantId($request);
         $rows = DB::table('ai_saved_reports')
             ->where('tenant_id', $tenantId)
             ->orderByDesc('created_at')
@@ -75,12 +85,23 @@ class AiReportV2Controller
 
     public function save(Request $request): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
+        $tenantId = $this->resolveTenantId($request);
         $data = $request->validate([
             'title' => ['required', 'string', 'max:160'],
             'question' => ['required', 'string', 'max:500'],
             'store_id' => ['nullable', 'uuid'],
         ]);
+
+        if (! empty($data['store_id'])) {
+            $storeExists = DB::table('stores')
+                ->where('id', $data['store_id'])
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $storeExists) {
+                return ApiResponse::error('resource.not_found', 'Store branch not found for this tenant.', 404);
+            }
+        }
 
         $id = (string) Str::uuid7();
         DB::table('ai_saved_reports')->insert([
@@ -100,7 +121,11 @@ class AiReportV2Controller
 
     public function deleteSaved(Request $request, string $saved): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
+        if (! Str::isUuid($saved)) {
+            return ApiResponse::error('resource.not_found', 'Saved AI report not found.', 404);
+        }
+
+        $tenantId = $this->resolveTenantId($request);
         $deleted = DB::table('ai_saved_reports')
             ->where('id', $saved)
             ->where('tenant_id', $tenantId)
@@ -111,5 +136,15 @@ class AiReportV2Controller
         }
 
         return ApiResponse::ok(['deleted' => true]);
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
+            ?: (app(TenantContext::class)->id() ?: '')
+            ?: ($request->user()?->tenant_id ?: '')
+        );
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Billing\Http\Controllers;
 
+use App\Modules\Ai\Services\AiUsageMeter;
 use App\Modules\Billing\Services\SaasBillingService;
 use App\Modules\Catalog\Support\SharedCatalogStatus;
 use App\Modules\Notifications\PlatformMailer;
@@ -514,6 +515,13 @@ class BillingController
                     ->whereIn('tenant_id', $scopeIds)
                     ->where('created_at', '>=', now()->startOfMonth())
                     ->count();
+                $aiCreditsUsed = Schema::hasTable('ai_usage_logs')
+                    ? (int) DB::table('ai_usage_logs')
+                        ->whereIn('tenant_id', $scopeIds)
+                        ->where('created_at', '>=', now()->startOfMonth()->toDateTimeString())
+                        ->where('status', 'ok')
+                        ->sum('credits_charged')
+                    : 0;
 
                 return ApiResponse::ok([
                     $this->meter($planId, 'limit.stores', 'Member Stores', $memberStoresCount, $tenantId),
@@ -521,9 +529,12 @@ class BillingController
                     $this->meter($planId, 'limit.staff', 'HQ Team Members', $hqStaffCount, $tenantId),
                     $this->meter($planId, 'limit.counters', 'POS Terminals', $countersCount, $tenantId),
                     $this->meter($planId, 'limit.orders_per_month', 'Monthly Orders', $monthlyOrdersCount, $tenantId),
+                    $this->meter($planId, 'limit.ai_credits_per_month', 'AI Credits / Month', $aiCreditsUsed, $tenantId),
                 ]);
             });
         }
+
+        $aiCreditsUsed = AiUsageMeter::creditsUsedThisMonth($tenantId);
 
         return ApiResponse::ok([
             $this->meter($planId, 'limit.products', 'Products', DB::table('store_items')->where('tenant_id', $tenantId)->whereNull('deleted_at')->count(), $tenantId),
@@ -531,6 +542,7 @@ class BillingController
             $this->meter($planId, 'limit.stores', 'Stores', DB::table('stores')->where('tenant_id', $tenantId)->whereNull('deleted_at')->count(), $tenantId),
             $this->meter($planId, 'limit.counters', 'Counters', DB::table('counters')->where('tenant_id', $tenantId)->count(), $tenantId),
             $this->meter($planId, 'limit.orders_per_month', 'Online Orders / Month', DB::table('orders')->where('tenant_id', $tenantId)->where('created_at', '>=', now()->startOfMonth())->count(), $tenantId),
+            $this->meter($planId, 'limit.ai_credits_per_month', 'AI Credits / Month', $aiCreditsUsed, $tenantId),
         ]);
     }
 

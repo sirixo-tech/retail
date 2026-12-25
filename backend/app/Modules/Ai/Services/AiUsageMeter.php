@@ -4,8 +4,10 @@ namespace App\Modules\Ai\Services;
 
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\BusinessModules;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -58,22 +60,27 @@ class AiUsageMeter
         }
 
         if ($tenantId === null || $tenantId === '') {
-            return ['allowed' => true, 'credits_left' => (int) ($cfg['credits_per_store'] ?? 200)];
+            $allowance = (int) ($cfg['credits_per_store'] ?? 200);
+
+            return ['allowed' => true, 'credits_left' => $allowance < 0 ? 999999 : $allowance];
         }
 
         // Enforce tenant business module enablement when configured
         try {
-            $moduleKey = $feature === 'ai_reports' ? 'reports' : 'ai_assistant';
+            $moduleKey = str_starts_with($feature, 'ai_reports') ? 'reports' : 'ai_assistant';
             if (method_exists(BusinessModules::class, 'isEnabledForTenant')) {
                 if (! BusinessModules::isEnabledForTenant($tenantId, $moduleKey)) {
                     return [
                         'allowed' => false,
                         'code' => 'module.disabled',
-                        'message' => 'AI Assistant module is disabled for this business.',
+                        'message' => $moduleKey === 'reports'
+                            ? 'Reports module is disabled for this business.'
+                            : 'AI Assistant module is disabled for this business.',
                     ];
                 }
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AiUsageMeter module check failed', ['tenant_id' => $tenantId, 'error' => $e->getMessage()]);
         }
 
         $dailyLimit = max(10, (int) ($cfg['per_tenant_daily_limit'] ?? 500));
@@ -107,14 +114,15 @@ class AiUsageMeter
             }
         }
 
+        // Enforce monthly_token_budget strictly platform-wide (all tenants combined)
         $monthlyTokenBudget = (int) ($cfg['monthly_token_budget'] ?? 0);
         if ($monthlyTokenBudget > 0) {
-            $usedTokens = self::tokensUsedThisMonth($tenantId);
+            $usedTokens = self::tokensUsedThisMonth(null);
             if ($usedTokens >= $monthlyTokenBudget) {
                 return [
                     'allowed' => false,
                     'code' => 'ai.token_budget_exceeded',
-                    'message' => 'Monthly AI token budget has been reached.',
+                    'message' => 'Platform monthly AI token budget has been reached.',
                     'credits_left' => 0,
                 ];
             }
@@ -301,6 +309,8 @@ class AiUsageMeter
 
     /**
      * Release an unconsumed `'reserved'` quota hold (sets `status = 'released'` and `credits_charged = 0`).
+     * Runs inside `TenantContext::withoutTenantScope()` so PostgreSQL 16 FORCE RLS never drops releases
+     * executed during `app()->terminating()` after tenant middleware resets session context.
      */
     public static function releaseReservation(string $reservationId): void
     {
@@ -309,15 +319,44 @@ class AiUsageMeter
         }
 
         try {
-            DB::table('ai_usage_logs')
-                ->where('id', $reservationId)
-                ->where('status', 'reserved')
-                ->update([
-                    'status' => 'released',
-                    'credits_charged' => 0,
-                ]);
-        } catch (\Throwable) {
+            app(TenantContext::class)->withoutTenantScope(static function () use ($reservationId): void {
+                DB::table('ai_usage_logs')
+                    ->where('id', $reservationId)
+                    ->where('status', 'reserved')
+                    ->update([
+                        'status' => 'released',
+                        'credits_charged' => 0,
+                    ]);
+            });
+        } catch (\Throwable $e) {
+            Log::warning('AiUsageMeter::releaseReservation failed', [
+                'reservation_id' => $reservationId,
+                'error' => $e->getMessage(),
+            ]);
         }
+    }
+
+    public static function isUnlimited(?string $tenantId): bool
+    {
+        return self::monthlyCreditAllowance($tenantId, AiConfigStore::get()) < 0;
+    }
+
+    public static function monthlyAllowance(?string $tenantId): int
+    {
+        return self::monthlyCreditAllowance($tenantId, AiConfigStore::get());
+    }
+
+    public static function creditsUsedThisMonth(?string $tenantId): int
+    {
+        if (! $tenantId || ! Schema::hasTable('ai_usage_logs')) {
+            return 0;
+        }
+
+        return (int) DB::table('ai_usage_logs')
+            ->where('tenant_id', $tenantId)
+            ->where('created_at', '>=', now()->startOfMonth()->toDateTimeString())
+            ->where('status', 'ok')
+            ->sum('credits_charged');
     }
 
     public static function creditsRemaining(?string $tenantId): int
@@ -352,14 +391,23 @@ class AiUsageMeter
             return 0;
         }
 
-        return (int) DB::table('ai_usage_logs')
+        $query = static fn (): int => (int) DB::table('ai_usage_logs')
             ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('created_at', '>=', now()->startOfMonth())
             ->whereNotIn('status', ['reserved', 'released'])
             ->selectRaw('COALESCE(SUM(input_tokens + output_tokens), 0) as total')
             ->value('total');
+
+        if ($tenantId === null) {
+            return (int) app(TenantContext::class)->withoutTenantScope($query);
+        }
+
+        return $query();
     }
 
+    /**
+     * @param  array<string, mixed>  $entry
+     */
     public static function record(array $entry): void
     {
         if (! Schema::hasTable('ai_usage_logs')) {
@@ -375,11 +423,13 @@ class AiUsageMeter
         $status = substr((string) ($entry['status'] ?? 'ok'), 0, 24);
         $tenantId = isset($entry['tenant_id']) && $entry['tenant_id'] !== '' ? (string) $entry['tenant_id'] : null;
         $featureKey = substr((string) ($entry['feature'] ?? 'chat'), 0, 60);
-        $creditsCharged = max(0, (int) ($entry['credits_charged'] ?? 0));
+        $creditsCharged = $status === 'ok' ? max(0, (int) ($entry['credits_charged'] ?? 0)) : 0;
+        $preserveReservation = ! empty($entry['preserve_reservation']);
 
-        // Promote or release an active reservation in-place (never hijack another request's row on 'blocked').
+        // Promote or release an active reservation in-place (never hijack another request's row on 'blocked'
+        // or when preserving the reservation across multi-provider failover attempts).
         $reservationId = null;
-        if ($status !== 'blocked' && $tenantId !== null) {
+        if (! $preserveReservation && $status !== 'blocked' && $tenantId !== null) {
             if (! empty($entry['reservation_id'])) {
                 $reservationId = (string) $entry['reservation_id'];
             } else {
@@ -411,7 +461,7 @@ class AiUsageMeter
                         'model' => isset($entry['model']) ? substr((string) $entry['model'], 0, 100) : null,
                         'input_tokens' => $inputTokens,
                         'output_tokens' => $outputTokens,
-                        'credits_charged' => $status === 'ok' ? $creditsCharged : 0,
+                        'credits_charged' => $creditsCharged,
                         'estimated_cost_usd' => $cost,
                         'latency_ms' => max(0, (int) ($entry['latency_ms'] ?? 0)),
                         'status' => $status,
@@ -439,8 +489,77 @@ class AiUsageMeter
                 'error_code' => isset($entry['error_code']) ? substr((string) $entry['error_code'], 0, 80) : null,
                 'created_at' => now(),
             ]);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AiUsageMeter::record failed', ['feature' => $featureKey, 'error' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Tenant-scoped AI usage summary and recent activity log for `GET /api/v1/ai/usage`.
+     *
+     * @return array<string, mixed>
+     */
+    public static function tenantUsageHistory(string $tenantId, int $limit = 30): array
+    {
+        $clampedLimit = max(1, min(100, $limit));
+        $allowance = self::monthlyAllowance($tenantId);
+        $isUnlimited = $allowance < 0;
+        $creditsRemaining = self::creditsRemaining($tenantId);
+        $creditsUsed = self::creditsUsedThisMonth($tenantId);
+        $tokensUsed = self::tokensUsedThisMonth($tenantId);
+        $monthStart = now()->startOfMonth()->toDateTimeString();
+
+        if (! Schema::hasTable('ai_usage_logs')) {
+            return [
+                'allowance' => $allowance,
+                'unlimited' => $isUnlimited,
+                'credits_used_this_month' => 0,
+                'credits_remaining' => $creditsRemaining,
+                'tokens_used_this_month' => 0,
+                'resets_on' => now()->addMonth()->startOfMonth()->toDateString(),
+                'by_feature' => [],
+                'recent' => [],
+            ];
+        }
+
+        $byFeature = DB::table('ai_usage_logs')
+            ->where('tenant_id', $tenantId)
+            ->where('created_at', '>=', $monthStart)
+            ->whereNotIn('status', ['reserved', 'released'])
+            ->groupBy('feature')
+            ->selectRaw('feature, COUNT(*) as requests, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits')
+            ->orderByDesc('credits')
+            ->get();
+
+        $recent = DB::table('ai_usage_logs')
+            ->where('tenant_id', $tenantId)
+            ->whereNotIn('status', ['reserved', 'released'])
+            ->orderByDesc('created_at')
+            ->limit($clampedLimit)
+            ->get([
+                'id',
+                'feature',
+                'provider',
+                'model',
+                'input_tokens',
+                'output_tokens',
+                'credits_charged',
+                'latency_ms',
+                'status',
+                'error_code',
+                'created_at',
+            ]);
+
+        return [
+            'allowance' => $allowance,
+            'unlimited' => $isUnlimited,
+            'credits_used_this_month' => $creditsUsed,
+            'credits_remaining' => $creditsRemaining,
+            'tokens_used_this_month' => $tokensUsed,
+            'resets_on' => now()->addMonth()->startOfMonth()->toDateString(),
+            'by_feature' => $byFeature,
+            'recent' => $recent,
+        ];
     }
 
     /**
@@ -464,48 +583,51 @@ class AiUsageMeter
         }
 
         $since = now()->subDays(max(1, min(365, $days)));
-        $totals = DB::table('ai_usage_logs')
-            ->where('created_at', '>=', $since)
-            ->whereNotIn('status', ['reserved', 'released'])
-            ->selectRaw('COUNT(*) as reqs, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
-            ->first();
 
-        $byFeature = DB::table('ai_usage_logs')
-            ->where('created_at', '>=', $since)
-            ->whereNotIn('status', ['reserved', 'released'])
-            ->groupBy('feature')
-            ->selectRaw('feature, COUNT(*) as requests, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd, AVG(latency_ms) as avg_latency_ms')
-            ->orderByDesc('requests')
-            ->get();
+        return app(TenantContext::class)->withoutTenantScope(static function () use ($days, $since): array {
+            $totals = DB::table('ai_usage_logs')
+                ->where('created_at', '>=', $since)
+                ->whereNotIn('status', ['reserved', 'released'])
+                ->selectRaw('COUNT(*) as reqs, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
+                ->first();
 
-        $byProvider = DB::table('ai_usage_logs')
-            ->where('created_at', '>=', $since)
-            ->whereNotIn('status', ['reserved', 'released'])
-            ->groupBy('provider')
-            ->selectRaw('provider, COUNT(*) as requests, SUM(CASE WHEN status = \'error\' THEN 1 ELSE 0 END) as errors, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
-            ->get();
+            $byFeature = DB::table('ai_usage_logs')
+                ->where('created_at', '>=', $since)
+                ->whereNotIn('status', ['reserved', 'released'])
+                ->groupBy('feature')
+                ->selectRaw('feature, COUNT(*) as requests, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd, AVG(latency_ms) as avg_latency_ms')
+                ->orderByDesc('requests')
+                ->get();
 
-        $byTenant = DB::table('ai_usage_logs')
-            ->leftJoin('tenants', 'tenants.id', '=', 'ai_usage_logs.tenant_id')
-            ->where('ai_usage_logs.created_at', '>=', $since)
-            ->whereNotIn('ai_usage_logs.status', ['reserved', 'released'])
-            ->whereNotNull('ai_usage_logs.tenant_id')
-            ->groupBy('ai_usage_logs.tenant_id', 'tenants.name')
-            ->selectRaw('ai_usage_logs.tenant_id, COALESCE(tenants.name, \'Unknown\') as tenant_name, COUNT(*) as requests, COALESCE(SUM(ai_usage_logs.credits_charged), 0) as credits, COALESCE(SUM(ai_usage_logs.estimated_cost_usd), 0) as cost_usd')
-            ->orderByDesc('credits')
-            ->limit(25)
-            ->get();
+            $byProvider = DB::table('ai_usage_logs')
+                ->where('created_at', '>=', $since)
+                ->whereNotIn('status', ['reserved', 'released'])
+                ->groupBy('provider')
+                ->selectRaw('provider, COUNT(*) as requests, SUM(CASE WHEN status = \'error\' THEN 1 ELSE 0 END) as errors, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
+                ->get();
 
-        return [
-            'period_days' => $days,
-            'total_requests' => (int) ($totals->reqs ?? 0),
-            'total_tokens' => (int) ($totals->tokens ?? 0),
-            'total_credits' => (int) ($totals->credits ?? 0),
-            'estimated_cost_usd' => round((float) ($totals->cost_usd ?? 0), 4),
-            'by_feature' => $byFeature,
-            'by_provider' => $byProvider,
-            'by_tenant' => $byTenant,
-        ];
+            $byTenant = DB::table('ai_usage_logs')
+                ->leftJoin('tenants', 'tenants.id', '=', 'ai_usage_logs.tenant_id')
+                ->where('ai_usage_logs.created_at', '>=', $since)
+                ->whereNotIn('ai_usage_logs.status', ['reserved', 'released'])
+                ->whereNotNull('ai_usage_logs.tenant_id')
+                ->groupBy('ai_usage_logs.tenant_id', 'tenants.name')
+                ->selectRaw('ai_usage_logs.tenant_id, COALESCE(tenants.name, \'Unknown\') as tenant_name, COUNT(*) as requests, COALESCE(SUM(ai_usage_logs.credits_charged), 0) as credits, COALESCE(SUM(ai_usage_logs.estimated_cost_usd), 0) as cost_usd')
+                ->orderByDesc('credits')
+                ->limit(25)
+                ->get();
+
+            return [
+                'period_days' => $days,
+                'total_requests' => (int) ($totals->reqs ?? 0),
+                'total_tokens' => (int) ($totals->tokens ?? 0),
+                'total_credits' => (int) ($totals->credits ?? 0),
+                'estimated_cost_usd' => round((float) ($totals->cost_usd ?? 0), 4),
+                'by_feature' => $byFeature,
+                'by_provider' => $byProvider,
+                'by_tenant' => $byTenant,
+            ];
+        });
     }
 
     private static function currentRoutedRequest(): ?Request
@@ -525,6 +647,12 @@ class AiUsageMeter
      * Resolve monthly AI credit allowance via real Entitlements (`subscriptions`, `plan_features`,
      * `features`, `tenant_feature_overrides`, organization billing, or licensed mode).
      *
+     * Rules:
+     * 1. Platform-wide unlimited (`credits_per_store === -1`) -> returns `-1`.
+     * 2. Explicit `tenant_feature_overrides` or active/trial/trialing own/org subscription -> returns `Entitlement::value`.
+     * 3. Tenant (or paying parent org) has a subscription record that is expired/cancelled/suspended -> fails closed to `0`.
+     * 4. Only falls back to platform `credits_per_store` when tenant has no subscription record yet (e.g. standalone seeded store).
+     *
      * @param  array<string, mixed>  $cfg
      */
     private static function monthlyCreditAllowance(?string $tenantId, array $cfg): int
@@ -536,25 +664,63 @@ class AiUsageMeter
             return $default;
         }
 
+        if ($default < 0) {
+            return -1;
+        }
+
         try {
             if (Schema::hasTable('features') && Schema::hasTable('subscriptions') && Schema::hasTable('plan_features')) {
                 $hasFeature = DB::table('features')->where('key', 'limit.ai_credits_per_month')->exists();
-                $hasSub = DB::table('subscriptions')
-                    ->where('tenant_id', $tenantId)
-                    ->whereIn('status', ['active', 'trialing'])
-                    ->exists();
-                $hasOverride = Schema::hasTable('tenant_feature_overrides')
-                    && DB::table('tenant_feature_overrides as tfo')
-                        ->join('features as f', 'f.id', '=', 'tfo.feature_id')
-                        ->where('tfo.tenant_id', $tenantId)
-                        ->where('f.key', 'limit.ai_credits_per_month')
-                        ->exists();
+                if ($hasFeature) {
+                    $entitlement = app(Entitlement::class);
 
-                if ($hasFeature && ($hasSub || $hasOverride || config('deployment.mode', 'saas') === 'licensed')) {
-                    return app(Entitlement::class)->value($tenantId, 'limit.ai_credits_per_month');
+                    if (config('deployment.mode', 'saas') === 'licensed') {
+                        return $entitlement->value($tenantId, 'limit.ai_credits_per_month');
+                    }
+
+                    $hasOverride = Schema::hasTable('tenant_feature_overrides')
+                        && app(TenantContext::class)->withoutTenantScope(
+                            fn () => DB::table('tenant_feature_overrides as tfo')
+                                ->join('features as f', 'f.id', '=', 'tfo.feature_id')
+                                ->where('tfo.tenant_id', $tenantId)
+                                ->where('f.key', 'limit.ai_credits_per_month')
+                                ->exists()
+                        );
+
+                    if ($hasOverride) {
+                        return $entitlement->value($tenantId, 'limit.ai_credits_per_month');
+                    }
+
+                    $context = $entitlement->billingContext($tenantId);
+                    $orgId = ! empty($context['organization_id']) ? (string) $context['organization_id'] : null;
+
+                    $ownActivePlan = $entitlement->activePlanId($tenantId);
+                    $orgActivePlan = ($orgId !== null && $context['is_tenant_covered'])
+                        ? $entitlement->activePlanId($orgId)
+                        : null;
+
+                    if ($ownActivePlan !== null || $orgActivePlan !== null) {
+                        return $entitlement->value($tenantId, 'limit.ai_credits_per_month');
+                    }
+
+                    // Fail closed if tenant (or paying parent org) has a subscription record that is expired/cancelled/suspended
+                    $planHolderIds = array_values(array_unique(array_filter([
+                        $tenantId,
+                        $context['effective_mode'] === 'organization_pays' ? $orgId : null,
+                    ])));
+                    $hasAnySubRecord = app(TenantContext::class)->withoutTenantScope(
+                        fn () => DB::table('subscriptions')->whereIn('tenant_id', $planHolderIds)->exists()
+                    );
+                    if ($hasAnySubRecord) {
+                        return 0;
+                    }
                 }
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AiUsageMeter::monthlyCreditAllowance failed', [
+                'tenant_id' => $tenantId,
+                'error' => $e->getMessage(),
+            ]);
         }
 
         return $default;
