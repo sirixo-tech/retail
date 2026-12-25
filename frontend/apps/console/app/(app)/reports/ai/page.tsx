@@ -11,10 +11,23 @@ import {
   Play,
   Printer,
   RefreshCw,
+  ShieldAlert,
   Trash2,
+  Zap,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { notify } from "@selfx/ui";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  formatMajorCurrency,
+  notify,
+  usePlatformLocalization,
+  type CurrencyConfig,
+} from "@selfx/ui";
+import {
+  extractApiError,
+  formatAiCreditsLabel,
+  isUnlimitedAiCredits,
+  safeParseJson,
+} from "@/lib/ai-helpers";
 import {
   exportReportToExcel,
   printFormattedReport,
@@ -39,6 +52,8 @@ interface AiReportResult {
   chart: {
     type: "comparison_bar" | "bar" | "donut";
     title: string;
+    unit?: string;
+    format?: string;
     series: Array<Record<string, any>>;
   } | null;
   table: { headers: string[]; rows: string[][] } | null;
@@ -53,28 +68,141 @@ interface SavedReport {
   store_id?: string | null;
 }
 
+interface AiStatusState {
+  ready: boolean;
+  credits_left: number | null;
+  unlimited: boolean;
+  message?: string;
+}
+
+const MONETARY_RE =
+  /(revenue|sales|profit|cogs|cost|discount|tax|gst|collection|payment|value\s+at\s+risk|valuation|amount|price|spend|expense|earning|turnover|mrp|₹|\$|€|£|\binr\b|\busd\b)/i;
+const COUNT_OR_QTY_RE =
+  /\b(sku|skus|count|counts|orders|order count|bills|transactions|items|units|qty|quantity|stock health|health distribution|batches|customers|staff|days|headcount)\b/i;
+const PERCENT_RE = /(%|\bpercent\b|\bpercentage\b|\bshare\b|\brate\b|\bmargin\s*%\b)/i;
+
+function classifyMetricUnit(
+  metric?: string,
+  chartTitle?: string,
+  explicitUnit?: string,
+): "currency" | "percent" | "number" {
+  const unit = (explicitUnit ?? "").trim().toLowerCase();
+  if (unit === "percent" || unit === "percentage" || unit === "%") return "percent";
+  if (unit === "currency" || unit === "money" || unit === "inr" || unit === "amount") return "currency";
+  if (unit === "count" || unit === "number" || unit === "units" || unit === "qty" || unit === "integer") {
+    return "number";
+  }
+
+  const label = (metric ?? "").trim();
+  if (label) {
+    if (PERCENT_RE.test(label)) return "percent";
+    if (MONETARY_RE.test(label)) return "currency";
+    if (COUNT_OR_QTY_RE.test(label)) return "number";
+  }
+
+  const title = (chartTitle ?? "").trim();
+  if (title) {
+    if (PERCENT_RE.test(title) && !MONETARY_RE.test(title)) return "percent";
+    if (MONETARY_RE.test(title)) return "currency";
+    if (COUNT_OR_QTY_RE.test(title)) return "number";
+  }
+
+  return "number";
+}
+
+function formatAiChartValue(
+  value: number,
+  currency: CurrencyConfig,
+  opts: { metric?: string; chartTitle?: string; explicitUnit?: string },
+): string {
+  const safeVal = Number.isFinite(value) ? value : 0;
+  const kind = classifyMetricUnit(opts.metric, opts.chartTitle, opts.explicitUnit);
+  const locale = currency.locale || (currency.code === "INR" ? "en-IN" : "en-US");
+
+  if (kind === "currency") {
+    const decimals = Number.isInteger(safeVal) ? 0 : currency.decimals;
+    return formatMajorCurrency(safeVal, { ...currency, decimals });
+  }
+  if (kind === "percent") {
+    return `${safeVal.toLocaleString(locale, { maximumFractionDigits: 2 })}%`;
+  }
+  return safeVal.toLocaleString(locale, { maximumFractionDigits: 2 });
+}
+
 export default function AiReportsPage() {
   const ctx = useReportContext();
+  const { default_currency: defaultCurrency } = usePlatformLocalization();
   const [question, setQuestion] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [saved, setSaved] = useState<SavedReport[]>([]);
   const [running, setRunning] = useState(false);
+  const [savingReport, setSavingReport] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatusState | null>(null);
+  const [aiStatusLoading, setAiStatusLoading] = useState(true);
   const [result, setResult] = useState<AiReportResult | null>(null);
   const [showAudit, setShowAudit] = useState(false);
   const [history, setHistory] = useState<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const comboRef = useRef<HTMLDivElement | null>(null);
 
+  const loadAiStatus = useCallback(async () => {
+    setAiStatusLoading(true);
+    try {
+      const res = await fetch("/api/v1/ai/status", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      const b = await safeParseJson<{
+        data?: {
+          ready?: boolean;
+          ai_ready?: boolean;
+          credits_left?: number | null;
+          unlimited?: boolean;
+          message?: string;
+        };
+        error?: { message?: string };
+        message?: string;
+      }>(res);
+      if (res.ok && b?.data) {
+        const d = b.data;
+        setAiStatus({
+          ready: Boolean(d.ready ?? d.ai_ready),
+          credits_left: typeof d.credits_left === "number" ? d.credits_left : null,
+          unlimited: isUnlimitedAiCredits(d.credits_left, d.unlimited),
+          message: d.message,
+        });
+      } else {
+        setAiStatus({
+          ready: false,
+          credits_left: null,
+          unlimited: false,
+          message: extractApiError(b, res.status, "AI service is currently unavailable."),
+        });
+      }
+    } catch {
+      setAiStatus({
+        ready: false,
+        credits_left: null,
+        unlimited: false,
+        message: "Could not connect to AI service.",
+      });
+    } finally {
+      setAiStatusLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetch("/api/v1/reports/ai/suggestions", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? safeParseJson<{ data?: string[] }>(r) : null))
       .then((b) => {
         if (Array.isArray(b?.data)) setSuggestions(b.data);
       })
       .catch(() => {});
 
     void loadSaved();
-  }, []);
+    void loadAiStatus();
+  }, [loadAiStatus]);
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -87,16 +215,20 @@ export default function AiReportsPage() {
   }, []);
 
   async function loadSaved() {
-    const res = await fetch("/api/v1/reports/ai/saved", { credentials: "include" }).catch(() => null);
-    if (res?.ok) {
-      const b = await res.json();
-      if (Array.isArray(b?.data)) setSaved(b.data);
+    try {
+      const res = await fetch("/api/v1/reports/ai/saved", { credentials: "include" });
+      if (res.ok) {
+        const b = await safeParseJson<{ data?: SavedReport[] }>(res);
+        if (Array.isArray(b?.data)) setSaved(b.data);
+      }
+    } catch {
+      // Ignore transient saved list load failure
     }
   }
 
   async function runReport(qOverride?: string) {
     const q = (qOverride ?? question).trim();
-    if (!q) return;
+    if (!q || running) return;
     setRunning(true);
     setDropdownOpen(false);
     try {
@@ -114,18 +246,19 @@ export default function AiReportsPage() {
           history: history.slice(-6),
         }),
       });
-      const b = await res.json().catch(() => null);
-      if (!res.ok) {
-        notify.error(b?.error?.message ?? "Failed to run AI report.");
+      const b = await safeParseJson<{ data?: AiReportResult; error?: { message?: string }; message?: string }>(res);
+      if (!res.ok || !b?.data) {
+        notify.error(extractApiError(b, res.status, "Failed to run AI report."));
         return;
       }
-      const data = b.data as AiReportResult;
+      const data = b.data;
       setResult(data);
       setHistory((prev) => [
         ...prev.slice(-6),
         { role: "user", content: q },
         { role: "assistant", content: data.summary },
       ]);
+      void loadAiStatus();
     } catch {
       notify.error("Network error while running AI report.");
     } finally {
@@ -134,41 +267,57 @@ export default function AiReportsPage() {
   }
 
   async function handleSaveReport() {
-    if (!result) return;
-    const res = await fetch("/api/v1/reports/ai/saved", {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "X-XSRF-TOKEN": getCsrfToken(),
-      },
-      body: JSON.stringify({
-        title: result.title || result.question.slice(0, 80),
-        question: result.question,
-        store_id: ctx.storeId === "ALL" ? null : ctx.storeId,
-      }),
-    });
-    if (res.ok) {
-      notify.success("AI report saved.");
-      void loadSaved();
-    } else {
-      const b = await res.json().catch(() => null);
-      notify.error(b?.error?.message ?? "Could not save report.");
+    if (!result || savingReport) return;
+    setSavingReport(true);
+    try {
+      const res = await fetch("/api/v1/reports/ai/saved", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
+        body: JSON.stringify({
+          title: result.title || result.question.slice(0, 80),
+          question: result.question,
+          store_id: ctx.storeId === "ALL" ? null : ctx.storeId,
+        }),
+      });
+      const b = await safeParseJson<{ error?: { message?: string }; message?: string }>(res);
+      if (res.ok) {
+        notify.success("AI report saved.");
+        void loadSaved();
+      } else {
+        notify.error(extractApiError(b, res.status, "Could not save report."));
+      }
+    } catch {
+      notify.error("Network error while saving AI report.");
+    } finally {
+      setSavingReport(false);
     }
   }
 
   async function handleDeleteSaved(id: string) {
-    const res = await fetch(`/api/v1/reports/ai/saved/${id}`, {
-      method: "DELETE",
-      credentials: "include",
-      headers: { Accept: "application/json", "X-XSRF-TOKEN": getCsrfToken() },
-    });
-    if (res.ok) {
-      setSaved((prev) => prev.filter((s) => s.id !== id));
-      notify.success("Saved report removed.");
-    } else {
-      notify.error("Could not remove saved report.");
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      const res = await fetch(`/api/v1/reports/ai/saved/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": getCsrfToken() },
+      });
+      const b = await safeParseJson<{ error?: { message?: string }; message?: string }>(res);
+      if (res.ok) {
+        setSaved((prev) => prev.filter((s) => s.id !== id));
+        notify.success("Saved report removed.");
+      } else {
+        notify.error(extractApiError(b, res.status, "Could not remove saved report."));
+      }
+    } catch {
+      notify.error("Network error while removing saved report.");
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -199,14 +348,39 @@ export default function AiReportsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
-          <span>Reports</span>
-          <span>/</span>
-          <span className="font-semibold text-ink">AI Reports</span>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
+            <span>Reports</span>
+            <span>/</span>
+            <span className="font-semibold text-ink">AI Reports</span>
+          </div>
+          <h1 className="mt-1 text-xl font-bold tracking-tight text-ink">AI Reports</h1>
         </div>
-        <h1 className="mt-1 text-xl font-bold tracking-tight text-ink">AI Reports</h1>
+
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold text-ink tabular-nums shadow-2xs">
+          <Zap className="h-3.5 w-3.5 text-amber-500" />
+          {formatAiCreditsLabel(aiStatus?.credits_left, aiStatus?.unlimited, {
+            loading: aiStatusLoading,
+            loadingText: "Checking AI credits...",
+            suffix: "AI credits left",
+            unavailableText: "AI unavailable",
+          })}
+        </span>
       </div>
+
+      {!aiStatusLoading && aiStatus && !aiStatus.ready ? (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/75 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/25 dark:text-amber-200">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div>
+            <p className="font-bold">AI Reporting Currently Unavailable</p>
+            <p className="mt-0.5 text-amber-800 dark:text-amber-300/90">
+              {aiStatus.message ||
+                "Super Admin must configure an active AI provider in Super Admin → AI Settings before AI Reports can run."}
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       {/* Question + Location + Run Card (Matches Images 1 & 2) */}
       <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs">
@@ -311,10 +485,16 @@ export default function AiReportsPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={deletingId === s.id}
                   onClick={() => void handleDeleteSaved(s.id)}
-                  className="text-muted hover:text-rose-600 cursor-pointer"
+                  aria-label={`Delete saved report ${s.title}`}
+                  className="text-muted hover:text-rose-600 disabled:opacity-45 cursor-pointer"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  {deletingId === s.id ? (
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3 w-3" />
+                  )}
                 </button>
               </span>
             ))}
@@ -351,11 +531,16 @@ export default function AiReportsPage() {
               </div>
               <button
                 type="button"
+                disabled={savingReport}
                 onClick={() => void handleSaveReport()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-300 bg-surface px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-200 dark:hover:bg-emerald-950/60 cursor-pointer"
               >
-                <Bookmark className="h-3.5 w-3.5" />
-                Save Report
+                {savingReport ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+                {savingReport ? "Saving..." : "Save Report"}
               </button>
             </div>
           ) : (
@@ -461,7 +646,7 @@ export default function AiReportsPage() {
                       <h3 className="text-sm font-bold text-ink">{result.chart.title}</h3>
                       <div className="flex items-center gap-3 text-xs">
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="size-2.5 rounded-sm bg-[#6D28D9]" /> Current
+                          <span className="size-2.5 rounded-sm bg-accent" /> Current
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="size-2.5 rounded-sm bg-teal-500" /> Previous
@@ -470,19 +655,30 @@ export default function AiReportsPage() {
                     </div>
                     <div className="mt-5 grid gap-5 sm:grid-cols-3">
                       {result.chart.series.map((s) => {
-                        const maxVal = Math.max(1, Math.abs(Number(s.current || 0)), Math.abs(Number(s.previous || 0)));
-                        const cPct = Math.max(6, Math.round((Math.abs(Number(s.current || 0)) / maxVal) * 100));
-                        const pPct = Math.max(6, Math.round((Math.abs(Number(s.previous || 0)) / maxVal) * 100));
+                        const currVal = Number(s.current || 0);
+                        const prevVal = Number(s.previous || 0);
+                        const maxVal = Math.max(1, Math.abs(currVal), Math.abs(prevVal));
+                        const cPct = Math.max(6, Math.round((Math.abs(currVal) / maxVal) * 100));
+                        const pPct = Math.max(6, Math.round((Math.abs(prevVal) / maxVal) * 100));
+                        const metricFmtOpts = {
+                          metric: String(s.metric ?? ""),
+                          chartTitle: result.chart?.title,
+                          explicitUnit: typeof s.unit === "string" ? s.unit : result.chart?.unit ?? result.chart?.format,
+                        };
                         return (
                           <div key={s.metric} className="rounded-xl border border-line bg-bg/40 p-4">
                             <p className="text-xs font-semibold text-ink">{s.metric}</p>
                             <div className="mt-4 flex h-36 items-end justify-center gap-4">
                               <div className="flex flex-col items-center gap-1 h-full justify-end">
-                                <span className="num text-[11px] font-bold text-[#6D28D9]">₹{Number(s.current).toLocaleString("en-IN")}</span>
-                                <div className="w-12 rounded-t-lg bg-[#6D28D9]" style={{ height: `${cPct}%` }} />
+                                <span className="num text-[11px] font-bold text-accent">
+                                  {formatAiChartValue(currVal, defaultCurrency, metricFmtOpts)}
+                                </span>
+                                <div className="w-12 rounded-t-lg bg-accent" style={{ height: `${cPct}%` }} />
                               </div>
                               <div className="flex flex-col items-center gap-1 h-full justify-end">
-                                <span className="num text-[11px] font-bold text-teal-600">₹{Number(s.previous).toLocaleString("en-IN")}</span>
+                                <span className="num text-[11px] font-bold text-teal-600 dark:text-teal-400">
+                                  {formatAiChartValue(prevVal, defaultCurrency, metricFmtOpts)}
+                                </span>
                                 <div className="w-12 rounded-t-lg bg-teal-500" style={{ height: `${pPct}%` }} />
                               </div>
                             </div>
@@ -495,13 +691,23 @@ export default function AiReportsPage() {
                   <SimpleDonutChart
                     title={result.chart.title}
                     items={result.chart.series.map((s) => ({ label: String(s.label), value: Number(s.value || 0) }))}
-                    formatVal={(v) => `₹${v.toLocaleString("en-IN")}`}
+                    formatVal={(v) =>
+                      formatAiChartValue(v, defaultCurrency, {
+                        chartTitle: result.chart?.title,
+                        explicitUnit: result.chart?.unit ?? result.chart?.format,
+                      })
+                    }
                   />
                 ) : (
                   <SimpleBarChart
                     title={result.chart.title}
                     items={result.chart.series.map((s) => ({ label: String(s.label), value: Number(s.value || 0) }))}
-                    formatVal={(v) => `₹${v.toLocaleString("en-IN")}`}
+                    formatVal={(v) =>
+                      formatAiChartValue(v, defaultCurrency, {
+                        chartTitle: result.chart?.title,
+                        explicitUnit: result.chart?.unit ?? result.chart?.format,
+                      })
+                    }
                   />
                 )
               ) : null}

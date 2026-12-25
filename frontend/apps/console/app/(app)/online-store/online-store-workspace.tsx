@@ -1219,6 +1219,11 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
   const [newShippingFreeAbove, setNewShippingFreeAbove] = useState("499");
   const [newShippingEta, setNewShippingEta] = useState("45–60 mins");
   const [newReturnReason, setNewReturnReason] = useState("");
+  const [voiceGlobalStatus, setVoiceGlobalStatus] = useState<{
+    loaded: boolean;
+    voiceAgentEnabled: boolean;
+    featureEnabled: boolean;
+  }>({ loaded: false, voiceAgentEnabled: true, featureEnabled: true });
   const editedDuringLoad = useRef(false);
 
   useEffect(() => {
@@ -1246,18 +1251,20 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
   useEffect(() => {
     void (async () => {
       try {
-        const [meRes, ordersRes, custRes, couponsRes, catsRes] = await Promise.all([
+        const [meRes, ordersRes, custRes, couponsRes, catsRes, aiStatusRes] = await Promise.all([
           fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } }),
           fetch("/api/v1/orders", { credentials: "include", headers: { Accept: "application/json" } }),
           fetch("/api/v1/customers", { credentials: "include", headers: { Accept: "application/json" } }),
           fetch("/api/v1/coupons", { credentials: "include", headers: { Accept: "application/json" } }),
           fetch("/api/v1/catalog/own/categories", { credentials: "include", headers: { Accept: "application/json" } }),
+          fetch("/api/v1/ai/status", { credentials: "include", headers: { Accept: "application/json" } }).catch(() => null),
         ]);
 
         let currentStoreId = "";
         let resolvedSlug = "";
         let resolvedName = "";
         let resolvedEmail = "";
+        let voiceFeatureEnabled = true;
 
         if (meRes.ok) {
           const meBody = (await meRes.json()) as {
@@ -1265,15 +1272,51 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
               email?: string;
               tenant?: { name?: string; slug?: string };
               store?: { id?: string; name?: string; slug?: string };
+              business_features?: Record<string, boolean>;
+              enabled_features?: Record<string, boolean>;
             };
           };
           currentStoreId = meBody.data?.store?.id ?? "";
           resolvedSlug = meBody.data?.store?.slug ?? meBody.data?.tenant?.slug ?? "";
           resolvedName = meBody.data?.store?.name ?? meBody.data?.tenant?.name ?? "";
           resolvedEmail = meBody.data?.email ?? "";
+          const bf = meBody.data?.business_features ?? meBody.data?.enabled_features;
+          if (bf && bf["online_store.voice_assistant"] === false) {
+            voiceFeatureEnabled = false;
+          }
           if (currentStoreId) setStoreId(currentStoreId);
           if (resolvedSlug) setStoreSlug(resolvedSlug);
         }
+
+        let voiceAgentEnabled = true;
+        if (aiStatusRes) {
+          if (aiStatusRes.ok) {
+            const aiBody = (await aiStatusRes.json().catch(() => null)) as {
+              data?: {
+                ready?: boolean;
+                ai_enabled?: boolean;
+                voice_agent_enabled?: boolean;
+                business_features?: Record<string, boolean>;
+              };
+            } | null;
+            const d = aiBody?.data;
+            if (d) {
+              if (d.voice_agent_enabled === false || d.ai_enabled === false || d.ready === false) {
+                voiceAgentEnabled = false;
+              }
+              if (d.business_features?.["online_store.voice_assistant"] === false) {
+                voiceFeatureEnabled = false;
+              }
+            }
+          } else {
+            voiceAgentEnabled = false;
+          }
+        }
+        setVoiceGlobalStatus({
+          loaded: true,
+          voiceAgentEnabled,
+          featureEnabled: voiceFeatureEnabled,
+        });
 
         let remoteSettings: Partial<OnlineStoreConfig> | null = null;
         let remotePopularSettings: {
@@ -2471,22 +2514,40 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       }}
                     />
 
-                    <SettingsToggleRow
-                      title="Enable Voice Search Assistant"
-                      description="Shows the microphone voice search button in the storefront search bar (when enabled globally)."
-                      checked={config.basics.voiceSearchEnabled !== false}
-                      onChange={(checked) => {
-                        const base = configRef.current;
-                        const next: OnlineStoreConfig = {
-                          ...base,
-                          basics: { ...base.basics, voiceSearchEnabled: checked },
-                        };
-                        void persistConfigImmediately(
-                          next,
-                          checked ? "Voice search assistant enabled." : "Voice search assistant disabled.",
-                        );
-                      }}
-                    />
+                    <div className="space-y-2">
+                      <SettingsToggleRow
+                        title="Enable Voice Search Assistant"
+                        description="Shows the microphone voice search button in the storefront search bar (when enabled globally)."
+                        checked={config.basics.voiceSearchEnabled !== false}
+                        badge={
+                          voiceGlobalStatus.loaded &&
+                          (!voiceGlobalStatus.voiceAgentEnabled || !voiceGlobalStatus.featureEnabled) ? (
+                            <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+                              Disabled by Platform Admin
+                            </span>
+                          ) : undefined
+                        }
+                        onChange={(checked) => {
+                          const base = configRef.current;
+                          const next: OnlineStoreConfig = {
+                            ...base,
+                            basics: { ...base.basics, voiceSearchEnabled: checked },
+                          };
+                          void persistConfigImmediately(
+                            next,
+                            checked ? "Voice search assistant enabled." : "Voice search assistant disabled.",
+                          );
+                        }}
+                      />
+                      {voiceGlobalStatus.loaded &&
+                      (!voiceGlobalStatus.voiceAgentEnabled || !voiceGlobalStatus.featureEnabled) ? (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                          {!voiceGlobalStatus.featureEnabled
+                            ? "Voice Assistant (online_store.voice_assistant) is turned off for this business in Super Admin → Features. The storefront voice button will stay hidden until re-enabled by your platform administrator."
+                            : "Voice Search Assistant is currently disabled globally in Super Admin → AI Settings. Your store toggle preference is saved and will take effect once re-enabled globally."}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

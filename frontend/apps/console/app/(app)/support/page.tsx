@@ -1,11 +1,12 @@
 "use client";
 
-import { Modal, getStatusStyle } from "@selfx/ui";
+import { Modal, getStatusStyle, notify } from "@selfx/ui";
 import {
   AlertCircle,
   ArrowUpRight,
   Bot,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
   LifeBuoy,
@@ -20,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { extractApiError, safeParseJson } from "@/lib/ai-helpers";
 import { useToast } from "../../../components/pos-toast";
 
 interface SupportCategory {
@@ -181,7 +183,7 @@ export default function TenantSupportPage() {
   }, [selectedId]);
 
   async function runTenantAiAssist(mode: "draft_reply" | "summarize" | "triage") {
-    if (!selectedTicket) return;
+    if (!selectedTicket || aiBusyMode) return;
     setAiBusyMode(mode);
     try {
       const res = await fetch("/api/v1/support/ai-assist", {
@@ -190,17 +192,32 @@ export default function TenantSupportPage() {
         headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
         body: JSON.stringify({ ticket_id: selectedTicket.id, mode }),
       });
-      const body = (await res.json()) as {
+      const body = await safeParseJson<{
         data?: { suggestion?: string; recommend_escalate?: boolean; provider?: string };
         error?: { message?: string };
-      };
-      if (res.ok && body.data?.suggestion) {
-        setAiAssist({
-          suggestion: body.data.suggestion,
-          recommend_escalate: body.data.recommend_escalate,
-          provider: body.data.provider,
-        });
+        message?: string;
+      }>(res);
+      if (!res.ok) {
+        notify.error(
+          extractApiError(
+            body,
+            res.status,
+            "Support AI Co-Pilot could not generate a response. Verify AI settings and credits.",
+          ),
+        );
+        return;
       }
+      if (!body?.data?.suggestion) {
+        notify.error("Support AI Co-Pilot returned an empty response. Please try again.");
+        return;
+      }
+      setAiAssist({
+        suggestion: body.data.suggestion,
+        recommend_escalate: body.data.recommend_escalate,
+        provider: body.data.provider,
+      });
+    } catch {
+      notify.error("Network error while contacting Support AI Co-Pilot. Please try again.");
     } finally {
       setAiBusyMode(null);
     }
@@ -737,15 +754,24 @@ export default function TenantSupportPage() {
                   className="w-full rounded-xl border border-line bg-bg p-3 text-xs text-ink outline-none focus:border-accent"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-muted cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={replyInternal}
-                      onChange={(e) => setReplyInternal(e.target.checked)}
-                      className="size-4 rounded accent-amber-600"
-                    />
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={replyInternal}
+                    onClick={() => setReplyInternal((v) => !v)}
+                    className="inline-flex items-center gap-2 text-xs font-medium text-muted hover:text-ink cursor-pointer"
+                  >
+                    <span
+                      className={`grid size-4 place-items-center rounded border transition ${
+                        replyInternal
+                          ? "border-amber-600 bg-amber-600 text-white"
+                          : "border-line-strong bg-surface"
+                      }`}
+                    >
+                      {replyInternal ? <Check size={11} /> : null}
+                    </span>
                     <span>Save as Internal Note (hidden from shopper)</span>
-                  </label>
+                  </button>
 
                   <button
                     type="button"

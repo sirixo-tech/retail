@@ -34,6 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { UNLIMITED_CREDITS_THRESHOLD, isUnlimitedAiCredits, safeParseJson } from "@/lib/ai-helpers";
 
 type Subscription = {
   plan: string;
@@ -101,7 +102,28 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
-type Meter = { key: string; label: string; used: number; limit: number };
+type Meter = {
+  key: string;
+  label: string;
+  used: number;
+  limit: number;
+  unlimited?: boolean;
+  resets_on?: string | null;
+};
+
+type RawAiCreditsUsage = {
+  key?: string;
+  label?: string;
+  used?: number;
+  credits_used?: number;
+  limit?: number;
+  allowance?: number;
+  monthly_limit?: number;
+  remaining?: number;
+  credits_left?: number;
+  unlimited?: boolean;
+  resets_on?: string | null;
+};
 
 type Invoice = {
   id: string;
@@ -219,12 +241,13 @@ export default function BillingPage() {
   async function load() {
     setLoadError(null);
     const headers = { Accept: "application/json" };
-    const [billingRes, subRes, metersRes, billsRes, plansRes] = await Promise.all([
+    const [billingRes, subRes, metersRes, billsRes, plansRes, aiStatusRes] = await Promise.all([
       fetch("/api/v1/billing", { credentials: "include", headers }),
       fetch("/api/v1/billing/subscription", { credentials: "include", headers }),
       fetch("/api/v1/billing/usage", { credentials: "include", headers }),
       fetch("/api/v1/billing/invoices", { credentials: "include", headers }),
       fetch("/api/v1/platform/plans", { credentials: "include", headers }),
+      fetch("/api/v1/ai/status", { credentials: "include", headers }).catch(() => null),
     ]);
 
     if (subRes.status === 401) {
@@ -313,7 +336,116 @@ export default function BillingPage() {
       if (subData?.cycle === "annual" || subData?.cycle === "yearly") setSelectedCycle("annual");
     }
 
-    if (metersRes.ok) setUsage(((await metersRes.json()) as { data: Meter[] }).data);
+    if (metersRes.ok) {
+      const metersJson = await safeParseJson<{
+        data?:
+          | Meter[]
+          | {
+              meters?: Meter[];
+              items?: Meter[];
+              ai_credits?: RawAiCreditsUsage | null;
+              [k: string]: unknown;
+            };
+        ai_credits?: RawAiCreditsUsage | null;
+      }>(metersRes);
+      const rawData = metersJson?.data;
+      const baseMeters: Meter[] = [];
+      let rawAiCredits: RawAiCreditsUsage | null = metersJson?.ai_credits ?? null;
+
+      if (Array.isArray(rawData)) {
+        for (const m of rawData) {
+          if (m && typeof m === "object") {
+            const unlimited =
+              Boolean(m.unlimited) ||
+              m.limit < 0 ||
+              m.limit >= UNLIMITED_CREDITS_THRESHOLD;
+            baseMeters.push({ ...m, unlimited });
+          }
+        }
+      } else if (rawData && typeof rawData === "object") {
+        if (rawData.ai_credits && typeof rawData.ai_credits === "object") {
+          rawAiCredits = rawData.ai_credits;
+        }
+        const candidateList = Array.isArray(rawData.meters)
+          ? rawData.meters
+          : Array.isArray(rawData.items)
+            ? rawData.items
+            : Object.entries(rawData)
+                .filter(
+                  ([k, v]) =>
+                    k !== "ai_credits" &&
+                    v !== null &&
+                    typeof v === "object" &&
+                    "used" in (v as Record<string, unknown>),
+                )
+                .map(([k, v]) => ({ key: k, ...(v as Record<string, unknown>) }) as Meter);
+        for (const m of candidateList) {
+          const unlimited =
+            Boolean(m.unlimited) ||
+            m.limit < 0 ||
+            m.limit >= UNLIMITED_CREDITS_THRESHOLD;
+          baseMeters.push({ ...m, unlimited });
+        }
+      }
+
+      const hasAiMeter = baseMeters.some((m) => m.key.toLowerCase().includes("ai"));
+      if (!hasAiMeter && rawAiCredits) {
+        const rawLimit = Number(
+          rawAiCredits.limit ?? rawAiCredits.allowance ?? rawAiCredits.monthly_limit ?? 0,
+        );
+        const unlimited = isUnlimitedAiCredits(
+          rawAiCredits.credits_left ?? rawAiCredits.remaining ?? rawLimit,
+          rawAiCredits.unlimited === true || rawLimit < 0 || rawLimit >= UNLIMITED_CREDITS_THRESHOLD,
+        );
+        const usedVal = Number(rawAiCredits.used ?? rawAiCredits.credits_used ?? 0);
+        baseMeters.push({
+          key: rawAiCredits.key || "ai_credits",
+          label: rawAiCredits.label || "Monthly AI Credits",
+          used: Number.isFinite(usedVal) ? Math.max(0, usedVal) : 0,
+          limit: unlimited ? -1 : Number.isFinite(rawLimit) ? Math.max(0, rawLimit) : 0,
+          unlimited,
+          resets_on: typeof rawAiCredits.resets_on === "string" ? rawAiCredits.resets_on : null,
+        });
+      } else if (!hasAiMeter && aiStatusRes?.ok) {
+        const aiJson = await safeParseJson<{
+          data?: {
+            credits_left?: number | null;
+            credits_used?: number | null;
+            monthly_limit?: number | null;
+            unlimited?: boolean;
+            resets_on?: string | null;
+          };
+        }>(aiStatusRes);
+        const d = aiJson?.data;
+        if (d && (typeof d.credits_left === "number" || d.unlimited === true)) {
+          const unlimited = isUnlimitedAiCredits(d.credits_left, d.unlimited);
+          const monthlyLimit =
+            typeof d.monthly_limit === "number"
+              ? d.monthly_limit
+              : typeof d.credits_used === "number" && typeof d.credits_left === "number"
+                ? d.credits_used + d.credits_left
+                : typeof d.credits_left === "number"
+                  ? d.credits_left
+                  : 0;
+          const used =
+            typeof d.credits_used === "number"
+              ? d.credits_used
+              : unlimited
+                ? 0
+                : Math.max(0, monthlyLimit - (d.credits_left ?? 0));
+          baseMeters.push({
+            key: "ai_credits",
+            label: "Monthly AI Credits",
+            used,
+            limit: unlimited ? -1 : monthlyLimit,
+            unlimited,
+            resets_on: typeof d.resets_on === "string" ? d.resets_on : null,
+          });
+        }
+      }
+
+      setUsage(baseMeters);
+    }
     if (billsRes.ok) setInvoices(((await billsRes.json()) as { data: Invoice[] }).data);
     if (plansRes.ok) setPlans(((await plansRes.json()) as { data: PlatformPlan[] }).data);
   }
@@ -774,7 +906,10 @@ export default function BillingPage() {
           {usage.map((meter) => {
             const meta = getMeterMeta(meter.key);
             const Icon = meta.icon;
-            const unlimited = meter.limit < 0;
+            const unlimited =
+              Boolean(meter.unlimited) ||
+              meter.limit < 0 ||
+              meter.limit >= UNLIMITED_CREDITS_THRESHOLD;
             const pct = unlimited
               ? 0
               : Math.min(100, Math.round((meter.used / Math.max(1, meter.limit)) * 100));
@@ -794,18 +929,18 @@ export default function BillingPage() {
                     </div>
                   </div>
 
-                  <div className="mt-2.5 flex items-baseline gap-1">
+                  <div className="mt-2.5 flex items-baseline gap-1.5">
                     <span className="num text-2xl font-bold text-ink">
                       {meter.used.toLocaleString("en-IN")}
                     </span>
                     <span className="text-xs font-semibold text-muted">
-                      / {unlimited ? "∞" : meter.limit.toLocaleString("en-IN")}
+                      / {unlimited ? "Unlimited" : meter.limit.toLocaleString("en-IN")}
                     </span>
                   </div>
                 </div>
 
                 <div className="mt-4">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
                     {unlimited ? (
                       <div className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-indigo-500 w-full opacity-60" />
                     ) : (
@@ -813,20 +948,25 @@ export default function BillingPage() {
                         className={`h-full rounded-full transition-all duration-500 ${
                           pct > 85 ? "bg-rose-500" : pct > 65 ? "bg-amber-500" : meta.bar
                         }`}
-                        style={{ width: `${Math.max(4, pct)}%` }}
+                        style={{ width: `${meter.used <= 0 ? 0 : Math.max(4, pct)}%` }}
                       />
                     )}
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] font-medium text-slate-500">
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] font-medium text-muted">
                     <span>
-                      {unlimited ? "Unlimited quota on plan" : `${pct}% of quota used`}
+                      {unlimited
+                        ? "Unlimited quota on plan"
+                        : `${pct}% of quota used`}
                     </span>
                     {!unlimited ? (
-                      <span className="text-slate-400 font-mono text-[10px]">
-                        {Math.max(0, meter.limit - meter.used)} left
+                      <span className="text-muted font-mono text-[10px]">
+                        {Math.max(0, meter.limit - meter.used).toLocaleString("en-IN")} left
+                        {meter.resets_on ? ` · resets ${meter.resets_on}` : ""}
                       </span>
                     ) : (
-                      <span className="text-emerald-600 font-bold text-[10px]">Uncapped</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[10px]">
+                        Unlimited
+                      </span>
                     )}
                   </div>
                 </div>

@@ -10,7 +10,10 @@ import {
   Smartphone,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { extractApiError, readXsrfCookie, safeParseJson } from "@/lib/ai-helpers";
 
 type QuickLink = { label: string; href: string };
 type StatBadge = { label: string; value: string };
@@ -43,6 +46,7 @@ const POPULAR_QUESTIONS = [
   },
 ];
 
+// Verified valid Console routes: /settings/gateways is handled by settings/[section]/page.tsx -> PaymentGatewaysSection
 const JUMP_PAGES = [
   { label: "Settings", href: "/settings", icon: SlidersHorizontal },
   { label: "POS Terminals", href: "/pos-terminals", icon: Smartphone },
@@ -51,39 +55,72 @@ const JUMP_PAGES = [
 
 const PWA_ROUTES = new Set(["/pos", "/store-display", "/store", "/driver-app"]);
 
-function readXsrfToken(): string {
-  if (typeof document === "undefined") return "";
-  return decodeURIComponent(
-    document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
+function hasStickyBottomBar(pathname: string | null): boolean {
+  if (!pathname) return false;
+  return (
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/") ||
+    pathname === "/online-store" ||
+    pathname.startsWith("/online-store/") ||
+    pathname === "/products/create" ||
+    pathname.startsWith("/products/create/") ||
+    pathname.startsWith("/products/categories/") ||
+    pathname.startsWith("/products/subcategories/") ||
+    pathname.startsWith("/products/brands/") ||
+    pathname === "/printer-setup" ||
+    pathname.startsWith("/printer-setup/") ||
+    pathname === "/marketing/settings" ||
+    pathname === "/reports/settings" ||
+    /^\/inventory\/warehouses\/(?:new|[^/]+\/edit)(?:\/|$)/.test(pathname)
   );
 }
 
 export function TenantAiAssistantWidget() {
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [storeName, setStoreName] = useState<string>("your store");
-  const [aiReady, setAiReady] = useState(true);
+  const [aiReady, setAiReady] = useState(false);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const liftFab = hasStickyBottomBar(pathname);
 
   useEffect(() => {
+    let alive = true;
     fetch("/api/v1/ai/status", { credentials: "include", headers: { Accept: "application/json" } })
-      .then((res) => res.json())
-      .then((data: { data?: { ready?: boolean; ai_ready?: boolean; store_name?: string } }) => {
+      .then(async (res) => {
+        if (!alive) return;
+        if (!res.ok) {
+          setAiReady(false);
+          return;
+        }
+        const data = await safeParseJson<{
+          data?: { ready?: boolean; ai_ready?: boolean; store_name?: string };
+        }>(res);
+        if (!alive) return;
         const ready = data?.data?.ready ?? data?.data?.ai_ready;
-        if (ready === false) setAiReady(false);
+        setAiReady(ready === true);
         if (data?.data?.store_name) setStoreName(data.data.store_name);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setAiReady(false);
+      });
 
     fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { data?: { store?: { name?: string }; tenant?: { name?: string } } } | null) => {
+      .then((res) => (res.ok ? safeParseJson<{ data?: { store?: { name?: string }; tenant?: { name?: string } } }>(res) : null))
+      .then((data) => {
+        if (!alive) return;
         const name = data?.data?.store?.name || data?.data?.tenant?.name;
         if (name) setStoreName(name);
       })
       .catch(() => {});
+
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -92,10 +129,23 @@ export function TenantAiAssistantWidget() {
     }
   }, [messages, isLoading, isOpen]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [input, isOpen]);
+
   const sendMessage = async (preset?: string) => {
     const text = (preset ?? input).trim();
     if (!text || isLoading) return;
     if (!preset) setInput("");
+
+    // Capture prior conversation history BEFORE appending current user message to avoid duplication
+    const priorHistory = messages.slice(-8).map((m) => ({
+      role: m.sender === "user" ? "user" : "assistant",
+      content: m.text,
+    }));
 
     const userMsg: Message = {
       id: Date.now().toString(),
@@ -104,35 +154,33 @@ export function TenantAiAssistantWidget() {
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
+    setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
 
     try {
+      const xsrf = readXsrfCookie();
       const res = await fetch("/api/v1/ai/assistant", {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
-          "X-XSRF-TOKEN": readXsrfToken(),
+          ...(xsrf ? { "X-XSRF-TOKEN": xsrf } : {}),
         },
         body: JSON.stringify({
           message: text,
-          history: nextMessages.slice(-8).map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
-          })),
+          history: priorHistory,
         }),
       });
-      const json = (await res.json()) as {
+      const json = await safeParseJson<{
         data?: { reply?: string; quick_links?: QuickLink[]; stats_badges?: StatBadge[] };
         error?: { message?: string };
-      };
+        message?: string;
+      }>(res);
 
       const replyText = res.ok
-        ? json.data?.reply || "I checked your store records and finished preparing your summary."
-        : json.error?.message || "Unable to reach AI Assistant right now.";
+        ? json?.data?.reply || "I checked your store records and finished preparing your summary."
+        : extractApiError(json, res.status, "Unable to reach AI Assistant right now.");
 
       setMessages((prev) => [
         ...prev,
@@ -141,8 +189,8 @@ export function TenantAiAssistantWidget() {
           sender: "assistant",
           text: replyText,
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          quickLinks: json.data?.quick_links,
-          statsBadges: json.data?.stats_badges,
+          quickLinks: json?.data?.quick_links,
+          statsBadges: json?.data?.stats_badges,
         },
       ]);
     } catch {
@@ -160,7 +208,19 @@ export function TenantAiAssistantWidget() {
     }
   };
 
+  function handleComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendMessage();
+    }
+  }
+
   if (!aiReady) return null;
+
+  const fabBottomClass = liftFab ? "bottom-24" : "bottom-5";
+  const panelPositionClass = liftFab
+    ? "bottom-[152px] max-h-[calc(100vh-180px)]"
+    : "bottom-[76px] max-h-[calc(100vh-110px)]";
 
   return (
     <>
@@ -170,7 +230,7 @@ export function TenantAiAssistantWidget() {
           type="button"
           onClick={() => setIsOpen(false)}
           aria-label="Close AI Assistant"
-          className="fixed bottom-5 right-5 z-50 flex size-11 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-ink shadow-xl transition hover:opacity-95"
+          className={`fixed ${fabBottomClass} right-5 z-50 flex size-11 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-ink shadow-xl transition hover:opacity-95`}
         >
           <X className="h-5 w-5" />
         </button>
@@ -179,16 +239,18 @@ export function TenantAiAssistantWidget() {
           type="button"
           onClick={() => setIsOpen(true)}
           aria-label="Ask AI"
-          className="fixed bottom-5 right-5 z-50 inline-flex cursor-pointer items-center gap-2 rounded-full bg-accent px-4 py-2.5 text-[14px] font-semibold text-accent-ink shadow-xl transition hover:opacity-95 active:scale-[0.98]"
+          className={`fixed ${fabBottomClass} right-5 z-50 inline-flex cursor-pointer items-center gap-2 rounded-full bg-accent px-4 py-2.5 text-[14px] font-semibold text-accent-ink shadow-xl transition hover:opacity-95 active:scale-[0.98]`}
         >
           <Bot className="h-4 w-4" />
           <span>Ask AI</span>
         </button>
       )}
 
-      {/* Clean Surface AI Chat Panel (Image 2 Reference) */}
+      {/* Clean Surface AI Chat Panel */}
       {isOpen && (
-        <div className="fixed bottom-[76px] right-5 z-50 flex h-[590px] max-h-[calc(100vh-110px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
+        <div
+          className={`fixed ${panelPositionClass} right-5 z-50 flex h-[590px] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl`}
+        >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-line bg-surface px-4 py-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -198,11 +260,11 @@ export function TenantAiAssistantWidget() {
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[13.5px] font-semibold text-ink">AI Assistant</span>
-                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[14px] font-semibold text-emerald-700">
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
                     Online
                   </span>
                 </div>
-                <p className="truncate text-[13.5px] text-muted">Help for {storeName}</p>
+                <p className="truncate text-xs text-muted">Help for {storeName}</p>
               </div>
             </div>
 
@@ -238,34 +300,35 @@ export function TenantAiAssistantWidget() {
                     </div>
                     <div>
                       <h3 className="text-[13.5px] font-semibold text-ink leading-tight">How can I help?</h3>
-                      <p className="text-[13.5px] text-muted">Your AI assistant for sales &amp; ops</p>
+                      <p className="text-xs text-muted">Your AI assistant for sales &amp; ops</p>
                     </div>
                   </div>
-                  <p className="text-[13.5px] leading-relaxed text-muted">
+                  <p className="text-xs leading-relaxed text-muted">
                     I can answer questions about live sales, stock, orders, and departments — and walk you through store setup like POS, kiosk, hours, payments, and settings.
                   </p>
                 </div>
 
                 {/* Jump to a page */}
                 <div className="space-y-2">
-                  <p className="text-[13.5px] font-semibold text-muted">Jump to a page</p>
+                  <p className="text-xs font-semibold text-muted">Jump to a page</p>
                   <div className="space-y-1.5">
                     {JUMP_PAGES.map((item) => {
                       const Icon = item.icon;
                       return (
-                        <a
+                        <Link
                           key={item.href}
                           href={item.href}
+                          onClick={() => setIsOpen(false)}
                           className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2.5 transition hover:border-accent/50 hover:bg-bg/50"
                         >
                           <div className="flex items-center gap-2.5">
                             <span className="flex size-7 items-center justify-center rounded-lg bg-accent text-accent-ink">
                               <Icon className="h-3.5 w-3.5" />
                             </span>
-                            <span className="text-[13.5px] font-semibold text-ink">{item.label}</span>
+                            <span className="text-[13px] font-semibold text-ink">{item.label}</span>
                           </div>
                           <ArrowUpRight className="h-3.5 w-3.5 text-muted" />
-                        </a>
+                        </Link>
                       );
                     })}
                   </div>
@@ -284,7 +347,7 @@ export function TenantAiAssistantWidget() {
                           </div>
                         )}
                         <div
-                          className={`rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
+                          className={`rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                             isUser
                               ? "rounded-tr-xs bg-accent text-accent-ink shadow-xs"
                               : "rounded-tl-xs border border-line bg-bg/65 text-ink"
@@ -292,7 +355,7 @@ export function TenantAiAssistantWidget() {
                         >
                           <div className="whitespace-pre-line">{renderFormattedText(m.text)}</div>
                           <div
-                            className={`mt-1 text-right text-[14px] ${
+                            className={`mt-1 text-right text-[10.5px] ${
                               isUser ? "opacity-75" : "text-muted"
                             }`}
                           >
@@ -306,7 +369,7 @@ export function TenantAiAssistantWidget() {
                           {m.statsBadges.map((b, i) => (
                             <span
                               key={i}
-                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[13.5px] font-medium text-ink"
+                              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-xs font-medium text-ink"
                             >
                               <span className="text-muted">{b.label}:</span>
                               <span className="font-semibold text-accent">{b.value}</span>
@@ -319,17 +382,31 @@ export function TenantAiAssistantWidget() {
                         <div className="mt-2 ml-9 flex flex-wrap gap-1.5">
                           {m.quickLinks.map((ql) => {
                             const isPwa = PWA_ROUTES.has(ql.href);
+                            const isExternal = /^https?:\/\//i.test(ql.href);
+                            if (isPwa || isExternal) {
+                              return (
+                                <a
+                                  key={ql.href + ql.label}
+                                  href={ql.href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-accent transition hover:border-accent hover:bg-accent-soft"
+                                >
+                                  <span>{ql.label}</span>
+                                  <ArrowUpRight className="h-3 w-3" />
+                                </a>
+                              );
+                            }
                             return (
-                              <a
+                              <Link
                                 key={ql.href + ql.label}
                                 href={ql.href}
-                                target={isPwa ? "_blank" : undefined}
-                                rel={isPwa ? "noopener noreferrer" : undefined}
-                                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[13.5px] font-semibold text-accent transition hover:border-accent hover:bg-accent-soft"
+                                onClick={() => setIsOpen(false)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-accent transition hover:border-accent hover:bg-accent-soft"
                               >
                                 <span>{ql.label}</span>
                                 <ArrowUpRight className="h-3 w-3" />
-                              </a>
+                              </Link>
                             );
                           })}
                         </div>
@@ -358,7 +435,7 @@ export function TenantAiAssistantWidget() {
           {/* Popular Questions Strip (shown cleanly above composer in empty state) */}
           {messages.length === 0 && (
             <div className="border-t border-line/70 bg-surface px-4 pt-2.5 pb-1.5">
-              <p className="mb-1.5 text-[13.5px] font-semibold text-muted">Popular questions</p>
+              <p className="mb-1.5 text-xs font-semibold text-muted">Popular questions</p>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {POPULAR_QUESTIONS.map((item) => (
                   <button
@@ -367,15 +444,15 @@ export function TenantAiAssistantWidget() {
                     onClick={() => void sendMessage(item.q)}
                     className="shrink-0 cursor-pointer rounded-xl border border-line bg-bg/50 px-3 py-2 text-left transition hover:border-accent/60 hover:bg-accent-soft"
                   >
-                    <p className="text-[14px] font-semibold text-ink whitespace-nowrap">{item.q}</p>
-                    <p className="text-[13.5px] text-muted whitespace-nowrap">{item.sub}</p>
+                    <p className="text-xs font-semibold text-ink whitespace-nowrap">{item.q}</p>
+                    <p className="text-[11px] text-muted whitespace-nowrap">{item.sub}</p>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Bordered Composer */}
+          {/* Bordered Auto-Sizing Composer */}
           <form
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
@@ -383,14 +460,16 @@ export function TenantAiAssistantWidget() {
             }}
             className="border-t border-line bg-surface px-3.5 pt-2.5 pb-2.5"
           >
-            <div className="flex items-center gap-2 rounded-xl border-2 border-accent/65 bg-surface px-3 py-1.5 focus-within:border-accent transition">
-              <input
-                type="text"
+            <div className="flex items-end gap-2 rounded-xl border-2 border-accent/65 bg-surface px-3 py-1.5 focus-within:border-accent transition">
+              <textarea
+                ref={textareaRef}
+                rows={1}
                 placeholder="Ask a question..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
                 disabled={isLoading}
-                className="w-full bg-transparent text-[13.5px] text-ink placeholder:text-muted outline-none"
+                className="max-h-28 w-full resize-none overflow-y-auto bg-transparent py-1 text-[13px] leading-snug text-ink placeholder:text-muted outline-none"
               />
               <button
                 type="submit"
@@ -401,7 +480,7 @@ export function TenantAiAssistantWidget() {
                 <Send className="h-3.5 w-3.5" />
               </button>
             </div>
-            <p className="mt-1.5 text-center text-[14px] text-muted">
+            <p className="mt-1.5 text-center text-[11px] text-muted">
               Enter to send · Shift+Enter for a new line
             </p>
           </form>
@@ -416,7 +495,7 @@ function renderFormattedText(text: string) {
     const trimmed = line.trim();
     if (trimmed.startsWith("### ")) {
       return (
-        <h4 key={idx} className="mt-1 mb-0.5 text-[13.5px] font-semibold text-ink">
+        <h4 key={idx} className="mt-1 mb-0.5 text-[13px] font-semibold text-ink">
           {trimmed.replace("### ", "")}
         </h4>
       );

@@ -362,9 +362,19 @@ export const SIDEBAR_FEATURE_BY_HREF: Readonly<Record<string, string>> = {
   "/settings/localization": "settings.localization",
 };
 
+const SORTED_SIDEBAR_FEATURE_HREFS = Object.keys(SIDEBAR_FEATURE_BY_HREF).sort(
+  (a, b) => b.length - a.length,
+);
+
 export function featureKeyForHref(href: string): string | null {
-  const clean = href.split("?")[0] || "/";
-  return SIDEBAR_FEATURE_BY_HREF[clean] ?? null;
+  const clean = (href.split("?")[0] || "/").replace(/\/+$/, "") || "/";
+  if (SIDEBAR_FEATURE_BY_HREF[clean]) return SIDEBAR_FEATURE_BY_HREF[clean];
+  for (const prefix of SORTED_SIDEBAR_FEATURE_HREFS) {
+    if (clean.startsWith(prefix + "/")) {
+      return SIDEBAR_FEATURE_BY_HREF[prefix];
+    }
+  }
+  return null;
 }
 
 export function sanitizeSectionLabel(raw: string): string {

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AiImageButton,
   Button,
   DEFAULT_BRAND_CONFIG,
   DatePicker,
@@ -73,6 +72,7 @@ import {
 } from "./opening-stock-card";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { isUnlimitedAiCredits, safeParseJson } from "@/lib/ai-helpers";
 import { renderCode128Svg } from "../../lib/barcode-utils";
 import { ProductImageStudio } from "./ai-image-studio";
 import { ProductLivePreview } from "./product-live-preview";
@@ -456,17 +456,58 @@ export function ProductWorkspace({
 
   // AI readiness, live credit balance & description generation
   const [aiStatus, setAiStatus] = useState<{
+    loaded: boolean;
     ready: boolean;
     imageReady: boolean;
     creditsLeft: number | null;
+    unlimited: boolean;
     provider: string | null;
   }>({
+    loaded: false,
     ready: false,
     imageReady: false,
     creditsLeft: null,
+    unlimited: false,
     provider: null,
   });
+  const pendingAiMediaRef = useRef<Map<string, string>>(new Map());
   const [generatingDescription, setGeneratingDescription] = useState(false);
+
+  const refreshAiStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/ai/status", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        setAiStatus((prev) => ({ ...prev, loaded: true, ready: false, imageReady: false }));
+        return;
+      }
+      const aiBody = await safeParseJson<{
+        data?: {
+          ready?: boolean;
+          ai_ready?: boolean;
+          image_ai_ready?: boolean;
+          credits_left?: number | null;
+          unlimited?: boolean;
+          provider?: string | null;
+        };
+      }>(res);
+      const d = aiBody?.data;
+      if (d) {
+        setAiStatus({
+          loaded: true,
+          ready: Boolean(d.ready ?? d.ai_ready),
+          imageReady: d.image_ai_ready !== false,
+          creditsLeft: typeof d.credits_left === "number" ? d.credits_left : null,
+          unlimited: isUnlimitedAiCredits(d.credits_left, d.unlimited),
+          provider: typeof d.provider === "string" ? d.provider : null,
+        });
+      }
+    } catch {
+      setAiStatus((prev) => ({ ...prev, loaded: true, ready: false, imageReady: false }));
+    }
+  }, []);
   const prodNameInputRef = useRef<HTMLInputElement | null>(null);
   const hydratedEditIdRef = useRef<string | null>(null);
   const hydratedCategoryFilterRef = useRef(false);
@@ -820,24 +861,31 @@ export function ProductWorkspace({
         }
       }
     }
-    if (aiStatusRes && aiStatusRes.ok) {
-      const aiBody = (await aiStatusRes.json().catch(() => null)) as {
-        data?: {
-          ready?: boolean;
-          ai_ready?: boolean;
-          image_ai_ready?: boolean;
-          credits_left?: number | null;
-          provider?: string | null;
-        };
-      } | null;
-      const d = aiBody?.data;
-      if (d) {
-        setAiStatus({
-          ready: Boolean(d.ready ?? d.ai_ready),
-          imageReady: Boolean(d.image_ai_ready),
-          creditsLeft: typeof d.credits_left === "number" ? d.credits_left : null,
-          provider: typeof d.provider === "string" ? d.provider : null,
-        });
+    if (aiStatusRes) {
+      if (aiStatusRes.ok) {
+        const aiBody = await safeParseJson<{
+          data?: {
+            ready?: boolean;
+            ai_ready?: boolean;
+            image_ai_ready?: boolean;
+            credits_left?: number | null;
+            unlimited?: boolean;
+            provider?: string | null;
+          };
+        }>(aiStatusRes);
+        const d = aiBody?.data;
+        if (d) {
+          setAiStatus({
+            loaded: true,
+            ready: Boolean(d.ready ?? d.ai_ready),
+            imageReady: d.image_ai_ready !== false,
+            creditsLeft: typeof d.credits_left === "number" ? d.credits_left : null,
+            unlimited: isUnlimitedAiCredits(d.credits_left, d.unlimited),
+            provider: typeof d.provider === "string" ? d.provider : null,
+          });
+        }
+      } else {
+        setAiStatus((prev) => ({ ...prev, loaded: true, ready: false, imageReady: false }));
       }
     }
   }, [view]);
@@ -1214,11 +1262,11 @@ export function ProductWorkspace({
           store_item_id: translateItem.id,
         }),
       });
-      const payload = (await response.json().catch(() => ({}))) as {
-        data?: { name?: string; description?: string; provider?: string };
+      const payload = (await safeParseJson<{
+        data?: { name?: string; description?: string; provider?: string; credits_left?: number | null; unlimited?: boolean };
         error?: { message?: string };
         message?: string;
-      };
+      }>(response)) ?? {};
       if (!response.ok || !payload.data) {
         setAiTranslateError(
           payload.error?.message ??
@@ -1230,6 +1278,15 @@ export function ProductWorkspace({
       setTranslatedName(payload.data.name ?? "");
       if (typeof payload.data.description === "string") {
         setTranslatedDesc(payload.data.description);
+      }
+      if (typeof payload.data.credits_left === "number") {
+        setAiStatus((prev) => ({
+          ...prev,
+          creditsLeft: payload.data!.credits_left!,
+          unlimited: isUnlimitedAiCredits(payload.data!.credits_left, payload.data!.unlimited),
+        }));
+      } else {
+        void refreshAiStatus();
       }
       notify(`Translated with ${payload.data.provider || "AI"}.`, "ok");
     } catch {
@@ -1300,11 +1357,18 @@ export function ProductWorkspace({
           overwrite: bulkOverwrite,
         }),
       });
-      const payload = (await response.json().catch(() => ({}))) as {
-        data?: { translated_count: number; skipped_count: number; total_count: number; provider?: string | null };
+      const payload = (await safeParseJson<{
+        data?: {
+          translated_count: number;
+          skipped_count: number;
+          total_count: number;
+          provider?: string | null;
+          credits_left?: number | null;
+          unlimited?: boolean;
+        };
         error?: { message?: string };
         message?: string;
-      };
+      }>(response)) ?? {};
       if (!response.ok || !payload.data) {
         setBulkError(
           payload.error?.message ??
@@ -1315,7 +1379,18 @@ export function ProductWorkspace({
       }
       setBulkResult(payload.data);
       notify(`Translated ${payload.data.translated_count} items into ${langObj.label}.`, "ok");
-      if (storeId) await load(storeId);
+      if (typeof payload.data.credits_left === "number") {
+        setAiStatus((prev) => ({
+          ...prev,
+          creditsLeft: payload.data!.credits_left!,
+          unlimited: isUnlimitedAiCredits(payload.data!.credits_left, payload.data!.unlimited),
+        }));
+      }
+      if (storeId) {
+        await load(storeId);
+      } else {
+        await refreshAiStatus();
+      }
     } catch {
       setBulkError("Network error while running bulk AI translation.");
     } finally {
@@ -2070,9 +2145,18 @@ export function ProductWorkspace({
 
       setProdNote(body.data.description);
       if (typeof body.data.credits_left === "number") {
-        setAiStatus((prev) => ({ ...prev, creditsLeft: body.data!.credits_left! }));
+        setAiStatus((prev) => ({
+          ...prev,
+          creditsLeft: body.data!.credits_left!,
+          unlimited: isUnlimitedAiCredits(body.data!.credits_left),
+        }));
       }
-      notify("AI description generated (1 credit used).", "ok");
+      notify(
+        aiStatus.unlimited || isUnlimitedAiCredits(body.data.credits_left)
+          ? "AI description generated."
+          : "AI description generated (1 credit used).",
+        "ok",
+      );
     } catch {
       notify("Network error while generating AI product description.", "error");
     } finally {
@@ -2480,6 +2564,35 @@ export function ProductWorkspace({
         : await send("/api/v1/catalog/own/products", payload, "POST", { silent: true });
 
       if (saved) {
+        const savedEntityId =
+          editingItem?.id ??
+          (saved && typeof saved === "object" && "id" in saved && typeof (saved as { id?: unknown }).id === "string"
+            ? (saved as { id: string }).id
+            : null);
+        if (savedEntityId && pendingAiMediaRef.current.size > 0) {
+          const activeUrls = new Set([prodImage, ...prodGallery].filter(Boolean));
+          const mediaIdsToApply: string[] = [];
+          for (const [url, mediaId] of pendingAiMediaRef.current.entries()) {
+            if (activeUrls.has(url)) mediaIdsToApply.push(mediaId);
+          }
+          if (mediaIdsToApply.length > 0) {
+            void Promise.all(
+              mediaIdsToApply.map((mediaId) =>
+                fetch(`/api/v1/ai/generate-image/${encodeURIComponent(mediaId)}/apply`, {
+                  method: "POST",
+                  credentials: "include",
+                  headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                    "X-XSRF-TOKEN": token(),
+                  },
+                  body: JSON.stringify({ entity_id: savedEntityId }),
+                }).catch(() => {}),
+              ),
+            );
+          }
+          pendingAiMediaRef.current.clear();
+        }
         const savedName = prodName.trim();
         if (editingItem) {
           cancelEditingProduct();
@@ -3336,19 +3449,27 @@ export function ProductWorkspace({
                           Description
                         </label>
                         <div className="flex items-center gap-2">
-                          {aiStatus.creditsLeft !== null ? (
+                          {aiStatus.unlimited || isUnlimitedAiCredits(aiStatus.creditsLeft) ? (
                             <span className="hidden sm:inline text-[11px] font-medium text-ink-3 tabular-nums">
-                              {aiStatus.creditsLeft} credits left
+                              Unlimited
+                            </span>
+                          ) : aiStatus.creditsLeft !== null ? (
+                            <span className="hidden sm:inline text-[11px] font-medium text-ink-3 tabular-nums">
+                              {aiStatus.creditsLeft.toLocaleString("en-IN")} credits left
                             </span>
                           ) : null}
                           <button
                             type="button"
-                            disabled={generatingDescription}
+                            disabled={generatingDescription || (aiStatus.loaded && !aiStatus.ready)}
                             onClick={() => void handleGenerateAiDescription()}
                             title={
-                              aiStatus.creditsLeft !== null
-                                ? `Generate retail product description with AI (1 credit) · ${aiStatus.creditsLeft} credits remaining`
-                                : "Generate retail product description with AI (1 credit)"
+                              aiStatus.loaded && !aiStatus.ready
+                                ? "AI service is not configured yet in Super Admin AI Settings."
+                                : aiStatus.unlimited || isUnlimitedAiCredits(aiStatus.creditsLeft)
+                                  ? "Generate retail product description with AI · Unlimited credits"
+                                  : aiStatus.creditsLeft !== null
+                                    ? `Generate retail product description with AI (1 credit) · ${aiStatus.creditsLeft.toLocaleString("en-IN")} credits remaining`
+                                    : "Generate retail product description with AI (1 credit)"
                             }
                             className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-3 text-[11.5px] font-semibold text-accent shadow-2xs transition hover:border-accent hover:bg-accent hover:text-accent-ink disabled:cursor-not-allowed disabled:opacity-60"
                           >
@@ -3358,9 +3479,11 @@ export function ProductWorkspace({
                               <Wand2 size={12} />
                             )}
                             <span>{generatingDescription ? "Generating..." : "Generate with AI"}</span>
-                            <span className="rounded-full bg-accent px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-accent-ink tabular-nums">
-                              1 credit
-                            </span>
+                            {!(aiStatus.unlimited || isUnlimitedAiCredits(aiStatus.creditsLeft)) ? (
+                              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-accent-ink tabular-nums">
+                                1 credit
+                              </span>
+                            ) : null}
                           </button>
                         </div>
                       </div>
@@ -4611,10 +4734,21 @@ export function ProductWorkspace({
                     productName={prodName}
                     categoryName={selectedCategoryName}
                     storeId={storeId}
-                    aiCreditsLeft={aiStatus.creditsLeft}
-                    onAiCreditsUpdated={(credits) =>
-                      setAiStatus((prev) => ({ ...prev, creditsLeft: credits }))
+                    entityId={editingItem?.id ?? null}
+                    aiReady={aiStatus.loaded ? aiStatus.ready : undefined}
+                    imageAiReady={aiStatus.loaded ? aiStatus.imageReady : undefined}
+                    aiUnlimited={aiStatus.loaded ? aiStatus.unlimited : undefined}
+                    aiCreditsLeft={aiStatus.loaded ? aiStatus.creditsLeft : undefined}
+                    onAiCreditsUpdated={(credits, unlimited) =>
+                      setAiStatus((prev) => ({
+                        ...prev,
+                        creditsLeft: credits,
+                        unlimited: isUnlimitedAiCredits(credits, unlimited),
+                      }))
                     }
+                    onGeneratedMediaId={(mediaId, url) => {
+                      pendingAiMediaRef.current.set(url, mediaId);
+                    }}
                     prodImage={prodImage}
                     prodGallery={prodGallery}
                     onSetProdImage={setProdImage}
@@ -6530,6 +6664,13 @@ export function ProductWorkspace({
             } else {
               setCategoryImageDraft(url);
             }
+          }}
+          onCreditsUpdated={(credits, unlimited) => {
+            setAiStatus((prev) => ({
+              ...prev,
+              creditsLeft: credits,
+              unlimited: isUnlimitedAiCredits(credits, unlimited),
+            }));
           }}
           onClose={() => setAiEntityModal(null)}
         />

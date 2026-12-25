@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, RefreshCw, Trash2, Wand2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { extractApiError, isUnlimitedAiCredits, safeParseJson } from "@/lib/ai-helpers";
 
 const STYLE_PRESETS = [
   { id: "clean_catalog", label: "Clean Studio", desc: "Pure white background" },
@@ -28,6 +29,7 @@ export function EntityAiImageModal({
   entityName,
   context,
   onApplied,
+  onCreditsUpdated,
   onClose,
 }: {
   open: boolean;
@@ -36,6 +38,7 @@ export function EntityAiImageModal({
   entityName: string;
   context?: string;
   onApplied: (imageUrl: string) => void;
+  onCreditsUpdated?: (credits: number, unlimited?: boolean) => void;
   onClose: () => void;
 }) {
   const [stylePreset, setStylePreset] = useState<string>("minimal_icon");
@@ -48,8 +51,15 @@ export function EntityAiImageModal({
     preview_url: string;
     provider?: string;
     model?: string;
-    credits_left?: number;
+    credits_left?: number | null;
+    unlimited?: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    setPreview(null);
+    setError(null);
+    setCustomPrompt("");
+  }, [open, entityId, entityName]);
 
   if (!open) return null;
 
@@ -74,12 +84,43 @@ export function EntityAiImageModal({
           custom_prompt: customPrompt.trim() || null,
         }),
       });
-      const b = await res.json().catch(() => null);
-      if (!res.ok) {
-        setError(b?.error?.message ?? "AI image generation failed. Ensure Super Admin AI Settings has a Gemini or OpenAI key.");
+      const b = await safeParseJson<{
+        data?: {
+          id?: string;
+          preview_url?: string;
+          image_url?: string;
+          url?: string;
+          provider?: string;
+          model?: string;
+          credits_left?: number | null;
+          unlimited?: boolean;
+        };
+        error?: { message?: string };
+        message?: string;
+      }>(res);
+      const previewUrl = b?.data?.preview_url || b?.data?.image_url || b?.data?.url;
+      if (!res.ok || !b?.data?.id || !previewUrl) {
+        setError(
+          extractApiError(
+            b,
+            res.status,
+            "AI image generation failed. Ensure Super Admin AI Settings has a Gemini or OpenAI key.",
+          ),
+        );
         return;
       }
-      setPreview(b.data);
+      const unlimited = isUnlimitedAiCredits(b.data.credits_left, b.data.unlimited);
+      setPreview({
+        id: String(b.data.id),
+        preview_url: String(previewUrl),
+        provider: b.data.provider,
+        model: b.data.model,
+        credits_left: typeof b.data.credits_left === "number" ? b.data.credits_left : null,
+        unlimited,
+      });
+      if (typeof b.data.credits_left === "number") {
+        onCreditsUpdated?.(b.data.credits_left, unlimited);
+      }
     } catch {
       setError("Network error while generating AI image.");
     } finally {
@@ -92,7 +133,7 @@ export function EntityAiImageModal({
     setApplying(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/ai/generate-image/${preview.id}/apply`, {
+      const res = await fetch(`/api/v1/ai/generate-image/${encodeURIComponent(preview.id)}/apply`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -102,14 +143,21 @@ export function EntityAiImageModal({
         },
         body: JSON.stringify({ entity_id: entityId || null }),
       });
-      const b = await res.json().catch(() => null);
-      if (!res.ok) {
-        setError(b?.error?.message ?? "Could not apply generated image.");
+      const b = await safeParseJson<{
+        data?: { image_url?: string; preview_url?: string; url?: string };
+        error?: { message?: string };
+        message?: string;
+      }>(res);
+      const appliedUrl = b?.data?.image_url || b?.data?.preview_url || b?.data?.url || preview.preview_url;
+      if (!res.ok || !appliedUrl) {
+        setError(extractApiError(b, res.status, "Could not apply generated image."));
         return;
       }
-      onApplied(b.data.image_url);
+      onApplied(appliedUrl);
       setPreview(null);
       onClose();
+    } catch {
+      setError("Network error while applying generated image. Please try again.");
     } finally {
       setApplying(false);
     }
@@ -198,7 +246,11 @@ export function EntityAiImageModal({
           <div className="space-y-3 rounded-2xl border border-line bg-bg/50 p-4">
             <div className="flex items-center justify-between text-[11px] text-muted">
               <span>Preview ({preview.provider} / {preview.model})</span>
-              {typeof preview.credits_left === "number" ? <span>Credits left: <strong>{preview.credits_left}</strong></span> : null}
+              {preview.unlimited || isUnlimitedAiCredits(preview.credits_left, preview.unlimited) ? (
+                <span>Credits: <strong>Unlimited</strong></span>
+              ) : typeof preview.credits_left === "number" ? (
+                <span>Credits left: <strong>{preview.credits_left.toLocaleString("en-IN")}</strong></span>
+              ) : null}
             </div>
             <img
               src={preview.preview_url}

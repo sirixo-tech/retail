@@ -26,6 +26,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { extractApiError, safeParseJson } from "@/lib/ai-helpers";
 
 export type TaxonomyKind = "category" | "subcategory" | "brand";
 
@@ -115,6 +116,9 @@ export function TaxonomyEditorPage({
   const [visible, setVisible] = useState(true);
   const [position, setPosition] = useState(0);
   const [imageUrl, setImageUrl] = useState("");
+  const [generatedMediaId, setGeneratedMediaId] = useState<string | null>(null);
+  const [generatedMediaUrl, setGeneratedMediaUrl] = useState<string>("");
+  const [generatingAiImage, setGeneratingAiImage] = useState(false);
   const [parents, setParents] = useState<ParentCat[]>([]);
 
   const [loading, setLoading] = useState(isEdit || kind === "subcategory");
@@ -224,10 +228,25 @@ export function TaxonomyEditorPage({
         },
         body: JSON.stringify(payload),
       });
-      const body = await res.json().catch(() => ({}));
+      const body = (await safeParseJson<{ data?: { id?: string }; id?: string; error?: { message?: string }; message?: string }>(res)) ?? {};
       if (!res.ok) {
         setErrors(mapServerValidationErrors(body, `Could not save ${meta.singular}.`));
         return;
+      }
+      if (generatedMediaId && trimmedImage && (!generatedMediaUrl || trimmedImage === generatedMediaUrl)) {
+        const savedEntityId = editId || body?.data?.id || body?.id || null;
+        await fetch(`/api/v1/ai/generate-image/${encodeURIComponent(generatedMediaId)}/apply`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-XSRF-TOKEN": getCsrfToken(),
+          },
+          body: JSON.stringify({ entity_id: savedEntityId || null }),
+        }).catch(() => {});
+        setGeneratedMediaId(null);
+        setGeneratedMediaUrl("");
       }
       setDirty(false);
       notify.ok(`${isEdit ? "Updated" : "Created"} ${meta.singular} "${name.trim()}".`);
@@ -237,7 +256,7 @@ export function TaxonomyEditorPage({
     } finally {
       setSaving(false);
     }
-  }, [name, slug, description, parentId, website, defaultTaxPct, visible, position, imageUrl, kind, isEdit, editId, meta, router]);
+  }, [name, slug, description, parentId, website, defaultTaxPct, visible, position, imageUrl, generatedMediaId, generatedMediaUrl, kind, isEdit, editId, meta, router]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -261,6 +280,8 @@ export function TaxonomyEditorPage({
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setImageUrl(reader.result);
+        setGeneratedMediaId(null);
+        setGeneratedMediaUrl("");
         setDirty(true);
       }
     };
@@ -539,12 +560,15 @@ export function TaxonomyEditorPage({
                 </div>
                 <AiImageButton
                   entity={meta.aiEntity}
-                  disabled={!name.trim()}
+                  loading={generatingAiImage}
+                  disabled={!name.trim() || generatingAiImage}
                   onClick={async () => {
+                    if (generatingAiImage) return;
                     if (!name.trim()) {
                       notify.error(`Enter a ${meta.singular} name first.`);
                       return;
                     }
+                    setGeneratingAiImage(true);
                     try {
                       const res = await fetch("/api/v1/ai/generate-image", {
                         method: "POST",
@@ -554,19 +578,40 @@ export function TaxonomyEditorPage({
                           Accept: "application/json",
                           "X-XSRF-TOKEN": getCsrfToken(),
                         },
-                        body: JSON.stringify({ entity: meta.aiEntity, prompt: name.trim() }),
+                        body: JSON.stringify({ entity_type: meta.aiEntity, name: name.trim() }),
                       });
-                      const body = await res.json().catch(() => ({}));
-                      const url = body?.data?.url ?? body?.url;
+                      const body = await safeParseJson<{
+                        data?: {
+                          id?: string;
+                          preview_url?: string;
+                          image_url?: string;
+                          url?: string;
+                        };
+                        url?: string;
+                        error?: { message?: string };
+                        message?: string;
+                      }>(res);
+                      const url =
+                        body?.data?.preview_url ??
+                        body?.data?.image_url ??
+                        body?.data?.url ??
+                        body?.url;
                       if (res.ok && url) {
-                        setImageUrl(String(url));
+                        const resolvedUrl = String(url);
+                        setImageUrl(resolvedUrl);
+                        setGeneratedMediaId(body?.data?.id ? String(body.data.id) : null);
+                        setGeneratedMediaUrl(resolvedUrl);
                         setDirty(true);
                         notify.ok("AI image generated.");
                       } else {
-                        notify.error(body?.error?.message || "Could not generate image.");
+                        notify.error(
+                          extractApiError(body, res.status, "Could not generate image."),
+                        );
                       }
                     } catch {
                       notify.error("Network error while generating image.");
+                    } finally {
+                      setGeneratingAiImage(false);
                     }
                   }}
                 />

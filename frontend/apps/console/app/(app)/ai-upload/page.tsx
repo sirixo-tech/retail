@@ -4,6 +4,13 @@ import { useEffect, useState, useMemo } from "react";
 import { Button, notify } from "@selfx/ui";
 import Link from "next/link";
 import {
+  extractApiError,
+  formatAiCreditsLabel,
+  isUnlimitedAiCredits,
+  readXsrfCookie,
+  safeParseJson,
+} from "@/lib/ai-helpers";
+import {
   UploadCloud,
   FileText,
   FileSpreadsheet,
@@ -35,7 +42,8 @@ interface ExtractedProduct {
 interface AiStatus {
   ready: boolean;
   provider?: string;
-  credits_left?: number;
+  credits_left?: number | null;
+  unlimited?: boolean;
   message?: string;
 }
 
@@ -62,12 +70,23 @@ export default function AiUploadPage() {
         credentials: "include",
         headers: { Accept: "application/json" },
       });
-      if (res.ok) {
-        const json = await res.json();
-        setAiStatus(json.data);
+      const json = await safeParseJson<{ data?: AiStatus; error?: { message?: string }; message?: string }>(res);
+      if (res.ok && json?.data) {
+        const d = json.data;
+        setAiStatus({
+          ...d,
+          ready: Boolean(d.ready),
+          unlimited: isUnlimitedAiCredits(d.credits_left, d.unlimited),
+        });
+      } else {
+        setAiStatus({
+          ready: false,
+          credits_left: null,
+          message: extractApiError(json, res.status, "AI service is currently unavailable."),
+        });
       }
     } catch {
-      setAiStatus({ ready: false, message: "Could not connect to AI service." });
+      setAiStatus({ ready: false, credits_left: null, message: "Could not connect to AI service." });
     } finally {
       setStatusLoading(false);
     }
@@ -122,27 +141,25 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
         formData.append("text", catalogText.trim());
       }
 
-      const xsrf =
-        decodeURIComponent(
-          document.cookie
-            .split("; ")
-            .find((r) => r.startsWith("XSRF-TOKEN="))
-            ?.slice("XSRF-TOKEN=".length) ?? "",
-        );
+      const xsrf = readXsrfCookie();
       const res = await fetch("/api/v1/ai/extract-products", {
         method: "POST",
         credentials: "include",
-        headers: { Accept: "application/json", "X-XSRF-TOKEN": xsrf },
+        headers: { Accept: "application/json", ...(xsrf ? { "X-XSRF-TOKEN": xsrf } : {}) },
         body: formData,
       });
 
+      const json = await safeParseJson<{
+        data?: { items?: ExtractedProduct[]; credits_left?: number | null; unlimited?: boolean };
+        error?: { message?: string };
+        message?: string;
+      }>(res);
+
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err?.error?.message || err.message || "Failed to extract products with AI.");
+        throw new Error(extractApiError(json, res.status, "Failed to extract products with AI."));
       }
 
-      const json = await res.json();
-      const extracted: ExtractedProduct[] = json.data?.items || [];
+      const extracted: ExtractedProduct[] = Array.isArray(json?.data?.items) ? json.data.items : [];
       if (extracted.length === 0) {
         throw new Error("No products could be extracted. Please check document format.");
       }
@@ -150,8 +167,9 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
       setItems(extracted);
       setStep(3);
       notify.success(`Extracted ${extracted.length} retail products with AI!`);
-    } catch (e: any) {
-      notify.error(e.message || "AI extraction failed.");
+      void checkAiStatus();
+    } catch (e: unknown) {
+      notify.error(e instanceof Error ? e.message : "AI extraction failed.");
       setStep(1);
     } finally {
       setExtracting(false);
@@ -193,12 +211,7 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
 
     setPublishing(true);
     try {
-      const xsrf = decodeURIComponent(
-        document.cookie
-          .split("; ")
-          .find((row) => row.startsWith("XSRF-TOKEN="))
-          ?.slice("XSRF-TOKEN=".length) ?? "",
-      );
+      const xsrf = readXsrfCookie();
       const res = await fetch("/api/v1/ai/publish-products", {
         method: "POST",
         credentials: "include",
@@ -210,20 +223,25 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
         body: JSON.stringify({ items }),
       });
 
+      const json = await safeParseJson<{
+        data?: { published_count?: number; message?: string };
+        error?: { message?: string };
+        message?: string;
+      }>(res);
+
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || "Failed to publish products.");
+        throw new Error(extractApiError(json, res.status, "Failed to publish products."));
       }
 
-      const json = await res.json();
-      setPublishedCount(json.data?.published_count || items.length);
+      const count = json?.data?.published_count ?? items.length;
+      setPublishedCount(count);
       setStep(4);
       notify.success(
-        json.data?.message ||
-          `Published ${json.data?.published_count || items.length} products. Stock was not received. Use Opening Stock or a goods receipt.`,
+        json?.data?.message ||
+          `Published ${count} products to catalog — receive or set opening stock in Inventory.`,
       );
-    } catch (e: any) {
-      notify.error(e.message || "Failed to publish products.");
+    } catch (e: unknown) {
+      notify.error(e instanceof Error ? e.message : "Failed to publish products.");
     } finally {
       setPublishing(false);
     }
@@ -280,7 +298,8 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
               AI Service Configuration Required
             </h3>
             <p className="text-xs text-amber-700 dark:text-amber-400 leading-relaxed">
-              AI product upload requires an active API key configured by the Platform Super Admin in Super Admin AI Settings. Once enabled, invoice scanning and automated catalog ingestion will unlock immediately.
+              {aiStatus.message ||
+                "AI product upload requires an active API key configured by the Platform Super Admin in Super Admin AI Settings. Once enabled, invoice scanning and automated catalog ingestion will unlock immediately."}
             </p>
           </div>
         </div>
@@ -400,8 +419,13 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
                   Upload supplier invoice PDF, distributor price sheet, product packaging photo, or CSV
                 </p>
               </div>
-              <span className="text-[11px] font-medium text-muted">
-                {aiStatus?.credits_left ?? 200} credits available this cycle
+              <span className="text-[11px] font-medium text-muted tabular-nums">
+                {formatAiCreditsLabel(aiStatus?.credits_left, aiStatus?.unlimited, {
+                  loading: statusLoading,
+                  loadingText: "Checking AI credits...",
+                  suffix: "credits available this cycle",
+                  unavailableText: "AI credits unavailable",
+                })}
               </span>
             </div>
 
@@ -469,7 +493,7 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
               <Button
                 type="button"
                 onClick={handleExtract}
-                disabled={extracting || (!selectedFile && !catalogText.trim())}
+                disabled={extracting || (!statusLoading && Boolean(aiStatus && !aiStatus.ready)) || (!selectedFile && !catalogText.trim())}
                 className="w-full sm:w-auto text-xs bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2 py-2.5 px-6 font-semibold shadow-xs"
               >
                 <ScanText className="h-4 w-4" /> Extract Retail Products with AI &rarr;
@@ -661,17 +685,22 @@ Organic Whole Wheat Atta (10 kg Bag) - ₹420 (MRP ₹480, HSN: 1101, GST: 5%, C
           </div>
           <div className="space-y-1.5 max-w-md mx-auto">
             <h3 className="text-lg font-bold text-foreground">
-              Products Successfully Published!
+              Products Published to Catalog!
             </h3>
             <p className="text-xs text-muted leading-relaxed">
-              Ingested {publishedCount} items into your store catalog. All products now have barcodes, retail selling prices, and opening stock ready for POS checkout and online shopping.
+              Imported {publishedCount} items into your store catalog with barcodes and retail pricing. Products published to catalog — receive or set opening stock in Inventory before selling on POS or Online Store.
             </p>
           </div>
 
-          <div className="flex items-center justify-center gap-3 pt-3">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
             <Link href="/products">
               <Button size="sm" className="text-xs bg-primary text-primary-foreground shadow-xs">
                 View in All Products &rarr;
+              </Button>
+            </Link>
+            <Link href="/products/opening">
+              <Button size="sm" variant="secondary" className="text-xs border-slate-200 dark:border-slate-800">
+                <PackagePlus className="h-3.5 w-3.5 mr-1" /> Set Opening Stock
               </Button>
             </Link>
             <Button

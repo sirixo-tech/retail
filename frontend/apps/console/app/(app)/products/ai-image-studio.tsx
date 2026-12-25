@@ -16,6 +16,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { extractApiError, isUnlimitedAiCredits, safeParseJson } from "@/lib/ai-helpers";
 
 const MAX_STOREFRONT_IMAGES = 8;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
@@ -155,8 +156,13 @@ export function ProductImageStudio({
   productName,
   categoryName,
   storeId,
+  entityId,
+  aiReady,
+  imageAiReady,
+  aiUnlimited,
   aiCreditsLeft,
   onAiCreditsUpdated,
+  onGeneratedMediaId,
   prodImage,
   prodGallery,
   onSetProdImage,
@@ -167,8 +173,13 @@ export function ProductImageStudio({
   productName: string;
   categoryName: string;
   storeId?: string | null;
+  entityId?: string | null;
+  aiReady?: boolean;
+  imageAiReady?: boolean;
+  aiUnlimited?: boolean;
   aiCreditsLeft?: number | null;
-  onAiCreditsUpdated?: (credits: number) => void;
+  onAiCreditsUpdated?: (credits: number, unlimited?: boolean) => void;
+  onGeneratedMediaId?: (mediaId: string, url: string) => void;
   prodImage: string;
   prodGallery: string[];
   onSetProdImage: (url: string) => void;
@@ -180,6 +191,12 @@ export function ProductImageStudio({
   const [uploading, setUploading] = useState(false);
   const [selectedStyle, setSelectedStyle] = useState<StylePresetId>("clean_catalog");
   const [localCreditsLeft, setLocalCreditsLeft] = useState<number | null>(null);
+  const [localUnlimited, setLocalUnlimited] = useState<boolean>(false);
+  const [localAiStatus, setLocalAiStatus] = useState<{
+    loaded: boolean;
+    ready: boolean;
+    imageReady: boolean;
+  }>({ loaded: false, ready: true, imageReady: true });
   const [modalOpen, setModalOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -187,29 +204,95 @@ export function ProductImageStudio({
   const [dragOverCardIdx, setDragOverCardIdx] = useState<number | null>(null);
   const [urlDraft, setUrlDraft] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const generatedMediaByUrlRef = useRef<Map<string, string>>(new Map());
 
-  // Fallback self-fetch of AI status if parent did not supply live credits
+  // Fetch AI status whenever parent did not supply full readiness/credit props
   useEffect(() => {
-    if (aiCreditsLeft !== undefined) return;
+    if (
+      aiCreditsLeft !== undefined &&
+      aiReady !== undefined &&
+      imageAiReady !== undefined &&
+      aiUnlimited !== undefined
+    ) {
+      return;
+    }
     let alive = true;
     fetch("/api/v1/ai/status", {
       credentials: "include",
       headers: { Accept: "application/json" },
     })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { data?: { credits_left?: number | null } } | null) => {
+      .then(async (res) => {
         if (!alive) return;
-        if (typeof body?.data?.credits_left === "number") {
-          setLocalCreditsLeft(body.data.credits_left);
+        if (!res.ok) {
+          setLocalAiStatus({ loaded: true, ready: false, imageReady: false });
+          return;
+        }
+        const body = await safeParseJson<{
+          data?: {
+            ready?: boolean;
+            ai_ready?: boolean;
+            image_ai_ready?: boolean;
+            credits_left?: number | null;
+            unlimited?: boolean;
+          };
+        }>(res);
+        if (!alive) return;
+        const d = body?.data;
+        if (d) {
+          setLocalAiStatus({
+            loaded: true,
+            ready: Boolean(d.ready ?? d.ai_ready),
+            imageReady: d.image_ai_ready !== false,
+          });
+          if (typeof d.credits_left === "number") {
+            setLocalCreditsLeft(d.credits_left);
+          }
+          setLocalUnlimited(isUnlimitedAiCredits(d.credits_left, d.unlimited));
+        } else {
+          setLocalAiStatus({ loaded: true, ready: false, imageReady: false });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!alive) return;
+        setLocalAiStatus({ loaded: true, ready: false, imageReady: false });
+      });
     return () => {
       alive = false;
     };
-  }, [aiCreditsLeft]);
+  }, [aiCreditsLeft, aiReady, imageAiReady, aiUnlimited]);
 
   const effectiveCreditsLeft = aiCreditsLeft !== undefined ? aiCreditsLeft : localCreditsLeft;
+  const effectiveUnlimited =
+    aiUnlimited === true ||
+    localUnlimited ||
+    isUnlimitedAiCredits(effectiveCreditsLeft, aiUnlimited);
+  const effectiveAiReady =
+    aiReady !== undefined ? aiReady : localAiStatus.loaded ? localAiStatus.ready : true;
+  const effectiveImageAiReady =
+    imageAiReady !== undefined ? imageAiReady : localAiStatus.loaded ? localAiStatus.imageReady : true;
+  const aiStatusKnown =
+    (aiReady !== undefined && imageAiReady !== undefined) || localAiStatus.loaded;
+  const imageAiUnavailable = aiStatusKnown && (!effectiveAiReady || !effectiveImageAiReady);
+  const imageAiUnavailableReason = !effectiveAiReady
+    ? "AI service is not configured yet in Super Admin AI Settings."
+    : "Image AI provider (Gemini or OpenAI) is not configured in Super Admin AI Settings.";
+
+  async function applyGeneratedMedia(mediaId: string, targetEntityId?: string | null) {
+    try {
+      await fetch(`/api/v1/ai/generate-image/${encodeURIComponent(mediaId)}/apply`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
+        body: JSON.stringify({ entity_id: targetEntityId || null }),
+      });
+    } catch {
+      // Non-blocking: image URL is already attached to the product form payload.
+    }
+  }
 
   // Deduplicated ordered gallery with primary cover image first
   const allImages = [
@@ -314,6 +397,10 @@ export function ProductImageStudio({
   function setPrimaryImage(img: string) {
     onSetProdImage(img);
     onSetProdGallery((prev) => [img, ...prev.filter((x) => x !== img)]);
+    const mediaId = generatedMediaByUrlRef.current.get(img);
+    if (mediaId) {
+      void applyGeneratedMedia(mediaId, entityId);
+    }
   }
 
   function moveImage(idx: number, delta: -1 | 1) {
@@ -350,6 +437,10 @@ export function ProductImageStudio({
   }
 
   async function handleGenerateAiImage() {
+    if (imageAiUnavailable) {
+      notify(imageAiUnavailableReason, "warning");
+      return;
+    }
     const trimmedName = productName.trim();
     if (!trimmedName) {
       notify("Enter a product name first so AI can generate a product photo.", "warning");
@@ -372,37 +463,52 @@ export function ProductImageStudio({
         },
         body: JSON.stringify({
           entity_type: "product",
+          entity_id: entityId || undefined,
           name: trimmedName,
           category: trimmedCategory || undefined,
           context: trimmedCategory ? `Retail product in ${trimmedCategory}` : undefined,
           style_preset: selectedStyle,
         }),
       });
-      const body = (await res.json().catch(() => null)) as {
+      const body = await safeParseJson<{
         data?: {
+          id?: string;
           preview_url?: string;
           image_url?: string;
+          url?: string;
           credits_charged?: number;
           credits_left?: number | null;
+          unlimited?: boolean;
         };
         error?: { message?: string };
         message?: string;
-      } | null;
+      }>(res);
 
-      const generatedUrl = body?.data?.preview_url || body?.data?.image_url;
+      const generatedUrl = body?.data?.preview_url || body?.data?.image_url || body?.data?.url;
       if (!res.ok || !generatedUrl) {
         notify(
-          body?.error?.message ??
-            body?.message ??
+          extractApiError(
+            body,
+            res.status,
             "Could not generate AI product photo. Verify AI settings and credit balance.",
+          ),
           "error",
         );
         return;
       }
 
+      const nextUnlimited = isUnlimitedAiCredits(body?.data?.credits_left, body?.data?.unlimited);
+      if (nextUnlimited) setLocalUnlimited(true);
       if (typeof body?.data?.credits_left === "number") {
         setLocalCreditsLeft(body.data.credits_left);
-        onAiCreditsUpdated?.(body.data.credits_left);
+        onAiCreditsUpdated?.(body.data.credits_left, nextUnlimited);
+      }
+
+      const mediaId = body?.data?.id ? String(body.data.id) : null;
+      if (mediaId) {
+        generatedMediaByUrlRef.current.set(generatedUrl, mediaId);
+        onGeneratedMediaId?.(mediaId, generatedUrl);
+        void applyGeneratedMedia(mediaId, entityId);
       }
 
       onSetProdImage(generatedUrl);
@@ -410,7 +516,12 @@ export function ProductImageStudio({
         [generatedUrl, ...prev.filter((x) => x !== generatedUrl)].slice(0, MAX_STOREFRONT_IMAGES),
       );
       const charged = body?.data?.credits_charged ?? 5;
-      notify(`AI studio photo generated (${charged} credits used).`, "ok");
+      notify(
+        nextUnlimited
+          ? "AI studio photo generated."
+          : `AI studio photo generated (${charged} credits used).`,
+        "ok",
+      );
     } catch {
       notify("Network error while generating AI product photo.", "error");
     } finally {
@@ -512,7 +623,7 @@ export function ProductImageStudio({
               aria-label="AI photo style preset"
               value={selectedStyle}
               onChange={(e) => setSelectedStyle(e.target.value as StylePresetId)}
-              disabled={generating}
+              disabled={generating || imageAiUnavailable}
               className={`cursor-pointer rounded-xl border border-line bg-surface px-2 text-[11.5px] font-medium text-ink outline-none transition focus:border-accent disabled:cursor-not-allowed disabled:opacity-60 ${
                 isCompactView ? "h-8.5 w-[106px] shrink-0" : "h-9 px-2.5 text-[12px]"
               }`}
@@ -526,12 +637,16 @@ export function ProductImageStudio({
 
             <button
               type="button"
-              disabled={generating}
+              disabled={generating || imageAiUnavailable}
               onClick={() => void handleGenerateAiImage()}
               title={
-                effectiveCreditsLeft !== null
-                  ? `Generate AI studio photo (5 credits) · ${effectiveCreditsLeft} credits remaining`
-                  : "Generate AI studio photo (5 credits)"
+                imageAiUnavailable
+                  ? imageAiUnavailableReason
+                  : effectiveUnlimited
+                    ? "Generate AI studio photo · Unlimited credits"
+                    : effectiveCreditsLeft !== null
+                      ? `Generate AI studio photo (5 credits) · ${effectiveCreditsLeft.toLocaleString("en-IN")} credits remaining`
+                      : "Generate AI studio photo (5 credits)"
               }
               className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-accent/35 bg-accent-soft font-semibold text-accent shadow-2xs transition hover:border-accent hover:bg-accent hover:text-accent-ink disabled:cursor-not-allowed disabled:opacity-60 ${
                 isCompactView ? "h-8.5 flex-1 px-2.5 text-[11.5px]" : "h-9 px-3.5 text-[12.5px]"
@@ -539,17 +654,27 @@ export function ProductImageStudio({
             >
               {generating ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}
               <span className="truncate">{generating ? "Generating..." : "Generate AI photo"}</span>
-              <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-accent-ink tabular-nums">
-                5 cr
-              </span>
+              {!effectiveUnlimited ? (
+                <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-accent-ink tabular-nums">
+                  5 cr
+                </span>
+              ) : null}
             </button>
 
-            {!isCompactView && effectiveCreditsLeft !== null ? (
+            {!isCompactView && (effectiveUnlimited || effectiveCreditsLeft !== null) ? (
               <span className="rounded-full border border-line bg-surface px-2.5 py-1 text-[10.5px] font-semibold text-muted tabular-nums">
-                {effectiveCreditsLeft} credits left
+                {effectiveUnlimited
+                  ? "Unlimited"
+                  : `${effectiveCreditsLeft?.toLocaleString("en-IN")} credits left`}
               </span>
             ) : null}
           </div>
+
+          {imageAiUnavailable ? (
+            <p className="mt-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              {imageAiUnavailableReason}
+            </p>
+          ) : null}
         </div>
 
         {/* Paste Direct Image Link Bar */}
@@ -756,9 +881,12 @@ export function ProductImageStudio({
                 <p className="text-[12px] text-muted">
                   Upload storefront photos or generate studio visuals with AI
                 </p>
-              ) : effectiveCreditsLeft !== null ? (
+              ) : effectiveUnlimited || effectiveCreditsLeft !== null ? (
                 <p className="text-[11px] text-ink-3 tabular-nums">
-                  {allImages.length}/{MAX_STOREFRONT_IMAGES} photos · {effectiveCreditsLeft} AI credits
+                  {allImages.length}/{MAX_STOREFRONT_IMAGES} photos ·{" "}
+                  {effectiveUnlimited
+                    ? "Unlimited AI"
+                    : `${effectiveCreditsLeft?.toLocaleString("en-IN")} AI credits`}
                 </p>
               ) : (
                 <p className="text-[11px] text-ink-3 tabular-nums">

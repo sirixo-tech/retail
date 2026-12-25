@@ -113,6 +113,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   SIDEBAR_LAYOUT_UPDATED_EVENT,
   applySidebarLayout,
+  featureKeyForHref,
   normalizeClientSidebarLayout,
   type SidebarLayoutConfig,
 } from "@/lib/sidebar-layout";
@@ -1530,7 +1531,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     if (isOrganization) {
       const isOrgHrefEnabled = (href: string) => {
         const mod = moduleKeyForHref(href);
-        return !mod || businessModules[mod] !== false;
+        if (mod && businessModules[mod] === false) return false;
+        const feat = featureKeyForHref(href);
+        return !feat || businessFeatures[feat] !== false;
       };
 
       const canOrgItem = (item: NavGroup["items"][number]) =>
@@ -2315,12 +2318,30 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           <p className="max-w-md text-xs text-muted mb-6">
             The <span className="font-semibold text-ink">{moduleKeyForHref(pathname)}</span> business module is currently turned off for this store. Contact {brandConfig.short_name} platform support if you need it enabled.
           </p>
-          <a
+          <Link
             href="/"
             className="inline-flex h-9 items-center justify-center rounded-[8px] border border-line bg-surface px-4 text-xs font-semibold text-ink shadow-2xs hover:bg-bg"
           >
             Return to Dashboard
-          </a>
+          </Link>
+        </div>
+      ) : authState === "authenticated" &&
+        featureKeyForHref(pathname) &&
+        businessFeatures[featureKeyForHref(pathname)!] === false ? (
+        <div className="flex min-h-[50vh] flex-col items-center justify-center p-6 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 mb-4 border border-amber-500/20">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h2 className="text-lg font-bold text-ink mb-1">Feature Disabled by Platform Administrator</h2>
+          <p className="max-w-md text-xs text-muted mb-6">
+            The <span className="font-mono font-semibold text-ink">{featureKeyForHref(pathname)}</span> feature is currently disabled for this store. Contact {brandConfig.short_name} platform support if you need access enabled.
+          </p>
+          <Link
+            href="/"
+            className="inline-flex h-9 items-center justify-center rounded-[8px] border border-line bg-surface px-4 text-xs font-semibold text-ink shadow-2xs hover:bg-bg"
+          >
+            Return to Dashboard
+          </Link>
         </div>
       ) : (
         children
