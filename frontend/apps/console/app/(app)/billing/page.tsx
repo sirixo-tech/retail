@@ -466,6 +466,7 @@ export default function BillingPage() {
   async function submitCheckoutUtr(e: FormEvent) {
     e.preventDefault();
     if (!checkoutSession || !checkoutUtr.trim()) return;
+    const amountPaise = Math.max(1, Math.round(Number(checkoutSession.amount_paise) || 0));
     const response = await fetch("/api/v1/billing/utr", {
       method: "POST",
       credentials: "include",
@@ -476,19 +477,22 @@ export default function BillingPage() {
       },
       body: JSON.stringify({
         invoice_id: checkoutSession.invoice_id,
-        amount_paise: checkoutSession.amount_paise,
+        amount_paise: amountPaise,
         utr: checkoutUtr.trim(),
       }),
     });
+    const body = (await response.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
     if (response.ok) {
       notify.success(
-        `Verified payment reference ${checkoutUtr.trim()} and activated ${checkoutSession.plan_name} (${checkoutSession.cycle})!`
+        `Submitted UTR ${checkoutUtr.trim()} for ${checkoutSession.plan_name} (${checkoutSession.cycle}) — pending billing verification.`
       );
       setCheckoutSession(null);
       setCheckoutUtr("");
       await load();
     } else {
-      notify.error("Could not verify UTR reference for subscription activation.");
+      notify.error(body.error?.message ?? "Could not submit UTR reference for billing verification.");
     }
   }
 
@@ -522,6 +526,12 @@ export default function BillingPage() {
   async function submitUtr(e: FormEvent) {
     e.preventDefault();
     if (!utrModalInvoice) return;
+    const cleanUtr = utrValue.trim();
+    if (!cleanUtr) {
+      notify.error("Please enter your bank UTR or transaction reference.");
+      return;
+    }
+    const amountPaise = Math.max(1, Math.round(Number(utrModalInvoice.total_paise) || 0));
     const response = await fetch("/api/v1/billing/utr", {
       method: "POST",
       credentials: "include",
@@ -532,16 +542,22 @@ export default function BillingPage() {
       },
       body: JSON.stringify({
         invoice_id: utrModalInvoice.id,
-        utr: utrValue,
+        amount_paise: amountPaise,
+        utr: cleanUtr,
       }),
     });
+    const body = (await response.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
     if (response.ok) {
-      notify.success(`Recorded UTR ${utrValue} for invoice ${utrModalInvoice.number}.`);
+      notify.success(
+        `Submitted UTR ${cleanUtr} for invoice ${utrModalInvoice.number} — pending billing verification.`
+      );
       setUtrModalInvoice(null);
       setUtrValue("");
       await load();
     } else {
-      notify.error("Could not record UTR reference.");
+      notify.error(body.error?.message ?? "Could not record UTR reference.");
     }
   }
 
@@ -1244,7 +1260,7 @@ export default function BillingPage() {
                 type="submit"
                 className="h-10 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
               >
-                Submit UTR &amp; Mark Paid
+                Submit UTR for Verification
               </button>
             </div>
           </form>
@@ -1308,7 +1324,7 @@ export default function BillingPage() {
                   className="num mt-1.5 h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
                 />
                 <p className="mt-1 text-xs text-muted">
-                  Your subscription plan and feature entitlements activate immediately once the payment reference is verified.
+                  Your UTR reference will be queued for Super Admin billing verification. Your plan activates once approved.
                 </p>
               </div>
 
@@ -1325,7 +1341,7 @@ export default function BillingPage() {
                   className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 transition cursor-pointer"
                 >
                   <ShieldCheck size={14} />
-                  <span>Verify Payment &amp; Activate Plan</span>
+                  <span>Submit UTR for Verification</span>
                 </button>
               </div>
             </form>

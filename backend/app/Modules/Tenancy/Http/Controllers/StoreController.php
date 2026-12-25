@@ -281,7 +281,7 @@ class StoreController
         $defaultStore = $stores->firstWhere('is_default', true) ?? $stores->first();
 
         $storeLimit = app(Entitlement::class)->value($tenantId, 'limit.stores');
-        $effectiveLimit = $storeLimit > 0 ? $storeLimit : ($tenant?->kind === 'organization' ? 20 : 1);
+        $effectiveLimit = $storeLimit !== 0 ? $storeLimit : ($tenant?->kind === 'organization' ? 20 : 1);
         $franchisesCount = $rows->filter(fn ($s) => $s['is_franchise'])->count();
 
         return ApiResponse::ok([
@@ -301,7 +301,7 @@ class StoreController
 
     public function store(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
         if (! $tenantId) {
             return ApiResponse::error('auth.unauthorized', 'Tenant context required.', 401);
         }
@@ -384,64 +384,38 @@ class StoreController
         ]);
         $rawRole = $data['location_role'] ?? 'store';
         $role = $rawRole === 'dark_store' ? 'warehouse' : $rawRole;
-        $franchiseStoreIds = DB::table('franchises')
-            ->where('tenant_id', $tenantId)
-            ->whereNotNull('store_id')
-            ->pluck('store_id')
-            ->all();
-        $retailCount = Store::query()
-            ->where('tenant_id', $tenantId)
-            ->when(! empty($franchiseStoreIds), fn ($q) => $q->whereNotIn('id', $franchiseStoreIds))
-            ->where(function ($query) {
-                $query->where('location_role', 'store')->orWhereNull('location_role');
-            })
-            ->count();
-
-        $entitlement = app(Entitlement::class);
-        $storeLimit = $entitlement->value($tenantId, 'limit.stores');
-        $hasSubscription = DB::table('subscriptions')
-            ->where('tenant_id', $tenantId)
-            ->whereIn('status', ['active', 'trialing'])
-            ->exists();
-
-        if ($role === 'store' && $storeLimit === 0 && $hasSubscription) {
-            return ApiResponse::error(
-                'plan.limit_reached',
-                'Your current subscription plan does not allow adding additional branches. Please upgrade your plan.',
-                422
-            );
-        }
-
-        if ($role === 'store' && $storeLimit > 0 && $retailCount >= $storeLimit) {
-            return ApiResponse::error(
-                'plan.limit_reached',
-                "Your plan limit of {$storeLimit} location(s) has been reached. Please upgrade your subscription plan to add more branches.",
-                422
-            );
-        }
 
         $code = strtoupper(trim($data['code'] ?? ''));
         if ($code === '') {
-            $code = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $data['name']), 0, 6)) ?: 'LOC';
+            $baseCode = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $data['name']), 0, 6)) ?: 'LOC';
+            $code = $baseCode;
             $suffix = 1;
-            while (Store::query()->where('tenant_id', $tenantId)->where('code', $code)->exists()) {
-                $code = substr($code, 0, 4).$suffix;
+            while (Store::withTrashed()->where('tenant_id', $tenantId)->where('code', $code)->exists()) {
+                $code = substr($baseCode, 0, 4).$suffix;
                 $suffix++;
             }
         }
 
         $slug = strtolower(trim($data['public_slug'] ?? ''));
         if ($slug === '') {
-            $slug = Str::slug($data['name']);
+            $baseSlug = Str::slug($data['name']) ?: 'location';
+            $slug = $baseSlug;
             $suffix = 1;
-            while (Store::query()->where('public_slug', $slug)->exists()) {
-                $slug = Str::slug($data['name']).'-'.$suffix;
+            while (Store::withTrashed()->where('public_slug', $slug)->exists()) {
+                $slug = $baseSlug.'-'.$suffix;
                 $suffix++;
             }
         }
 
         $isDefault = (bool) ($data['is_default'] ?? false);
-        $store = DB::transaction(function () use ($tenantId, $tenant, $count, $data, $code, $slug, $role, $rawRole, $isDefault) {
+        $result = DB::transaction(function () use ($tenantId, $tenant, $count, $data, $code, $slug, $role, $rawRole, $isDefault) {
+            // Serialize concurrent location creation against the tenant row to prevent TOCTOU plan quota bypasses.
+            DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
+
+            if ($limitError = $this->assertLocationQuotaAllowed($tenantId, $role)) {
+                return $limitError;
+            }
+
             if ($isDefault || $count === 0) {
                 Store::query()->where('tenant_id', $tenantId)->update(['is_default' => false]);
                 $isDefault = true;
@@ -701,7 +675,11 @@ class StoreController
             return $store;
         });
 
-        return ApiResponse::ok($store, 201);
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return ApiResponse::ok($result, 201);
     }
 
     public function show(Request $request, Store $store): JsonResponse
@@ -724,14 +702,12 @@ class StoreController
 
     public function update(Request $request, Store $store): JsonResponse
     {
-        $tenantId = (string) (
-            $request->attributes->get('token_tenant_id')
-            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
-            ?: app(TenantContext::class)->id()
-            ?: ''
-        );
+        $tenantId = $this->resolveTenantId($request);
         if ($store->tenant_id !== $tenantId) {
             return ApiResponse::error('auth.forbidden', 'Store does not belong to this tenant.', 403);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $store->id, $tenantId)) {
+            return $denied;
         }
 
         $data = $request->validate([
@@ -811,6 +787,12 @@ class StoreController
                 );
             }
         }
+
+        $currentRole = in_array($store->location_role, ['warehouse', 'dark_store'], true) ? 'warehouse' : 'store';
+        $targetRole = isset($data['location_role'])
+            ? ($data['location_role'] === 'dark_store' ? 'warehouse' : (string) $data['location_role'])
+            : $currentRole;
+        $roleChanging = $targetRole !== $currentRole;
 
         if (! empty($data['is_default'])) {
             Store::query()->where('tenant_id', $tenantId)->where('id', '!=', $store->id)->update(['is_default' => false]);
@@ -1006,7 +988,26 @@ class StoreController
         if ($store->location_role === 'warehouse' && array_key_exists('warehouse_type', $data) && in_array($data['warehouse_type'], ['warehouse', 'in_store_hub'], true)) {
             $store->warehouse_type = (string) $data['warehouse_type'];
         }
-        $store->save();
+
+        if ($roleChanging) {
+            // Atomically lock tenant row, enforce Entitlement quota, and save role conversion (prevents CRIT-20 TOCTOU bypass)
+            $quotaError = DB::transaction(function () use ($tenantId, $targetRole, $store): ?JsonResponse {
+                DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
+
+                if ($limitError = $this->assertLocationQuotaAllowed($tenantId, $targetRole, (string) $store->id)) {
+                    return $limitError;
+                }
+
+                $store->save();
+
+                return null;
+            });
+            if ($quotaError instanceof JsonResponse) {
+                return $quotaError;
+            }
+        } else {
+            $store->save();
+        }
 
         if ($store->location_role === 'warehouse' && array_key_exists('linked_store_ids', $data)) {
             $nextLinks = is_array($data['linked_store_ids']) ? array_values(array_unique(array_filter($data['linked_store_ids']))) : [];
@@ -1217,9 +1218,12 @@ class StoreController
 
     public function destroy(Request $request, Store $store): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+        $tenantId = $this->resolveTenantId($request);
         if ($store->tenant_id !== $tenantId) {
             return ApiResponse::error('auth.forbidden', 'Store does not belong to this tenant.', 403);
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $store->id, $tenantId)) {
+            return $denied;
         }
 
         $total = Store::query()->where('tenant_id', $tenantId)->count();
@@ -1303,12 +1307,30 @@ class StoreController
 
     public function restore(Request $request, string $storeId): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+        $tenantId = $this->resolveTenantId($request);
         $store = Store::withTrashed()->where('tenant_id', $tenantId)->find($storeId);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Location not found.', 404);
         }
-        $store->restore();
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $store->id, $tenantId)) {
+            return $denied;
+        }
+
+        $targetRole = in_array($store->location_role, ['warehouse', 'dark_store'], true) ? 'warehouse' : 'store';
+        $restoreError = DB::transaction(function () use ($tenantId, $targetRole, $store): ?JsonResponse {
+            DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
+
+            if ($limitError = $this->assertLocationQuotaAllowed($tenantId, $targetRole, (string) $store->id)) {
+                return $limitError;
+            }
+
+            $store->restore();
+
+            return null;
+        });
+        if ($restoreError instanceof JsonResponse) {
+            return $restoreError;
+        }
 
         ActivityLogger::record(
             tenantId: $tenantId,
@@ -1327,7 +1349,7 @@ class StoreController
 
     public function deletionApprovals(Request $request): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+        $tenantId = $this->resolveTenantId($request);
         if (! Schema::hasTable('approval_requests')) {
             return ApiResponse::ok(['items' => []]);
         }
@@ -1353,7 +1375,7 @@ class StoreController
 
     public function decideDeletionApproval(Request $request, string $approvalId): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+        $tenantId = $this->resolveTenantId($request);
         if (! $this->isTenantOwner($request, $tenantId)) {
             return ApiResponse::error('auth.forbidden', 'Only the tenant owner can approve or reject deletion requests.', 403);
         }
@@ -1525,22 +1547,186 @@ class StoreController
     private function isTenantOwner(Request $request, string $tenantId): bool
     {
         $user = $request->user();
-        if (! $user) {
+        if (! $user || $tenantId === '') {
             return false;
         }
-        $sessionRole = strtolower((string) $request->session()->get('role', ''));
-        if ($sessionRole === 'owner') {
+
+        $role = app(PermissionResolver::class)->roleForUser(
+            (string) $user->getAuthIdentifier(),
+            $tenantId,
+        );
+
+        return is_string($role) && strtolower(trim($role)) === 'owner';
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: app(TenantContext::class)->id()
+            ?: $request->user()?->tenant_id
+            ?: ''
+        );
+    }
+
+    /**
+     * Enforce Entitlement plan quotas for retail store (`limit.stores`) and warehouse
+     * (`module.warehouse` + `limit.warehouses`) creation, role conversion, and restoration.
+     * Callers must execute this inside a DB transaction after locking the tenant row.
+     */
+    private function assertLocationQuotaAllowed(string $tenantId, string $targetRole, ?string $excludeStoreId = null): ?JsonResponse
+    {
+        $entitlement = app(Entitlement::class);
+        $isLicensed = config('deployment.mode', 'saas') === 'licensed';
+        $billingCtx = $entitlement->billingContext($tenantId);
+
+        $effectivePlanIds = array_values(array_unique(array_filter([
+            $entitlement->activePlanId($tenantId),
+            ! empty($billingCtx['organization_id']) ? $entitlement->activePlanId((string) $billingCtx['organization_id']) : null,
+        ])));
+        $hasSubscription = $isLicensed || $effectivePlanIds !== [];
+
+        if ($targetRole === 'warehouse') {
+            if ($hasSubscription && $this->hasExplicitFeatureConfiguration($tenantId, $effectivePlanIds, 'module.warehouse', $isLicensed)) {
+                if (! $entitlement->allows($tenantId, 'module.warehouse')) {
+                    return ApiResponse::error(
+                        'plan.limit_reached',
+                        'Your current subscription plan does not include Warehouse Management. Please upgrade your plan to add warehouses.',
+                        403,
+                        [
+                            'feature' => 'module.warehouse',
+                            'limit' => 0,
+                        ]
+                    );
+                }
+            }
+
+            $warehouseLimit = $entitlement->value($tenantId, 'limit.warehouses');
+            if ($warehouseLimit < 0) {
+                return null;
+            }
+
+            $warehouseCount = Store::query()
+                ->where('tenant_id', $tenantId)
+                ->when($excludeStoreId !== null, fn ($q) => $q->where('id', '!=', $excludeStoreId))
+                ->whereIn('location_role', ['warehouse', 'dark_store'])
+                ->count();
+
+            if ($warehouseLimit === 0) {
+                if ($hasSubscription && $this->hasExplicitFeatureConfiguration($tenantId, $effectivePlanIds, 'limit.warehouses', $isLicensed)) {
+                    return ApiResponse::error(
+                        'plan.limit_reached',
+                        'Your current subscription plan does not allow adding warehouses. Please upgrade your plan.',
+                        403,
+                        [
+                            'feature' => 'limit.warehouses',
+                            'limit' => 0,
+                            'current' => $warehouseCount,
+                        ]
+                    );
+                }
+
+                return null;
+            }
+
+            if ($warehouseCount >= $warehouseLimit) {
+                return ApiResponse::error(
+                    'plan.limit_reached',
+                    "Your plan limit of {$warehouseLimit} warehouse(s) has been reached. Please upgrade your subscription plan to add more warehouses.",
+                    403,
+                    [
+                        'feature' => 'limit.warehouses',
+                        'limit' => $warehouseLimit,
+                        'current' => $warehouseCount,
+                    ]
+                );
+            }
+
+            return null;
+        }
+
+        $storeLimit = $entitlement->value($tenantId, 'limit.stores');
+        if ($storeLimit < 0) {
+            return null;
+        }
+
+        $franchiseStoreIds = DB::table('franchises')
+            ->where('tenant_id', $tenantId)
+            ->whereNotNull('store_id')
+            ->pluck('store_id')
+            ->all();
+
+        $retailCount = Store::query()
+            ->where('tenant_id', $tenantId)
+            ->when($excludeStoreId !== null, fn ($q) => $q->where('id', '!=', $excludeStoreId))
+            ->when(! empty($franchiseStoreIds), fn ($q) => $q->whereNotIn('id', $franchiseStoreIds))
+            ->where(function ($query): void {
+                $query->where('location_role', 'store')->orWhereNull('location_role');
+            })
+            ->count();
+
+        if ($storeLimit === 0 && $hasSubscription) {
+            return ApiResponse::error(
+                'plan.limit_reached',
+                'Your current subscription plan does not allow adding additional branches. Please upgrade your plan.',
+                403,
+                [
+                    'feature' => 'limit.stores',
+                    'limit' => 0,
+                    'current' => $retailCount,
+                ]
+            );
+        }
+
+        if ($storeLimit > 0 && $retailCount >= $storeLimit) {
+            return ApiResponse::error(
+                'plan.limit_reached',
+                "Your plan limit of {$storeLimit} location(s) has been reached. Please upgrade your subscription plan to add more branches.",
+                403,
+                [
+                    'feature' => 'limit.stores',
+                    'limit' => $storeLimit,
+                    'current' => $retailCount,
+                ]
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * Determine whether a feature/quota key is explicitly configured via tenant override,
+     * active plan mapping, or licensed deployment mode (prevents blocking legacy seeded plans
+     * that have not yet defined optional quota rows).
+     *
+     * @param  list<string>  $planIds
+     */
+    private function hasExplicitFeatureConfiguration(string $tenantId, array $planIds, string $featureKey, bool $isLicensed): bool
+    {
+        if ($isLicensed) {
             return true;
         }
-        if (Schema::hasTable('role_assignments')) {
-            $role = DB::table('role_assignments as ra')
-                ->join('roles as r', 'r.id', '=', 'ra.role_id')
-                ->where('ra.tenant_id', $tenantId)
-                ->where('ra.user_id', $user->id)
-                ->value('r.name');
-            if (strtolower((string) $role) === 'owner') {
-                return true;
-            }
+        if (! Schema::hasTable('features')) {
+            return false;
+        }
+        $featureId = DB::table('features')->where('key', $featureKey)->value('id');
+        if (! $featureId) {
+            return false;
+        }
+
+        if (Schema::hasTable('tenant_feature_overrides') && DB::table('tenant_feature_overrides')
+            ->where('tenant_id', $tenantId)
+            ->where('feature_id', $featureId)
+            ->exists()) {
+            return true;
+        }
+
+        if ($planIds !== [] && Schema::hasTable('plan_features') && DB::table('plan_features')
+            ->whereIn('plan_id', $planIds)
+            ->where('feature_id', $featureId)
+            ->exists()) {
+            return true;
         }
 
         return false;

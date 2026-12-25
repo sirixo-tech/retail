@@ -177,7 +177,7 @@ function resolveFullUrl(baseUrl: string, path: string, fullUrl?: string): string
   return `${cleanBase}${cleanPath}`;
 }
 
-function buildReferenceTagHref(tag?: string): string {
+function buildReferenceTagHref(tag?: string | null): string {
   if (!tag || !tag.trim()) return "/api-reference";
   return `/api-reference?tag=${encodeURIComponent(tag.trim())}`;
 }
@@ -1620,56 +1620,96 @@ export default function AdminDeveloperHubPage() {
                   </span>
                 </div>
 
-                <p className="border-t border-line pt-3 text-xs leading-relaxed text-muted">
-                  {payload.conventions.webhooks.notes}
-                </p>
+                {payload.conventions.webhooks.notes ? (
+                  <p className="border-t border-line pt-3 text-xs leading-relaxed text-muted">
+                    {payload.conventions.webhooks.notes}
+                  </p>
+                ) : null}
+
+                {(payload.conventions.webhooks.verification_steps ?? []).length > 0 ? (
+                  <ol className="space-y-1.5 border-t border-line pt-3 text-xs text-muted list-decimal pl-4">
+                    {(payload.conventions.webhooks.verification_steps ?? []).map((stepText, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {stepText}
+                      </li>
+                    ))}
+                  </ol>
+                ) : null}
               </div>
             ) : null}
           </section>
 
           {/* Pagination & Delta Sync */}
-          {payload.conventions.pagination_and_sync &&
-          payload.conventions.pagination_and_sync.length > 0 ? (
-            <section className="rounded-2xl border border-line bg-surface p-5 shadow-xs lg:col-span-2">
-              <div className="mb-4 flex items-center gap-2">
-                <RefreshCw className="h-4 w-4 text-accent" />
-                <h3 className="text-[15px] font-semibold text-ink">Pagination & delta sync</h3>
-              </div>
+          {(() => {
+            const rawSync = payload.conventions?.pagination_and_sync;
+            const syncItems = Array.isArray(rawSync)
+              ? rawSync
+              : Array.isArray(rawSync?.params)
+                ? rawSync.params
+                : rawSync
+                  ? [
+                      ...(rawSync.page_param
+                        ? [{ param: rawSync.page_param, description: "Page index query parameter for paginated endpoints." }]
+                        : []),
+                      ...(rawSync.per_page_param
+                        ? [{ param: rawSync.per_page_param, description: "Page size limit for collection endpoints." }]
+                        : []),
+                      ...(rawSync.updated_since_param
+                        ? [{ param: rawSync.updated_since_param, description: "Incremental delta-sync timestamp filter." }]
+                        : []),
+                      ...(rawSync.delta_sync_endpoint
+                        ? [{ param: rawSync.delta_sync_endpoint, description: "Store catalog incremental delta-sync endpoint." }]
+                        : []),
+                    ]
+                  : [];
+            const syncNotes = !Array.isArray(rawSync) ? rawSync?.notes : undefined;
+            if (syncItems.length === 0) return null;
+            return (
+              <section className="rounded-2xl border border-line bg-surface p-5 shadow-xs lg:col-span-2">
+                <div className="mb-4 flex items-center gap-2">
+                  <RefreshCw className="h-4 w-4 text-accent" />
+                  <h3 className="text-[15px] font-semibold text-ink">Pagination &amp; delta sync</h3>
+                </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {payload.conventions.pagination_and_sync.map((item) => {
-                  const key = `conv-sync-${item.param}`;
-                  return (
-                    <div
-                      key={item.param}
-                      className="flex flex-col gap-1.5 rounded-xl border border-line bg-bg/50 p-3.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <code className="rounded-md border border-accent/25 bg-accent-soft px-2 py-0.5 font-mono text-xs font-semibold text-accent-strong">
-                          {item.param}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy(key, item.param, `Copied ${item.param}`)
-                          }
-                          aria-label={`Copy ${item.param}`}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition hover:bg-surface hover:text-ink"
-                        >
-                          {copiedKey === key ? (
-                            <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
+                {syncNotes ? (
+                  <p className="mb-3.5 text-xs leading-relaxed text-muted">{syncNotes}</p>
+                ) : null}
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {syncItems.map((item) => {
+                    const key = `conv-sync-${item.param}`;
+                    return (
+                      <div
+                        key={item.param}
+                        className="flex flex-col gap-1.5 rounded-xl border border-line bg-bg/50 p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <code className="rounded-md border border-accent/25 bg-accent-soft px-2 py-0.5 font-mono text-xs font-semibold text-accent-strong">
+                            {item.param}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopy(key, item.param, `Copied ${item.param}`)
+                            }
+                            aria-label={`Copy ${item.param}`}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition hover:bg-surface hover:text-ink"
+                          >
+                            {copiedKey === key ? (
+                              <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                        <p className="text-xs leading-relaxed text-muted">{item.description}</p>
                       </div>
-                      <p className="text-xs leading-relaxed text-muted">{item.description}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
         </div>
       ) : null}
     </div>

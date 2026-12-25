@@ -34,6 +34,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -47,7 +48,32 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
-return Application::configure(basePath: dirname(__DIR__))
+$defaultTrustedProxies = '127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16';
+$resolveTrustedProxies = static function (mixed $raw): array|string {
+    if ($raw === null) {
+        return [];
+    }
+    if (is_array($raw)) {
+        return array_values(array_filter(
+            array_map(static fn ($value): string => trim((string) $value), $raw),
+            static fn (string $value): bool => $value !== ''
+        ));
+    }
+    $trimmed = trim((string) $raw);
+    if ($trimmed === '') {
+        return [];
+    }
+    if ($trimmed === '*' || $trimmed === '**') {
+        return $trimmed;
+    }
+
+    return array_values(array_filter(
+        array_map('trim', explode(',', $trimmed)),
+        static fn (string $value): bool => $value !== ''
+    ));
+};
+
+$app = Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         commands: __DIR__.'/../routes/console.php',
@@ -58,16 +84,13 @@ return Application::configure(basePath: dirname(__DIR__))
                 ->group(base_path('routes/api.php'));
         },
     )
-    ->withMiddleware(function (Middleware $middleware): void {
-        $defaultTrustedProxies = '127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16';
-        $trustedProxies = app()->bound('config')
+    ->withMiddleware(function (Middleware $middleware) use ($defaultTrustedProxies, $resolveTrustedProxies): void {
+        $rawTrustedProxies = app()->bound('config')
             ? config('app.trusted_proxies', $defaultTrustedProxies)
-            : (env('TRUSTED_PROXIES', $defaultTrustedProxies) ?: $defaultTrustedProxies);
-        if (is_string($trustedProxies) && $trustedProxies !== '*' && $trustedProxies !== '**') {
-            $trustedProxies = array_values(array_filter(array_map('trim', explode(',', $trustedProxies))));
-        }
+            : env('TRUSTED_PROXIES', $defaultTrustedProxies);
+        $trustedProxies = $resolveTrustedProxies($rawTrustedProxies);
         $middleware->trustProxies(
-            at: $trustedProxies ?: ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+            at: $trustedProxies,
             headers: Request::HEADER_X_FORWARDED_FOR
                 | Request::HEADER_X_FORWARDED_HOST
                 | Request::HEADER_X_FORWARDED_PORT
@@ -248,3 +271,15 @@ return Application::configure(basePath: dirname(__DIR__))
             }
         });
     })->create();
+
+// Enforce fail-closed TrustProxies after service providers boot so blank TRUSTED_PROXIES=""
+// always trusts zero proxies instead of falling back to wildcard '*'.
+$app->booted(static function (Application $application) use ($resolveTrustedProxies): void {
+    $configured = $application->bound('config')
+        ? $application->make('config')->get('app.trusted_proxies')
+        : env('TRUSTED_PROXIES');
+
+    TrustProxies::at($resolveTrustedProxies($configured));
+});
+
+return $app;

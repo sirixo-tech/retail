@@ -40,6 +40,7 @@ class TenantPushController
             'customer_devices' => $counts['customer_devices'],
             'rider_devices' => $counts['rider_devices'],
             'store_devices' => $counts['store_devices'],
+            'staff_devices' => $counts['store_devices'],
             'total_devices' => $counts['total_devices'],
         ]);
     }
@@ -70,6 +71,7 @@ class TenantPushController
             'customer_devices' => $counts['customer_devices'],
             'rider_devices' => $counts['rider_devices'],
             'store_devices' => $counts['store_devices'],
+            'staff_devices' => $counts['store_devices'],
             'total_devices' => $counts['total_devices'],
         ]);
     }
@@ -84,19 +86,25 @@ class TenantPushController
         $data = $request->validate([
             'title' => ['required', 'string', 'max:180'],
             'body' => ['required', 'string', 'max:1000'],
-            'audience' => ['required', 'in:customers,drivers,pos,all'],
+            'audience' => ['required', 'in:all,customers,drivers,pos,staff,segment'],
+            'segment_id' => ['nullable', 'string', 'max:120'],
             'image_url' => ['nullable', 'string', 'max:500'],
             'deep_link' => ['nullable', 'string', 'max:500'],
             'target_platform' => ['nullable', 'in:android,ios,web'],
         ]);
 
         $audience = (string) $data['audience'];
+        $targetTopic = match ($audience) {
+            'staff' => 'pos',
+            'segment' => 'customers',
+            default => $audience,
+        };
         $firebaseReady = $this->isFirebaseReady();
         $counts = $this->tenantDeviceCounts($tenantId);
         $targetCount = match ($audience) {
-            'customers' => $counts['customer_devices'],
+            'customers', 'segment' => $counts['customer_devices'],
             'drivers' => $counts['rider_devices'],
-            'pos' => $counts['store_devices'],
+            'pos', 'staff' => $counts['store_devices'],
             default => $counts['total_devices'],
         };
 
@@ -106,7 +114,7 @@ class TenantPushController
             'id' => $id,
             'title' => trim((string) $data['title']),
             'body' => trim((string) $data['body']),
-            'target_topic' => $audience,
+            'target_topic' => $targetTopic,
             'target_platform' => $data['target_platform'] ?? null,
             'status' => 'queued',
             'sent_count' => 0,
@@ -225,11 +233,6 @@ class TenantPushController
                     if ($appType === 'customer' || ! empty($row->customer_id)) {
                         $customerTokens[$tok] = true;
                     } elseif (
-                        $appType === 'pos'
-                        || ($appType === '' && (in_array('pos_orders', $topics, true) || in_array('new_online_order', $topics, true)))
-                    ) {
-                        $storeTokens[$tok] = true;
-                    } elseif (
                         $appType === 'driver'
                         || ($appType === '' && ! empty($row->user_id) && (
                             in_array('driver_orders', $topics, true)
@@ -238,6 +241,17 @@ class TenantPushController
                         ))
                     ) {
                         $riderTokens[$tok] = true;
+                    } elseif (
+                        in_array($appType, ['pos', 'staff', 'store'], true)
+                        || ($appType === '' && (
+                            in_array('pos_orders', $topics, true)
+                            || in_array('new_online_order', $topics, true)
+                            || in_array('staff', $topics, true)
+                            || in_array('staff_alerts', $topics, true)
+                            || (! empty($row->user_id) && empty($row->customer_id))
+                        ))
+                    ) {
+                        $storeTokens[$tok] = true;
                     }
                 }
             }
@@ -279,34 +293,38 @@ class TenantPushController
                 $emails = array_values(array_unique(array_filter($emails)));
 
                 if ($phones !== [] || $emails !== []) {
-                    $shopperIds = DB::table('global_shoppers')
-                        ->whereNull('deleted_at')
-                        ->where(function ($q) use ($phones, $emails): void {
-                            $has = false;
-                            if ($phones !== []) {
-                                $q->whereIn('phone_e164', $phones);
-                                $has = true;
-                            }
-                            if ($emails !== []) {
-                                foreach ($emails as $em) {
-                                    $has ? $q->orWhereRaw('LOWER(email) = ?', [$em]) : $q->whereRaw('LOWER(email) = ?', [$em]);
-                                    $has = true;
-                                }
-                            }
-                        })
-                        ->pluck('id')
-                        ->map(static fn ($id): string => (string) $id)
-                        ->all();
+                    $shopperIdSet = [];
+                    foreach (array_chunk($phones, 1000) as $phoneChunk) {
+                        $ids = DB::table('global_shoppers')
+                            ->whereNull('deleted_at')
+                            ->whereIn('phone_e164', $phoneChunk)
+                            ->pluck('id');
+                        foreach ($ids as $sid) {
+                            $shopperIdSet[(string) $sid] = true;
+                        }
+                    }
+                    foreach (array_chunk($emails, 1000) as $emailChunk) {
+                        $ids = DB::table('global_shoppers')
+                            ->whereNull('deleted_at')
+                            ->whereIn(DB::raw('LOWER(email)'), $emailChunk)
+                            ->pluck('id');
+                        foreach ($ids as $sid) {
+                            $shopperIdSet[(string) $sid] = true;
+                        }
+                    }
+                    $shopperIds = array_keys($shopperIdSet);
 
                     if ($shopperIds !== []) {
-                        $gsTokens = DB::table('global_shopper_push_tokens')
-                            ->whereIn('shopper_id', $shopperIds)
-                            ->pluck('token');
-                        foreach ($gsTokens as $gt) {
-                            $tok = trim((string) $gt);
-                            if ($tok !== '') {
-                                $customerTokens[$tok] = true;
-                                $allTokens[$tok] = true;
+                        foreach (array_chunk($shopperIds, 1000) as $sidChunk) {
+                            $gsTokens = DB::table('global_shopper_push_tokens')
+                                ->whereIn('shopper_id', $sidChunk)
+                                ->pluck('token');
+                            foreach ($gsTokens as $gt) {
+                                $tok = trim((string) $gt);
+                                if ($tok !== '') {
+                                    $customerTokens[$tok] = true;
+                                    $allTokens[$tok] = true;
+                                }
                             }
                         }
                     }

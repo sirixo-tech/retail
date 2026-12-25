@@ -51,33 +51,7 @@ class PlatformHardwareController
      */
     public function store(Request $request): JsonResponse
     {
-        // Support aliases from SuperAdmin frontend forms
-        $category = $request->input('category');
-        if ($category === 'handheld') {
-            $request->merge(['category' => 'handheld_pos']);
-        }
-        if (! $request->has('model') && $request->has('model_code')) {
-            $request->merge(['model' => $request->input('model_code')]);
-        }
-        if (! $request->has('sku') && $request->has('model_code')) {
-            $request->merge(['sku' => $request->input('model_code')]);
-        }
-        if (! $request->has('sku') && $request->has('model')) {
-            $request->merge(['sku' => 'SX-'.strtoupper(Str::slug($request->input('model')))]);
-        }
-        if (! $request->has('security_deposit_paise') && $request->has('deposit_paise')) {
-            $request->merge(['security_deposit_paise' => $request->input('deposit_paise')]);
-        }
-        if (! $request->has('monthly_rent_paise') && $request->has('rent_price_monthly_paise')) {
-            $request->merge(['monthly_rent_paise' => $request->input('rent_price_monthly_paise')]);
-        }
-        if (! $request->has('stock_qty') && $request->has('stock_quantity')) {
-            $request->merge(['stock_qty' => $request->input('stock_quantity')]);
-        }
-        if (! $request->has('images') && $request->has('image_url')) {
-            $img = $request->input('image_url');
-            $request->merge(['images' => $img ? [$img] : []]);
-        }
+        $this->normalizeAliases($request, generateDefaultSku: true);
 
         $data = $request->validate([
             'sku' => ['required', 'string', 'max:64', 'unique:selfx_hardware_products,sku'],
@@ -137,10 +111,16 @@ class PlatformHardwareController
      */
     public function update(Request $request, string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
+        }
+
         $product = DB::table('selfx_hardware_products')->where('id', $id)->first();
         if (! $product) {
             return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
         }
+
+        $this->normalizeAliases($request, generateDefaultSku: false);
 
         $data = $request->validate([
             'sku' => ['sometimes', 'required', 'string', 'max:64', 'unique:selfx_hardware_products,sku,'.$id],
@@ -166,7 +146,7 @@ class PlatformHardwareController
 
         foreach (['sku', 'name', 'model', 'category', 'headline', 'description', 'buy_price_paise', 'monthly_rent_paise', 'security_deposit_paise', 'warranty_months', 'stock_qty', 'lead_time_days', 'datasheet_url', 'badge', 'is_active'] as $f) {
             if (array_key_exists($f, $data)) {
-                $updates[$f] = $data[$f];
+                $updates[$f] = $f === 'sku' ? strtoupper(trim((string) $data[$f])) : $data[$f];
             }
         }
 
@@ -188,6 +168,10 @@ class PlatformHardwareController
      */
     public function destroy(string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
+        }
+
         DB::table('selfx_hardware_products')->where('id', $id)->delete();
 
         return ApiResponse::ok(['deleted' => true]);
@@ -241,6 +225,10 @@ class PlatformHardwareController
      */
     public function updateOrderStatus(Request $request, string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Hardware order not found.', 404);
+        }
+
         $order = DB::table('selfx_hardware_orders')->where('id', $id)->first();
         if (! $order) {
             return ApiResponse::error('resource.not_found', 'Hardware order not found.', 404);
@@ -273,5 +261,37 @@ class PlatformHardwareController
         DB::table('selfx_hardware_orders')->where('id', $id)->update($updates);
 
         return ApiResponse::ok(['id' => $id, 'status' => $data['status'], 'updated' => true]);
+    }
+
+    /**
+     * Normalize frontend form field aliases across BOTH store() and update() (`CRIT-30`).
+     */
+    private function normalizeAliases(Request $request, bool $generateDefaultSku): void
+    {
+        if ($request->input('category') === 'handheld') {
+            $request->merge(['category' => 'handheld_pos']);
+        }
+        if (! $request->has('model') && $request->has('model_code')) {
+            $request->merge(['model' => $request->input('model_code')]);
+        }
+        if (! $request->has('sku') && $request->has('model_code')) {
+            $request->merge(['sku' => $request->input('model_code')]);
+        }
+        if ($generateDefaultSku && ! $request->has('sku') && $request->has('model')) {
+            $request->merge(['sku' => 'SX-'.strtoupper(Str::slug((string) $request->input('model')))]);
+        }
+        if (! $request->has('security_deposit_paise') && $request->has('deposit_paise')) {
+            $request->merge(['security_deposit_paise' => $request->input('deposit_paise')]);
+        }
+        if (! $request->has('monthly_rent_paise') && $request->has('rent_price_monthly_paise')) {
+            $request->merge(['monthly_rent_paise' => $request->input('rent_price_monthly_paise')]);
+        }
+        if (! $request->has('stock_qty') && $request->has('stock_quantity')) {
+            $request->merge(['stock_qty' => $request->input('stock_quantity')]);
+        }
+        if (! $request->has('images') && $request->has('image_url')) {
+            $img = trim((string) ($request->input('image_url') ?? ''));
+            $request->merge(['images' => $img !== '' ? [$img] : []]);
+        }
     }
 }

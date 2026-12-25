@@ -46,9 +46,11 @@ final class DeveloperGuidesRegistry
         }
 
         $apiGroups = $this->buildApiGroups($paths);
+        $apiGroupsByTag = [];
         $documentedEndpoints = 0;
         foreach ($apiGroups as $group) {
             $documentedEndpoints += (int) $group['endpoint_count'];
+            $apiGroupsByTag[(string) $group['tag']] = $group;
         }
 
         $guides = [];
@@ -58,6 +60,7 @@ final class DeveloperGuidesRegistry
         foreach ($this->rawGuideDefinitions() as $def) {
             $enrichedSteps = [];
             $guideVerifiedCount = 0;
+            $guideTags = [];
 
             foreach ($def['steps'] as $index => $step) {
                 $upperMethod = strtoupper($step['method']);
@@ -74,6 +77,9 @@ final class DeveloperGuidesRegistry
 
                 $opTags = ($verified && is_array($op['tags'] ?? null)) ? $op['tags'] : [];
                 $opTag = isset($opTags[0]) && is_string($opTags[0]) ? $opTags[0] : null;
+                if ($opTag !== null && ! isset($guideTags[$opTag])) {
+                    $guideTags[$opTag] = true;
+                }
                 $operationId = ($verified && isset($op['operationId']) && is_string($op['operationId']))
                     ? $op['operationId']
                     : null;
@@ -86,6 +92,7 @@ final class DeveloperGuidesRegistry
                 $enrichedSteps[] = [
                     'step' => $index + 1,
                     'title' => $step['title'],
+                    'description' => $step['notes'],
                     'method' => $upperMethod,
                     'path' => $path,
                     'full_url' => $cleanBaseUrl.$path,
@@ -100,15 +107,36 @@ final class DeveloperGuidesRegistry
                 ];
             }
 
+            $relatedGroups = [];
+            foreach (array_keys($guideTags) as $tagName) {
+                $matchedGroup = $apiGroupsByTag[$tagName] ?? null;
+                if (is_array($matchedGroup)) {
+                    $relatedGroups[] = [
+                        'tag' => (string) $matchedGroup['tag'],
+                        'prefix' => (string) $matchedGroup['prefix'],
+                        'endpoint_count' => (int) $matchedGroup['endpoint_count'],
+                    ];
+                }
+            }
+
+            $guideMeta = $this->guideUiMetadata($def['id'], $def['auth_mode'], $def['key_headers']);
+
             $guides[] = [
                 'id' => $def['id'],
                 'name' => $def['name'],
                 'category' => $def['category'],
                 'category_label' => $categoryLabels[$def['category']] ?? $def['category'],
                 'platform' => $def['platform'],
+                'icon' => $guideMeta['icon'],
                 'summary' => $def['summary'],
+                'short_description' => $def['summary'],
                 'auth_mode' => $def['auth_mode'],
+                'auth_scheme' => $def['auth_mode'],
+                'auth_header' => $guideMeta['auth_header'],
+                'auth_notes' => $guideMeta['auth_notes'],
                 'key_headers' => $def['key_headers'],
+                'required_headers' => $guideMeta['required_headers'],
+                'related_groups' => $relatedGroups,
                 'step_count' => count($enrichedSteps),
                 'verified_step_count' => $guideVerifiedCount,
                 'steps' => $enrichedSteps,
@@ -271,6 +299,7 @@ final class DeveloperGuidesRegistry
                     'header' => 'Authorization: Bearer <token>',
                     'token_source' => 'POST /api/v1/auth/tokens or POST /api/v1/public/pos/token-login (rotate via POST /api/v1/auth/tokens/refresh)',
                     'used_by' => ['POS Desktop & Android App', 'Retailer Console & Mobile Admin API', 'Driver Delivery App', 'Supplier Portal & PO/GRN API'],
+                    'audience' => 'POS Desktop & Android · Mobile Admin · Driver App · Supplier Portal',
                     'notes' => 'Stateless sliding-window token for native Flutter/mobile and server integrations. Pair with X-Store-Id on multi-branch tenants.',
                 ],
                 [
@@ -279,6 +308,7 @@ final class DeveloperGuidesRegistry
                     'header' => 'Authorization: Bearer <terminal_token>',
                     'token_source' => 'POST /api/v1/public/kiosk-unified/session + poll, POST /api/v1/public/kiosk-pairings/claim, or POST /api/v1/public/terminal-pairings/claim',
                     'used_by' => ['Self-Checkout Kiosk App', 'POS Desktop & Android App', 'Customer Pole Display Sync'],
+                    'audience' => 'Self-Checkout Kiosk · Paired POS Terminals · Pole Displays',
                     'notes' => 'Hardware-bound device token scoped to a single store and terminal/kiosk counter. Validated against hashed device credentials and revocable remotely from Console.',
                 ],
                 [
@@ -287,6 +317,7 @@ final class DeveloperGuidesRegistry
                     'header' => 'Cookie: laravel-session=... + X-XSRF-TOKEN: <xsrf_token>',
                     'token_source' => 'GET /sanctum/csrf-cookie followed by POST /api/v1/auth/staff/login or POST /api/v1/auth/platform/login',
                     'used_by' => ['Retailer Console & Mobile Admin API', 'Store Fulfillment Display', 'Customer Storefront Web & App'],
+                    'audience' => 'Web Console · Store Fulfillment Display · Web Storefront',
                     'notes' => 'HttpOnly SameSite browser session with CSRF protection for first-party web apps and Super Admin Console.',
                 ],
                 [
@@ -295,6 +326,7 @@ final class DeveloperGuidesRegistry
                     'header' => 'Authorization: Bearer <printer_device_token>',
                     'token_source' => 'POST /api/v1/printers/pair-code followed by POST /api/v1/printers/pair',
                     'used_by' => ['Print Agent (USB / LAN / BT)'],
+                    'audience' => 'Go Print Agent v2 (USB / LAN / Bluetooth)',
                     'notes' => 'Machine-to-machine bearer credential hashed in printers.device_token_hash for autonomous /api/v1/agent/* long-poll and heartbeat traffic.',
                 ],
             ],
@@ -380,11 +412,30 @@ final class DeveloperGuidesRegistry
                 'delta_sync_endpoint' => $baseUrl.'/api/v1/stores/{store}/items?updated_since={iso8601}',
                 'delta_meta_fields' => ['sync_cursor', 'has_more', 'deleted_ids'],
                 'notes' => 'Paginated endpoints populate meta.pagination ({ page, per_page, total, last_page, next_cursor }). Store catalog delta sync emits sync_cursor and deleted_ids so offline POS and Kiosk apps can apply incremental patches cleanly.',
+                'params' => [
+                    [
+                        'param' => '?page=1',
+                        'description' => '1-indexed page number for standard collection endpoints. Response meta.pagination exposes total, per_page, and last_page.',
+                    ],
+                    [
+                        'param' => '?per_page=50',
+                        'description' => 'Page size (capped at 100 on standard collection endpoints) to keep mobile and store Wi-Fi payloads fast.',
+                    ],
+                    [
+                        'param' => '?updated_since=2026-12-18T00:00:00Z',
+                        'description' => 'ISO-8601 UTC incremental delta-sync watermark supported by GET /api/v1/stores/{store}/items.',
+                    ],
+                    [
+                        'param' => 'meta.sync_cursor / meta.deleted_ids',
+                        'description' => 'Returned alongside delta-sync pages so offline POS and Kiosk apps apply incremental upserts and tombstone deletions cleanly.',
+                    ],
+                ],
             ],
             'webhooks' => [
                 'signature_header' => 'X-SelfX-Signature',
                 'algorithm' => 'HMAC-SHA256 (hex digest over raw JSON request body)',
                 'registration_endpoint' => 'POST /api/v1/webhooks',
+                'notes' => 'Compute HMAC-SHA256 over the exact raw HTTP request body using your endpoint signing secret, compare against X-SelfX-Signature with constant-time hash_equals(), and respond 2xx within 5 seconds.',
                 'verification_steps' => [
                     'Read the exact raw HTTP request body bytes before JSON decoding.',
                     'Compute hash_hmac("sha256", $rawBody, $webhookSecret) using the endpoint signing secret.',
@@ -392,6 +443,113 @@ final class DeveloperGuidesRegistry
                     'Respond with 2xx within 5 seconds and process side-effects asynchronously to avoid duplicate retries.',
                 ],
             ],
+        ];
+    }
+
+    /**
+     * Build canonical frontend UI metadata (icon, auth header template, auth notes, structured required headers)
+     * for each Developer Hub integration guide (`CRIT-26`).
+     *
+     * @param  list<string>  $keyHeaders
+     * @return array{
+     *     icon: string,
+     *     auth_header: string,
+     *     auth_notes: string,
+     *     required_headers: list<array{name: string, example: string, required: bool, description: string}>
+     * }
+     */
+    private function guideUiMetadata(string $guideId, string $authMode, array $keyHeaders): array
+    {
+        $icons = [
+            'customer-storefront' => 'storefront',
+            'org-directory' => 'building2',
+            'kiosk-app' => 'kiosk',
+            'pos-app' => 'pos',
+            'store-display' => 'display',
+            'customer-display' => 'tv',
+            'print-agent' => 'printer',
+            'driver-app' => 'driver',
+            'fleet-dispatch' => 'fleet',
+            'supplier-portal' => 'supplier',
+            'retailer-console' => 'console',
+        ];
+
+        $authHeaders = [
+            'customer-storefront' => 'Authorization: Bearer <customer_token> (optional for public browse)',
+            'org-directory' => 'Accept-Language: en (public discovery; Bearer for admin banners)',
+            'kiosk-app' => 'Authorization: Bearer <terminal_token>',
+            'pos-app' => 'Authorization: Bearer <sanctum_or_terminal_token>',
+            'store-display' => 'Authorization: Bearer <staff_token> (or Session Cookie)',
+            'customer-display' => 'Authorization: Bearer <terminal_or_staff_token>',
+            'print-agent' => 'Authorization: Bearer <printer_device_token>',
+            'driver-app' => 'Authorization: Bearer <driver_token>',
+            'fleet-dispatch' => 'Authorization: Bearer <staff_token>',
+            'supplier-portal' => 'Authorization: Bearer <supplier_token>',
+            'retailer-console' => 'Authorization: Bearer <staff_token> (or Session Cookie + XSRF)',
+        ];
+
+        $authNotesMap = [
+            'customer-storefront' => 'Storefront bootstrap, catalog, and serviceability are public; authenticated customer sessions or Bearer tokens unlock saved addresses, order history, loyalty redemption, and push registration.',
+            'org-directory' => 'Organization discovery endpoints are publicly cacheable by slug; HQ banner management endpoints require authenticated organization staff credentials.',
+            'kiosk-app' => 'Self-checkout kiosks obtain a hardware-bound TerminalDevice Bearer token via 6-digit unified pairing, revocable remotely from the Console.',
+            'pos-app' => 'POS clients sign in with Sanctum Bearer tokens or paired TerminalDevice tokens and pass X-Store-Id for deterministic multi-branch routing.',
+            'store-display' => 'Packing wall and KDS displays authenticate via staff Sanctum Bearer token or browser session cookie scoped to assigned branches.',
+            'customer-display' => 'Secondary pole screens pair with the counter terminal token or staff Bearer token to render live cart totals and dynamic UPI QR confirmations.',
+            'print-agent' => 'Go Print Agent authenticates exclusively with its hashed printer device token issued via /api/v1/printers/pair.',
+            'driver-app' => 'Delivery riders authenticate via /api/v1/driver-pwa/auth to obtain a driver-scoped Bearer token for feeds, GPS pings, and POD updates.',
+            'fleet-dispatch' => 'Fleet dispatchers use staff Sanctum Bearer tokens or Console sessions with delivery.dispatch / fleet permissions.',
+            'supplier-portal' => 'Vendors authenticate with supplier-role credentials scoped strictly to their own purchase orders, RFQs, and quotations.',
+            'retailer-console' => 'Web Console uses HttpOnly session cookies with X-XSRF-TOKEN; mobile admin and headless integrations use rotatable Sanctum Bearer tokens.',
+        ];
+
+        $headerCatalog = [
+            'Authorization' => [
+                'example' => 'Bearer <token>',
+                'required' => ! in_array($guideId, ['customer-storefront', 'org-directory'], true),
+                'description' => 'Carries the Sanctum staff, TerminalDevice, Driver, Supplier, Customer, or Print Agent Bearer credential.',
+            ],
+            'X-Store-Id' => [
+                'example' => '01960000-0000-7000-8000-000000000001',
+                'required' => false,
+                'description' => 'Pins the active branch or warehouse UUID on stateless multi-branch API requests.',
+            ],
+            'Idempotency-Key' => [
+                'example' => '01960000-0000-7000-8000-000000000099',
+                'required' => true,
+                'description' => 'UUIDv7 deduplication key (24h window) preventing duplicate orders, sales, payments, or stock mutations on network retries.',
+            ],
+            'Accept-Language' => [
+                'example' => 'en',
+                'required' => false,
+                'description' => 'BCP-47 locale code (e.g. en, hi, ta, kn, ar) selecting localized catalog copy and messages.',
+            ],
+            'X-Kiosk-Admin-Pin' => [
+                'example' => '4829',
+                'required' => false,
+                'description' => 'Supervisor PIN header required for protected kiosk exit, diagnostics, or reprint overrides.',
+            ],
+        ];
+
+        $requiredHeaders = [];
+        foreach ($keyHeaders as $hdrName) {
+            $meta = $headerCatalog[$hdrName] ?? [
+                'example' => '<value>',
+                'required' => false,
+                'description' => "Custom request header used by {$authMode}.",
+            ];
+            $requiredHeaders[] = [
+                'name' => $hdrName,
+                'example' => (string) $meta['example'],
+                'required' => (bool) $meta['required'],
+                'description' => (string) $meta['description'],
+            ];
+        }
+
+        return [
+            'icon' => $icons[$guideId] ?? 'code2',
+            'auth_header' => $authHeaders[$guideId] ?? 'Authorization: Bearer <token>',
+            'auth_notes' => $authNotesMap[$guideId] ?? $authMode,
+            'required_headers' => $requiredHeaders,
         ];
     }
 

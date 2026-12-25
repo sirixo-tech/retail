@@ -2,15 +2,16 @@
 
 namespace App\Modules\Hardware\Http\Controllers;
 
-use App\Modules\Payments\Services\PaymentGatewayService;
-use App\Modules\Tenancy\Models\Store;
+use App\Modules\Billing\Services\SaasBillingService;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class HardwareMarketplaceController
@@ -57,6 +58,10 @@ class HardwareMarketplaceController
      */
     public function show(string $id): JsonResponse
     {
+        if (! Str::isUuid($id)) {
+            return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
+        }
+
         $product = DB::table('selfx_hardware_products')->where('id', $id)->first();
         if (! $product) {
             return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
@@ -86,20 +91,58 @@ class HardwareMarketplaceController
      */
     public function checkout(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context required.', 401);
+        }
+
+        // Normalize optional nested shipping_address payload into flat canonical fields
+        $nestedAddr = $request->input('shipping_address');
+        if (is_array($nestedAddr)) {
+            $merge = [];
+            if (! $request->filled('contact_name') && ! empty($nestedAddr['contact_name'] ?? $nestedAddr['name'] ?? null)) {
+                $merge['contact_name'] = (string) ($nestedAddr['contact_name'] ?? $nestedAddr['name']);
+            }
+            if (! $request->filled('contact_phone') && ! empty($nestedAddr['contact_phone'] ?? $nestedAddr['phone'] ?? null)) {
+                $merge['contact_phone'] = (string) ($nestedAddr['contact_phone'] ?? $nestedAddr['phone']);
+            }
+            if (! $request->filled('address_line') && ! empty($nestedAddr['address_line'] ?? $nestedAddr['line1'] ?? $nestedAddr['address'] ?? null)) {
+                $merge['address_line'] = (string) ($nestedAddr['address_line'] ?? $nestedAddr['line1'] ?? $nestedAddr['address']);
+            }
+            if (! $request->filled('city') && ! empty($nestedAddr['city'] ?? null)) {
+                $merge['city'] = (string) $nestedAddr['city'];
+            }
+            if (! $request->filled('pincode') && ! empty($nestedAddr['pincode'] ?? $nestedAddr['postal_code'] ?? null)) {
+                $merge['pincode'] = (string) ($nestedAddr['pincode'] ?? $nestedAddr['postal_code']);
+            }
+            if ($merge !== []) {
+                $request->merge($merge);
+            }
+        }
 
         $data = $request->validate([
             'hardware_product_id' => ['required', 'uuid'],
             'type' => ['required', 'string', 'in:buy,rent'],
-            'delivery_store_id' => ['nullable', 'string'],
+            'delivery_store_id' => ['nullable', 'uuid'],
             'quantity' => ['nullable', 'integer', 'min:1', 'max:50'],
-            'gateway' => ['nullable', 'string', 'in:razorpay,stripe,phonepe,bank_transfer,upi_qr'],
+            'gateway' => ['nullable', 'string', 'in:razorpay,stripe,phonepe,paytm,bank_transfer,upi_qr'],
             'contact_name' => ['required', 'string', 'max:120'],
             'contact_phone' => ['required', 'string', 'max:20'],
             'address_line' => ['required', 'string', 'max:255'],
             'city' => ['required', 'string', 'max:80'],
             'pincode' => ['required', 'string', 'max:10'],
         ]);
+
+        if (! empty($data['delivery_store_id'])) {
+            $storeExists = DB::table('stores')
+                ->where('id', $data['delivery_store_id'])
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $storeExists) {
+                return ApiResponse::error('validation.failed', 'Selected delivery store does not belong to this tenant.', 422);
+            }
+        }
 
         $product = DB::table('selfx_hardware_products')
             ->where('id', $data['hardware_product_id'])
@@ -109,7 +152,15 @@ class HardwareMarketplaceController
             return ApiResponse::error('resource.not_found', 'Hardware product not found.', 404);
         }
 
-        $qty = $data['quantity'] ?? 1;
+        if (! (bool) ($product->is_active ?? true)) {
+            return ApiResponse::error('hardware.inactive', 'This hardware product is currently unavailable.', 422);
+        }
+
+        $qty = (int) ($data['quantity'] ?? 1);
+        if ((int) ($product->stock_qty ?? 0) < $qty) {
+            return ApiResponse::error('hardware.out_of_stock', 'Insufficient hardware stock available for the requested quantity.', 422);
+        }
+
         $type = $data['type'];
 
         $amountPaise = $type === 'buy'
@@ -125,6 +176,35 @@ class HardwareMarketplaceController
         $orderNumber = 'HW-'.strtoupper(Str::random(8));
         $orderId = (string) Str::uuid7();
         $referenceId = 'hw_pay_'.Str::random(18);
+        $selectedGateway = strtolower(trim((string) ($data['gateway'] ?? 'razorpay')));
+
+        // Fetch Platform Super Admin payment gateway credentials (never tenant POS store gateways)
+        $gateways = PlatformConfig::all()['gateways'] ?? [];
+        $gwCfg = is_array($gateways[$selectedGateway] ?? null) ? $gateways[$selectedGateway] : [];
+
+        $gatewayOrderId = null;
+        $clientSecret = null;
+        $paymentUrl = null;
+        if (in_array($selectedGateway, SaasBillingService::SUPPORTED_ONLINE_GATEWAYS, true) && $gwCfg !== [] && ($gwCfg['enabled'] ?? true) === true) {
+            $saasBilling = app(SaasBillingService::class);
+            $init = $saasBilling->initiateGatewayCheckout($selectedGateway, $gwCfg, [
+                'reference_id' => $referenceId,
+                'amount_paise' => max(1, $totalPayablePaise),
+                'currency' => (string) ($gwCfg['currency'] ?? 'INR'),
+                'tenant_id' => $tenantId,
+                'customer_phone' => $data['contact_phone'],
+                'notes' => [
+                    'hardware_order_id' => $orderId,
+                    'order_number' => $orderNumber,
+                    'tenant_id' => $tenantId,
+                ],
+            ]);
+            if (! empty($init['ok'])) {
+                $gatewayOrderId = (string) ($init['gateway_order_id'] ?? '');
+                $clientSecret = $init['client_secret'] ?? null;
+                $paymentUrl = $init['payment_url'] ?? null;
+            }
+        }
 
         $shippingAddress = [
             'contact_name' => $data['contact_name'],
@@ -132,6 +212,8 @@ class HardwareMarketplaceController
             'address_line' => $data['address_line'],
             'city' => $data['city'],
             'pincode' => $data['pincode'],
+            'quantity' => $qty,
+            'gateway_order_id' => $gatewayOrderId ?: null,
         ];
 
         DB::table('selfx_hardware_orders')->insert([
@@ -146,7 +228,7 @@ class HardwareMarketplaceController
             'delivery_store_id' => $data['delivery_store_id'] ?? null,
             'shipping_address' => json_encode($shippingAddress),
             'payment_reference' => $referenceId,
-            'payment_gateway' => $data['gateway'] ?? 'razorpay',
+            'payment_gateway' => $selectedGateway,
             'created_at' => now(),
             'updated_at' => now(),
         ]);
@@ -156,112 +238,274 @@ class HardwareMarketplaceController
             'order_id' => $orderId,
             'order_number' => $orderNumber,
             'tenant_id' => $tenantId,
+            'reference_id' => $referenceId,
+            'gateway_order_id' => $gatewayOrderId ?: $referenceId,
             'amount_paise' => $totalPayablePaise,
+            'quantity' => $qty,
             'type' => $type,
+            'currency' => (string) ($gwCfg['currency'] ?? 'INR'),
         ], 3600);
-
-        // Fetch platform gateway publishable credentials
-        $gateways = PlatformConfig::all()['gateways'] ?? [];
-        $selectedGateway = $data['gateway'] ?? 'razorpay';
-        $gwCfg = $gateways[$selectedGateway] ?? [];
 
         return ApiResponse::ok([
             'order_id' => $orderId,
             'order_number' => $orderNumber,
             'reference_id' => $referenceId,
+            'gateway_order_id' => $gatewayOrderId ?: $referenceId,
+            'client_secret' => $clientSecret,
+            'payment_url' => $paymentUrl,
             'amount_paise' => $totalPayablePaise,
+            'deposit_paise' => $depositPaise,
+            'quantity' => $qty,
             'product_name' => $product->name,
             'type' => $type,
             'gateway' => $selectedGateway,
             'gateway_key' => $gwCfg['publishable_key'] ?? ($gwCfg['key_id'] ?? ($gwCfg['app_id'] ?? null)),
-            'currency' => 'INR',
+            'currency' => (string) ($gwCfg['currency'] ?? 'INR'),
         ], 201);
     }
 
     /**
-     * Tenant: Confirm hardware payment and lock in order.
+     * Tenant: Confirm hardware payment strictly against Platform Super Admin gateway credentials
+     * (`PlatformConfig::all()['gateways']` via `SaasBillingService::verifyGatewayPayment`).
      */
     public function confirmCheckout(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context required.', 401);
+        }
 
         $data = $request->validate([
             'order_id' => ['required', 'uuid'],
-            'reference_id' => ['required', 'string'],
-            'payment_id' => ['nullable', 'string'],
+            'reference_id' => ['required', 'string', 'max:120'],
+            'payment_id' => ['nullable', 'string', 'max:120'],
+            'signature' => ['nullable', 'string', 'max:255'],
+            'gateway_order_id' => ['nullable', 'string', 'max:120'],
         ]);
 
-        $order = DB::table('selfx_hardware_orders')
+        $orderPreview = DB::table('selfx_hardware_orders')
             ->where('id', $data['order_id'])
             ->where('tenant_id', $tenantId)
             ->first();
 
-        if (! $order) {
+        if (! $orderPreview) {
             return ApiResponse::error('resource.not_found', 'Hardware order not found.', 404);
         }
 
-        $reference = trim((string) ($data['payment_id'] ?? $data['reference_id']));
-        $provider = trim((string) ($order->payment_gateway ?? ''));
-        $store = Store::query()->where('tenant_id', $tenantId)->orderByDesc('is_default')->first();
-        $paid = false;
-        $expectedPaise = max(1, (int) ($order->amount_paise + $order->deposit_paise));
-        if ($store && $provider !== '' && $reference !== '') {
-            try {
-                $verified = app(PaymentGatewayService::class)->verifyPosQrStatus($store, $reference, $provider, $expectedPaise);
-                $paid = ($verified['paid'] ?? false) === true;
-            } catch (\Throwable) {
-                $paid = false;
-            }
+        // Fast idempotent replay return when already confirmed
+        if (in_array((string) $orderPreview->status, ['confirmed', 'active_rental', 'dispatched', 'delivered'], true)) {
+            return ApiResponse::ok([
+                'order_id' => $orderPreview->id,
+                'order_number' => $orderPreview->order_number,
+                'status' => (string) $orderPreview->status,
+                'already_confirmed' => true,
+                'message' => 'Hardware order is already confirmed.',
+            ]);
         }
-        if (! $paid) {
-            AuditLog::write($tenantId, $request->user()?->id, 'hardware.payment_not_verified', $order->order_number);
 
+        if ((string) $orderPreview->status !== 'pending_payment') {
             return ApiResponse::error(
-                'payment.not_verified',
-                'Payment was not verified. The order is not confirmed.',
+                'conflict.invalid_status',
+                "Hardware order cannot be confirmed from status '{$orderPreview->status}'.",
                 422,
             );
         }
 
-        $newStatus = $order->type === 'rent' ? 'active_rental' : 'confirmed';
+        $provider = strtolower(trim((string) ($orderPreview->payment_gateway ?? '')));
+        $paymentId = trim((string) ($data['payment_id'] ?? $data['reference_id']));
+        $signature = trim((string) ($data['signature'] ?? ''));
 
-        DB::table('selfx_hardware_orders')
-            ->where('id', $order->id)
-            ->update([
+        $shipping = is_string($orderPreview->shipping_address ?? null)
+            ? (json_decode((string) $orderPreview->shipping_address, true) ?: [])
+            : [];
+        $cached = Cache::get('selfx_hw_checkout_'.$orderPreview->payment_reference);
+        $cachedArr = is_array($cached) ? $cached : [];
+
+        $expectedPaise = max(1, (int) ($orderPreview->amount_paise + $orderPreview->deposit_paise));
+        $gatewayOrderId = trim((string) (
+            $cachedArr['gateway_order_id']
+            ?? $shipping['gateway_order_id']
+            ?? $data['gateway_order_id']
+            ?? $orderPreview->payment_reference
+            ?? ''
+        ));
+
+        // CRIT-28 / CRIT-30: Strictly verify against Platform Super Admin gateway config (NEVER tenant POS store gateway)
+        $platformGateways = PlatformConfig::all()['gateways'] ?? [];
+        $gwConfig = is_array($platformGateways[$provider] ?? null) ? $platformGateways[$provider] : [];
+
+        $verification = ['ok' => false, 'error' => 'Platform payment gateway is not configured for this provider.'];
+        if ($provider !== '' && $gwConfig !== [] && ($gwConfig['enabled'] ?? true) === true) {
+            $pending = [
+                'tenant_id' => $tenantId,
+                'reference_id' => (string) $orderPreview->payment_reference,
+                'gateway_order_id' => $gatewayOrderId,
+                'amount_paise' => $expectedPaise,
+                'currency' => (string) ($cachedArr['currency'] ?? $gwConfig['currency'] ?? 'INR'),
+            ];
+            $verification = app(SaasBillingService::class)->verifyGatewayPayment(
+                $provider,
+                $gwConfig,
+                $pending,
+                $paymentId,
+                $signature,
+            );
+        }
+
+        if (empty($verification['ok'])) {
+            AuditLog::write($tenantId, $request->user()?->id, 'hardware.payment_not_verified', $orderPreview->order_number);
+
+            return ApiResponse::error(
+                (string) ($verification['code'] ?? 'payment.not_verified'),
+                (string) ($verification['error'] ?? 'Payment was not verified against the platform billing gateway. The order is not confirmed.'),
+                422,
+            );
+        }
+
+        $qty = max(1, (int) ($cachedArr['quantity'] ?? $shipping['quantity'] ?? 1));
+
+        $outcome = DB::transaction(function () use ($orderPreview, $tenantId, $paymentId, $provider, $qty) {
+            $order = DB::table('selfx_hardware_orders')
+                ->where('id', $orderPreview->id)
+                ->where('tenant_id', $tenantId)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $order) {
+                return ['not_found' => true];
+            }
+
+            if (in_array((string) $order->status, ['confirmed', 'active_rental', 'dispatched', 'delivered'], true)) {
+                return [
+                    'already_confirmed' => true,
+                    'status' => (string) $order->status,
+                    'order' => $order,
+                ];
+            }
+
+            if ((string) $order->status !== 'pending_payment') {
+                return [
+                    'invalid_status' => (string) $order->status,
+                ];
+            }
+
+            // Lock hardware product row & decrement stock_qty safely
+            $product = DB::table('selfx_hardware_products')
+                ->where('id', $order->hardware_product_id)
+                ->lockForUpdate()
+                ->first();
+            if ($product) {
+                $nextStock = max(0, ((int) $product->stock_qty) - $qty);
+                DB::table('selfx_hardware_products')
+                    ->where('id', $product->id)
+                    ->update([
+                        'stock_qty' => $nextStock,
+                        'updated_at' => now(),
+                    ]);
+            }
+
+            $newStatus = $order->type === 'rent' ? 'active_rental' : 'confirmed';
+
+            DB::table('selfx_hardware_orders')
+                ->where('id', $order->id)
+                ->update([
+                    'status' => $newStatus,
+                    'payment_reference' => $paymentId,
+                    'updated_at' => now(),
+                ]);
+
+            // Create GST-split billing invoice with subscription_id = null (never a fake random UUID)
+            $totalPaise = (int) ($order->amount_paise + $order->deposit_paise);
+            $subtotalPaise = (int) round($totalPaise * 100 / 118);
+            $taxPaise = max(0, $totalPaise - $subtotalPaise);
+
+            $tenantGstin = DB::table('tenants')->where('id', $tenantId)->value('gstin');
+            $platformGstin = Schema::hasTable('platform_settings')
+                ? DB::table('platform_settings')->value('gstin')
+                : null;
+            $tState = (is_string($tenantGstin) && strlen(trim($tenantGstin)) >= 2) ? substr(trim($tenantGstin), 0, 2) : null;
+            $pState = (is_string($platformGstin) && strlen(trim($platformGstin)) >= 2) ? substr(trim($platformGstin), 0, 2) : null;
+            $isInterState = $tState !== null && $pState !== null && $tState !== $pState;
+
+            $cgstPaise = $isInterState ? 0 : intdiv($taxPaise, 2);
+            $sgstPaise = $isInterState ? 0 : ($taxPaise - $cgstPaise);
+            $igstPaise = $isInterState ? $taxPaise : 0;
+
+            $invoiceNumber = 'INV-HW-'.date('Ymd').'-'.strtoupper(Str::random(6));
+            $now = now();
+            $invoiceRow = [
+                'id' => (string) Str::uuid7(),
+                'tenant_id' => $tenantId,
+                'subscription_id' => null,
+                'number' => $invoiceNumber,
+                'status' => 'paid',
+                'subtotal_paise' => $subtotalPaise,
+                'cgst_paise' => $cgstPaise,
+                'sgst_paise' => $sgstPaise,
+                'total_paise' => $totalPaise,
+                'period_start' => $now,
+                'period_end' => $now->copy()->addMonth(),
+                'specimen' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+            if (Schema::hasColumn('billing_invoices', 'igst_paise')) {
+                $invoiceRow['igst_paise'] = $igstPaise;
+            }
+            if (Schema::hasColumn('billing_invoices', 'tax_paise')) {
+                $invoiceRow['tax_paise'] = $taxPaise;
+            }
+            if (Schema::hasColumn('billing_invoices', 'payment_gateway')) {
+                $invoiceRow['payment_gateway'] = $provider;
+            }
+            if (Schema::hasColumn('billing_invoices', 'payment_reference')) {
+                $invoiceRow['payment_reference'] = $paymentId;
+            }
+            if (Schema::hasColumn('billing_invoices', 'issued_at')) {
+                $invoiceRow['issued_at'] = $now;
+            }
+            if (Schema::hasColumn('billing_invoices', 'paid_at')) {
+                $invoiceRow['paid_at'] = $now;
+            }
+            if (Schema::hasColumn('billing_invoices', 'title')) {
+                $invoiceRow['title'] = 'SelfX Hardware Order '.$order->order_number;
+            }
+
+            DB::table('billing_invoices')->insert($invoiceRow);
+
+            return [
+                'already_confirmed' => false,
                 'status' => $newStatus,
-                'payment_reference' => $reference,
-                'updated_at' => now(),
-            ]);
+                'invoice_number' => $invoiceNumber,
+                'order' => $order,
+            ];
+        });
 
-        // Create billing invoice entry for tenant records
-        $totalPaise = (int) ($order->amount_paise + $order->deposit_paise);
-        $subId = DB::table('subscriptions')->where('tenant_id', $tenantId)->value('id') ?: (string) Str::uuid7();
-        $invoiceNumber = 'INV-HW-'.date('Ymd').'-'.strtoupper(Str::random(6));
+        if (! empty($outcome['not_found'])) {
+            return ApiResponse::error('resource.not_found', 'Hardware order not found.', 404);
+        }
+        if (! empty($outcome['invalid_status'])) {
+            return ApiResponse::error(
+                'conflict.invalid_status',
+                "Hardware order cannot be confirmed from status '{$outcome['invalid_status']}'.",
+                422,
+            );
+        }
 
-        DB::table('billing_invoices')->insert([
-            'id' => (string) Str::uuid7(),
-            'tenant_id' => $tenantId,
-            'subscription_id' => (string) Str::uuid7(), // dedicated hardware billing ref to guarantee uniqueness
-            'number' => $invoiceNumber,
-            'status' => 'paid',
-            'subtotal_paise' => $totalPaise,
-            'cgst_paise' => 0,
-            'sgst_paise' => 0,
-            'total_paise' => $totalPaise,
-            'period_start' => now(),
-            'period_end' => now()->addMonth(),
-            'specimen' => false,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        AuditLog::write($tenantId, $request->user()?->id, 'hardware.order_confirmed', $order->order_number);
+        if (empty($outcome['already_confirmed'])) {
+            Cache::forget('selfx_hw_checkout_'.$orderPreview->payment_reference);
+            AuditLog::write($tenantId, $request->user()?->id, 'hardware.order_confirmed', $orderPreview->order_number);
+        }
 
         return ApiResponse::ok([
-            'order_id' => $order->id,
-            'order_number' => $order->order_number,
-            'status' => $newStatus,
-            'message' => 'Hardware order confirmed successfully! Dispatch preparation has started.',
+            'order_id' => $orderPreview->id,
+            'order_number' => $orderPreview->order_number,
+            'status' => $outcome['status'],
+            'already_confirmed' => (bool) ($outcome['already_confirmed'] ?? false),
+            'invoice_number' => $outcome['invoice_number'] ?? null,
+            'message' => ! empty($outcome['already_confirmed'])
+                ? 'Hardware order is already confirmed.'
+                : 'Hardware order confirmed successfully! Dispatch preparation has started.',
         ]);
     }
 
@@ -270,7 +514,10 @@ class HardwareMarketplaceController
      */
     public function bookDemo(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context required.', 401);
+        }
 
         $data = $request->validate([
             'hardware_product_id' => ['required', 'uuid'],
@@ -331,7 +578,10 @@ class HardwareMarketplaceController
      */
     public function myDevices(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context required.', 401);
+        }
 
         $orders = DB::table('selfx_hardware_orders')
             ->join('selfx_hardware_products', 'selfx_hardware_orders.hardware_product_id', '=', 'selfx_hardware_products.id')
@@ -362,7 +612,10 @@ class HardwareMarketplaceController
      */
     public function submitRma(Request $request): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant context required.', 401);
+        }
 
         $data = $request->validate([
             'original_order_id' => ['required', 'uuid'],
@@ -380,6 +633,10 @@ class HardwareMarketplaceController
 
         if (! $origOrder) {
             return ApiResponse::error('resource.not_found', 'Original hardware order not found.', 404);
+        }
+
+        if (in_array((string) $origOrder->status, ['pending_payment', 'cancelled'], true)) {
+            return ApiResponse::error('conflict.invalid_status', 'Cannot submit an RMA claim for an unpaid or cancelled hardware order.', 422);
         }
 
         $rmaNumber = 'RMA-'.strtoupper(Str::random(7));
@@ -419,5 +676,15 @@ class HardwareMarketplaceController
             'status' => 'replacement_approved',
             'message' => "RMA request submitted successfully ({$rmaNumber}). SelfX logistics will coordinate device replacement/pickup.",
         ], 201);
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        return (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
     }
 }

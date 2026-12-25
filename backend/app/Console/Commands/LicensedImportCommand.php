@@ -11,9 +11,9 @@ use Illuminate\Support\Facades\Schema;
  * Licensed Edition Tenant Importer & Automated Parity Verifier (W7.2 — Option A).
  *
  * Imports an archive created by `tenant:export-licensed` into a dedicated single-client
- * database and verifies:
+ * database in FK-safe topological order and verifies:
  *  1. SHA-256 archive payload integrity (blocks tampered/corrupt dumps)
- *  2. 100% exact per-table row-count parity
+ *  2. 100% exact per-table row-count parity across all discovered tenant & lookup tables
  *  3. Exact `SUM(stock_ledger_entries.qty_delta)` & `SUM(stock_balances.on_hand)` parity
  *  4. Exact `SUM(sales.total_paise)` financial parity
  */
@@ -24,6 +24,25 @@ class LicensedImportCommand extends Command
         {--verify-only : Skip writes and only verify existing database parity against archive manifest}';
 
     protected $description = 'Import a SaaS tenant export archive into a Licensed Edition database with 100% row-count and stock-ledger parity verification';
+
+    /**
+     * Explicit allowlist of shared tables residing in PostgreSQL's `catalog.*` schema
+     * (stored as `catalog_*` on SQLite). Public-schema tables starting with `catalog_`
+     * such as `catalog_subscriptions` and `catalog_sync_runs` must NOT be rewritten.
+     *
+     * @var list<string>
+     */
+    public const CATALOG_SCHEMA_TABLES = [
+        'tax_classes',
+        'categories',
+        'brands',
+        'products',
+        'identifiers',
+        'product_versions',
+        'import_batches',
+        'import_rows',
+        'external_sources',
+    ];
 
     public function handle(TenantContext $context): int
     {
@@ -65,7 +84,12 @@ class LicensedImportCommand extends Command
 
                 try {
                     DB::transaction(function () use ($tablesData, $driver): void {
-                        foreach ($tablesData as $rawTable => $rows) {
+                        if ($driver === 'pgsql') {
+                            DB::statement('SET CONSTRAINTS ALL DEFERRED');
+                        }
+
+                        foreach ($this->resolveImportOrder($tablesData, $driver) as $rawTable) {
+                            $rows = $tablesData[$rawTable] ?? [];
                             $table = $this->resolveTargetTable((string) $rawTable, $driver);
                             if (! is_array($rows) || $rows === [] || ! Schema::hasTable($table)) {
                                 continue;
@@ -114,12 +138,12 @@ class LicensedImportCommand extends Command
                 if ($table === 'tenants') {
                     $actual = DB::table('tenants')->where('id', $tenantId)->count();
                 } elseif ($table === 'users') {
-                    $expectedIds = array_values(array_filter(array_map(fn ($r) => $r['id'] ?? null, $tablesData['users'] ?? [])));
+                    $expectedIds = array_values(array_filter(array_map(static fn ($r) => is_array($r) ? ($r['id'] ?? null) : null, $tablesData['users'] ?? [])));
                     $actual = $expectedIds === [] ? 0 : DB::table('users')->whereIn('id', $expectedIds)->count();
                 } elseif (Schema::hasColumn($table, 'tenant_id')) {
                     $actual = DB::table($table)->where('tenant_id', $tenantId)->count();
                 } else {
-                    $expectedIds = array_values(array_filter(array_map(fn ($r) => $r['id'] ?? null, $tablesData[$rawTable] ?? [])));
+                    $expectedIds = array_values(array_filter(array_map(static fn ($r) => is_array($r) ? ($r['id'] ?? null) : null, $tablesData[$rawTable] ?? [])));
                     $actual = ($expectedIds === [] || ! Schema::hasColumn($table, 'id'))
                         ? (int) $expectedCount
                         : DB::table($table)->whereIn('id', $expectedIds)->count();
@@ -179,13 +203,61 @@ class LicensedImportCommand extends Command
         return self::SUCCESS;
     }
 
-    private function resolveTargetTable(string $table, string $driver): string
+    /**
+     * Order archive keys in FK-safe topological order: core lookup tables, `tenants`, `users`,
+     * shared `catalog.*` schema tables, dynamically discovered tenant/child tables, then any extra keys.
+     *
+     * @param  array<string, mixed>  $tablesData
+     * @return list<string>
+     */
+    public function resolveImportOrder(array $tablesData, string $driver): array
+    {
+        $catalogTables = [];
+        foreach (self::CATALOG_SCHEMA_TABLES as $suffix) {
+            $catalogTables[] = 'catalog_'.$suffix;
+            $catalogTables[] = 'catalog.'.$suffix;
+        }
+
+        $priority = array_values(array_unique(array_merge(
+            TenantExportLicensedCommand::CORE_LOOKUP_TABLES,
+            ['tenants', 'users'],
+            $catalogTables,
+            TenantExportLicensedCommand::discoverExportTables(),
+        )));
+
+        $ordered = [];
+        $seen = [];
+        foreach ($priority as $candidate) {
+            if (array_key_exists($candidate, $tablesData) && ! isset($seen[$candidate])) {
+                $ordered[] = $candidate;
+                $seen[$candidate] = true;
+            }
+        }
+
+        foreach (array_keys($tablesData) as $rawKey) {
+            $key = (string) $rawKey;
+            if (! isset($seen[$key])) {
+                $ordered[] = $key;
+                $seen[$key] = true;
+            }
+        }
+
+        return $ordered;
+    }
+
+    public function resolveTargetTable(string $table, string $driver): string
     {
         if ($driver === 'pgsql' && str_starts_with($table, 'catalog_')) {
-            return 'catalog.'.substr($table, strlen('catalog_'));
+            $suffix = substr($table, strlen('catalog_'));
+            if (in_array($suffix, self::CATALOG_SCHEMA_TABLES, true)) {
+                return 'catalog.'.$suffix;
+            }
         }
         if ($driver !== 'pgsql' && str_starts_with($table, 'catalog.')) {
-            return 'catalog_'.substr($table, strlen('catalog.'));
+            $suffix = substr($table, strlen('catalog.'));
+            if (in_array($suffix, self::CATALOG_SCHEMA_TABLES, true)) {
+                return 'catalog_'.$suffix;
+            }
         }
 
         return $table;

@@ -152,33 +152,85 @@ async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<{ headers: string[]
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   const entries: Record<string, Uint8Array> = {};
-  let offset = 0;
 
-  while (offset + 30 <= bytes.length) {
-    const sig = view.getUint32(offset, true);
-    if (sig !== 0x04034b50) break;
-    const compression = view.getUint16(offset + 8, true);
-    const compSize = view.getUint32(offset + 18, true);
-    const nameLen = view.getUint16(offset + 26, true);
-    const extraLen = view.getUint16(offset + 28, true);
-    const nameBytes = bytes.subarray(offset + 30, offset + 30 + nameLen);
-    const fileName = new TextDecoder().decode(nameBytes);
-    const dataStart = offset + 30 + nameLen + extraLen;
-    const compData = bytes.subarray(dataStart, dataStart + compSize);
-
-    if (fileName === "xl/sharedStrings.xml" || fileName === "xl/worksheets/sheet1.xml") {
-      if (compression === 0) {
-        entries[fileName] = compData;
-      } else if (compression === 8 && typeof DecompressionStream !== "undefined") {
-        const ds = new DecompressionStream("deflate-raw");
-        const writer = ds.writable.getWriter();
-        void writer.write(compData);
-        void writer.close();
-        const decompressed = await new Response(ds.readable).arrayBuffer();
-        entries[fileName] = new Uint8Array(decompressed);
-      }
+  const extractEntry = async (
+    fileName: string,
+    compression: number,
+    compData: Uint8Array,
+  ): Promise<void> => {
+    if (fileName !== "xl/sharedStrings.xml" && fileName !== "xl/worksheets/sheet1.xml") {
+      return;
     }
-    offset = dataStart + compSize;
+    if (compression === 0) {
+      entries[fileName] = compData;
+    } else if (compression === 8 && typeof DecompressionStream !== "undefined") {
+      const ds = new DecompressionStream("deflate-raw");
+      const writer = ds.writable.getWriter();
+      void writer.write(compData as BufferSource);
+      void writer.close();
+      const decompressed = await new Response(ds.readable).arrayBuffer();
+      entries[fileName] = new Uint8Array(decompressed);
+    }
+  };
+
+  // Parse ZIP End-of-Central-Directory (EOCD) + Central Directory first so XLSX files using
+  // general-purpose bit 3 data descriptors (local compSize = 0) extract reliably.
+  let eocdOffset = -1;
+  const minEocd = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minEocd; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    const cdSize = view.getUint32(eocdOffset + 12, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    const cdEnd = Math.min(bytes.length, cdOffset + cdSize);
+    let pos = cdOffset;
+
+    while (pos + 46 <= cdEnd) {
+      if (view.getUint32(pos, true) !== 0x02014b50) break;
+      const compression = view.getUint16(pos + 10, true);
+      const compSize = view.getUint32(pos + 20, true);
+      const nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true);
+      const commentLen = view.getUint16(pos + 32, true);
+      const localHeaderOffset = view.getUint32(pos + 42, true);
+      const fileName = new TextDecoder().decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+
+      if (
+        (fileName === "xl/sharedStrings.xml" || fileName === "xl/worksheets/sheet1.xml") &&
+        localHeaderOffset + 30 <= bytes.length &&
+        view.getUint32(localHeaderOffset, true) === 0x04034b50
+      ) {
+        const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+        const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+        if (dataStart + compSize <= bytes.length) {
+          await extractEntry(fileName, compression, bytes.subarray(dataStart, dataStart + compSize));
+        }
+      }
+
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+  } else {
+    let offset = 0;
+    while (offset + 30 <= bytes.length) {
+      const sig = view.getUint32(offset, true);
+      if (sig !== 0x04034b50) break;
+      const compression = view.getUint16(offset + 8, true);
+      const compSize = view.getUint32(offset + 18, true);
+      const nameLen = view.getUint16(offset + 26, true);
+      const extraLen = view.getUint16(offset + 28, true);
+      const nameBytes = bytes.subarray(offset + 30, offset + 30 + nameLen);
+      const fileName = new TextDecoder().decode(nameBytes);
+      const dataStart = offset + 30 + nameLen + extraLen;
+      const compData = bytes.subarray(dataStart, dataStart + compSize);
+      await extractEntry(fileName, compression, compData);
+      offset = dataStart + compSize;
+    }
   }
 
   const decoder = new TextDecoder();
@@ -692,8 +744,13 @@ export default function CatalogPage() {
   }
 
   function buildMappedRows(): Record<string, any>[] {
+    if (importMode === "file") {
+      if (!uploadedFileName || parsedRecords.length === 0) {
+        return [];
+      }
+    }
     const sourceRecords =
-      importMode === "file" && parsedRecords.length > 0
+      importMode === "file"
         ? parsedRecords
         : parseCsvText(csv).rows;
 
@@ -720,6 +777,14 @@ export default function CatalogPage() {
   }
 
   async function runImport(commit: boolean) {
+    if (importMode === "file" && (!uploadedFileName || parsedRecords.length === 0)) {
+      notify.error("Select a CSV, XLSX, or JSON file before running a dry-run or commit.");
+      return;
+    }
+    if (importMode === "paste" && !csv.trim()) {
+      notify.error("Paste CSV rows before running an import.");
+      return;
+    }
     setImporting(true);
     setImportReport(null);
     try {
@@ -1622,26 +1687,26 @@ function CatalogIntegrationDetailView({
 
   // Real Catalog Ingestion Settings
   const [endpoint, setEndpoint] = useState(source.config?.endpoint || "");
-  const [apiKey, setApiKey] = useState("");
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [apiSecret, setApiSecret] = useState(source.config?.api_secret || "");
   const [userAgent, setUserAgent] = useState(source.config?.user_agent || "");
   const [licenceNote, setLicenceNote] = useState(source.licence_note || meta.defaultLicense);
   const [rateLimitRpm, setRateLimitRpm] = useState(source.config?.rate_limit_rpm || 60);
 
-  // Ingestion & Resolution Rules
-  const [realtimeLookup, setRealtimeLookup] = useState(source.config?.realtime_lookup ?? true);
-  const [cronSync, setCronSync] = useState(source.config?.cron_sync || "off");
-  const [autoPublish, setAutoPublish] = useState(source.config?.auto_publish ?? true);
-  const [conflictPolicy, setConflictPolicy] = useState(source.config?.conflict_policy || "enrich_missing");
-  const [qualityThreshold, setQualityThreshold] = useState(source.config?.quality_threshold ?? 75);
-  const [batchChunkSize, setBatchChunkSize] = useState(source.config?.batch_chunk_size ?? 50);
+  // Ingestion & Resolution Rules (hydrated from source.config)
+  const [realtimeLookup, setRealtimeLookup] = useState<boolean>(source.config?.realtime_lookup ?? true);
+  const [cronSync, setCronSync] = useState<string>(String(source.config?.cron_sync || "off"));
+  const [autoPublish, setAutoPublish] = useState<boolean>(source.config?.auto_publish ?? false);
+  const [conflictPolicy, setConflictPolicy] = useState<string>(String(source.config?.conflict_policy || "enrich_missing"));
+  const [qualityThreshold, setQualityThreshold] = useState<number>(Number(source.config?.quality_threshold ?? 75));
+  const [batchChunkSize, setBatchChunkSize] = useState<number>(Number(source.config?.batch_chunk_size ?? 50));
 
   // Taxonomy & Classification Rules
-  const [autoMapCategories, setAutoMapCategories] = useState(source.config?.auto_map_categories ?? true);
-  const [autoCreateBrands, setAutoCreateBrands] = useState(source.config?.auto_create_brands ?? true);
-  const [inferHsnTax, setInferHsnTax] = useState(source.config?.infer_hsn_tax ?? true);
-  const [ingestImages, setIngestImages] = useState(source.config?.ingest_images ?? true);
-  const [ingestNutrition, setIngestNutrition] = useState(source.config?.ingest_nutrition ?? true);
+  const [autoMapCategories, setAutoMapCategories] = useState<boolean>(source.config?.auto_map_categories ?? true);
+  const [autoCreateBrands, setAutoCreateBrands] = useState<boolean>(source.config?.auto_create_brands ?? true);
+  const [inferHsnTax, setInferHsnTax] = useState<boolean>(source.config?.infer_hsn_tax ?? true);
+  const [ingestImages, setIngestImages] = useState<boolean>(source.config?.ingest_images ?? true);
+  const [ingestNutrition, setIngestNutrition] = useState<boolean>(source.config?.ingest_nutrition ?? true);
 
   // Show/Hide Secret
   const [showSecret, setShowSecret] = useState(false);
@@ -1768,7 +1833,44 @@ function CatalogIntegrationDetailView({
 
   function setField(key: string, value: any) {
     setSchemaConfig((prev) => ({ ...prev, [key]: value }));
+    if (key === "realtime_lookup") setRealtimeLookup(Boolean(value));
+    else if (key === "cron_sync") setCronSync(String(value || "off"));
+    else if (key === "auto_publish") setAutoPublish(Boolean(value));
+    else if (key === "conflict_policy") setConflictPolicy(String(value || "enrich_missing"));
+    else if (key === "quality_threshold") setQualityThreshold(Number(value) || 75);
+    else if (key === "batch_chunk_size") setBatchChunkSize(Number(value) || 50);
+    else if (key === "auto_map_categories") setAutoMapCategories(Boolean(value));
+    else if (key === "auto_create_brands") setAutoCreateBrands(Boolean(value));
+    else if (key === "infer_hsn_tax") setInferHsnTax(Boolean(value));
+    else if (key === "ingest_images") setIngestImages(Boolean(value));
+    else if (key === "ingest_nutrition") setIngestNutrition(Boolean(value));
   }
+
+  useEffect(() => {
+    const cfg = source.config ?? {};
+    setEnabled(source.is_enabled);
+    setLicenceNote(source.licence_note || meta.defaultLicense);
+    setRealtimeLookup(Boolean(cfg.realtime_lookup ?? true));
+    setCronSync(String(cfg.cron_sync || "off"));
+    setAutoPublish(Boolean(cfg.auto_publish ?? false));
+    setConflictPolicy(String(cfg.conflict_policy || "enrich_missing"));
+    setQualityThreshold(Number(cfg.quality_threshold ?? 75));
+    setBatchChunkSize(Number(cfg.batch_chunk_size ?? 50));
+    setAutoMapCategories(Boolean(cfg.auto_map_categories ?? true));
+    setAutoCreateBrands(Boolean(cfg.auto_create_brands ?? true));
+    setInferHsnTax(Boolean(cfg.infer_hsn_tax ?? true));
+    setIngestImages(Boolean(cfg.ingest_images ?? true));
+    setIngestNutrition(Boolean(cfg.ingest_nutrition ?? true));
+    setSecretValues({});
+    const nextSchema: Record<string, any> = { ...cfg };
+    for (const f of schema?.fields ?? []) {
+      if (f.type === "secret") continue;
+      if (nextSchema[f.key] === undefined && f.default !== undefined) {
+        nextSchema[f.key] = f.default;
+      }
+    }
+    setSchemaConfig(nextSchema);
+  }, [source, meta.defaultLicense, schema?.fields]);
 
   function handleSaveAll() {
     const allowedKeys = new Set((schema?.fields ?? []).map((f) => f.key));
@@ -1778,10 +1880,28 @@ function CatalogIntegrationDetailView({
         cleaned[k] = v;
       }
     }
-    if (apiKey.trim() !== "") {
-      cleaned.api_key = apiKey.trim();
+
+    // CRIT-25: Always serialize all 11 sync, mapping, and rule settings into source.config
+    cleaned.realtime_lookup = Boolean(realtimeLookup);
+    cleaned.cron_sync = cronSync;
+    cleaned.auto_publish = Boolean(autoPublish);
+    cleaned.conflict_policy = conflictPolicy;
+    cleaned.quality_threshold = Number(qualityThreshold);
+    cleaned.batch_chunk_size = Number(batchChunkSize);
+    cleaned.auto_map_categories = Boolean(autoMapCategories);
+    cleaned.auto_create_brands = Boolean(autoCreateBrands);
+    cleaned.infer_hsn_tax = Boolean(inferHsnTax);
+    cleaned.ingest_images = Boolean(ingestImages);
+    cleaned.ingest_nutrition = Boolean(ingestNutrition);
+
+    // Per-key secret serialization (never share a single apiKey across multiple secret fields)
+    for (const [secretKey, rawVal] of Object.entries(secretValues)) {
+      const trimmed = rawVal.trim();
+      if (trimmed !== "") {
+        cleaned[secretKey] = trimmed;
+      }
     }
-    if (apiSecret.trim() !== "") {
+    if (apiSecret.trim() !== "" && !cleaned.api_secret) {
       cleaned.api_secret = apiSecret.trim();
     }
     onSave(licenceNote, cleaned, enabled);
@@ -2203,8 +2323,10 @@ function CatalogIntegrationDetailView({
                       {field.type === "secret" ? (
                         <input
                           type="password"
-                          value={apiKey}
-                          onChange={(e) => setApiKey(e.target.value)}
+                          value={secretValues[field.key] ?? ""}
+                          onChange={(e) =>
+                            setSecretValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
                           placeholder={source.has_api_key ? "•••••••••••••••• (saved — leave blank to keep)" : (field.placeholder ?? "")}
                           className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-mono text-slate-900 outline-none focus:border-accent"
                         />

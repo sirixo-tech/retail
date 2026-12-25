@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class DispatchMarketingCampaignJob implements ShouldQueue
@@ -39,6 +40,15 @@ class DispatchMarketingCampaignJob implements ShouldQueue
     public function handle(MarketingDispatchService $service, TenantContext $tenantContext): void
     {
         $tenantContext->actingAsTenant($this->tenantId, function () use ($service): void {
+            $campaign = DB::table('marketing_campaigns')
+                ->where('id', $this->campaignId)
+                ->where('tenant_id', $this->tenantId)
+                ->first(['id', 'status']);
+
+            if (! $campaign || (string) $campaign->status === 'sent') {
+                return;
+            }
+
             $service->dispatchCampaign($this->tenantId, $this->campaignId);
         });
     }
@@ -51,5 +61,19 @@ class DispatchMarketingCampaignJob implements ShouldQueue
             'error' => $e->getMessage(),
             'exception' => $e::class,
         ]);
+
+        try {
+            app(TenantContext::class)->actingAsTenant($this->tenantId, function (): void {
+                DB::table('marketing_campaigns')
+                    ->where('id', $this->campaignId)
+                    ->where('tenant_id', $this->tenantId)
+                    ->whereIn('status', ['queued', 'sending'])
+                    ->update([
+                        'status' => 'failed',
+                        'updated_at' => now(),
+                    ]);
+            });
+        } catch (\Throwable) {
+        }
     }
 }

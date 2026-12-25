@@ -21,11 +21,12 @@ export interface DeveloperGuideStep {
   step: number;
   title: string;
   description: string;
+  notes?: string;
   method: string;
   path: string;
   full_url: string;
-  operation_id: string;
-  tag: string;
+  operation_id: string | null;
+  tag: string | null;
   verified: boolean;
 }
 
@@ -40,13 +41,16 @@ export interface DeveloperGuide {
   category: string;
   name: string;
   short_description: string;
+  summary?: string;
   icon: string;
   auth_scheme: string;
+  auth_mode?: string;
   auth_header: string;
   auth_notes: string;
   required_headers: DeveloperGuideHeader[];
   steps: DeveloperGuideStep[];
   related_groups: DeveloperGuideRelatedGroup[];
+  best_practices?: string[];
 }
 
 export interface DeveloperApiGroup {
@@ -59,9 +63,11 @@ export interface DeveloperApiGroup {
 }
 
 export interface DeveloperAuthScheme {
+  id?: string;
   name: string;
   header: string;
   audience: string;
+  used_by?: string[];
   notes: string;
 }
 
@@ -72,6 +78,7 @@ export interface DeveloperConventionHeader {
 }
 
 export interface DeveloperRateLimit {
+  bucket?: string;
   scope: string;
   limit: string;
 }
@@ -81,19 +88,32 @@ export interface DeveloperPaginationParam {
   description: string;
 }
 
+export interface DeveloperPaginationConfig {
+  page_param?: string;
+  per_page_param?: string;
+  updated_since_param?: string;
+  delta_sync_endpoint?: string;
+  delta_meta_fields?: string[];
+  notes?: string;
+  params?: DeveloperPaginationParam[];
+}
+
 export interface DeveloperConventions {
   auth_schemes: DeveloperAuthScheme[];
   headers: DeveloperConventionHeader[];
   response_envelope: {
-    success_example: string;
-    error_example: string;
+    description?: string;
+    success_example: string | Record<string, unknown>;
+    error_example: string | Record<string, unknown>;
   };
   rate_limits: DeveloperRateLimit[];
-  pagination_and_sync?: DeveloperPaginationParam[];
+  pagination_and_sync?: DeveloperPaginationParam[] | DeveloperPaginationConfig;
   webhooks: {
     signature_header: string;
     algorithm: string;
+    registration_endpoint?: string;
     notes: string;
+    verification_steps?: string[];
   };
 }
 

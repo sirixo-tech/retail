@@ -103,8 +103,8 @@ class DispatchPushCampaignJob implements ShouldQueue
                 }
             }
 
-            // 2. Unify `global_shopper_push_tokens` (`user_app` shoppers) for `customers` or `all` audiences
-            $includeGlobalShoppers = in_array($audience, ['all', 'customers'], true)
+            // 2. Unify `global_shopper_push_tokens` (`user_app` shoppers) for `customers`, `segment`, or `all` audiences
+            $includeGlobalShoppers = in_array($audience, ['all', 'customers', 'segment'], true)
                 && ($tenantId !== null || in_array($topic, ['', 'all', 'customers', 'promotions', 'order_updates'], true));
 
             if (
@@ -244,13 +244,8 @@ class DispatchPushCampaignJob implements ShouldQueue
             return true;
         }
 
-        if ($audience === 'customers') {
+        if ($audience === 'customers' || $audience === 'segment') {
             return $appType === 'customer' || ! empty($customerId);
-        }
-
-        if ($audience === 'pos') {
-            return $appType === 'pos'
-                || ($appType === '' && (in_array('pos_orders', $topics, true) || in_array('new_online_order', $topics, true)));
         }
 
         if ($audience === 'drivers') {
@@ -262,7 +257,28 @@ class DispatchPushCampaignJob implements ShouldQueue
                 ));
         }
 
-        return true;
+        if (in_array($audience, ['pos', 'staff', 'store'], true)) {
+            $isDriver = $appType === 'driver'
+                || ($appType === '' && ! empty($userId) && (
+                    in_array('driver_orders', $topics, true)
+                    || in_array('driver_chat', $topics, true)
+                    || in_array('fleet_trips', $topics, true)
+                ));
+            if ($isDriver || $appType === 'customer' || ! empty($customerId)) {
+                return false;
+            }
+
+            return in_array($appType, ['pos', 'staff', 'store'], true)
+                || ($appType === '' && (
+                    in_array('pos_orders', $topics, true)
+                    || in_array('new_online_order', $topics, true)
+                    || in_array('staff', $topics, true)
+                    || in_array('staff_alerts', $topics, true)
+                    || ! empty($userId)
+                ));
+        }
+
+        return false;
     }
 
     /**
@@ -312,25 +328,27 @@ class DispatchPushCampaignJob implements ShouldQueue
             return [];
         }
 
-        return DB::table('global_shoppers')
-            ->whereNull('deleted_at')
-            ->where(function ($q) use ($phones, $emails): void {
-                $has = false;
-                if ($phones !== []) {
-                    $q->whereIn('phone_e164', $phones);
-                    $has = true;
-                }
-                if ($emails !== []) {
-                    foreach ($emails as $em) {
-                        $has ? $q->orWhereRaw('LOWER(email) = ?', [$em]) : $q->whereRaw('LOWER(email) = ?', [$em]);
-                        $has = true;
-                    }
-                }
-            })
-            ->pluck('id')
-            ->map(static fn ($id): string => (string) $id)
-            ->values()
-            ->all();
+        $idSet = [];
+        foreach (array_chunk($phones, 1000) as $phoneChunk) {
+            $ids = DB::table('global_shoppers')
+                ->whereNull('deleted_at')
+                ->whereIn('phone_e164', $phoneChunk)
+                ->pluck('id');
+            foreach ($ids as $sid) {
+                $idSet[(string) $sid] = true;
+            }
+        }
+        foreach (array_chunk($emails, 1000) as $emailChunk) {
+            $ids = DB::table('global_shoppers')
+                ->whereNull('deleted_at')
+                ->whereIn(DB::raw('LOWER(email)'), $emailChunk)
+                ->pluck('id');
+            foreach ($ids as $sid) {
+                $idSet[(string) $sid] = true;
+            }
+        }
+
+        return array_keys($idSet);
     }
 
     public function failed(Throwable $e): void

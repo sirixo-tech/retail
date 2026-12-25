@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\PlatformConfig;
 use Database\Seeders\MarketingSuiteSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -201,23 +202,29 @@ class MarketingAndHardwareTest extends TestCase
         $refId = $buyRes->json('data.reference_id');
         $this->assertNotEmpty($orderId);
 
-        // 3. Configure store Razorpay gateway & verify real server-side payment confirmation
-        $this->putJson('/api/v1/gateways/razorpay/credentials', [
-            'mode' => 'test',
-            'key_id' => 'rzp_test_hw_123',
-            'key_secret' => 'rzp_secret_hw_123',
-        ])->assertOk();
-        $this->patchJson('/api/v1/gateways/razorpay', [
-            'status' => 'active',
-            'mode' => 'test',
-        ])->assertOk();
-        $expectedTotalPaise = (int) ($buyRes->json('data.amount_paise') ?? 0) + (int) ($buyRes->json('data.deposit_paise') ?? 0);
+        // 3. Configure Platform Super Admin Razorpay gateway (NEVER tenant retail POS gateway) & verify confirmation
+        $platformKeySecret = 'rzp_platform_secret_hw_123';
+        PlatformConfig::put([
+            'gateways' => [
+                'razorpay' => [
+                    'enabled' => true,
+                    'mode' => 'test',
+                    'key_id' => 'rzp_test_platform_hw_123',
+                    'key_secret' => $platformKeySecret,
+                ],
+            ],
+        ]);
+        $gatewayOrderId = (string) ($buyRes->json('data.gateway_order_id') ?? $refId);
+        $expectedTotalPaise = (int) ($buyRes->json('data.amount_paise') ?? 0);
+        $paymentId = 'pay_rzp_mock_123';
+        $signature = hash_hmac('sha256', $gatewayOrderId.'|'.$paymentId, $platformKeySecret);
+
         Http::fake([
-            'https://api.razorpay.com/*' => Http::response([
-                'id' => 'pay_rzp_mock_123',
-                'status' => 'paid',
+            'https://api.razorpay.com/v1/payments/*' => Http::response([
+                'id' => $paymentId,
+                'order_id' => $gatewayOrderId,
+                'status' => 'captured',
                 'amount' => max(100, $expectedTotalPaise),
-                'amount_paid' => max(100, $expectedTotalPaise),
             ], 200),
         ]);
 
@@ -225,7 +232,8 @@ class MarketingAndHardwareTest extends TestCase
         $confirmRes = $this->postJson('/api/v1/tenant/hardware/confirm', [
             'order_id' => $orderId,
             'reference_id' => $refId,
-            'payment_id' => 'pay_rzp_mock_123',
+            'payment_id' => $paymentId,
+            'signature' => $signature,
         ])->assertOk();
 
         $this->assertEquals('confirmed', $confirmRes->json('data.status'));

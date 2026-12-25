@@ -8,6 +8,7 @@ use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Support\Tenancy\TenantContext;
 use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -108,7 +109,7 @@ class MarketingDispatchService
     /**
      * Execute full personalized dispatch for a campaign and record per-recipient logs.
      *
-     * @return array{sent: int, failed: int, skipped: int, target_count: int, status: string}
+     * @return array{sent: int, failed: int, skipped: int, skipped_suppressed: int, target_count: int, status: string}
      */
     public function dispatchCampaign(string $tenantId, string $campaignId): array
     {
@@ -118,11 +119,12 @@ class MarketingDispatchService
             ->first();
 
         if (! $campaign) {
-            return ['sent' => 0, 'failed' => 0, 'skipped' => 0, 'target_count' => 0, 'status' => 'failed'];
+            return ['sent' => 0, 'failed' => 0, 'skipped' => 0, 'skipped_suppressed' => 0, 'target_count' => 0, 'status' => 'failed'];
         }
 
-        $channel = (string) $campaign->channel;
+        $channel = strtolower(trim((string) $campaign->channel));
         $audience = $this->segments->resolveAudience($tenantId, (string) $campaign->target_segment, $channel);
+        $suppressionCtx = $this->loadSuppressionContext($tenantId, $channel);
         $storeInfo = $this->resolveStorefrontUrl($tenantId);
         $guardrails = $this->getGuardrails($tenantId);
 
@@ -150,12 +152,21 @@ class MarketingDispatchService
 
         $sent = 0;
         $failed = 0;
-        $skipped = 0;
+        $skippedCap = 0;
+        $skippedSuppressed = 0;
         $dailyCap = (int) $guardrails['daily_cap_per_customer'];
         $todayStart = now()->startOfDay();
 
         foreach ($audience as $recipient) {
-            $contact = (string) $recipient['contact'];
+            $contact = trim((string) $recipient['contact']);
+            $customerId = ! empty($recipient['customer_id']) ? (string) $recipient['customer_id'] : null;
+
+            // CRIT-29: Enforce customer opt-out & suppression across Email, SMS & WhatsApp
+            if ($contact === '' || $this->isRecipientSuppressed($channel, $customerId, $contact, $suppressionCtx)) {
+                $skippedSuppressed++;
+
+                continue;
+            }
 
             // Enforce per-customer daily cap
             $sentToday = DB::table('marketing_campaign_recipients')
@@ -166,7 +177,7 @@ class MarketingDispatchService
                 ->count();
 
             if ($sentToday >= $dailyCap) {
-                $skipped++;
+                $skippedCap++;
 
                 continue;
             }
@@ -212,8 +223,16 @@ class MarketingDispatchService
                     'store_id' => $storeInfo['store_id'],
                     'reference_id' => $campaignId,
                     'dlt_template_id' => $dltTemplateId,
+                    'customer_id' => $customerId,
+                    'suppression_checked' => true,
                 ],
             );
+
+            if (($result['status'] ?? '') === 'skipped') {
+                $skippedSuppressed++;
+
+                continue;
+            }
 
             $ok = ($result['status'] ?? '') === 'sent';
             if ($ok) {
@@ -226,7 +245,7 @@ class MarketingDispatchService
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $tenantId,
                 'campaign_id' => $campaignId,
-                'customer_id' => $recipient['customer_id'],
+                'customer_id' => $customerId,
                 'recipient_name' => $recipient['name'],
                 'channel' => $channel,
                 'destination' => $contact,
@@ -242,15 +261,18 @@ class MarketingDispatchService
             ]);
         }
 
+        $skipped = $skippedCap + $skippedSuppressed;
+        $eligibleCount = max(0, count($audience) - $skippedSuppressed);
         $status = $sent > 0
             ? ($failed > 0 ? 'partial' : 'sent')
-            : 'failed';
+            : ($failed === 0 && $skipped > 0 ? 'sent' : 'failed');
 
         $existingMetrics = is_string($campaign->metrics) ? (json_decode($campaign->metrics, true) ?: []) : [];
         $metrics = [
             'delivered' => (int) ($existingMetrics['delivered'] ?? 0) + $sent,
             'failed' => (int) ($existingMetrics['failed'] ?? 0) + $failed,
-            'skipped_cap' => (int) ($existingMetrics['skipped_cap'] ?? 0) + $skipped,
+            'skipped_cap' => (int) ($existingMetrics['skipped_cap'] ?? 0) + $skippedCap,
+            'skipped_suppressed' => (int) ($existingMetrics['skipped_suppressed'] ?? 0) + $skippedSuppressed,
             'clicks' => (int) ($existingMetrics['clicks'] ?? 0),
             'conversions' => (int) ($existingMetrics['conversions'] ?? 0),
             'estimated_revenue_paise' => (int) ($existingMetrics['estimated_revenue_paise'] ?? 0),
@@ -261,7 +283,7 @@ class MarketingDispatchService
             ->where('tenant_id', $tenantId)
             ->update([
                 'status' => $status,
-                'target_count' => count($audience),
+                'target_count' => $eligibleCount,
                 'sent_count' => (int) $campaign->sent_count + $sent,
                 'failed_count' => (int) $campaign->failed_count + $failed,
                 'sent_at' => $sent > 0 ? now() : $campaign->sent_at,
@@ -273,7 +295,8 @@ class MarketingDispatchService
             'sent' => $sent,
             'failed' => $failed,
             'skipped' => $skipped,
-            'target_count' => count($audience),
+            'skipped_suppressed' => $skippedSuppressed,
+            'target_count' => $eligibleCount,
             'status' => $status,
         ];
     }
@@ -281,7 +304,7 @@ class MarketingDispatchService
     /**
      * Send a single message through TenantNotificationService with proper HTML email & DLT support.
      *
-     * @param  array{store_id?: ?string, reference_id?: ?string, dlt_template_id?: string}  $opts
+     * @param  array{store_id?: ?string, reference_id?: ?string, dlt_template_id?: string, customer_id?: ?string, suppression_checked?: bool}  $opts
      * @return array{status: string, detail: string}
      */
     public function sendSingle(
@@ -292,9 +315,20 @@ class MarketingDispatchService
         string $subject,
         array $opts = []
     ): array {
+        $normalizedChannel = strtolower(trim($channel));
+        $cleanContact = trim($contact);
+
+        if (empty($opts['suppression_checked'])) {
+            $ctx = $this->loadSuppressionContext($tenantId, $normalizedChannel);
+            $customerId = ! empty($opts['customer_id']) ? (string) $opts['customer_id'] : null;
+            if ($cleanContact === '' || $this->isRecipientSuppressed($normalizedChannel, $customerId, $cleanContact, $ctx)) {
+                return ['status' => 'skipped', 'detail' => 'Recipient opted out or suppressed for marketing '.$normalizedChannel.'.'];
+            }
+        }
+
         try {
-            if ($channel === 'sms') {
-                return $this->notifier->sendSms($tenantId, $contact, $body, array_filter([
+            if ($normalizedChannel === 'sms') {
+                return $this->notifier->sendSms($tenantId, $cleanContact, $body, array_filter([
                     'event_key' => 'marketing.sms',
                     'store_id' => $opts['store_id'] ?? null,
                     'reference_id' => $opts['reference_id'] ?? null,
@@ -302,15 +336,15 @@ class MarketingDispatchService
                 ], fn ($v) => $v !== null && $v !== ''));
             }
 
-            if ($channel === 'email') {
-                if (! filter_var($contact, FILTER_VALIDATE_EMAIL)) {
+            if ($normalizedChannel === 'email') {
+                if (! filter_var($cleanContact, FILTER_VALIDATE_EMAIL)) {
                     return ['status' => 'failed', 'detail' => 'Invalid email address.'];
                 }
                 $html = $this->prepareEmailHtml($body);
 
                 return $this->notifier->sendEmail(
                     $tenantId,
-                    $contact,
+                    $cleanContact,
                     $subject !== '' ? $subject : 'Update from our store',
                     $html,
                     array_filter([
@@ -321,8 +355,8 @@ class MarketingDispatchService
                 );
             }
 
-            if ($channel === 'whatsapp') {
-                return $this->notifier->sendWhatsAppText($tenantId, $contact, $body, array_filter([
+            if ($normalizedChannel === 'whatsapp') {
+                return $this->notifier->sendWhatsAppText($tenantId, $cleanContact, $body, array_filter([
                     'event_key' => 'marketing.whatsapp',
                     'store_id' => $opts['store_id'] ?? null,
                     'reference_id' => $opts['reference_id'] ?? null,
@@ -603,8 +637,13 @@ class MarketingDispatchService
                 }
 
                 $autoSent = 0;
+                $suppressionCtx = $this->loadSuppressionContext($tId, strtolower(trim($channel)));
                 foreach ($targets as $t) {
                     $evaluated++;
+                    $tCustomerId = ! empty($t['customer_id']) ? (string) $t['customer_id'] : null;
+                    if ($this->isRecipientSuppressed(strtolower(trim($channel)), $tCustomerId, (string) $t['contact'], $suppressionCtx)) {
+                        continue;
+                    }
                     $alreadySent = DB::table('marketing_automation_logs')
                         ->where('tenant_id', $tId)
                         ->where('automation_id', $auto->id)
@@ -632,6 +671,8 @@ class MarketingDispatchService
                     $res = $this->sendSingle($tId, $channel, $t['contact'], $body, $subject, [
                         'store_id' => $storeInfo['store_id'],
                         'reference_id' => (string) $auto->id,
+                        'customer_id' => $tCustomerId,
+                        'suppression_checked' => true,
                     ]);
 
                     $ok = ($res['status'] ?? '') === 'sent';
@@ -708,5 +749,196 @@ class MarketingDispatchService
             'metrics' => json_encode($metrics),
             'updated_at' => now(),
         ]);
+    }
+
+    /**
+     * Preload channel-scoped opt-outs & suppression lists for a tenant so every Email, SMS,
+     * and WhatsApp blast enforces compliance in O(1) per recipient.
+     *
+     * @return array{customer_ids: array<string, true>, emails: array<string, true>, phones: array<string, true>}
+     */
+    public function loadSuppressionContext(string $tenantId, string $channel): array
+    {
+        $cleanChannel = strtolower(trim($channel));
+        $customerIds = [];
+        $emails = [];
+        $phones = [];
+
+        // 1. Email suppression table (bounces, complaints, unsubscribes)
+        if ($cleanChannel === 'email' && Schema::hasTable('email_suppressions')) {
+            $suppressedEmails = DB::table('email_suppressions')
+                ->where('tenant_id', $tenantId)
+                ->pluck('email');
+            foreach ($suppressedEmails as $em) {
+                $norm = strtolower(trim((string) $em));
+                if ($norm !== '') {
+                    $emails[$norm] = true;
+                }
+            }
+        }
+
+        // 2. Customer-level opt-out flags on `customers`
+        if (Schema::hasTable('customers')) {
+            $hasUnsub = Schema::hasColumn('customers', 'unsubscribed_at');
+            $hasOptIn = Schema::hasColumn('customers', 'marketing_opt_in');
+            $hasSmsOptOut = Schema::hasColumn('customers', 'sms_opt_out');
+            $hasWaOptOut = Schema::hasColumn('customers', 'whatsapp_opt_out');
+
+            if ($hasUnsub || $hasOptIn || $hasSmsOptOut || $hasWaOptOut) {
+                $cols = ['id', 'email', 'phone_e164'];
+                if ($hasUnsub) {
+                    $cols[] = 'unsubscribed_at';
+                }
+                if ($hasOptIn) {
+                    $cols[] = 'marketing_opt_in';
+                }
+                if ($hasSmsOptOut) {
+                    $cols[] = 'sms_opt_out';
+                }
+                if ($hasWaOptOut) {
+                    $cols[] = 'whatsapp_opt_out';
+                }
+
+                $optOutQuery = DB::table('customers')
+                    ->where('tenant_id', $tenantId)
+                    ->whereNull('deleted_at')
+                    ->where(function ($q) use ($cleanChannel, $hasUnsub, $hasOptIn, $hasSmsOptOut, $hasWaOptOut): void {
+                        $added = false;
+                        if ($hasUnsub) {
+                            $q->whereNotNull('unsubscribed_at');
+                            $added = true;
+                        }
+                        if ($hasOptIn) {
+                            $added ? $q->orWhere('marketing_opt_in', false) : $q->where('marketing_opt_in', false);
+                            $added = true;
+                        }
+                        if ($cleanChannel === 'sms' && $hasSmsOptOut) {
+                            $added ? $q->orWhere('sms_opt_out', true) : $q->where('sms_opt_out', true);
+                            $added = true;
+                        }
+                        if ($cleanChannel === 'whatsapp' && $hasWaOptOut) {
+                            $added ? $q->orWhere('whatsapp_opt_out', true) : $q->where('whatsapp_opt_out', true);
+                            $added = true;
+                        }
+                        if (! $added) {
+                            $q->whereRaw('1 = 0');
+                        }
+                    });
+
+                foreach ($optOutQuery->get($cols) as $cust) {
+                    $customerIds[(string) $cust->id] = true;
+                    $em = strtolower(trim((string) ($cust->email ?? '')));
+                    if ($em !== '') {
+                        $emails[$em] = true;
+                    }
+                    $p10 = $this->normalizePhone10((string) ($cust->phone_e164 ?? ''));
+                    if ($p10 !== '') {
+                        $phones[$p10] = true;
+                    }
+                }
+            }
+        }
+
+        // 3. Storefront newsletter/subscriber unsubscribes stored in `stores.settings.online_store.subscribers`
+        if (Schema::hasTable('stores')) {
+            $storeSettingsRows = DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->pluck('settings');
+            foreach ($storeSettingsRows as $rawSettings) {
+                $decoded = is_string($rawSettings)
+                    ? (json_decode($rawSettings, true) ?: [])
+                    : (is_array($rawSettings) ? $rawSettings : []);
+                $subscribers = $decoded['online_store']['subscribers'] ?? [];
+                if (! is_array($subscribers)) {
+                    continue;
+                }
+                foreach ($subscribers as $sub) {
+                    if (! is_array($sub)) {
+                        continue;
+                    }
+                    if (strtolower(trim((string) ($sub['status'] ?? ''))) !== 'unsubscribed') {
+                        continue;
+                    }
+                    $em = strtolower(trim((string) ($sub['email'] ?? '')));
+                    if ($em !== '') {
+                        $emails[$em] = true;
+                    }
+                    $p10 = $this->normalizePhone10((string) ($sub['phone'] ?? $sub['phone_e164'] ?? ''));
+                    if ($p10 !== '') {
+                        $phones[$p10] = true;
+                    }
+                }
+            }
+        }
+
+        // 4. Optional generic `marketing_suppressions` table if present
+        if (Schema::hasTable('marketing_suppressions')) {
+            $suppRows = DB::table('marketing_suppressions')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('channel', [$cleanChannel, 'all'])
+                ->get();
+            foreach ($suppRows as $sr) {
+                if (! empty($sr->customer_id)) {
+                    $customerIds[(string) $sr->customer_id] = true;
+                }
+                $dest = trim((string) ($sr->destination ?? $sr->contact ?? $sr->email ?? $sr->phone ?? ''));
+                if ($dest === '') {
+                    continue;
+                }
+                if (str_contains($dest, '@')) {
+                    $emails[strtolower($dest)] = true;
+                } else {
+                    $p10 = $this->normalizePhone10($dest);
+                    if ($p10 !== '') {
+                        $phones[$p10] = true;
+                    }
+                }
+            }
+        }
+
+        return [
+            'customer_ids' => $customerIds,
+            'emails' => $emails,
+            'phones' => $phones,
+        ];
+    }
+
+    /**
+     * @param  array{customer_ids: array<string, true>, emails: array<string, true>, phones: array<string, true>}  $ctx
+     */
+    public function isRecipientSuppressed(string $channel, ?string $customerId, string $contact, array $ctx): bool
+    {
+        if ($customerId !== null && $customerId !== '' && isset($ctx['customer_ids'][$customerId])) {
+            return true;
+        }
+
+        $cleanChannel = strtolower(trim($channel));
+        $trimmed = trim($contact);
+        if ($trimmed === '') {
+            return true;
+        }
+
+        if ($cleanChannel === 'email') {
+            return isset($ctx['emails'][strtolower($trimmed)]);
+        }
+
+        if ($cleanChannel === 'sms' || $cleanChannel === 'whatsapp') {
+            $p10 = $this->normalizePhone10($trimmed);
+
+            return $p10 !== '' && isset($ctx['phones'][$p10]);
+        }
+
+        return false;
+    }
+
+    private function normalizePhone10(string $raw): string
+    {
+        $digits = preg_replace('/\D+/', '', $raw) ?? '';
+        if (strlen($digits) >= 10) {
+            return substr($digits, -10);
+        }
+
+        return $digits;
     }
 }

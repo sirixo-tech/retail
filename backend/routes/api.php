@@ -826,12 +826,12 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     // SelfX Hardware Marketplace & Rental Hub (Tenant)
     Route::middleware('module:hardware_store')->group(function () {
         Route::get('tenant/hardware', [HardwareMarketplaceController::class, 'index'])->middleware('perm:hardware.manage');
-        Route::get('tenant/hardware/{id}', [HardwareMarketplaceController::class, 'show'])->middleware('perm:hardware.manage');
+        Route::get('tenant/hardware/my-devices', [HardwareMarketplaceController::class, 'myDevices'])->middleware('perm:hardware.manage');
         Route::post('tenant/hardware/checkout', [HardwareMarketplaceController::class, 'checkout'])->middleware('perm:hardware.manage');
         Route::post('tenant/hardware/confirm', [HardwareMarketplaceController::class, 'confirmCheckout'])->middleware('perm:hardware.manage');
         Route::post('tenant/hardware/demo', [HardwareMarketplaceController::class, 'bookDemo'])->middleware('perm:hardware.manage');
-        Route::get('tenant/hardware/my-devices', [HardwareMarketplaceController::class, 'myDevices'])->middleware('perm:hardware.manage');
         Route::post('tenant/hardware/rma', [HardwareMarketplaceController::class, 'submitRma'])->middleware('perm:hardware.manage');
+        Route::get('tenant/hardware/{id}', [HardwareMarketplaceController::class, 'show'])->whereUuid('id')->middleware('perm:hardware.manage');
     });
 
     // POS & Kiosk Terminals, PINs & Settings
@@ -1347,9 +1347,9 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('reports/payments', [SalesReportController::class, 'payments'])->middleware('perm:reports.view');
     Route::get('reports/customers', [SalesReportController::class, 'customers'])->middleware('perm:reports.view');
     Route::get('reports/schedules', [SalesReportController::class, 'schedules'])->middleware('perm:reports.view');
-    Route::post('reports/schedules', [SalesReportController::class, 'schedule'])->middleware('perm:reports.view');
-    Route::post('reports/schedules/{schedule}/test', [SalesReportController::class, 'testSchedule'])->middleware('perm:reports.view');
-    Route::delete('reports/schedules/{schedule}', [SalesReportController::class, 'deleteSchedule'])->middleware('perm:reports.view');
+    Route::post('reports/schedules', [SalesReportController::class, 'schedule'])->middleware('perm:reports.manage');
+    Route::post('reports/schedules/{schedule}/test', [SalesReportController::class, 'testSchedule'])->middleware('perm:reports.manage');
+    Route::delete('reports/schedules/{schedule}', [SalesReportController::class, 'deleteSchedule'])->middleware('perm:reports.manage');
     Route::get('warehouses', [SalesReportController::class, 'warehouses'])->middleware(['perm:inventory.view,inventory.adjust,purchases.view,reports.view', 'entitlement:module.warehouse']);
     Route::get('reports/hsn', [SalesReportController::class, 'hsn'])->middleware('perm:reports.view');
     Route::get('reports/daybook', [SalesReportController::class, 'daybook'])->middleware('perm:reports.view');
@@ -1384,15 +1384,15 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('reports/dashboard', [SalesReportController::class, 'dashboard'])->middleware('perm:reports.view,orders.view,pos.sell,inventory.view,catalog.view,customers.view,staff.attendance');
     Route::get('reports/users', [SalesReportController::class, 'usersReport'])->middleware('perm:reports.view');
     Route::get('reports/settings', [SalesReportController::class, 'reportPreferences'])->middleware('perm:reports.view');
-    Route::patch('reports/settings', [SalesReportController::class, 'saveReportPreferences'])->middleware('perm:reports.view,settings.manage');
+    Route::patch('reports/settings', [SalesReportController::class, 'saveReportPreferences'])->middleware('perm:reports.manage,settings.manage');
 
     // Governed AI Reports (Part B1)
     Route::middleware('module:ai_assistant')->group(function () {
         Route::post('reports/ai/run', [AiReportV2Controller::class, 'run'])->middleware('perm:reports.view');
         Route::get('reports/ai/suggestions', [AiReportV2Controller::class, 'suggestions'])->middleware('perm:reports.view');
         Route::get('reports/ai/saved', [AiReportV2Controller::class, 'saved'])->middleware('perm:reports.view');
-        Route::post('reports/ai/saved', [AiReportV2Controller::class, 'save'])->middleware('perm:reports.view');
-        Route::delete('reports/ai/saved/{saved}', [AiReportV2Controller::class, 'deleteSaved'])->middleware('perm:reports.view');
+        Route::post('reports/ai/saved', [AiReportV2Controller::class, 'save'])->middleware('perm:reports.manage');
+        Route::delete('reports/ai/saved/{saved}', [AiReportV2Controller::class, 'deleteSaved'])->middleware('perm:reports.manage');
     });
 
     // Reports V2 (Rebuilt, Reconciled Reporting Suite)
@@ -1410,10 +1410,10 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
 
     // Operating Expenses (feeds P&L and Cash Flow)
     Route::get('expense-categories', [ExpenseController::class, 'categories'])->middleware('perm:reports.view');
-    Route::post('expense-categories', [ExpenseController::class, 'storeCategory'])->middleware('perm:reports.view,settings.manage');
+    Route::post('expense-categories', [ExpenseController::class, 'storeCategory'])->middleware('perm:reports.manage,settings.manage');
     Route::get('expenses', [ExpenseController::class, 'index'])->middleware('perm:reports.view');
-    Route::post('expenses', [ExpenseController::class, 'store'])->middleware('perm:reports.view,settings.manage');
-    Route::delete('expenses/{expense}', [ExpenseController::class, 'destroy'])->middleware('perm:reports.view,settings.manage');
+    Route::post('expenses', [ExpenseController::class, 'store'])->middleware('perm:reports.manage,settings.manage');
+    Route::delete('expenses/{expense}', [ExpenseController::class, 'destroy'])->middleware('perm:reports.manage,settings.manage');
     Route::get('reports/warehouse-ops', [SalesReportController::class, 'warehouseOps'])->middleware('perm:reports.view');
     Route::get('reports/delivery-performance', [SalesReportController::class, 'deliveryPerformance'])->middleware('perm:reports.view');
     Route::get('reports/supplier-performance', [SalesReportController::class, 'supplierPerformance'])->middleware('perm:reports.view');

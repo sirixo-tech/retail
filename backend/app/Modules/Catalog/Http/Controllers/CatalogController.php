@@ -18,6 +18,7 @@ use App\Modules\Catalog\Support\ProviderSchemaRegistry;
 use App\Modules\Catalog\Support\SourceEndpoint;
 use App\Services\ImageUploadService;
 use App\Support\ApiResponse;
+use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -83,7 +84,17 @@ class CatalogController
         }
 
         $storeId = $request->query('store_id') ? (string) $request->query('store_id') : null;
-        $tenantId = $request->hasSession() ? (string) $request->session()->get('tenant_id') : '';
+        $tenantId = (string) (
+            $request->attributes->get('token_tenant_id')
+            ?: ($request->hasSession() ? $request->session()->get('tenant_id') : '')
+            ?: app(TenantContext::class)->id()
+            ?: ''
+        );
+        if ($storeId !== null && $tenantId !== '') {
+            if (! Str::isUuid($storeId) || ! DB::table('stores')->where('id', $storeId)->where('tenant_id', $tenantId)->exists()) {
+                $storeId = null;
+            }
+        }
 
         if ($request->has('page') || $request->has('per_page')) {
             $perPage = max(1, min(100, (int) $request->query('per_page', 24)));
@@ -396,16 +407,27 @@ class CatalogController
             'config' => ['nullable', 'array'],
         ]);
 
-        $enabled = (bool) ($data['enabled'] ?? $data['is_enabled'] ?? false);
+        $enabled = array_key_exists('enabled', $data) && $data['enabled'] !== null
+            ? (bool) $data['enabled']
+            : (array_key_exists('is_enabled', $data) && $data['is_enabled'] !== null
+                ? (bool) $data['is_enabled']
+                : (bool) $source->enabled);
 
         if ($enabled && empty(trim((string) ($data['licence_note'] ?? $source->licence_note ?? '')))) {
             return ApiResponse::error('validation.failed', 'A licence note is required before enabling this catalog source.', 422);
         }
 
-        $config = $data['config'] ?? $source->config ?? [];
+        $existingConfig = is_array($source->config) ? $source->config : [];
+        $config = isset($data['config'])
+            ? array_merge($existingConfig, $data['config'])
+            : $existingConfig;
+
         if (isset($data['config'])) {
-            $secret = $this->sealSecrets($config, $source->secret);
-            unset($config['api_key'], $config['api_secret']);
+            $secretKeys = $this->secretKeysForProvider($provider);
+            $secret = $this->sealSecrets($config, $source->secret, $secretKeys);
+            foreach ($secretKeys as $sk) {
+                unset($config[$sk]);
+            }
             if ($secret !== null) {
                 $source->secret = $secret;
             }
@@ -417,6 +439,8 @@ class CatalogController
                 }
             }
         }
+
+        $config = $this->normalizeSyncConfig($config);
 
         $source->fill([
             'enabled' => $enabled,
@@ -546,9 +570,71 @@ class CatalogController
     }
 
     /**
-     * @param  array<string, mixed>  $config
+     * @return list<string>
      */
-    private function sealSecrets(array &$config, ?string $existing): ?string
+    private function secretKeysForProvider(string $provider): array
+    {
+        $keys = ['api_key', 'api_secret'];
+        $schema = ProviderSchemaRegistry::forProvider($provider);
+        foreach ((array) ($schema['fields'] ?? []) as $field) {
+            if (is_array($field) && ($field['type'] ?? '') === 'secret' && ! empty($field['key'])) {
+                $keys[] = (string) $field['key'];
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * Normalize canonical sync/mapping/rule settings in external source config (`CRIT-25`).
+     *
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
+     */
+    private function normalizeSyncConfig(array $config): array
+    {
+        $boolKeys = [
+            'realtime_lookup',
+            'auto_publish',
+            'auto_map_categories',
+            'auto_create_brands',
+            'infer_hsn_tax',
+            'ingest_images',
+            'ingest_nutrition',
+            'ingest_ingredients',
+            'require_image',
+        ];
+        foreach ($boolKeys as $key) {
+            if (array_key_exists($key, $config) && $config[$key] !== null) {
+                $config[$key] = filter_var($config[$key], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? (bool) $config[$key];
+            }
+        }
+
+        if (array_key_exists('quality_threshold', $config) && $config['quality_threshold'] !== null) {
+            $config['quality_threshold'] = max(0, min(100, (int) $config['quality_threshold']));
+        }
+        if (array_key_exists('batch_chunk_size', $config) && $config['batch_chunk_size'] !== null) {
+            $config['batch_chunk_size'] = max(1, min(500, (int) $config['batch_chunk_size']));
+        }
+        if (array_key_exists('cron_sync', $config) && $config['cron_sync'] !== null) {
+            $cron = strtolower(trim((string) $config['cron_sync']));
+            $config['cron_sync'] = in_array($cron, ['off', 'hourly', 'daily', 'weekly'], true) ? $cron : 'off';
+        }
+        if (array_key_exists('conflict_policy', $config) && $config['conflict_policy'] !== null) {
+            $policy = strtolower(trim((string) $config['conflict_policy']));
+            $config['conflict_policy'] = in_array($policy, ['enrich_missing', 'skip_existing', 'overwrite_all'], true)
+                ? $policy
+                : 'enrich_missing';
+        }
+
+        return $config;
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     * @param  list<string>  $secretKeys
+     */
+    private function sealSecrets(array &$config, ?string $existing, array $secretKeys = ['api_key', 'api_secret']): ?string
     {
         $secrets = [];
         if ($existing) {
@@ -557,12 +643,13 @@ class CatalogController
                 $secrets = $decoded;
             }
         }
-        foreach (['api_key', 'api_secret'] as $key) {
+        foreach ($secretKeys as $key) {
             if (! array_key_exists($key, $config)) {
                 continue;
             }
             $value = trim((string) $config[$key]);
-            if ($value !== '') {
+            // Never overwrite stored secrets with masked placeholder bullets
+            if ($value !== '' && ! str_contains($value, '••') && ! str_contains($value, '****')) {
                 $secrets[$key] = $value;
             }
             unset($config[$key]);
@@ -577,7 +664,9 @@ class CatalogController
     private function presentSource(ExternalSource $source): array
     {
         $config = $source->config ?? [];
-        unset($config['api_key'], $config['api_secret']);
+        foreach ($this->secretKeysForProvider($source->provider) as $sk) {
+            unset($config[$sk]);
+        }
 
         return [
             'id' => $source->id,

@@ -37,7 +37,9 @@ class VerifyBrowserCsrf extends PreventRequestForgery
         'api/v1/driver-pwa/*',
         'api/v1/staff-qr/*',
         'api/v1/public/portals/*',
-        'api/v1/kiosk/*',
+        // Note: `api/v1/kiosk/*` is NOT wildcard-exempt because cookie-authenticated POS browser routes
+        // like `POST /api/v1/kiosk/validate-qr` require CSRF protection. Paired Kiosk device Sanctum
+        // Bearer tokens bypass CSRF automatically via `auth_via_bearer_token === true` in `inExceptArray()`.
         'api/v1/org-kiosk/*',
         'api/v1/agent/*',
     ];

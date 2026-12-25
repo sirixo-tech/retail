@@ -24353,7 +24353,7 @@
                     "Expense-categories"
                 ],
                 "summary": "Store category (Expense)",
-                "description": "Processes or creates `/api/v1/expense-categories` under Expense-categories (`ExpenseController@storeCategory`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view, settings.manage.",
+                "description": "Processes or creates `/api/v1/expense-categories` under Expense-categories (`ExpenseController@storeCategory`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage, settings.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -24438,7 +24438,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view",
+                    "reports.manage",
                     "settings.manage"
                 ],
                 "x-rate-limit": "api"
@@ -24518,7 +24518,7 @@
                     "Expenses"
                 ],
                 "summary": "Store (Expense)",
-                "description": "Processes or creates `/api/v1/expenses` under Expenses (`ExpenseController@store`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view, settings.manage.",
+                "description": "Processes or creates `/api/v1/expenses` under Expenses (`ExpenseController@store`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage, settings.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -24631,7 +24631,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view",
+                    "reports.manage",
                     "settings.manage"
                 ],
                 "x-rate-limit": "api"
@@ -24644,7 +24644,7 @@
                     "Expenses"
                 ],
                 "summary": "Destroy (Expense)",
-                "description": "Removes or revokes `/api/v1/expenses/{expense}` under Expenses (`ExpenseController@destroy`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view, settings.manage.",
+                "description": "Removes or revokes `/api/v1/expenses/{expense}` under Expenses (`ExpenseController@destroy`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage, settings.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -24710,7 +24710,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view",
+                    "reports.manage",
                     "settings.manage"
                 ],
                 "x-rate-limit": "api"
@@ -42706,11 +42706,20 @@
                                     "audience": {
                                         "type": "string",
                                         "enum": [
+                                            "all",
                                             "customers",
                                             "drivers",
                                             "pos",
-                                            "all"
+                                            "staff",
+                                            "segment"
                                         ]
+                                    },
+                                    "segment_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
                                     },
                                     "image_url": {
                                         "type": [
@@ -85562,7 +85571,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Save (Ai Report V2)",
-                "description": "Processes or creates `/api/v1/reports/ai/saved` under Reports & Analytics (`AiReportV2Controller@save`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view.",
+                "description": "Processes or creates `/api/v1/reports/ai/saved` under Reports & Analytics (`AiReportV2Controller@save`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -85652,7 +85661,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view"
+                    "reports.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -85664,7 +85673,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Delete saved (Ai Report V2)",
-                "description": "Removes or revokes `/api/v1/reports/ai/saved/{saved}` under Reports & Analytics (`AiReportV2Controller@deleteSaved`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view.",
+                "description": "Removes or revokes `/api/v1/reports/ai/saved/{saved}` under Reports & Analytics (`AiReportV2Controller@deleteSaved`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -85730,7 +85739,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view"
+                    "reports.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -87983,7 +87992,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Schedule (Sales Report)",
-                "description": "Processes or creates `/api/v1/reports/schedules` under Reports & Analytics (`SalesReportController@schedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view.",
+                "description": "Processes or creates `/api/v1/reports/schedules` under Reports & Analytics (`SalesReportController@schedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -88069,7 +88078,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view"
+                    "reports.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -88081,7 +88090,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Delete schedule (Sales Report)",
-                "description": "Removes or revokes `/api/v1/reports/schedules/{schedule}` under Reports & Analytics (`SalesReportController@deleteSchedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view.",
+                "description": "Removes or revokes `/api/v1/reports/schedules/{schedule}` under Reports & Analytics (`SalesReportController@deleteSchedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -88147,7 +88156,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view"
+                    "reports.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -88159,7 +88168,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Test schedule (Sales Report)",
-                "description": "Processes or creates `/api/v1/reports/schedules/{schedule}/test` under Reports & Analytics (`SalesReportController@testSchedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view.",
+                "description": "Processes or creates `/api/v1/reports/schedules/{schedule}/test` under Reports & Analytics (`SalesReportController@testSchedule`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -88236,7 +88245,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view"
+                    "reports.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -88315,7 +88324,7 @@
                     "Reports & Analytics"
                 ],
                 "summary": "Save report preferences (Sales Report)",
-                "description": "Updates `/api/v1/reports/settings` under Reports & Analytics (`SalesReportController@saveReportPreferences`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.view, settings.manage.",
+                "description": "Updates `/api/v1/reports/settings` under Reports & Analytics (`SalesReportController@saveReportPreferences`). Requires authenticated Bearer token or session cookie. Required tenant permissions: reports.manage, settings.manage.",
                 "security": [
                     {
                         "bearerAuth": []
@@ -88460,7 +88469,7 @@
                     }
                 ],
                 "x-permissions": [
-                    "reports.view",
+                    "reports.manage",
                     "settings.manage"
                 ],
                 "x-rate-limit": "api"
@@ -112947,7 +112956,8 @@
                                         "type": [
                                             "string",
                                             "null"
-                                        ]
+                                        ],
+                                        "format": "uuid"
                                     },
                                     "quantity": {
                                         "type": [
@@ -112966,6 +112976,7 @@
                                             "razorpay",
                                             "stripe",
                                             "phonepe",
+                                            "paytm",
                                             "bank_transfer",
                                             "upi_qr"
                                         ]
@@ -113090,13 +113101,29 @@
                                         "format": "uuid"
                                     },
                                     "reference_id": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "maxLength": 120
                                     },
                                     "payment_id": {
                                         "type": [
                                             "string",
                                             "null"
-                                        ]
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "signature": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 255
+                                    },
+                                    "gateway_order_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
                                     }
                                 },
                                 "additionalProperties": true,

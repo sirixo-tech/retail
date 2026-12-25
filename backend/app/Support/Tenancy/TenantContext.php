@@ -5,6 +5,7 @@ namespace App\Support\Tenancy;
 use App\Modules\Tenancy\Models\Tenant;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 
 class TenantContext
@@ -182,15 +183,20 @@ class TenantContext
     public function actingAsTenant(string $tenantId, callable $callback): mixed
     {
         $previousTenantId = $this->explicitTenantId;
+        $previousStoreId = $this->storeId;
         $previousBypassed = $this->bypassed;
 
         $this->bypassed = false;
+        if ($previousTenantId !== $tenantId) {
+            $this->storeId = null;
+        }
         $this->setTenantId($tenantId);
 
         try {
             return $callback();
         } finally {
             $this->setTenantId($previousTenantId);
+            $this->setStoreId($previousStoreId);
             $this->bypass($previousBypassed);
         }
     }
@@ -211,10 +217,18 @@ class TenantContext
     }
 
     /**
-     * Iterate safely through all active tenants.
+     * Iterate safely through all active tenants with per-tenant exception isolation.
+     * Always restores the previous tenant context (or clears context when previously unset) in `finally`.
+     *
+     * @param  callable(Tenant): void  $callback
+     * @param  bool  $stopOnError  When false (default), logs failures with tenant_id and continues remaining tenants.
      */
-    public function eachTenant(callable $callback): void
+    public function eachTenant(callable $callback, bool $stopOnError = false): void
     {
+        $previousTenantId = $this->explicitTenantId;
+        $previousStoreId = $this->storeId;
+        $previousBypassed = $this->bypassed;
+
         $tenants = $this->withoutTenantScope(function () {
             return Tenant::query()
                 ->whereNull('deleted_at')
@@ -222,8 +236,34 @@ class TenantContext
                 ->get();
         });
 
-        foreach ($tenants as $tenant) {
-            $this->actingAsTenant((string) $tenant->id, fn () => $callback($tenant));
+        try {
+            foreach ($tenants as $tenant) {
+                $tenantId = (string) $tenant->id;
+                try {
+                    $this->actingAsTenant($tenantId, fn () => $callback($tenant));
+                } catch (\Throwable $e) {
+                    Log::error('TenantContext::eachTenant callback failed for tenant', [
+                        'tenant_id' => $tenantId,
+                        'tenant_slug' => $tenant->slug ?? null,
+                        'exception' => $e::class,
+                        'error' => $e->getMessage(),
+                    ]);
+
+                    if ($stopOnError) {
+                        throw $e;
+                    }
+                } finally {
+                    $this->setStoreId(null);
+                }
+            }
+        } finally {
+            if ($previousTenantId === null && $previousStoreId === null && ! $previousBypassed) {
+                $this->clear();
+            } else {
+                $this->setTenantId($previousTenantId);
+                $this->setStoreId($previousStoreId);
+                $this->bypass($previousBypassed);
+            }
         }
     }
 

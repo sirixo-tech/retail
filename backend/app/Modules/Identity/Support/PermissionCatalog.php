@@ -347,6 +347,11 @@ final class PermissionCatalog
                         'desc' => 'View dashboard summaries, P&L, cash flow, GST, stock, and audit reports',
                     ],
                     [
+                        'key' => 'reports.manage',
+                        'label' => 'Manage Report Settings, Schedules, Expenses & Saved AI Views',
+                        'desc' => 'Configure report preferences (FIFO/WAC), manage scheduled digests, operating expenses, and saved AI reports',
+                    ],
+                    [
                         'key' => 'reports.export',
                         'label' => 'Export GST Returns (GSTR-1), Audit Packs & CSVs',
                         'desc' => 'Download GSTR-1 filings, GST audit packs, and bulk data exports',
@@ -503,7 +508,7 @@ final class PermissionCatalog
                 'customers.view', 'customers.manage',
                 'devices.terminals', 'warehouse.manage', 'settings.printer',
                 'staff.view', 'staff.manage', 'staff.attendance', 'hrm.view', 'hrm.manage',
-                'reports.view', 'reports.export', 'finance.accounting_export',
+                'reports.view', 'reports.manage', 'reports.export', 'finance.accounting_export',
                 'finance.ledger.customer_sales', 'finance.ledger.supplier_payable',
                 'settings.view', 'settings.hours',
             ],
@@ -548,7 +553,7 @@ final class PermissionCatalog
                 'settings.view', 'catalog.manage', 'reports.view',
             ],
             'org_finance_admin' => [
-                'settings.view', 'billing.manage', 'settings.billing', 'reports.view',
+                'settings.view', 'billing.manage', 'settings.billing', 'reports.view', 'reports.manage',
             ],
             'org_directory_editor' => [
                 'settings.view', 'storefront.manage',
