@@ -7,20 +7,19 @@ import {
   Boxes,
   Building2,
   Check,
-  CheckCircle2,
   Clock,
+  Compass,
   ExternalLink,
   Info,
   Layers,
+  Link2,
   MapPin,
   Minus,
-  Monitor,
   Package,
   Pencil,
   Plus,
   Printer,
   RefreshCw,
-  Route,
   Search,
   SlidersHorizontal,
   Store,
@@ -30,10 +29,10 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
-import { HeaderKpiChips, Modal, SettingsToggleRow, TimePicker, notify } from "@selfx/ui";
+import { useRouter } from "next/navigation";
+import { HeaderKpiChips, Modal, SettingsToggleRow, notify } from "@selfx/ui";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useToast } from "../../../components/pos-toast";
-import { PinMap } from "../../../components/pin-map";
 import { WarehouseOpsPanel, type WarehouseSubTab } from "./warehouse-ops-panel";
 
 type PrinterBrief = {
@@ -137,8 +136,6 @@ type BranchMeta = {
   } | null;
 };
 
-type LegalEntityOption = { id: string; name: string; state?: string | null };
-
 type QuickRestockItem = {
   id: string;
   sku: string;
@@ -194,29 +191,43 @@ function formatPrinterMeta(printer: PrinterBrief | null | undefined): string {
   return ip ? `LAN ${ip}:${port}` : "LAN / Print Agent";
 }
 
-function parseWarehousePincodes(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/[\s,;]+/)
-        .map((p) => p.trim())
-        .filter(Boolean),
-    ),
-  );
-}
+function formatLocationSummary(wh: BranchMeta): {
+  label: string;
+  fullAddress: string;
+  hasCoords: boolean;
+} {
+  const hasCoords =
+    typeof wh.lat === "number" &&
+    Number.isFinite(wh.lat) &&
+    typeof wh.lng === "number" &&
+    Number.isFinite(wh.lng);
+  const city = wh.city?.trim() || "";
+  const pincode = wh.pincode?.trim() || "";
+  const address = wh.address_line?.trim() || "";
+  const fullAddress = [address, city, pincode].filter(Boolean).join(", ");
 
-function formatWarehousePincodes(raw: unknown): string {
-  if (Array.isArray(raw)) {
-    return raw
-      .map((p) => String(p).trim())
-      .filter(Boolean)
-      .join(", ");
+  let label = "";
+  if (city && pincode) {
+    label = `${city} · ${pincode}`;
+  } else if (city) {
+    label = city;
+  } else if (address && pincode) {
+    label = `${address} · ${pincode}`;
+  } else if (address) {
+    label = address;
+  } else if (pincode) {
+    label = `PIN ${pincode}`;
+  } else if (hasCoords) {
+    label = "Coordinates pinned";
+  } else {
+    label = "Address not configured";
   }
-  if (typeof raw === "string") return raw;
-  return "";
+
+  return { label, fullAddress: fullAddress || label, hasCoords };
 }
 
 export default function WarehousePage() {
+  const router = useRouter();
   const { showToast } = useToast();
 
   const [storeId, setStoreId] = useState<string | null>(null);
@@ -241,43 +252,8 @@ export default function WarehousePage() {
   const [dirFilter, setDirFilter] = useState<"all" | "in_store_hub" | "warehouse">("all");
   const [dirSearch, setDirSearch] = useState("");
 
-  // Unified Warehouse Hubs & Online Order Routing state
+  // Unified Warehouse Hubs directory & deletion state
   const [locations, setLocations] = useState<BranchMeta[]>([]);
-  const [legalEntities, setLegalEntities] = useState<LegalEntityOption[]>([]);
-  const [fulfillmentSource, setFulfillmentSource] = useState<"stores" | "warehouses" | "smart_auto">("stores");
-  const [smartAutoPreference, setSmartAutoPreference] = useState<"nearest_wins" | "warehouse_first">("nearest_wins");
-  const [defaultWarehouseId, setDefaultWarehouseId] = useState<string>("");
-
-  // Create / Edit Warehouse Hub Modal state
-  const [whModalOpen, setWhModalOpen] = useState(false);
-  const [editingWh, setEditingWh] = useState<BranchMeta | null>(null);
-  const [whType, setWhType] = useState<"in_store_hub" | "warehouse">("warehouse");
-  const [whLinkedStoreIds, setWhLinkedStoreIds] = useState<string[]>([]);
-  const [whAutoApproveTransfers, setWhAutoApproveTransfers] = useState(false);
-  const [whName, setWhName] = useState("");
-  const [whCode, setWhCode] = useState("");
-  const [whFormat, setWhFormat] = useState("Central Distribution & Micro-Fulfillment Warehouse");
-  const [whCapacity, setWhCapacity] = useState("");
-  const [whManager, setWhManager] = useState("");
-  const [whAddress, setWhAddress] = useState("");
-  const [whCity, setWhCity] = useState(process.env.NEXT_PUBLIC_DEFAULT_CITY?.trim() || "");
-  const [whState, setWhState] = useState("KA");
-  const [whPincode, setWhPincode] = useState("");
-  const [whLat, setWhLat] = useState(12.9716);
-  const [whLng, setWhLng] = useState(77.5946);
-  const [whOpenTime, setWhOpenTime] = useState("07:00");
-  const [whCloseTime, setWhCloseTime] = useState("22:00");
-  const [whRadiusKm, setWhRadiusKm] = useState("10");
-  const [whPincodes, setWhPincodes] = useState("");
-  const [whMaxConcurrentOrders, setWhMaxConcurrentOrders] = useState("");
-  const [whRoutingPriority, setWhRoutingPriority] = useState("100");
-  const [whNotes, setWhNotes] = useState("");
-  const [whLegalEntityId, setWhLegalEntityId] = useState("");
-  const [whCloneCatalog, setWhCloneCatalog] = useState(true);
-  const [whAcceptsOnline, setWhAcceptsOnline] = useState(false);
-  const [whStarterDepts, setWhStarterDepts] = useState<string[]>(["Main Dispatch", "Cold Storage", "Fresh Produce"]);
-  const [savingWh, setSavingWh] = useState(false);
-  const [whError, setWhError] = useState<string | null>(null);
   const [deleteWhTarget, setDeleteWhTarget] = useState<BranchMeta | null>(null);
   const [deletingWh, setDeletingWh] = useState(false);
   const [deleteWhError, setDeleteWhError] = useState<string | null>(null);
@@ -331,57 +307,21 @@ export default function WarehousePage() {
   const loadDepartments = useCallback(async (explicitStoreId?: string) => {
     setLoading(true);
     try {
-      const [storesRes, leRes, profRes] = await Promise.all([
+      const [storesRes, profRes] = await Promise.all([
         fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/legal-entities", { credentials: "include", headers: { Accept: "application/json" } }),
         fetch("/api/v1/tenant/operating-profile", { credentials: "include", headers: { Accept: "application/json" } }),
       ]);
 
       let storeList: BranchMeta[] = [];
-      let activeLocId = "";
       if (storesRes.ok) {
         const storesBody = await storesRes.json();
         storeList = (storesBody.data?.stores ?? []) as BranchMeta[];
         setLocations(storeList);
-        activeLocId = storesBody.data?.stats?.active_location_id || "";
-      }
-      if (leRes.ok) {
-        const leBody = await leRes.json();
-        setLegalEntities(Array.isArray(leBody?.data) ? leBody.data : []);
       }
       let configuredWhId = "";
       if (profRes.ok) {
         const profBody = await profRes.json();
-        const prof = profBody?.data ?? {};
-        const rawSource = String(prof.online_fulfillment_source || "stores").trim().toLowerCase();
-        const rawPref = String(prof.online_smart_auto_preference || "").trim().toLowerCase();
-        if (rawSource === "dark_stores" || rawSource === "warehouses") {
-          setFulfillmentSource("warehouses");
-          setSmartAutoPreference(
-            rawPref === "warehouse_first" || rawPref === "prefer_warehouse_first"
-              ? "warehouse_first"
-              : "nearest_wins",
-          );
-        } else if (rawSource === "dark_store_then_store" || rawSource === "warehouse_then_store") {
-          setFulfillmentSource("smart_auto");
-          setSmartAutoPreference("warehouse_first");
-        } else if (rawSource === "smart_auto") {
-          setFulfillmentSource("smart_auto");
-          setSmartAutoPreference(
-            rawPref === "warehouse_first" || rawPref === "prefer_warehouse_first"
-              ? "warehouse_first"
-              : "nearest_wins",
-          );
-        } else {
-          setFulfillmentSource("stores");
-          setSmartAutoPreference(
-            rawPref === "warehouse_first" || rawPref === "prefer_warehouse_first"
-              ? "warehouse_first"
-              : "nearest_wins",
-          );
-        }
-        configuredWhId = String(prof.default_fulfillment_warehouse_id || "");
-        setDefaultWarehouseId(configuredWhId);
+        configuredWhId = String(profBody?.data?.default_fulfillment_warehouse_id || "");
       }
 
       const warehouseHubs = storeList.filter((s) => s.location_role === "warehouse" || s.location_role === "dark_store");
@@ -451,7 +391,9 @@ export default function WarehousePage() {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("create") === "1") {
-      openCreateWarehouse();
+      const preset = params.get("type") === "in_store_hub" ? "?type=in_store_hub" : "";
+      router.replace(`/inventory/warehouses/new${preset}`);
+      return;
     }
     const whIdParam = params.get("warehouse_id");
     if (whIdParam) {
@@ -467,220 +409,13 @@ export default function WarehousePage() {
       setActiveTab("departments");
       setHubView("workspace");
     }
-  }, []);
+  }, [router]);
 
   function openWarehouseWorkspace(targetWhId: string, nextTab: "departments" | WarehouseSubTab = "departments") {
     setStoreId(targetWhId);
     setActiveTab(nextTab);
     setHubView("workspace");
     void loadDepartments(targetWhId);
-  }
-
-  function openCreateWarehouse(presetType: "in_store_hub" | "warehouse" = "warehouse") {
-    const firstRetail = locations.find((l) => l.location_role !== "warehouse" && l.location_role !== "dark_store");
-    setEditingWh(null);
-    setWhType(presetType);
-    setWhLinkedStoreIds(presetType === "in_store_hub" && firstRetail?.id ? [firstRetail.id] : []);
-    setWhName(presetType === "in_store_hub" && firstRetail ? `${firstRetail.name} Backroom` : "");
-    setWhCode("");
-    setWhFormat(
-      presetType === "in_store_hub"
-        ? "In-Store Backroom & Fulfillment Hub"
-        : "Central Distribution & Fulfillment Warehouse",
-    );
-    setWhCapacity("");
-    setWhManager("");
-    setWhAddress(presetType === "in_store_hub" ? (firstRetail?.address_line || "") : "");
-    const fallbackCity = process.env.NEXT_PUBLIC_DEFAULT_CITY?.trim() || "";
-    setWhCity(presetType === "in_store_hub" ? (firstRetail?.city || fallbackCity) : fallbackCity);
-    setWhState(presetType === "in_store_hub" ? (firstRetail?.state_code || "KA") : "KA");
-    setWhPincode(presetType === "in_store_hub" ? (firstRetail?.pincode || "") : "");
-    setWhLat(typeof firstRetail?.lat === "number" && presetType === "in_store_hub" ? firstRetail.lat : 12.9716);
-    setWhLng(typeof firstRetail?.lng === "number" && presetType === "in_store_hub" ? firstRetail.lng : 77.5946);
-    setWhOpenTime("07:00");
-    setWhCloseTime("22:00");
-    setWhRadiusKm("10");
-    setWhPincodes("");
-    setWhMaxConcurrentOrders("");
-    setWhRoutingPriority("100");
-    setWhNotes("");
-    setWhLegalEntityId("");
-    setWhCloneCatalog(true);
-    setWhAcceptsOnline(false);
-    setWhStarterDepts(["Main Dispatch", "Cold Storage", "Fresh Produce"]);
-    setWhError(null);
-    setWhModalOpen(true);
-  }
-
-  function openEditWarehouse(wh: BranchMeta) {
-    setEditingWh(wh);
-    const explicitType = wh.warehouse_type === "in_store_hub" ? "in_store_hub" : "warehouse";
-    setWhType(explicitType);
-    const ids = Array.isArray((wh as any).linked_store_ids)
-      ? (wh as any).linked_store_ids
-      : Array.isArray((wh as any).linked_stores)
-        ? (wh as any).linked_stores.map((s: any) => s.id)
-        : [];
-    setWhLinkedStoreIds(explicitType === "in_store_hub" ? ids.slice(0, 1) : ids);
-    setWhAcceptsOnline(Boolean(wh.accepts_online_orders));
-    setWhAutoApproveTransfers(Boolean(wh.auto_approve_transfers));
-    setWhName(wh.name || "");
-    setWhCode(wh.code || "");
-    setWhFormat(wh.format || "Central Distribution & Micro-Fulfillment Warehouse");
-    setWhCapacity(wh.capacity || "");
-    setWhManager(wh.manager || "");
-    setWhAddress(wh.address_line || "");
-    setWhCity(wh.city || "");
-    setWhState(wh.state_code || "KA");
-    setWhPincode(wh.pincode || "");
-    setWhLat(typeof wh.lat === "number" && Number.isFinite(wh.lat) ? wh.lat : 12.9716);
-    setWhLng(typeof wh.lng === "number" && Number.isFinite(wh.lng) ? wh.lng : 77.5946);
-    setWhOpenTime(
-      wh.open_time ||
-        wh.opening_time ||
-        wh.settings?.warehouse?.open_time ||
-        wh.settings?.opening_time ||
-        "07:00",
-    );
-    setWhCloseTime(
-      wh.close_time ||
-        wh.closing_time ||
-        wh.settings?.warehouse?.close_time ||
-        wh.settings?.closing_time ||
-        "22:00",
-    );
-    const resolvedRadius =
-      wh.service_radius_km ??
-      wh.delivery_radius_km ??
-      wh.settings?.warehouse?.delivery_radius_km ??
-      wh.settings?.delivery_radius_km;
-    setWhRadiusKm(
-      resolvedRadius != null && Number.isFinite(Number(resolvedRadius)) && Number(resolvedRadius) > 0
-        ? String(resolvedRadius)
-        : "",
-    );
-    setWhPincodes(
-      formatWarehousePincodes(
-        wh.serviceable_pincodes ??
-          wh.settings?.warehouse?.serviceable_pincodes ??
-          wh.settings?.serviceable_pincodes,
-      ),
-    );
-    setWhMaxConcurrentOrders(
-      wh.max_concurrent_orders != null && Number.isFinite(Number(wh.max_concurrent_orders))
-        ? String(wh.max_concurrent_orders)
-        : "",
-    );
-    setWhRoutingPriority(
-      wh.online_routing_priority != null && Number.isFinite(Number(wh.online_routing_priority))
-        ? String(wh.online_routing_priority)
-        : "100",
-    );
-    setWhNotes(wh.service_area_notes || "");
-    setWhLegalEntityId(wh.legal_entity_id || "");
-    setWhCloneCatalog(false);
-    setWhError(null);
-    setWhModalOpen(true);
-  }
-
-  async function saveWarehouseHub(e: FormEvent) {
-    e.preventDefault();
-    if (!whName.trim()) {
-      setWhError("Warehouse name is required.");
-      return;
-    }
-    setSavingWh(true);
-    setWhError(null);
-    try {
-      const parsedRadius =
-        whRadiusKm.trim() !== "" && Number.isFinite(Number(whRadiusKm)) && Number(whRadiusKm) > 0
-          ? Number(whRadiusKm)
-          : null;
-      const parsedPincodes = parseWarehousePincodes(whPincodes);
-      const parsedMaxConcurrent =
-        whMaxConcurrentOrders.trim() !== "" &&
-        Number.isFinite(Number(whMaxConcurrentOrders)) &&
-        Number(whMaxConcurrentOrders) >= 1
-          ? Math.floor(Number(whMaxConcurrentOrders))
-          : null;
-      const parsedPriority =
-        whRoutingPriority.trim() !== "" && Number.isFinite(Number(whRoutingPriority))
-          ? Math.min(999, Math.max(1, Math.floor(Number(whRoutingPriority))))
-          : 100;
-      const cleanOpen = whOpenTime || "07:00";
-      const cleanClose = whCloseTime || "22:00";
-
-      const payload = {
-        name: whName.trim(),
-        code: whCode.trim() || undefined,
-        location_role: "warehouse",
-        warehouse_type: whType,
-        linked_store_ids: whType === "in_store_hub" ? whLinkedStoreIds.slice(0, 1) : whLinkedStoreIds,
-        accepts_online_orders: whAcceptsOnline,
-        auto_approve_transfers: whAutoApproveTransfers,
-        format: whFormat.trim() || null,
-        capacity: whCapacity.trim() || null,
-        manager: whManager.trim() || null,
-        address_line: whAddress.trim() || null,
-        city: whCity.trim() || null,
-        state_code: whState.trim() || "KA",
-        pincode: whPincode.trim() || null,
-        lat: Number.isFinite(whLat) ? whLat : null,
-        lng: Number.isFinite(whLng) ? whLng : null,
-        opening_time: cleanOpen,
-        closing_time: cleanClose,
-        open_time: cleanOpen,
-        close_time: cleanClose,
-        service_radius_km: parsedRadius,
-        delivery_radius_km: parsedRadius,
-        serviceable_pincodes: parsedPincodes,
-        max_concurrent_orders: parsedMaxConcurrent,
-        online_routing_priority: parsedPriority,
-        service_area_notes: whNotes.trim() || null,
-        legal_entity_id: whLegalEntityId || null,
-        settings: {
-          ...(editingWh?.settings ?? {}),
-          opening_time: cleanOpen,
-          closing_time: cleanClose,
-          delivery_radius_km: parsedRadius,
-          serviceable_pincodes: parsedPincodes,
-          warehouse: {
-            ...(editingWh?.settings?.warehouse ?? {}),
-            open_time: cleanOpen,
-            close_time: cleanClose,
-            delivery_radius_km: parsedRadius,
-            serviceable_pincodes: parsedPincodes,
-          },
-        },
-        clone_catalog: !editingWh && whCloneCatalog,
-        departments: !editingWh ? whStarterDepts : undefined,
-      };
-      const url = editingWh ? `/api/v1/stores/${editingWh.id}` : "/api/v1/stores";
-      const method = editingWh ? "PUT" : "POST";
-      const res = await fetch(url, {
-        method,
-        credentials: "include",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
-        body: JSON.stringify(payload),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        setWhError(body?.error?.message || "Could not save warehouse location.");
-        return;
-      }
-      const savedId = String(body?.data?.id || editingWh?.id || storeId || "");
-      setWhModalOpen(false);
-      showToast(editingWh ? "Warehouse updated." : "Warehouse created with starter departments & ready for stock receipt.", "ok");
-      if (savedId) {
-        setStoreId(savedId);
-        setHubView("workspace");
-        await loadDepartments(savedId);
-      } else {
-        await loadDepartments();
-      }
-    } finally {
-      setSavingWh(false);
-    }
   }
 
   function openCreateDepartment() {
@@ -1147,55 +882,14 @@ export default function WarehousePage() {
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-              <button
-                type="button"
-                onClick={() => openCreateWarehouse("warehouse")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
+              <Link
+                href="/inventory/warehouses/new"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
               >
                 <Plus size={15} />
                 Create Warehouse
-              </button>
+              </Link>
             </div>
-          </div>
-
-          {/* Compact Online Order Fulfillment Routing Status Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-2.5 shadow-2xs">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex size-6 items-center justify-center rounded-lg bg-accent-soft text-accent">
-                <Route size={13} />
-              </span>
-              <span className="font-semibold text-ink">Online Order Routing:</span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
-                <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
-                {fulfillmentSource === "warehouses"
-                  ? "Warehouses Only"
-                  : fulfillmentSource === "smart_auto"
-                    ? "Smart Auto — Stores & Warehouses"
-                    : "Retail Stores Only"}
-              </span>
-              {fulfillmentSource === "smart_auto" ? (
-                <span className="rounded-full border border-line bg-bg px-2 py-0.5 text-[10.5px] font-medium text-muted">
-                  {smartAutoPreference === "warehouse_first"
-                    ? "Prefer nearby Warehouse first"
-                    : "Nearest location wins"}
-                </span>
-              ) : null}
-              {fulfillmentSource !== "stores" && defaultWarehouseId && (
-                <span className="text-[11px] text-muted">
-                  Primary hub:{" "}
-                  <strong className="text-ink">
-                    {warehouseLocations.find((w) => w.id === defaultWarehouseId)?.name || defaultWarehouseId}
-                  </strong>
-                </span>
-              )}
-            </div>
-            <Link
-              href="/settings#online-routing"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
-            >
-              Configure in Store Settings
-              <ArrowRight size={13} />
-            </Link>
           </div>
 
           {/* Search & Ownership Filter Bar */}
@@ -1253,204 +947,209 @@ export default function WarehousePage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => openCreateWarehouse("in_store_hub")}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                <Link
+                  href="/inventory/warehouses/new?type=in_store_hub"
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink transition hover:border-line-strong hover:bg-surface-muted"
                 >
                   <Store size={14} />
                   Create In-Store Backroom
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreateWarehouse("warehouse")}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+                </Link>
+                <Link
+                  href="/inventory/warehouses/new?type=warehouse"
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
                 >
-                  <Building2 size={14} />
+                  <Warehouse size={14} />
                   Create Standalone Warehouse
-                </button>
+                </Link>
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
               {filteredDirectoryWarehouses.map((wh) => {
                 const isInHouse = isInStoreHub(wh);
-                const isPrimaryRoutingTarget = defaultWarehouseId === wh.id;
                 const linkedStores = getLinkedStoresList(wh);
                 const primaryLinkedStore = linkedStores[0] ?? null;
+                const locationMeta = formatLocationSummary(wh);
+                const openTime =
+                  wh.open_time ||
+                  wh.opening_time ||
+                  wh.settings?.warehouse?.open_time ||
+                  wh.settings?.opening_time ||
+                  "07:00";
+                const closeTime =
+                  wh.close_time ||
+                  wh.closing_time ||
+                  wh.settings?.warehouse?.close_time ||
+                  wh.settings?.closing_time ||
+                  "22:00";
+                const radiusKm =
+                  wh.service_radius_km ??
+                  wh.delivery_radius_km ??
+                  wh.settings?.warehouse?.delivery_radius_km ??
+                  wh.settings?.delivery_radius_km;
+                const linkedSummary =
+                  linkedStores.length === 1
+                    ? `Linked to ${linkedStores[0].name}`
+                    : linkedStores.length > 1
+                      ? `${linkedStores.length} linked stores`
+                      : null;
+
                 return (
                   <article
                     key={wh.id}
-                    className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-line bg-surface shadow-xs transition hover:border-accent/45 hover:shadow-md"
+                    className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-line bg-surface transition-all hover:border-accent/40 hover:shadow-sm"
                   >
-                    {/* Top Accent Stripe */}
-                    <div
-                      className={`h-1.5 w-full ${
-                        isInHouse
-                          ? "bg-gradient-to-r from-indigo-500 to-sky-500"
-                          : "bg-gradient-to-r from-orange-500 to-amber-500"
-                      }`}
-                    />
-
-                    <div className="p-5 space-y-4">
-                      {/* Title Row + Ownership Pill */}
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <div
-                            className={`flex size-11 shrink-0 items-center justify-center rounded-xl border ${
-                              isInHouse
-                                ? "border-indigo-200 bg-indigo-50 text-indigo-600"
-                                : "border-orange-200 bg-orange-50 text-orange-600"
-                            }`}
-                          >
-                            {isInHouse ? <Store size={20} /> : <Warehouse size={20} />}
+                    <div>
+                      {/* Card Header */}
+                      <div className="flex items-start justify-between gap-3 p-5 pb-4">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface-muted text-ink">
+                            {isInHouse ? (
+                              <Store size={18} strokeWidth={1.75} />
+                            ) : (
+                              <Warehouse size={18} strokeWidth={1.75} />
+                            )}
                           </div>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <h3 className="truncate text-[15px] font-semibold text-ink">{wh.name}</h3>
-                              {wh.code && (
-                                <span className="rounded-md border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-bold text-muted">
+                          <div className="min-w-0 flex-1">
+                            <h3
+                              className="truncate text-[15px] font-semibold tracking-tight text-ink"
+                              title={wh.name}
+                            >
+                              {wh.name}
+                            </h3>
+                            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted min-w-0">
+                              {wh.code ? (
+                                <span className="shrink-0 rounded-md border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted">
                                   {wh.code}
                                 </span>
-                              )}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                              {isInHouse ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-200">
-                                  In-Store Backroom (Hub)
-                                  {primaryLinkedStore ? ` · ${primaryLinkedStore.name}` : ""}
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200">
-                                  Standalone / Central Warehouse
-                                  {linkedStores.length > 0
-                                    ? ` · ${linkedStores.length} linked store${linkedStores.length === 1 ? "" : "s"}`
-                                    : ""}
-                                </span>
-                              )}
-                              {isPrimaryRoutingTarget && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-200">
-                                  Primary Hub
-                                </span>
-                              )}
-                            </div>
-                            {!isInHouse && getLinkedStoresList(wh).length > 0 ? (
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                                {getLinkedStoresList(wh).slice(0, 3).map((ls) => (
-                                  <span
-                                    key={ls.id}
-                                    className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-medium text-muted"
-                                  >
-                                    <Store size={9.5} />
-                                    {ls.name}
+                              ) : null}
+                              <span className="truncate">
+                                {isInHouse ? "In-Store Backroom" : "Standalone Warehouse"}
+                              </span>
+                              {linkedSummary ? (
+                                <>
+                                  <span className="shrink-0 text-faint">·</span>
+                                  <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                                    <Link2 size={12} className="shrink-0 text-muted" />
+                                    <span className="truncate">{linkedSummary}</span>
                                   </span>
-                                ))}
-                                {getLinkedStoresList(wh).length > 3 ? (
-                                  <span className="text-[10px] font-semibold text-muted">
-                                    +{getLinkedStoresList(wh).length - 3} more
-                                  </span>
-                                ) : null}
-                              </div>
-                            ) : null}
+                                </>
+                              ) : null}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      {/* 3 Telemetry Metrics Inside Card */}
-                      <div className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-bg/70 p-2.5 text-center">
-                        <div>
-                          <div className="num text-sm font-bold text-ink">{wh.departments_count ?? 0}</div>
-                          <div className="text-[10px] font-medium text-muted">Depts</div>
-                        </div>
-                        <div>
-                          <div className="num text-sm font-bold text-ink">{wh.routed_categories_count ?? 0}</div>
-                          <div className="text-[10px] font-medium text-muted">Routed</div>
-                        </div>
-                        <div>
-                          <div className="num text-sm font-bold text-accent">{wh.open_orders_count ?? 0}</div>
-                          <div className="text-[10px] font-medium text-muted">Orders</div>
-                        </div>
-                      </div>
-
-                      {/* Address & Ops Meta */}
-                      <div className="space-y-1.5 text-[11.5px] text-muted">
-                        <div className="flex items-center gap-1.5">
-                          <MapPin size={12} className="shrink-0 text-muted" />
-                          <span className="truncate">
-                            {[wh.address_line, wh.city, wh.pincode].filter(Boolean).join(", ") || "Location coordinates configured"}
+                        {wh.accepts_online_orders ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+                            <span className="size-1.5 rounded-full bg-emerald-500" />
+                            Online
                           </span>
+                        ) : (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-muted/70 px-2.5 py-0.5 text-[11px] font-medium text-muted">
+                            <span className="size-1.5 rounded-full bg-muted/60" />
+                            Storage
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Hairline 3-Metric Strip */}
+                      <div className="mx-5 grid grid-cols-3 divide-x divide-line/70 border-y border-line/70 py-3">
+                        <div className="pr-2">
+                          <div className="tabular-nums text-[15px] font-semibold text-ink">
+                            {wh.departments_count ?? 0}
+                          </div>
+                          <div className="text-[11px] text-muted">Departments</div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          {wh.manager && <span>Manager: <strong className="text-ink">{wh.manager}</strong></span>}
-                          {wh.capacity && <span>Capacity: <strong className="text-ink">{wh.capacity}</strong></span>}
-                          {(wh.open_time || wh.opening_time) && (wh.close_time || wh.closing_time) && (
-                            <span className="inline-flex items-center gap-1">
-                              <Clock size={11} />
-                              {wh.open_time || wh.opening_time}–{wh.close_time || wh.closing_time}
-                            </span>
-                          )}
-                          {(wh.service_radius_km ?? wh.delivery_radius_km ?? wh.settings?.warehouse?.delivery_radius_km) ? (
-                            <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-accent">
-                              {wh.service_radius_km ?? wh.delivery_radius_km ?? wh.settings?.warehouse?.delivery_radius_km} km
+                        <div className="px-3">
+                          <div className="tabular-nums text-[15px] font-semibold text-ink">
+                            {wh.routed_categories_count ?? 0}
+                          </div>
+                          <div className="text-[11px] text-muted">Routed</div>
+                        </div>
+                        <div className="pl-3">
+                          <div className="tabular-nums text-[15px] font-semibold text-ink">
+                            {wh.open_orders_count ?? 0}
+                          </div>
+                          <div className="text-[11px] text-muted">Open Orders</div>
+                        </div>
+                      </div>
+
+                      {/* Operational Details */}
+                      <div className="space-y-2 px-5 py-3.5 text-xs text-muted">
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="flex min-w-0 items-center gap-1.5"
+                            title={locationMeta.fullAddress}
+                          >
+                            <MapPin size={13.5} className="shrink-0 text-muted" />
+                            <span className="truncate">{locationMeta.label}</span>
+                          </div>
+                          {locationMeta.hasCoords ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200/70 bg-emerald-50/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
+                              <span className="size-1.5 rounded-full bg-emerald-500" />
+                              GPS
                             </span>
                           ) : null}
-                          <span
-                            className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
-                              wh.accepts_online_orders
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                                : "border-line bg-bg text-muted"
-                            }`}
-                          >
-                            {wh.accepts_online_orders ? "Online ON" : "Storage Only"}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <span className="inline-flex items-center gap-1.5 tabular-nums">
+                            <Clock size={13.5} className="shrink-0 text-muted" />
+                            <span>
+                              {openTime} – {closeTime}
+                            </span>
                           </span>
+                          {wh.accepts_online_orders && radiusKm ? (
+                            <span className="inline-flex items-center gap-1.5 tabular-nums">
+                              <Compass size={13.5} className="shrink-0 text-muted" />
+                              <span>{radiusKm} km radius</span>
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                     </div>
 
-                    {/* Card Footer Actions — 1-Click Quick Restock Shelf + crisp icon actions */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-muted/40 px-4 py-3">
-                      {isInHouse && primaryLinkedStore ? (
+                    {/* Clean Card Footer */}
+                    <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-bg/35 px-5 py-3">
+                      <div className="flex min-w-0 items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => void openQuickRestockModal(wh)}
-                          title={`Move items from ${wh.name} to ${primaryLinkedStore.name} shelf in 1 click`}
-                          className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11.5px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700"
+                          onClick={() => openWarehouseWorkspace(wh.id, "departments")}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:border-accent/40 hover:bg-accent-soft/50 hover:text-accent"
                         >
-                          <Zap size={13} />
-                          <span>Quick Restock Shelf</span>
+                          <span>Manage Hub</span>
+                          <ArrowRight size={13} className="transition-transform group-hover:translate-x-0.5" />
                         </button>
-                      ) : (
-                        <span className="text-[11px] font-medium text-muted">
-                          Quick actions
-                        </span>
-                      )}
-                      <div className="flex items-center gap-1.5">
+                        {isInHouse && primaryLinkedStore ? (
+                          <button
+                            type="button"
+                            onClick={() => void openQuickRestockModal(wh)}
+                            title={`Move items from ${wh.name} to ${primaryLinkedStore.name} shelf in 1 click`}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 text-[11.5px] font-semibold text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                          >
+                            <Zap size={12.5} />
+                            <span>Restock</span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <Link
                           href={`/inventory/warehouses/${wh.id}`}
-                          title={`Open ${wh.name} Inventory Items`}
-                          aria-label={`Open ${wh.name} Inventory Items`}
-                          className="inline-flex size-8.5 cursor-pointer items-center justify-center rounded-lg border border-accent/30 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
+                          title={`Open ${wh.name} Inventory`}
+                          aria-label={`Open ${wh.name} Inventory`}
+                          className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-line-strong hover:text-ink"
                         >
-                          <Boxes size={15} />
+                          <Boxes size={14} />
                         </Link>
-                        <button
-                          type="button"
-                          title={`Manage Departments & Routing for ${wh.name}`}
-                          aria-label={`Manage Departments & Routing for ${wh.name}`}
-                          onClick={() => openWarehouseWorkspace(wh.id, "departments")}
-                          className="inline-flex size-8.5 cursor-pointer items-center justify-center rounded-lg border border-sky-200 bg-sky-50 text-sky-700 transition hover:bg-sky-100 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300"
-                        >
-                          <Layers size={15} />
-                        </button>
-                        <button
-                          type="button"
+                        <Link
+                          href={`/inventory/warehouses/${wh.id}/edit`}
                           title={`Edit ${wh.name}`}
                           aria-label={`Edit ${wh.name}`}
-                          onClick={() => openEditWarehouse(wh)}
-                          className="inline-flex size-8.5 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-ink transition hover:bg-bg"
+                          className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-line-strong hover:text-ink"
                         >
                           <Pencil size={14} />
-                        </button>
+                        </Link>
                         <button
                           type="button"
                           title={`Delete ${wh.name}`}
@@ -1460,7 +1159,7 @@ export default function WarehousePage() {
                             setDeleteWhBlockers([]);
                             setDeleteWhTarget(wh);
                           }}
-                          className="inline-flex size-8.5 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 transition hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-500/40 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
                         >
                           <Trash2 size={14} />
                         </button>
@@ -1563,6 +1262,15 @@ export default function WarehousePage() {
                 Quick Restock Shelf
               </button>
             ) : null}
+            {storeId ? (
+              <Link
+                href={`/inventory/warehouses/${storeId}/edit`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink transition hover:border-line-strong hover:bg-surface-muted"
+              >
+                <Pencil size={13.5} />
+                Edit Warehouse
+              </Link>
+            ) : null}
             <button
               type="button"
               onClick={openCreateDepartment}
@@ -1612,46 +1320,6 @@ export default function WarehousePage() {
             <ArrowRight size={12} />
           </Link>
         ) : null}
-      </div>
-
-      {/* Compact Online Order Fulfillment Routing Status Banner (configured in Store Settings) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-2.5 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex size-6 items-center justify-center rounded-lg bg-accent-soft text-accent">
-            <Route size={13} />
-          </span>
-          <span className="font-semibold text-ink">Online Order Routing:</span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
-            <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
-            {fulfillmentSource === "warehouses"
-              ? "Warehouses Only"
-              : fulfillmentSource === "smart_auto"
-                ? "Smart Auto — Stores & Warehouses"
-                : "Retail Stores Only"}
-          </span>
-          {fulfillmentSource === "smart_auto" ? (
-            <span className="rounded-full border border-line bg-bg px-2 py-0.5 text-[10.5px] font-medium text-muted">
-              {smartAutoPreference === "warehouse_first"
-                ? "Prefer nearby Warehouse first"
-                : "Nearest location wins"}
-            </span>
-          ) : null}
-          {fulfillmentSource !== "stores" && defaultWarehouseId && (
-            <span className="text-[11px] text-muted">
-              Target hub:{" "}
-              <strong className="text-ink">
-                {warehouseLocations.find((w) => w.id === defaultWarehouseId)?.name || defaultWarehouseId}
-              </strong>
-            </span>
-          )}
-        </div>
-        <Link
-          href="/settings#online-routing"
-          className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
-        >
-          Configure in Store Settings
-          <ArrowRight size={13} />
-        </Link>
       </div>
 
       {/* Informative Banner */}
@@ -1725,7 +1393,7 @@ export default function WarehousePage() {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
               {departments.map((dept) => (
                 <article
                   key={dept.id}
@@ -2264,23 +1932,31 @@ export default function WarehousePage() {
                         const checked = selectedCategoryIds.includes(cat.id);
                         const elsewhere = cat.department_id && cat.department_id !== routeModalDept.id;
                         return (
-                          <label
+                          <button
                             key={cat.id}
-                            className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 transition ${
-                              checked ? "bg-indigo-50/60 dark:bg-indigo-950/20" : "hover:bg-bg/60"
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            onClick={() =>
+                              setSelectedCategoryIds((prev) =>
+                                checked ? prev.filter((id) => id !== cat.id) : [...prev, cat.id],
+                              )
+                            }
+                            className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition ${
+                              checked ? "bg-accent-soft/50" : "hover:bg-bg/60"
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setSelectedCategoryIds((prev) =>
-                                    checked ? prev.filter((id) => id !== cat.id) : [...prev, cat.id],
-                                  )
-                                }
-                                className="size-4 shrink-0 rounded border-slate-300 accent-indigo-600"
-                              />
+                              <span
+                                aria-hidden="true"
+                                className={`flex size-4 shrink-0 items-center justify-center rounded-md border transition ${
+                                  checked
+                                    ? "border-accent bg-accent text-accent-ink"
+                                    : "border-line-strong bg-surface"
+                                }`}
+                              >
+                                {checked ? <Check size={11} strokeWidth={2.5} /> : null}
+                              </span>
                               <div className="min-w-0">
                                 <div className="truncate text-xs font-semibold text-ink">{cat.name}</div>
                                 <div className="text-[10.5px] text-muted">{cat.items_count} items</div>
@@ -2291,7 +1967,7 @@ export default function WarehousePage() {
                                 Currently: {cat.counter_name || cat.department_name}
                               </span>
                             ) : null}
-                          </label>
+                          </button>
                         );
                       })
                     )}
@@ -2320,23 +1996,31 @@ export default function WarehousePage() {
                         const checked = selectedProductIds.includes(prod.id);
                         const elsewhere = prod.override_department_id && prod.override_department_id !== routeModalDept.id;
                         return (
-                          <label
+                          <button
                             key={prod.id}
-                            className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 transition ${
-                              checked ? "bg-orange-50/60 dark:bg-orange-950/20" : "hover:bg-bg/60"
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            onClick={() =>
+                              setSelectedProductIds((prev) =>
+                                checked ? prev.filter((id) => id !== prod.id) : [...prev, prod.id],
+                              )
+                            }
+                            className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition ${
+                              checked ? "bg-accent-soft/50" : "hover:bg-bg/60"
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setSelectedProductIds((prev) =>
-                                    checked ? prev.filter((id) => id !== prod.id) : [...prev, prod.id],
-                                  )
-                                }
-                                className="size-4 shrink-0 rounded border-slate-300 accent-orange-600"
-                              />
+                              <span
+                                aria-hidden="true"
+                                className={`flex size-4 shrink-0 items-center justify-center rounded-md border transition ${
+                                  checked
+                                    ? "border-accent bg-accent text-accent-ink"
+                                    : "border-line-strong bg-surface"
+                                }`}
+                              >
+                                {checked ? <Check size={11} strokeWidth={2.5} /> : null}
+                              </span>
                               <div className="min-w-0">
                                 <div className="truncate text-xs font-semibold text-ink">{prod.name}</div>
                                 <div className="text-[10.5px] text-muted">
@@ -2353,7 +2037,7 @@ export default function WarehousePage() {
                                 Via {prod.effective_counter_name}
                               </span>
                             ) : null}
-                          </label>
+                          </button>
                         );
                       })
                     )}
@@ -2422,495 +2106,7 @@ export default function WarehousePage() {
         </div>
       ) : null}
 
-      {/* MODAL 4: CREATE / EDIT WAREHOUSE HUB WITH MAP */}
-      {whModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl">
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <div>
-                <h3 className="text-base font-semibold text-ink">
-                  {editingWh ? `Edit Warehouse · ${editingWh.name}` : "Create Warehouse Fulfillment Hub"}
-                </h3>
-                <p className="text-xs text-muted">
-                  Warehouses &amp; Dark Stores are unified — pin exact coordinates on the map and configure delivery coverage.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setWhModalOpen(false)}
-                className="flex size-8 items-center justify-center rounded-lg text-muted hover:bg-surface-muted cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={(e) => void saveWarehouseHub(e)} className="flex-1 space-y-4 overflow-y-auto p-5">
-              {whError && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-                  {whError}
-                </div>
-              )}
-
-              {/* Option A: Explicit Physical Warehouse Type Selector (Decoupled from Store Links!) */}
-              <div className="space-y-3">
-                <div>
-                  <span className="mb-1.5 block text-xs font-semibold text-ink">Physical Warehouse Type *</span>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => setWhType("warehouse")}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition ${
-                        whType === "warehouse"
-                          ? "border-accent bg-accent-soft/50 ring-1 ring-accent"
-                          : "border-line bg-surface hover:bg-bg"
-                      }`}
-                    >
-                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-                        <Warehouse size={16} />
-                      </span>
-                      <div>
-                        <span className="block text-xs font-bold text-ink">Standalone / Central Warehouse</span>
-                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">
-                          Separate facility for bulk supplier stock, inter-branch transfers, and multi-store online fulfillment.
-                        </span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWhType("in_store_hub");
-                        setWhLinkedStoreIds((prev) => prev.slice(0, 1));
-                      }}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition ${
-                        whType === "in_store_hub"
-                          ? "border-accent bg-accent-soft/50 ring-1 ring-accent"
-                          : "border-line bg-surface hover:bg-bg"
-                      }`}
-                    >
-                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300">
-                        <Store size={16} />
-                      </span>
-                      <div>
-                        <span className="block text-xs font-bold text-ink">In-Store Backroom (Hub)</span>
-                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">
-                          Private storage room inside 1 retail store. Stock stays separate from POS shelves; use 1-Click Quick Restock to move items to the counter.
-                        </span>
-                      </div>
-                    </button>
-                  </div>
-                </div>
-
-                <SettingsToggleRow
-                  compact
-                  title="Accept Online Orders"
-                  description="Makes this warehouse eligible for Online Order Fulfillment Routing when stock is available."
-                  checked={whAcceptsOnline}
-                  onChange={setWhAcceptsOnline}
-                />
-
-                <SettingsToggleRow
-                  compact
-                  title="Auto-Approve Internal Transfers"
-                  description="ON: transfers between this warehouse and stores are auto-approved. OFF: transfers start in Draft/Requested and wait for manager approval."
-                  checked={whAutoApproveTransfers}
-                  onChange={setWhAutoApproveTransfers}
-                />
-
-                <div className="rounded-xl border border-line bg-bg/50 p-3">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-ink">
-                      {whType === "in_store_hub" ? "Store Linking · Parent Retail Store (1 store)" : "Store Linking · Linked Retail Stores"}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-muted">{whLinkedStoreIds.length} linked</span>
-                      {whLinkedStoreIds.length > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => setWhLinkedStoreIds([])}
-                          className="text-[11px] font-semibold text-muted hover:text-ink cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                  <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-line/80 bg-surface px-2.5 py-1.5 text-[11px] leading-snug text-muted">
-                    <Info size={13} className="mt-0.5 shrink-0 text-accent" />
-                    <span>
-                      Optional — linking sets default replenishment &amp; priority routing. Linking does NOT automatically move stock.
-                    </span>
-                  </p>
-                  {retailStoreLocations.length === 0 ? (
-                    <p className="text-[11px] italic text-muted">No retail stores found yet.</p>
-                  ) : (
-                    <div className="grid gap-1.5 sm:grid-cols-2">
-                      {retailStoreLocations.map((rs) => {
-                        const checked = whLinkedStoreIds.includes(rs.id);
-                        return (
-                          <label
-                            key={rs.id}
-                            className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
-                              checked
-                                ? "border-accent bg-accent-soft/50 text-ink font-medium"
-                                : "border-line bg-surface text-muted hover:text-ink"
-                            }`}
-                          >
-                            <input
-                              type={whType === "in_store_hub" ? "radio" : "checkbox"}
-                              name="wh-linked-store"
-                              checked={checked}
-                              onChange={() =>
-                                setWhLinkedStoreIds((prev) =>
-                                  whType === "in_store_hub"
-                                    ? [rs.id]
-                                    : prev.includes(rs.id)
-                                      ? prev.filter((id) => id !== rs.id)
-                                      : [...prev, rs.id]
-                                )
-                              }
-                            />
-                            <span className="truncate">
-                              {rs.name} ({rs.code})
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Warehouse Name *</label>
-                  <input
-                    required
-                    value={whName}
-                    onChange={(e) => setWhName(e.target.value)}
-                    placeholder="e.g. Indiranagar Central Hub"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Warehouse Code</label>
-                  <input
-                    value={whCode}
-                    onChange={(e) => setWhCode(e.target.value.toUpperCase())}
-                    placeholder="Auto-generated if blank (e.g. WH01)"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-sm uppercase text-ink outline-none focus:border-accent"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Hub Format</label>
-                  <input
-                    value={whFormat}
-                    onChange={(e) => setWhFormat(e.target.value)}
-                    placeholder="Micro-fulfillment / Hub"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Capacity</label>
-                  <input
-                    value={whCapacity}
-                    onChange={(e) => setWhCapacity(e.target.value)}
-                    placeholder="e.g. 8,000 sq ft"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Manager</label>
-                  <input
-                    value={whManager}
-                    onChange={(e) => setWhManager(e.target.value)}
-                    placeholder="Warehouse Manager"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-ink">Street Address</label>
-                  <input
-                    value={whAddress}
-                    onChange={(e) => setWhAddress(e.target.value)}
-                    placeholder="Plot / Industrial Road / Main Street"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">City</label>
-                  <input
-                    value={whCity}
-                    onChange={(e) => setWhCity(e.target.value)}
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">PIN Code</label>
-                  <input
-                    value={whPincode}
-                    onChange={(e) => setWhPincode(e.target.value)}
-                    placeholder="560038"
-                    className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink outline-none focus:border-accent"
-                  />
-                </div>
-              </div>
-
-              {/* Interactive Location Map */}
-              <div className="space-y-2.5 rounded-xl border border-line bg-surface-muted/30 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-ink">Warehouse Location Map &amp; GPS Pin</div>
-                    <p className="text-[11px] text-muted">Click the map, drag the pin, choose a city, or enter GPS coordinates.</p>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] font-mono">
-                    <label className="inline-flex items-center gap-1 text-muted">
-                      <span>Lat</span>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={whLat}
-                        onChange={(e) => setWhLat(Number(e.target.value) || 0)}
-                        className="h-8 w-28 rounded-lg border border-line bg-surface px-2 text-ink outline-none focus:border-accent"
-                        aria-label="Warehouse Latitude"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-muted">
-                      <span>Lng</span>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={whLng}
-                        onChange={(e) => setWhLng(Number(e.target.value) || 0)}
-                        className="h-8 w-28 rounded-lg border border-line bg-surface px-2 text-ink outline-none focus:border-accent"
-                        aria-label="Warehouse Longitude"
-                      />
-                    </label>
-                  </div>
-                </div>
-                <PinMap
-                  lat={whLat}
-                  lng={whLng}
-                  editable
-                  className="h-44 w-full"
-                  onChange={({ lat, lng }) => {
-                    setWhLat(lat);
-                    setWhLng(lng);
-                  }}
-                />
-              </div>
-
-              {/* Proximity & Smart Auto Routing Configuration */}
-              <div className="space-y-3.5 rounded-2xl border border-accent/25 bg-accent-soft/20 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex size-7 items-center justify-center rounded-lg bg-accent-soft text-accent">
-                      <Route size={14} />
-                    </span>
-                    <div>
-                      <div className="text-xs font-semibold text-ink">
-                        Delivery Coverage, Hours &amp; Capacity
-                      </div>
-                      <p className="text-[11px] text-muted">
-                        Used by Proximity &amp; Smart Auto Routing to pick the fastest in-stock hub.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center rounded-full border border-accent/30 bg-surface px-2.5 py-0.5 text-[10.5px] font-semibold text-accent">
-                    Used by Proximity &amp; Smart Auto Routing
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-muted">
-                    Operating hours for this Dark Store / Warehouse (editable freely)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWhOpenTime("07:00");
-                      setWhCloseTime("22:00");
-                    }}
-                    className="cursor-pointer text-[11px] font-semibold text-accent hover:underline"
-                  >
-                    Set 7:00 AM – 10:00 PM
-                  </button>
-                </div>
-
-                <div className="grid gap-3.5 sm:grid-cols-4">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Opening Time</label>
-                    <TimePicker
-                      value={whOpenTime}
-                      onChange={setWhOpenTime}
-                      placeholder="Open time"
-                      triggerClassName="h-9.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Closing Time</label>
-                    <TimePicker
-                      value={whCloseTime}
-                      onChange={setWhCloseTime}
-                      placeholder="Close time"
-                      triggerClassName="h-9.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Service Radius (km)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="500"
-                      step="0.5"
-                      value={whRadiusKm}
-                      onChange={(e) => setWhRadiusKm(e.target.value)}
-                      placeholder="e.g., 10"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Legal Entity</label>
-                    <select
-                      value={whLegalEntityId}
-                      onChange={(e) => setWhLegalEntityId(e.target.value)}
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs text-ink outline-none focus:border-accent"
-                    >
-                      <option value="">Default</option>
-                      {legalEntities.map((le) => (
-                        <option key={le.id} value={le.id}>
-                          {le.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid gap-3.5 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">
-                      Max Concurrent Active Orders
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="10000"
-                      step="1"
-                      value={whMaxConcurrentOrders}
-                      onChange={(e) => setWhMaxConcurrentOrders(e.target.value)}
-                      placeholder="Unlimited"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">
-                      Routing Priority (1–999)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="999"
-                      step="1"
-                      value={whRoutingPriority}
-                      onChange={(e) => setWhRoutingPriority(e.target.value)}
-                      placeholder="100"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid gap-3.5 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Serviceable PIN Codes</label>
-                    <input
-                      value={whPincodes}
-                      onChange={(e) => setWhPincodes(e.target.value)}
-                      placeholder="e.g. 560038, 560008, 560075"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-ink">Zone / Area Notes</label>
-                    <input
-                      value={whNotes}
-                      onChange={(e) => setWhNotes(e.target.value)}
-                      placeholder="Indiranagar, Koramangala, HSR Lanes"
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {!editingWh && (
-                <div className="space-y-3 rounded-xl border border-line bg-bg/60 p-3.5">
-                  <div>
-                    <div className="text-xs font-semibold text-ink">Starter Fulfillment Departments</div>
-                    <p className="text-[11px] text-muted">Select departments to provision automatically inside this warehouse on creation.</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {["Main Dispatch", "Cold Storage", "Fresh Produce", "Dry Grocery", "Electronics"].map((preset) => {
-                        const selected = whStarterDepts.includes(preset);
-                        return (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() =>
-                              setWhStarterDepts((prev) =>
-                                prev.includes(preset)
-                                  ? prev.length > 1
-                                    ? prev.filter((item) => item !== preset)
-                                    : prev
-                                  : [...prev, preset],
-                              )
-                            }
-                            className={`rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold transition cursor-pointer ${
-                              selected
-                                ? "border-accent bg-accent/10 text-accent"
-                                : "border-line bg-surface text-muted hover:text-ink"
-                            }`}
-                          >
-                            {selected ? `✓ ${preset}` : `+ ${preset}`}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <SettingsToggleRow
-                    compact
-                    title="Clone Active Catalog (Zero Stock)"
-                    description="Sync active catalog and price list from default branch with 0 initial stock (receive warehouse inventory via Purchase GRN or Transfer)."
-                    checked={whCloneCatalog}
-                    onChange={setWhCloneCatalog}
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 border-t border-line pt-3.5">
-                <button
-                  type="button"
-                  onClick={() => setWhModalOpen(false)}
-                  className="h-9 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingWh}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                >
-                  {savingWh ? "Saving..." : editingWh ? "Save Warehouse Changes" : "Create Warehouse Hub"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-      {/* MODAL 5: 1-CLICK QUICK RESTOCK SHELF (BACKROOM → STORE) */}
+      {/* MODAL 4: 1-CLICK QUICK RESTOCK SHELF (BACKROOM → STORE) */}
       <Modal
         open={Boolean(quickRestockWh && quickRestockTargetStore)}
         onClose={() => {
@@ -3042,13 +2238,23 @@ export default function WarehousePage() {
                       selected ? "bg-emerald-50/50 dark:bg-emerald-950/20" : "hover:bg-bg/60"
                     }`}
                   >
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() => toggleQuickRestockItem(item)}
-                        className="size-4 shrink-0 rounded border-line accent-emerald-600"
-                      />
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={selected}
+                      onClick={() => toggleQuickRestockItem(item)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`flex size-4 shrink-0 items-center justify-center rounded-md border transition ${
+                          selected
+                            ? "border-emerald-600 bg-emerald-600 text-white"
+                            : "border-line-strong bg-surface"
+                        }`}
+                      >
+                        {selected ? <Check size={11} strokeWidth={2.5} /> : null}
+                      </span>
                       <div className="min-w-0">
                         <div className="truncate text-xs font-semibold text-ink">{item.name}</div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
@@ -3060,7 +2266,7 @@ export default function WarehousePage() {
                           </span>
                         </div>
                       </div>
-                    </label>
+                    </button>
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
