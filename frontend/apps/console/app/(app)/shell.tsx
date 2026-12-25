@@ -5,17 +5,28 @@ import { claimOrderAnnouncement, useToast } from "../../components/pos-toast";
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Award,
+  BadgeCheck,
+  BadgePercent,
   BarChart3,
+  Barcode,
   Bell,
+  BookOpen,
+  Bot,
   Boxes,
   Briefcase,
   Building2,
+  Calculator,
   Calendar,
+  CalendarCheck,
+  CalendarClock,
+  CalendarOff,
   Check,
   CheckCircle2,
   ChevronDown,
+  ClipboardCheck,
   Clock,
   CloudOff,
   Cpu,
@@ -23,43 +34,76 @@ import {
   DollarSign,
   ExternalLink,
   Eye,
+  FileBarChart,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  Filter,
   Flame,
+  FolderTree,
+  Gift,
+  GitBranch,
   Globe,
+  Grid2x2,
+  HardDrive,
   HelpCircle,
   History,
   Image as ImageIcon,
   Languages,
+  Layers,
   LayoutDashboard,
+  LayoutGrid,
   LifeBuoy,
+  List,
   Lock,
   LogOut,
   Mail,
   MapPin,
+  Megaphone,
+  MessageCircle,
+  MessageSquare,
   Monitor,
+  MonitorSmartphone,
+  Package,
+  PackageCheck,
+  PackagePlus,
+  PieChart,
+  Plug,
+  Plus,
   Power,
   Printer,
-  Plug,
   QrCode,
+  Receipt,
   RefreshCw,
   RotateCcw,
+  Ruler,
+  Scale,
   Search,
   Send,
   Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
-  Shirt,
   ShoppingBag,
   ShoppingCart,
   SlidersHorizontal,
   Smartphone,
+  Star,
   Store,
   Tablet,
+  Tags,
+  TicketPercent,
   Trash2,
+  TrendingUp,
   Truck,
+  Upload,
+  UserCog,
+  UserPlus,
   Users,
+  UserX,
+  Wallet,
+  Wand2,
   Warehouse,
-  Megaphone,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -70,20 +114,51 @@ import { TenantAiAssistantWidget } from "./ai-assistant-widget";
 
 const groups: NavGroup[] = [
   {
-    label: "Overview",
+    label: "Main",
     items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }],
   },
   {
-    label: "Sales & Channels",
+    label: "Sales",
     items: [
       {
         href: "/orders",
         label: "Orders",
         icon: ShoppingBag,
         children: [
-          { href: "/orders", label: "All Orders" },
+          { href: "/orders", label: "All Orders", icon: List },
           { href: "/store-display", label: "Store Display", icon: Monitor, target: "_blank" },
-          { href: "/returns", label: "Returns & Refunds" },
+          { href: "/returns", label: "Returns", icon: RotateCcw },
+        ],
+      },
+      {
+        href: "/pos-terminals",
+        label: "POS",
+        icon: ShoppingCart,
+        children: [
+          { href: "/pos", label: "Open Register", icon: ShoppingCart },
+          { href: "/pos-terminals", label: "Terminals", icon: MonitorSmartphone },
+          { href: "/pos/offline-sales", label: "Offline Sales", icon: CloudOff },
+        ],
+      },
+      {
+        href: "/online-store",
+        label: "Online Store",
+        icon: Globe,
+        children: [
+          { href: "/store", label: "Visit Store", icon: Store, target: "_blank" },
+          { href: "/online-store/settings", label: "Settings", icon: SlidersHorizontal },
+          { href: "/online-store/help-faqs", label: "FAQs", icon: HelpCircle },
+          { href: "/online-store/delivery-slots", label: "Delivery Slots", icon: Clock },
+          { href: "/online-store/delivery-map", label: "Delivery Map", icon: MapPin },
+          { href: "/driver-app", label: "Driver App", icon: Smartphone, target: "_blank" },
+          { href: "/online-store/collections", label: "Collections", icon: LayoutGrid },
+          { href: "/online-store/banners", label: "Banners", icon: ImageIcon },
+          { href: "/online-store/coupons", label: "Coupons", icon: TicketPercent },
+          { href: "/online-store/promotions", label: "Promotions", icon: BadgePercent },
+          { href: "/online-store/gift-cards", label: "Gift Cards", icon: Gift },
+          { href: "/online-store/reviews", label: "Reviews", icon: Star },
+          { href: "/online-store/shipping", label: "Shipping", icon: PackageCheck },
+          { href: "/online-store/subscribers", label: "Subscribers", icon: Mail },
         ],
       },
       {
@@ -91,65 +166,33 @@ const groups: NavGroup[] = [
         label: "Fleet",
         icon: Truck,
       },
-      {
-        href: "/online-store",
-        label: "Online Store",
-        icon: Globe,
-        children: [
-          { href: "/store", label: "Visit Store", target: "_blank" },
-          { href: "/online-store/settings", label: "Settings" },
-          { href: "/online-store/help-faqs", label: "Help & FAQs", icon: HelpCircle },
-          { href: "/online-store/delivery-slots", label: "Delivery Slots" },
-          { href: "/online-store/delivery-map", label: "Delivery Map" },
-          { href: "/driver-app", label: "Driver App ↗", target: "_blank" },
-          { href: "/online-store/collections", label: "Collections" },
-          { href: "/online-store/banners", label: "Banners" },
-          { href: "/online-store/coupons", label: "Coupons" },
-          { href: "/online-store/promotions", label: "Promotions" },
-          { href: "/online-store/gift-cards", label: "Gift Cards" },
-          { href: "/online-store/reviews", label: "Reviews" },
-          { href: "/online-store/shipping", label: "Shipping" },
-          { href: "/online-store/subscribers", label: "Subscribers" },
-        ],
-      },
-      {
-        href: "/loyalty",
-        label: "Loyalty",
-        icon: Award,
-        children: [
-          { href: "/loyalty", label: "Overview & Reports", icon: BarChart3 },
-          { href: "/loyalty/members", label: "Members & Balances", icon: Users },
-          { href: "/loyalty/ledger", label: "Points Ledger", icon: History },
-          { href: "/loyalty/rules", label: "Program Rules", icon: SlidersHorizontal },
-        ],
-      },
     ],
   },
   {
-    label: "Catalog & Stock",
+    label: "Catalog",
     items: [
       {
         href: "/products",
         label: "Products",
         icon: Boxes,
         children: [
-          { href: "/products/overview", label: "Overview" },
-          { href: "/products/create", label: "Add Product" },
-          { href: "/products", label: "All Products" },
-          { href: "/products/opening", label: "Opening Stock" },
-          { href: "/products/catalog", label: "Shared Catalog" },
-          { href: "/products/categories", label: "Categories" },
-          { href: "/products/subcategories", label: "Subcategories" },
-          { href: "/products/brands", label: "Brands" },
-          { href: "/products/price-lists", label: "Price Lists" },
-          { href: "/products/size-guides", label: "Size Guides" },
-          { href: "/products/units", label: "Units" },
-          { href: "/popular-items", label: "Popular Items" },
-          { href: "/time-slots", label: "Time Slots" },
-          { href: "/products/labels", label: "Barcodes & Labels" },
-          { href: "/products/import", label: "Import" },
-          { href: "/ai-upload", label: "AI Upload" },
-          { href: "/ai-bulk-actions", label: "AI Bulk" },
+          { href: "/products/overview", label: "Overview", icon: LayoutDashboard },
+          { href: "/products/create", label: "Add Product", icon: Plus },
+          { href: "/products", label: "All Products", icon: List },
+          { href: "/products/opening", label: "Opening Stock", icon: PackagePlus },
+          { href: "/products/catalog", label: "Shared Catalog", icon: BookOpen },
+          { href: "/products/categories", label: "Categories", icon: FolderTree },
+          { href: "/products/subcategories", label: "Subcategories", icon: GitBranch },
+          { href: "/products/brands", label: "Brands", icon: Tags },
+          { href: "/products/price-lists", label: "Price Lists", icon: Receipt },
+          { href: "/products/size-guides", label: "Size Guides", icon: Ruler },
+          { href: "/products/units", label: "Units", icon: Scale },
+          { href: "/popular-items", label: "Popular Items", icon: Flame },
+          { href: "/time-slots", label: "Time Slots", icon: Clock },
+          { href: "/products/labels", label: "Barcode Labels", icon: Barcode },
+          { href: "/products/import", label: "Import", icon: Upload },
+          { href: "/ai-upload", label: "AI Upload", icon: Bot },
+          { href: "/ai-bulk-actions", label: "AI Bulk", icon: Wand2 },
         ],
       },
       {
@@ -157,36 +200,47 @@ const groups: NavGroup[] = [
         label: "Inventory",
         icon: Warehouse,
         children: [
-          { href: "/inventory/dashboard", label: "Dashboard" },
-          { href: "/inventory/warehouses", label: "Warehouses" },
-          { href: "/inventory/items", label: "Inventory Items" },
-          { href: "/stock", label: "Stock" },
-          { href: "/inventory/transfers", label: "Stock Transfers" },
-          { href: "/inventory/movements", label: "Stock Movements" },
-          { href: "/inventory/counts", label: "Cycle Counts" },
-          { href: "/inventory/bins", label: "Bins & Putaway" },
-          { href: "/inventory/expiry", label: "Batch & Expiry" },
-          { href: "/inventory/reports", label: "Inventory Reports" },
-          { href: "/inventory/purchase-orders", label: "Purchase Orders" },
-          { href: "/inventory/damages", label: "Damages & Returns" },
-          { href: "/inventory/suppliers", label: "Suppliers" },
+          { href: "/inventory/dashboard", label: "Dashboard", icon: LayoutDashboard },
+          { href: "/inventory/warehouses", label: "Warehouses", icon: Warehouse },
+          { href: "/inventory/items", label: "Inventory Items", icon: Package },
+          { href: "/stock", label: "Stock", icon: Layers },
+          { href: "/inventory/transfers", label: "Stock Transfers", icon: ArrowLeftRight },
+          { href: "/inventory/movements", label: "Stock Movements", icon: History },
+          { href: "/inventory/counts", label: "Cycle Counts", icon: ClipboardCheck },
+          { href: "/inventory/bins", label: "Bins", icon: Grid2x2 },
+          { href: "/inventory/expiry", label: "Expiry Tracking", icon: CalendarClock },
+          { href: "/inventory/reports", label: "Inventory Reports", icon: FileBarChart },
+          { href: "/inventory/purchase-orders", label: "Purchase Orders", icon: FileSpreadsheet },
+          { href: "/inventory/damages", label: "Damages", icon: AlertTriangle },
+          { href: "/inventory/suppliers", label: "Suppliers", icon: Truck },
         ],
       },
     ],
   },
   {
-    label: "People & Growth",
+    label: "Growth",
     items: [
       {
         href: "/customers",
         label: "Customers",
         icon: Users,
         children: [
-          { href: "/customers", label: "All Customers" },
-          { href: "/customers/deletion-requests", label: "Deletion Requests" },
-          { href: "/customers?action=create", label: "Add Customer" },
-          { href: "/customers?action=import", label: "Import" },
-          { href: "/customer-portal", label: "Customer Portal ↗", target: "_blank" },
+          { href: "/customers", label: "All Customers", icon: Users },
+          { href: "/customers/deletion-requests", label: "Deletion Requests", icon: UserX },
+          { href: "/customers?action=create", label: "Add Customer", icon: UserPlus },
+          { href: "/customers?action=import", label: "Import", icon: Upload },
+          { href: "/customer-portal", label: "Customer Portal", icon: Globe, target: "_blank" },
+        ],
+      },
+      {
+        href: "/loyalty",
+        label: "Loyalty",
+        icon: Award,
+        children: [
+          { href: "/loyalty", label: "Overview", icon: BarChart3 },
+          { href: "/loyalty/members", label: "Members", icon: Users },
+          { href: "/loyalty/ledger", label: "Points Ledger", icon: History },
+          { href: "/loyalty/rules", label: "Program Rules", icon: SlidersHorizontal },
         ],
       },
       {
@@ -194,34 +248,39 @@ const groups: NavGroup[] = [
         label: "Marketing",
         icon: Megaphone,
         children: [
-          { href: "/marketing", label: "Overview" },
-          { href: "/marketing/campaigns", label: "Campaigns" },
-          { href: "/marketing/push", label: "Push Notifications" },
-          { href: "/marketing/segments", label: "Segments" },
-          { href: "/marketing/sms-templates", label: "SMS" },
-          { href: "/marketing/whatsapp-templates", label: "WhatsApp" },
-          { href: "/marketing/email-templates", label: "Email" },
-          { href: "/marketing/reports", label: "Analytics" },
-          { href: "/marketing/settings", label: "Settings" },
+          { href: "/marketing", label: "Overview", icon: LayoutDashboard },
+          { href: "/marketing/campaigns", label: "Campaigns", icon: Send },
+          { href: "/marketing/push", label: "Push Notifications", icon: Bell },
+          { href: "/marketing/segments", label: "Segments", icon: Filter },
+          { href: "/marketing/sms-templates", label: "SMS", icon: MessageSquare },
+          { href: "/marketing/whatsapp-templates", label: "WhatsApp", icon: MessageCircle },
+          { href: "/marketing/email-templates", label: "Email", icon: Mail },
+          { href: "/marketing/reports", label: "Analytics", icon: BarChart3 },
+          { href: "/marketing/settings", label: "Settings", icon: SlidersHorizontal },
         ],
       },
       {
         href: "/franchises",
         label: "Franchise",
-        icon: Award,
+        icon: Building2,
         children: [
-          { href: "/franchises", label: "All Franchises" },
-          { href: "/franchise-portal", label: "Franchise Portal ↗", target: "_blank" },
+          { href: "/franchises", label: "All Franchises", icon: Building2 },
+          { href: "/franchise-portal", label: "Franchise Portal", icon: Globe, target: "_blank" },
         ],
       },
+    ],
+  },
+  {
+    label: "Team",
+    items: [
       {
         href: "/branches",
         label: "Team",
-        icon: MapPin,
+        icon: UserCog,
         children: [
-          { href: "/branches", label: "Branches" },
-          { href: "/staff", label: "Staff" },
-          { href: "/staff/roles", label: "Permissions" },
+          { href: "/branches", label: "Branches", icon: MapPin },
+          { href: "/staff", label: "Staff", icon: Users },
+          { href: "/staff/roles", label: "Permissions", icon: ShieldCheck },
         ],
       },
       {
@@ -229,17 +288,17 @@ const groups: NavGroup[] = [
         label: "HRM",
         icon: Briefcase,
         children: [
-          { href: "/hrm/company", label: "Company" },
-          { href: "/hrm/departments", label: "Departments" },
-          { href: "/hrm/designations", label: "Designations" },
-          { href: "/hrm/office-shift", label: "Office Shift" },
-          { href: "/hrm/employees", label: "Employees" },
-          { href: "/hrm/attendance", label: "Attendance" },
-          { href: "/hrm/leave-request", label: "Leave Request" },
-          { href: "/hrm/holidays", label: "Holidays" },
-          { href: "/hrm/payroll", label: "Payroll" },
-          { href: "/hrm/contracts", label: "Contracts" },
-          { href: "/hrm/staff-qr", label: "Staff Check-In QR" },
+          { href: "/hrm/company", label: "Company", icon: Building2 },
+          { href: "/hrm/departments", label: "Departments", icon: FolderTree },
+          { href: "/hrm/designations", label: "Designations", icon: BadgeCheck },
+          { href: "/hrm/office-shift", label: "Office Shift", icon: Clock },
+          { href: "/hrm/employees", label: "Employees", icon: Users },
+          { href: "/hrm/attendance", label: "Attendance", icon: CalendarCheck },
+          { href: "/hrm/leave-request", label: "Leave Request", icon: CalendarOff },
+          { href: "/hrm/holidays", label: "Holidays", icon: Calendar },
+          { href: "/hrm/payroll", label: "Payroll", icon: Wallet },
+          { href: "/hrm/contracts", label: "Contracts", icon: FileText },
+          { href: "/hrm/staff-qr", label: "Staff Check-In QR", icon: QrCode },
         ],
       },
       {
@@ -250,18 +309,8 @@ const groups: NavGroup[] = [
     ],
   },
   {
-    label: "POS & Devices",
+    label: "System",
     items: [
-      {
-        href: "/pos-terminals",
-        label: "POS",
-        icon: ShoppingCart,
-        children: [
-          { href: "/pos", label: "POS", icon: ShoppingCart },
-          { href: "/pos-terminals", label: "POS Terminals", icon: Smartphone },
-          { href: "/pos/offline-sales", label: "Offline Sales", icon: CloudOff },
-        ],
-      },
       {
         href: "/printers",
         label: "Devices",
@@ -269,40 +318,35 @@ const groups: NavGroup[] = [
         children: [
           { href: "/printers", label: "Printers", icon: Printer },
           { href: "/printer-setup", label: "Printer Setup", icon: SlidersHorizontal },
-          { href: "/kiosks", label: "Kiosks", icon: Smartphone },
+          { href: "/kiosks", label: "Kiosks", icon: Tablet },
           { href: "/qr-builder", label: "QR Builder", icon: QrCode },
-          { href: "/apps", label: "Apps" },
-          { href: "/hardware-store", label: "Hardware" },
+          { href: "/apps", label: "Apps", icon: Smartphone },
+          { href: "/hardware-store", label: "Hardware", icon: HardDrive },
         ],
       },
-    ],
-  },
-  {
-    label: "Analytics & Setup",
-    items: [
       {
         href: "/reports",
         label: "Reports",
         icon: BarChart3,
         children: [
-          { href: "/reports/ai", label: "AI Reports" },
-          { href: "/reports/payments/purchases", label: "Payments — Purchases" },
-          { href: "/reports/payments/sales", label: "Payments — Sales" },
-          { href: "/reports/payments/sales-return", label: "Payments — Sales Return" },
-          { href: "/reports/payments/purchases-return", label: "Payments — Purchases Return" },
-          { href: "/reports/cash-flow", label: "Cash Flow Report" },
-          { href: "/reports/attendance", label: "Attendance Summary" },
-          { href: "/reports/profit-loss", label: "Profit and Loss" },
-          { href: "/reports/profit/category", label: "Profit by Category" },
-          { href: "/reports/profit/product", label: "Profit by Product" },
-          { href: "/reports/profit/unit", label: "Profit by Unit" },
-          { href: "/reports/stock", label: "Stock Report" },
-          { href: "/reports/products", label: "Products Report" },
-          { href: "/reports/expiry", label: "Expiry Report" },
-          { href: "/reports/pos-sales", label: "POS Sales Report" },
-          { href: "/reports/sales", label: "Sales Report" },
-          { href: "/reports/gst", label: "GST & Tally XML" },
-          { href: "/reports/settings", label: "Report Settings" },
+          { href: "/reports/ai", label: "AI Reports", icon: Bot },
+          { href: "/reports/payments/purchases", label: "Purchase Payments", icon: CreditCard },
+          { href: "/reports/payments/sales", label: "Sales Payments", icon: CreditCard },
+          { href: "/reports/payments/sales-return", label: "Sales Return Payments", icon: RotateCcw },
+          { href: "/reports/payments/purchases-return", label: "Purchase Return Payments", icon: RotateCcw },
+          { href: "/reports/cash-flow", label: "Cash Flow", icon: TrendingUp },
+          { href: "/reports/attendance", label: "Attendance Summary", icon: CalendarCheck },
+          { href: "/reports/profit-loss", label: "Profit and Loss", icon: FileBarChart },
+          { href: "/reports/profit/category", label: "Profit by Category", icon: PieChart },
+          { href: "/reports/profit/product", label: "Profit by Product", icon: PieChart },
+          { href: "/reports/profit/unit", label: "Profit by Unit", icon: PieChart },
+          { href: "/reports/stock", label: "Stock", icon: Package },
+          { href: "/reports/products", label: "Products", icon: Boxes },
+          { href: "/reports/expiry", label: "Expiry", icon: CalendarClock },
+          { href: "/reports/pos-sales", label: "POS Sales", icon: ShoppingCart },
+          { href: "/reports/sales", label: "Sales", icon: FileBarChart },
+          { href: "/reports/gst", label: "GST Export", icon: FileCode },
+          { href: "/reports/settings", label: "Report Settings", icon: SlidersHorizontal },
         ],
       },
       {
@@ -313,13 +357,13 @@ const groups: NavGroup[] = [
       {
         href: "/settings",
         label: "Settings",
-        icon: SlidersHorizontal,
+        icon: Settings,
         children: [
-          { href: "/settings/hours", label: "Hours & availability", icon: Calendar },
+          { href: "/settings/hours", label: "Store Hours", icon: Calendar },
           { href: "/settings", label: "General", icon: SlidersHorizontal },
-          { href: "/settings/localization", label: "Languages & Currency", icon: Languages },
+          { href: "/settings/localization", label: "Localization", icon: Languages },
           { href: "/settings/gateways", label: "Payments", icon: CreditCard },
-          { href: "/settings/whitelabel", label: "White-Label & Domain", icon: Globe },
+          { href: "/settings/whitelabel", label: "Custom Domain", icon: Globe },
           { href: "/integrations", label: "Integrations", icon: Plug },
           { href: "/billing", label: "Billing", icon: DollarSign },
         ],
@@ -1443,62 +1487,74 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
         return !mod || businessModules[mod] !== false;
       };
 
+      const canOrgItem = (item: NavGroup["items"][number]) =>
+        Boolean(item.external || item.children) ||
+        (isOrgHrefEnabled(item.href) && canAccessRoute(item.href, user.permissions, user.isOwner));
+
       const orgOwnerChildren = [
         { href: "/billing", label: "Billing", icon: CreditCard },
-        { href: "/organization/banners", label: "Promo banners", icon: ImageIcon },
-        { href: "/settings", label: "Settings", icon: Settings },
+        { href: "/organization/banners", label: "Promo Banners", icon: ImageIcon },
+        { href: "/settings", label: "General", icon: Settings },
       ].filter((child) => isOrgHrefEnabled(child.href) && canAccessRoute(child.href, user.permissions, user.isOwner));
 
       const orgSupplyChildren = [
         { href: "/organization/warehouses", label: "Warehouses", icon: Warehouse },
-        { href: "/organization/inventory", label: "Central inventory", icon: Boxes },
-        { href: "/organization/enrollments", label: "Store enrollment", icon: Store },
-        { href: "/organization/indents", label: "Indents & orders", icon: Truck },
+        { href: "/organization/inventory", label: "Central Inventory", icon: Boxes },
+        { href: "/organization/enrollments", label: "Store Enrollment", icon: Store },
+        { href: "/organization/indents", label: "Store Indents", icon: Truck },
       ].filter((child) => isOrgHrefEnabled(child.href) && canAccessRoute(child.href, user.permissions, user.isOwner));
 
-      const orgItems = [
-        { href: "/", label: "Dashboard", icon: LayoutDashboard },
-        { href: "/organization/stores", label: "Member stores", icon: Store },
-        { href: "/organization/locations", label: "Locations", icon: MapPin },
-        ...(orgSupplyChildren.length > 0
-          ? [
-              {
-                href: "/organization/warehouses",
-                label: "Central supply",
-                icon: Warehouse,
-                children: orgSupplyChildren,
-              },
-            ]
-          : []),
-        { href: "/fleet", label: "Fleet", icon: Truck },
-        { href: "/organization/kiosk", label: "Hub kiosk", icon: Tablet },
+      const orgGroups: NavGroup[] = [
         {
-          href: orgDirectoryHref,
-          label: "Directory",
-          icon: Globe,
-          target: "_blank" as const,
-          external: true,
+          label: "Main",
+          items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }].filter(canOrgItem),
         },
-        { href: "/organization/team", label: "Team", icon: Users },
-        { href: "/organization/reports", label: "Reports", icon: BarChart3 },
-        ...(orgOwnerChildren.length > 0
-          ? [
-              {
-                href: "/settings",
-                label: "Owner settings",
-                icon: Settings,
-                children: orgOwnerChildren,
-              },
-            ]
-          : []),
-      ].filter(
-        (item) =>
-          item.external ||
-          item.children ||
-          (isOrgHrefEnabled(item.href) && canAccessRoute(item.href, user.permissions, user.isOwner)),
-      );
+        {
+          label: "Network",
+          items: [
+            { href: "/organization/stores", label: "Member Stores", icon: Store },
+            { href: "/organization/locations", label: "Locations", icon: MapPin },
+            ...(orgSupplyChildren.length > 0
+              ? [
+                  {
+                    href: "/organization/warehouses",
+                    label: "Central Supply",
+                    icon: Warehouse,
+                    children: orgSupplyChildren,
+                  },
+                ]
+              : []),
+            { href: "/fleet", label: "Fleet", icon: Truck },
+            { href: "/organization/kiosk", label: "Hub Kiosk", icon: Tablet },
+            {
+              href: orgDirectoryHref,
+              label: "Directory",
+              icon: Globe,
+              target: "_blank" as const,
+              external: true,
+            },
+          ].filter(canOrgItem),
+        },
+        {
+          label: "Administration",
+          items: [
+            { href: "/organization/team", label: "Team", icon: Users },
+            { href: "/organization/reports", label: "Reports", icon: BarChart3 },
+            ...(orgOwnerChildren.length > 0
+              ? [
+                  {
+                    href: "/settings",
+                    label: "Owner Settings",
+                    icon: Settings,
+                    children: orgOwnerChildren,
+                  },
+                ]
+              : []),
+          ].filter(canOrgItem),
+        },
+      ];
 
-      return [{ label: "", items: orgItems }];
+      return orgGroups.filter((g) => g.items.length > 0);
     }
 
     const hasFullHrmAccess = canAccessRoute("/hrm", user.permissions, user.isOwner);
@@ -1726,6 +1782,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       darkLogoUrl={darkLogoUrl || brandConfig.logo_dark_url || undefined}
       logoWidthPx={Math.max(120, logoWidthPx || 136)}
       showStoreNameWithLogo={showStoreNameWithLogo}
+      showGroupHeaders={true}
       showSidebarClock={false}
       accent="violet"
       storageKeyPrefix="console"
@@ -1738,6 +1795,26 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       renderLink={renderConsoleLink}
       pathname={pathname}
       user={user}
+      notificationsSlot={
+        !isSupplier && !isOrganization ? (
+          <button
+            type="button"
+            onClick={openNotificationsDrawer}
+            title="Notifications"
+            aria-label="Notifications"
+            className="relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink"
+          >
+            <Bell size={19} strokeWidth={1.75} />
+            {(notificationsSummary?.total ?? notificationsList.length) > 0 ? (
+              <span className="absolute -end-1 -top-0.5 inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 text-[10.5px] font-semibold leading-none text-white ring-2 ring-surface">
+                {(notificationsSummary?.total ?? notificationsList.length) > 99
+                  ? "99+"
+                  : (notificationsSummary?.total ?? notificationsList.length)}
+              </span>
+            ) : null}
+          </button>
+        ) : undefined
+      }
       locationSlot={
         isSupplier ? (
           <div
@@ -1745,7 +1822,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             title="Supplier Portal Workspace"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent text-accent-ink">
-              <Truck size={15} />
+              <Truck size={15} strokeWidth={1.75} />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-accent">
@@ -1758,7 +1835,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           </div>
         ) : isOrganization ? (
           <div className="inline-flex items-center gap-1.5 rounded-lg border border-accent/20 bg-accent-soft px-2.5 py-1 text-[11.5px] font-semibold text-accent">
-            <Building2 size={13} />
+            <Building2 size={13} strokeWidth={1.75} />
             <span>Organization</span>
           </div>
         ) : isFranchisee ? (
@@ -1766,11 +1843,11 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             className="flex w-full items-center gap-2.5 rounded-2xl border border-orange-200 bg-orange-50/70 px-2.5 py-2 text-left"
             title="Pinned franchise branch outlet"
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-orange-100 text-[#ea580c]">
-              <Building2 size={15} />
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-orange-100 text-orange-600">
+              <Building2 size={15} strokeWidth={1.75} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-[#c2410c]">
+              <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-orange-700">
                 Franchise Outlet
               </span>
               <span className="block truncate text-[13px] font-semibold text-ink">
@@ -1788,11 +1865,11 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             }
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
-              {isPinnedWarehouse ? <Warehouse size={15} /> : <Store size={15} />}
+              {isPinnedWarehouse ? <Warehouse size={15} strokeWidth={1.75} /> : <Store size={15} strokeWidth={1.75} />}
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-sky-700 dark:text-sky-300">
-                <Lock size={10} />
+                <Lock size={10} strokeWidth={1.75} />
                 {isPinnedWarehouse ? "Assigned Warehouse" : "Assigned Branch"}
               </span>
               <span className="block truncate text-[13px] font-semibold text-ink">
@@ -1809,7 +1886,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               title={isLocationScoped ? "Switch assigned location" : "Switch branch location"}
             >
               <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent">
-                {isPinnedWarehouse ? <Warehouse size={15} /> : <MapPin size={15} />}
+                {isPinnedWarehouse ? <Warehouse size={15} strokeWidth={1.75} /> : <MapPin size={15} strokeWidth={1.75} />}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
@@ -1819,7 +1896,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                   {currentStore?.name || brand}
                 </span>
               </span>
-              <ChevronDown size={15} className={`shrink-0 text-muted transition-transform ${branchDropdownOpen ? "rotate-180" : ""}`} />
+              <ChevronDown size={15} strokeWidth={1.75} className={`shrink-0 text-muted transition-transform ${branchDropdownOpen ? "rotate-180" : ""}`} />
             </button>
             {branchDropdownOpen ? (
               <div className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-xl border border-line bg-surface p-1.5 shadow-xl">
@@ -1844,13 +1921,13 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
                             {isWh ? (
-                              <Warehouse size={13} className="shrink-0 opacity-75" />
+                              <Warehouse size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
                             ) : (
-                              <Store size={13} className="shrink-0 opacity-75" />
+                              <Store size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
                             )}
                             <span className="min-w-0 truncate">{st.name}</span>
                           </span>
-                          {currentStore?.id === st.id ? <Check size={13} className="shrink-0" /> : null}
+                          {currentStore?.id === st.id ? <Check size={13} strokeWidth={1.75} className="shrink-0" /> : null}
                         </button>
                       );
                     })
@@ -1867,7 +1944,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                       onClick={() => setBranchDropdownOpen(false)}
                       className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-muted hover:bg-bg hover:text-ink"
                     >
-                      <Building2 size={12} />
+                      <Building2 size={12} strokeWidth={1.75} />
                       Manage locations
                     </a>
                   </div>
@@ -1881,7 +1958,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
         isSupplier ? (
           <div className="flex items-center gap-2">
             <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11.5px] font-semibold text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
-              <CheckCircle2 size={13} />
+              <CheckCircle2 size={13} strokeWidth={1.75} />
               Connected to {brand}
             </span>
           </div>
@@ -1892,7 +1969,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 href="/billing"
                 className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-3 text-[11.5px] font-semibold text-amber-900 transition hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200"
               >
-                <Clock size={13} />
+                <Clock size={13} strokeWidth={1.75} />
                 <span>
                   {trialBanner.trial_days_remaining}d left in trial
                 </span>
@@ -1902,20 +1979,20 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 href="/billing"
                 className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-rose-300/80 bg-rose-50 px-3 text-[11.5px] font-semibold text-rose-800 transition hover:bg-rose-100 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200"
               >
-                <AlertTriangle size={13} />
+                <AlertTriangle size={13} strokeWidth={1.75} />
                 <span>Trial ended</span>
               </Link>
             ) : null}
             {viewing ? (
               <div className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/90 pl-3 pr-1 text-[12px] font-medium text-amber-900 shadow-2xs dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
-                <Eye size={13} className="text-amber-600 dark:text-amber-400" />
+                <Eye size={13} strokeWidth={1.75} className="text-amber-600 dark:text-amber-400" />
                 <span className="max-w-[160px] truncate">Viewing as {viewing}</span>
                 <button
                   type="button"
                   onClick={() => void stopViewing()}
                   className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-amber-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-amber-600"
                 >
-                  <LogOut size={12} />
+                  <LogOut size={12} strokeWidth={1.75} />
                   Exit
                 </button>
               </div>
@@ -1924,43 +2001,43 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               href={orgDirectoryHref}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink shadow-2xs transition hover:bg-bg"
+              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink shadow-2xs transition hover:bg-surface-muted"
             >
-              <ExternalLink className="h-3.5 w-3.5 text-muted" />
+              <ExternalLink size={13} strokeWidth={1.75} className="text-muted" />
               <span className="hidden sm:inline">Open directory</span>
             </a>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {isFranchisee ? (
               <a
                 href="/franchise-portal"
-                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-2.5 text-[12px] font-semibold text-[#ea580c] transition hover:bg-orange-100"
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-3 text-[12px] font-semibold text-orange-600 transition hover:bg-orange-100"
               >
-                <Building2 size={13} />
+                <Building2 size={13} strokeWidth={1.75} />
                 <span className="hidden sm:inline">Franchise Portal</span>
-                <ExternalLink size={11} />
+                <ExternalLink size={12} strokeWidth={1.75} />
               </a>
             ) : null}
             {viewing && !isOrganization ? (
               <>
                 {trialBanner?.is_trial ? (
-                  <span className="inline-flex h-8 items-center gap-1 rounded-full border border-orange-200 bg-[#fff4e8] px-2.5 text-[11.5px] font-semibold text-[#c2410c]">
-                    <Clock size={13} />
+                  <span className="inline-flex h-8.5 items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-3 text-[11.5px] font-semibold text-orange-700">
+                    <Clock size={13} strokeWidth={1.75} />
                     {trialBanner.trial_days_remaining} day{trialBanner.trial_days_remaining === 1 ? "" : "s"} left in trial
                   </span>
                 ) : trialBanner?.is_trial_expired ? (
-                  <span className="inline-flex h-8 items-center gap-1 rounded-full border border-orange-200 bg-[#fff4e8] px-2.5 text-[11.5px] font-semibold text-[#c2410c]">
-                    <Clock size={13} />
+                  <span className="inline-flex h-8.5 items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-3 text-[11.5px] font-semibold text-orange-700">
+                    <Clock size={13} strokeWidth={1.75} />
                     Trial ended
                   </span>
                 ) : null}
                 <button
                   type="button"
                   onClick={() => void stopViewing()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#f3e2a4] bg-[#fff6d4] px-2.5 text-[12px] font-semibold text-[#8a5a2b] transition hover:bg-[#ffefb8]"
+                  className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 text-[12px] font-semibold text-amber-800 transition hover:bg-amber-100"
                 >
-                  <LogOut size={14} strokeWidth={2.25} />
+                  <LogOut size={14} strokeWidth={1.75} />
                   Leave impersonation
                 </button>
               </>
@@ -1973,10 +2050,10 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setHoursDropdownOpen((v) => !v)}
-                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition ${
+                  className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors ${
                     hoursStatus.open_now
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80"
-                      : "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100/80"
+                      ? "border-emerald-200/80 bg-emerald-50/90 text-emerald-700 hover:bg-emerald-100/75"
+                      : "border-rose-200/80 bg-rose-50/90 text-rose-700 hover:bg-rose-100/75"
                   }`}
                   title="Online storefront & kiosk ordering availability"
                 >
@@ -1986,13 +2063,13 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                     }`}
                   />
                   <span>{hoursStatus.open_now ? "Open" : "Closed"}</span>
-                  <ChevronDown size={13} className="opacity-75" />
+                  <ChevronDown size={13} strokeWidth={1.75} className="opacity-75" />
                 </button>
 
                 {hoursDropdownOpen ? (
                   <>
                     <div className="fixed inset-0 z-30" onClick={() => setHoursDropdownOpen(false)} />
-                    <div className="absolute right-0 top-10 z-40 w-72 rounded-2xl border border-line bg-surface p-2 shadow-xl">
+                    <div className="absolute right-0 top-11 z-40 w-72 rounded-2xl border border-line bg-surface p-2 shadow-xl">
                       <div className="border-b border-line/70 px-2.5 py-2">
                         <p className="text-[12px] font-semibold uppercase tracking-wider text-muted">
                           Customer ordering
@@ -2013,13 +2090,13 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                           }`}
                         >
                           <div className="flex items-center gap-2">
-                            <Power size={14} className="text-emerald-600" />
+                            <Power size={14} strokeWidth={1.75} className="text-emerald-600" />
                             <div>
                               <p className="text-[13.5px] font-semibold">Open</p>
                               <p className="text-[12px] text-muted">Accepting storefront &amp; kiosk orders</p>
                             </div>
                           </div>
-                          {hoursStatus.is_open ? <Check size={14} className="text-emerald-600" /> : null}
+                          {hoursStatus.is_open ? <Check size={14} strokeWidth={1.75} className="text-emerald-600" /> : null}
                         </button>
                         <button
                           type="button"
@@ -2032,13 +2109,13 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                           }`}
                         >
                           <div className="flex items-center gap-2">
-                            <Power size={14} className="text-rose-600" />
+                            <Power size={14} strokeWidth={1.75} className="text-rose-600" />
                             <div>
                               <p className="text-[13.5px] font-semibold">Closed</p>
                               <p className="text-[12px] text-muted">Pause customer ordering immediately</p>
                             </div>
                           </div>
-                          {!hoursStatus.is_open ? <Check size={14} className="text-rose-600" /> : null}
+                          {!hoursStatus.is_open ? <Check size={14} strokeWidth={1.75} className="text-rose-600" /> : null}
                         </button>
                       </div>
                       {!hoursStatus.open_now && hoursStatus.status_reason === "outside_hours" && hoursStatus.next_open_label ? (
@@ -2052,8 +2129,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                           onClick={() => setHoursDropdownOpen(false)}
                           className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-bg"
                         >
-                          <span>Hours &amp; availability settings</span>
-                          <ArrowRight size={13} />
+                          <span>Store hours settings</span>
+                          <ArrowRight size={13} strokeWidth={1.75} />
                         </Link>
                       </div>
                     </div>
@@ -2069,29 +2146,12 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 href="/pos"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12px] font-semibold text-accent-ink shadow-2xs transition hover:opacity-95"
+                className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-4 text-xs font-semibold tracking-wide text-accent-ink shadow-sm transition-colors hover:bg-accent-hover"
               >
-                POS
+                <Calculator size={15} strokeWidth={1.75} />
+                <span>POS</span>
               </a>
             )}
-
-            {/* Notifications Trigger Button in Top Header */}
-            <button
-              type="button"
-              onClick={openNotificationsDrawer}
-              title="Notifications & Alerts"
-              aria-label="Notifications"
-              className="group relative inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink cursor-pointer"
-            >
-              <Bell className="h-4 w-4" />
-              {(notificationsSummary?.total ?? notificationsList.length) > 0 ? (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-accent-ink shadow-2xs">
-                  {(notificationsSummary?.total ?? notificationsList.length) > 99
-                    ? "99+"
-                    : (notificationsSummary?.total ?? notificationsList.length)}
-                </span>
-              ) : null}
-            </button>
 
             {/* Today's Summary Trigger Button in Top Header */}
             {(user.isOwner || user.permissions.includes("reports.view")) && (
@@ -2100,13 +2160,12 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 onClick={openSummaryDrawer}
                 title="Today's Summary (Day Ledger)"
                 aria-label="Today's Summary"
-                className="group relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 text-[12px] font-semibold text-muted transition-colors hover:bg-bg hover:text-ink"
+                className="group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink"
               >
-                <svg viewBox="0 0 24 24" className="h-4 w-4 text-accent" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
-                  <path d="M22 12A10 10 0 0 0 12 2v10z" />
-                </svg>
-                <span className="hidden sm:inline">Today&apos;s Summary</span>
+                <PieChart size={19} strokeWidth={1.75} />
+                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                  Today&apos;s Summary
+                </span>
               </button>
             )}
           </div>
@@ -2221,7 +2280,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       {summaryOpen ? (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px]">
           <div className="fixed inset-0" onClick={() => setSummaryOpen(false)} />
-          <aside className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-slate-200 bg-[#f8fafc] text-slate-900 shadow-2xl">
+          <aside className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-slate-200 bg-bg text-slate-900 shadow-2xl">
             {/* Drawer Header */}
             <div className="flex items-start justify-between border-b border-slate-200 bg-white px-5 py-4">
               <div>
@@ -2248,18 +2307,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                   title="Refresh ledger"
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    className={`h-3.5 w-3.5 ${summaryLoading ? "animate-spin" : ""}`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                  >
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
+                  <RefreshCw className={`h-3.5 w-3.5 ${summaryLoading ? "animate-spin" : ""}`} />
                 </button>
                 <button
                   type="button"
@@ -2267,7 +2315,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                   title="Close"
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 >
-                  ✕
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -2530,7 +2578,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       {notificationsOpen ? (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px]">
           <div className="fixed inset-0" onClick={() => setNotificationsOpen(false)} />
-          <aside className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-slate-200 bg-[#f8fafc] text-slate-900 shadow-2xl">
+          <aside className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-slate-200 bg-bg text-slate-900 shadow-2xl">
             {/* Drawer Header */}
             <div className="flex items-start justify-between border-b border-slate-200 bg-white px-5 py-4">
               <div className="flex items-start gap-3">

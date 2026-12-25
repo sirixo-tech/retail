@@ -37,7 +37,7 @@ import {
   X,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import type {
   FleetAlertsPayload,
@@ -267,6 +267,27 @@ function useLiveClock(timeZone: string): string {
   return nowText;
 }
 
+const LiveTelemetryClock = memo(function LiveTelemetryClock({
+  timezone,
+}: {
+  timezone: string;
+}) {
+  const nowText = useLiveClock(timezone);
+  return (
+    <div
+      title={`Live telemetry (${timezone})`}
+      className="hidden items-center gap-1.5 rounded-xl border border-line bg-surface-muted/60 px-2.5 py-1.5 text-[11.5px] font-semibold text-ink sm:inline-flex"
+    >
+      <span className="relative flex size-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+        <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+      </span>
+      <span className="text-emerald-600 dark:text-emerald-400">Live</span>
+      <span className="num font-mono text-muted">{nowText}</span>
+    </div>
+  );
+});
+
 /* ============================================================================
  * MAIN FLEET COMMAND CENTER WORKSPACE
  * ========================================================================== */
@@ -344,7 +365,13 @@ export function FleetWorkspace() {
 
   const timezone = dispatchData?.timezone || "Asia/Kolkata";
   const regionLabel = dispatchData?.region_label || "Fleet Operations";
-  const liveClock = useLiveClock(timezone);
+
+  const defaultCenterLat = dispatchData?.center?.lat ?? 12.9716;
+  const defaultCenterLng = dispatchData?.center?.lng ?? 77.5946;
+  const defaultCenter = useMemo(
+    () => ({ lat: defaultCenterLat, lng: defaultCenterLng }),
+    [defaultCenterLat, defaultCenterLng],
+  );
 
   const switchTab = useCallback((next: FleetTab) => {
     setActiveTab(next);
@@ -392,18 +419,32 @@ export function FleetWorkspace() {
     };
   }, []);
 
-  const fetchAlertSummary = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const res = await fleetApiRequest<FleetAlertsPayload>("/api/v1/fleet/alerts?status=open&limit=1", {
-        signal,
-      });
-      if (res?.summary) {
-        setAlertSummary(res.summary);
+  const handleAlertSummaryChange = useCallback(
+    (nextSum: FleetAlertsPayload["summary"]) => {
+      setAlertSummary((prev) =>
+        prev.open === nextSum.open && prev.critical_open === nextSum.critical_open
+          ? prev
+          : nextSum,
+      );
+    },
+    [],
+  );
+
+  const fetchAlertSummary = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await fleetApiRequest<FleetAlertsPayload>("/api/v1/fleet/alerts?status=open&limit=1", {
+          signal,
+        });
+        if (res?.summary) {
+          handleAlertSummaryChange(res.summary);
+        }
+      } catch {
+        // non-fatal
       }
-    } catch {
-      // non-fatal
-    }
-  }, []);
+    },
+    [handleAlertSummaryChange],
+  );
 
   // Fetch Dispatch Snapshot
   const fetchDispatch = useCallback(
@@ -525,7 +566,7 @@ export function FleetWorkspace() {
   }, [fetchDispatch, fetchTrips, fetchDrivers, fetchPerformance, tripsLoaded, driversLoaded, activeTab, perfPeriod]);
 
   // Derived Vehicles for Dispatch Sidebar
-  const vehicles = dispatchData?.vehicles ?? [];
+  const vehicles = useMemo(() => dispatchData?.vehicles ?? [], [dispatchData?.vehicles]);
   const summary = dispatchData?.summary ?? {
     all: vehicles.length,
     in_transit: vehicles.filter((v) => v.status === "in_transit").length,
@@ -848,11 +889,32 @@ export function FleetWorkspace() {
     setCreateTripOpen(true);
   }
 
-  function jumpToVehicleOnMap(vehicleId: string) {
-    setSelectedVehicleId(vehicleId);
-    setTelemetryCollapsed(false);
-    switchTab("dispatch");
-  }
+  const jumpToVehicleOnMap = useCallback(
+    (vehicleId: string) => {
+      setSelectedVehicleId(vehicleId);
+      setTelemetryCollapsed(false);
+      switchTab("dispatch");
+    },
+    [switchTab],
+  );
+
+  const handleCloseVehicleModal = useCallback(() => {
+    setVehicleModalOpen(false);
+    setEditingVehicle(null);
+  }, []);
+
+  const handleCloseCreateTrip = useCallback(() => {
+    setCreateTripOpen(false);
+    setCreateTripVehicleId(null);
+  }, []);
+
+  const handleCloseGeofences = useCallback(() => {
+    setGeofencesOpen(false);
+  }, []);
+
+  const handleCloseAlerts = useCallback(() => {
+    setAlertsOpen(false);
+  }, []);
 
   const tabs: Array<{ id: FleetTab; label: string; icon: typeof MapIcon; count?: number }> = [
     { id: "dispatch", label: "Dispatch", icon: MapIcon },
@@ -934,17 +996,7 @@ export function FleetWorkspace() {
 
         {/* Right: Live Clock + Telematics Modals + Actions */}
         <div className="order-2 flex flex-wrap items-center gap-2 md:order-3">
-          <div
-            title={`Live telemetry (${timezone})`}
-            className="hidden items-center gap-1.5 rounded-xl border border-line bg-surface-muted/60 px-2.5 py-1.5 text-[11.5px] font-semibold text-ink sm:inline-flex"
-          >
-            <span className="relative flex size-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-            </span>
-            <span className="text-emerald-600 dark:text-emerald-400">Live</span>
-            <span className="num font-mono text-muted">{liveClock}</span>
-          </div>
+          <LiveTelemetryClock timezone={timezone} />
 
           <button
             type="button"
@@ -2373,10 +2425,7 @@ export function FleetWorkspace() {
         vehicle={editingVehicle}
         stores={stores}
         drivers={drivers}
-        onClose={() => {
-          setVehicleModalOpen(false);
-          setEditingVehicle(null);
-        }}
+        onClose={handleCloseVehicleModal}
         onSaved={refreshAllVisible}
       />
 
@@ -2386,10 +2435,7 @@ export function FleetWorkspace() {
         drivers={drivers}
         stores={stores}
         preselectedVehicleId={createTripVehicleId}
-        onClose={() => {
-          setCreateTripOpen(false);
-          setCreateTripVehicleId(null);
-        }}
+        onClose={handleCloseCreateTrip}
         onCreated={refreshAllVisible}
       />
 
@@ -2414,19 +2460,18 @@ export function FleetWorkspace() {
 
       <GeofencesModal
         open={geofencesOpen}
-        defaultCenter={dispatchData?.center ?? { lat: 12.9716, lng: 77.5946 }}
+        defaultCenter={defaultCenter}
         stores={stores}
-        onClose={() => setGeofencesOpen(false)}
+        onClose={handleCloseGeofences}
       />
 
       <FleetAlertsModal
         open={alertsOpen}
         timezone={timezone}
-        onClose={() => setAlertsOpen(false)}
-        onFocusOnMap={(vehicleId) => {
-          jumpToVehicleOnMap(vehicleId);
-        }}
-        onSummaryChange={(nextSum) => setAlertSummary(nextSum)}
+        initialSummary={alertSummary}
+        onClose={handleCloseAlerts}
+        onFocusOnMap={jumpToVehicleOnMap}
+        onSummaryChange={handleAlertSummaryChange}
       />
 
       <TripPlaybackModal

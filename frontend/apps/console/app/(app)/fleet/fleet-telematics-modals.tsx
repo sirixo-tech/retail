@@ -35,7 +35,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { decodePolyline } from "@/components/fleet/fleet-dispatch-map";
 import type {
   FleetAlert,
@@ -122,44 +122,77 @@ export function GeofencesModal({
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const defaultLat = defaultCenter.lat;
+  const defaultLng = defaultCenter.lng;
+  const defaultCenterRef = useRef({ lat: defaultLat, lng: defaultLng });
+  useEffect(() => {
+    defaultCenterRef.current = { lat: defaultLat, lng: defaultLng };
+  }, [defaultLat, defaultLng]);
+
+  const wasOpenRef = useRef(false);
+  const activeControllerRef = useRef<AbortController | null>(null);
+
   const resetForm = useCallback(() => {
+    const { lat, lng } = defaultCenterRef.current;
     setEditingId(null);
     setName("");
     setZoneType("delivery_zone");
     setShape("circle");
     setStoreId("");
-    setCenterLat(String(defaultCenter.lat.toFixed(6)));
-    setCenterLng(String(defaultCenter.lng.toFixed(6)));
+    setCenterLat(String(lat.toFixed(6)));
+    setCenterLng(String(lng.toFixed(6)));
     setRadiusM("500");
     setPolygonRows([
-      { lat: String((defaultCenter.lat + 0.006).toFixed(6)), lng: String((defaultCenter.lng - 0.006).toFixed(6)) },
-      { lat: String((defaultCenter.lat + 0.006).toFixed(6)), lng: String((defaultCenter.lng + 0.006).toFixed(6)) },
-      { lat: String((defaultCenter.lat - 0.006).toFixed(6)), lng: String((defaultCenter.lng + 0.006).toFixed(6)) },
-      { lat: String((defaultCenter.lat - 0.006).toFixed(6)), lng: String((defaultCenter.lng - 0.006).toFixed(6)) },
+      { lat: String((lat + 0.006).toFixed(6)), lng: String((lng - 0.006).toFixed(6)) },
+      { lat: String((lat + 0.006).toFixed(6)), lng: String((lng + 0.006).toFixed(6)) },
+      { lat: String((lat - 0.006).toFixed(6)), lng: String((lng + 0.006).toFixed(6)) },
+      { lat: String((lat - 0.006).toFixed(6)), lng: String((lng - 0.006).toFixed(6)) },
     ]);
     setAlertOnEnter(true);
     setAlertOnExit(true);
     setIsActive(true);
-  }, [defaultCenter]);
+  }, []);
 
   const fetchGeofences = useCallback(async () => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    const { signal } = controller;
+
     setLoading(true);
     setError(null);
     try {
-      const rows = await fleetApiRequest<FleetGeofence[]>("/api/v1/fleet/geofences");
+      const rows = await fleetApiRequest<FleetGeofence[]>("/api/v1/fleet/geofences", { signal });
+      if (signal.aborted) return;
       setGeofences(Array.isArray(rows) ? rows : []);
     } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Failed to load geofences.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted && activeControllerRef.current === controller) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     resetForm();
     void fetchGeofences();
   }, [open, resetForm, fetchGeofences]);
+
+  useEffect(() => {
+    return () => {
+      activeControllerRef.current?.abort();
+    };
+  }, []);
 
   function startEdit(g: FleetGeofence) {
     setEditingId(g.id);
@@ -782,30 +815,64 @@ function alertIcon(type: FleetAlertType) {
   }
 }
 
+type FleetAlertSummary = FleetAlertsPayload["summary"];
+
 interface FleetAlertsModalProps {
   open: boolean;
   timezone: string;
+  initialSummary?: FleetAlertSummary;
   onClose: () => void;
   onFocusOnMap: (vehicleId: string, lat?: number | null, lng?: number | null) => void;
-  onSummaryChange?: (summary: { open: number; critical_open: number }) => void;
+  onSummaryChange?: (summary: FleetAlertSummary) => void;
 }
 
 export function FleetAlertsModal({
   open,
   timezone,
+  initialSummary,
   onClose,
   onFocusOnMap,
   onSummaryChange,
 }: FleetAlertsModalProps) {
+  const initialOpen = initialSummary?.open ?? 0;
+  const initialCriticalOpen = initialSummary?.critical_open ?? 0;
+
   const [alerts, setAlerts] = useState<FleetAlert[]>([]);
-  const [summary, setSummary] = useState({ open: 0, critical_open: 0 });
+  const [summary, setSummary] = useState<FleetAlertSummary>(() => ({
+    open: initialOpen,
+    critical_open: initialCriticalOpen,
+  }));
   const [statusFilter, setStatusFilter] = useState<"all" | FleetAlertStatus>("open");
   const [severityFilter, setSeverityFilter] = useState<"all" | FleetAlertSeverity>("all");
   const [loading, setLoading] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  useEffect(() => {
+    onSummaryChangeRef.current = onSummaryChange;
+  }, [onSummaryChange]);
+
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const hasLoadedOnceRef = useRef(false);
+
+  // Keep local summary synced with parent alertSummary while closed so opening paints accurate tone/badges immediately.
+  useEffect(() => {
+    if (open) return;
+    setSummary((prev) =>
+      prev.open === initialOpen && prev.critical_open === initialCriticalOpen
+        ? prev
+        : { open: initialOpen, critical_open: initialCriticalOpen },
+    );
+  }, [open, initialOpen, initialCriticalOpen]);
+
   const fetchAlerts = useCallback(async () => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    const { signal } = controller;
+
     setLoading(true);
     setError(null);
     try {
@@ -815,21 +882,44 @@ export function FleetAlertsModal({
       params.set("limit", "120");
       const res = await fleetApiRequest<FleetAlertsPayload>(
         `/api/v1/fleet/alerts?${params.toString()}`,
+        { signal },
       );
+      if (signal.aborted) return;
       setAlerts(Array.isArray(res?.alerts) ? res.alerts : []);
-      const nextSum = res?.summary ?? { open: 0, critical_open: 0 };
-      setSummary(nextSum);
-      onSummaryChange?.(nextSum);
+      const nextSum: FleetAlertSummary = res?.summary ?? { open: 0, critical_open: 0 };
+      setSummary((prev) =>
+        prev.open === nextSum.open && prev.critical_open === nextSum.critical_open
+          ? prev
+          : nextSum,
+      );
+      onSummaryChangeRef.current?.(nextSum);
+      if (!hasLoadedOnceRef.current) {
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
+      }
     } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Failed to load live fleet alerts.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted && activeControllerRef.current === controller) {
+        setLoading(false);
+      }
     }
-  }, [statusFilter, severityFilter, onSummaryChange]);
+  }, [statusFilter, severityFilter]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      hasLoadedOnceRef.current = false;
+      setHasLoadedOnce(false);
+      setLoading(false);
+      return;
+    }
     void fetchAlerts();
+    return () => {
+      activeControllerRef.current?.abort();
+    };
   }, [open, fetchAlerts]);
 
   async function handleAcknowledge(alertId: string) {
@@ -959,7 +1049,7 @@ export function FleetAlertsModal({
         </div>
 
         {/* Alerts Feed */}
-        {loading && alerts.length === 0 ? (
+        {loading && !hasLoadedOnce && alerts.length === 0 ? (
           <div className="space-y-2.5">
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-24 animate-pulse rounded-2xl bg-surface-muted" />

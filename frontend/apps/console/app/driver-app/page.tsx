@@ -483,6 +483,28 @@ type DriverRouteMapProps = {
   onToggleVoice: () => void;
 };
 
+const DRIVER_ROUTE_RECALC_MIN_METERS = 100;
+const DRIVER_ROUTE_RECALC_MIN_MS = 60_000;
+const DRIVER_PAN_MIN_METERS = 5;
+
+function haversineMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number },
+): number {
+  const R = 6_371_000;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos((a.lat * Math.PI) / 180) *
+      Math.cos((b.lat * Math.PI) / 180) *
+      sinLng *
+      sinLng;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
 function DriverRouteMapCanvas({
   order,
   storeName,
@@ -500,13 +522,64 @@ function DriverRouteMapCanvas({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const [mapsSdkReady, setMapsSdkReady] = useState(false);
 
+  // Persistent Google Maps instance & overlays (created ONCE per SDK mount, reused across GPS ticks)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mapRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const customerMarkerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const storeMarkerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const driverMarkerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const directionsServiceRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const directionsRendererRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fallbackPolylineRef = useRef<any>(null);
+  const lastFittedOrderIdRef = useRef<string | null>(null);
+  const fittedWithDriverGpsOrderIdRef = useRef<string | null>(null);
+  const lastDriverPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastRouteCalcRef = useRef<{
+    orderId: string | null;
+    origin: { lat: number; lng: number };
+    dest: { lat: number; lng: number };
+    timestamp: number;
+  } | null>(null);
+  const routeReqSeqRef = useRef(0);
+
   const hasCustomerCoords = Boolean(
     order?.has_coordinates && order.latitude !== null && order.longitude !== null,
   );
+  const orderId = order?.id ?? null;
+  const orderCustomerName = order?.customer_name || "Customer Drop-off";
   const custLat = order?.latitude ?? null;
   const custLng = order?.longitude ?? null;
-  const originLat = driverGps ? driverGps.lat : storeHasCoords ? storeLat : null;
-  const originLng = driverGps ? driverGps.lng : storeHasCoords ? storeLng : null;
+  const driverGpsLat = driverGps?.lat ?? null;
+  const driverGpsLng = driverGps?.lng ?? null;
+  const originLat = driverGpsLat !== null ? driverGpsLat : storeHasCoords ? storeLat : null;
+  const originLng = driverGpsLng !== null ? driverGpsLng : storeHasCoords ? storeLng : null;
+
+  const latestCoordsRef = useRef({
+    custLat,
+    custLng,
+    originLat,
+    originLng,
+    storeLat,
+    storeLng,
+    orderId,
+  });
+  useEffect(() => {
+    latestCoordsRef.current = {
+      custLat,
+      custLng,
+      originLat,
+      originLng,
+      storeLat,
+      storeLng,
+      orderId,
+    };
+  }, [custLat, custLng, originLat, originLng, storeLat, storeLng, orderId]);
 
   useEffect(() => {
     if (!googleMapsApiKey || typeof window === "undefined") return;
@@ -517,8 +590,9 @@ function DriverRouteMapCanvas({
     }
     const existingScript = document.getElementById("selfx-driver-gmaps-sdk") as HTMLScriptElement | null;
     if (existingScript) {
-      existingScript.addEventListener("load", () => setMapsSdkReady(true));
-      return;
+      const onLoad = () => setMapsSdkReady(true);
+      existingScript.addEventListener("load", onLoad);
+      return () => existingScript.removeEventListener("load", onLoad);
     }
     const script = document.createElement("script");
     script.id = "selfx-driver-gmaps-sdk";
@@ -539,71 +613,186 @@ function DriverRouteMapCanvas({
       custLng !== null,
   );
 
+  // 1. Instantiate google.maps.Map & Directions helpers ONCE per SDK container mount
   useEffect(() => {
     if (!canRenderSdkRoute || !mapContainerRef.current || typeof window === "undefined") return;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const gmaps = (window as any).google?.maps;
-    if (!gmaps || custLat === null || custLng === null) return;
+    if (!gmaps) return;
 
-    const destLatLng = { lat: custLat, lng: custLng };
-    const startLatLng =
-      originLat !== null && originLng !== null ? { lat: originLat, lng: originLng } : null;
+    const { custLat: initLat, custLng: initLng, storeLat: sLat, storeLng: sLng } =
+      latestCoordsRef.current;
+    const initialCenter = {
+      lat: initLat ?? sLat,
+      lng: initLng ?? sLng,
+    };
 
     const map = new gmaps.Map(mapContainerRef.current, {
-      center: destLatLng,
+      center: initialCenter,
       zoom: 15,
       disableDefaultUI: false,
       mapTypeControl: false,
       streetViewControl: false,
       fullscreenControl: false,
     });
+    mapRef.current = map;
 
-    const customerSvg = encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" viewBox="0 0 42 42">
-        <circle cx="21" cy="21" r="17" fill="#10b981" stroke="#ffffff" stroke-width="3"/>
-        <path d="M21 13L13 20H16V28H26V20H29L21 13Z" fill="#ffffff"/>
-      </svg>`,
-    );
-    new gmaps.Marker({
-      position: destLatLng,
-      map,
-      title: order?.customer_name || "Customer Drop-off",
-      icon: {
-        url: `data:image/svg+xml;charset=UTF-8,${customerSvg}`,
-        scaledSize: new gmaps.Size(40, 40),
-        anchor: new gmaps.Point(20, 20),
-      },
-      zIndex: 100,
-    });
+    try {
+      directionsServiceRef.current = new gmaps.DirectionsService();
+      directionsRendererRef.current = new gmaps.DirectionsRenderer({
+        map,
+        suppressMarkers: true,
+        polylineOptions: {
+          strokeColor: "#1d4ed8",
+          strokeOpacity: 0.9,
+          strokeWeight: 5,
+        },
+      });
+    } catch {
+      directionsServiceRef.current = null;
+      directionsRendererRef.current = null;
+    }
 
-    if (storeHasCoords) {
-      const storeSvg = encodeURIComponent(
+    return () => {
+      routeReqSeqRef.current += 1;
+      customerMarkerRef.current?.setMap(null);
+      customerMarkerRef.current = null;
+      storeMarkerRef.current?.setMap(null);
+      storeMarkerRef.current = null;
+      driverMarkerRef.current?.setMap(null);
+      driverMarkerRef.current = null;
+      directionsRendererRef.current?.setMap(null);
+      directionsRendererRef.current = null;
+      directionsServiceRef.current = null;
+      fallbackPolylineRef.current?.setMap(null);
+      fallbackPolylineRef.current = null;
+      mapRef.current = null;
+      lastFittedOrderIdRef.current = null;
+      fittedWithDriverGpsOrderIdRef.current = null;
+      lastDriverPosRef.current = null;
+      lastRouteCalcRef.current = null;
+    };
+  }, [canRenderSdkRoute]);
+
+  // 2. Update static customer & store markers (and fit bounds once per order) without touching the Map instance
+  useEffect(() => {
+    if (!canRenderSdkRoute || !mapRef.current || typeof window === "undefined") return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gmaps = (window as any).google?.maps;
+    if (!gmaps || custLat === null || custLng === null) return;
+
+    const map = mapRef.current;
+    const destLatLng = { lat: custLat, lng: custLng };
+
+    if (customerMarkerRef.current) {
+      customerMarkerRef.current.setPosition(destLatLng);
+      customerMarkerRef.current.setTitle(orderCustomerName);
+    } else {
+      const customerSvg = encodeURIComponent(
         `<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" viewBox="0 0 42 42">
-          <circle cx="21" cy="21" r="17" fill="#1d4ed8" stroke="#ffffff" stroke-width="3"/>
-          <path d="M14 19V27H28V19M12 17L14 13H28L30 17H12Z" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="21" cy="21" r="17" fill="#10b981" stroke="#ffffff" stroke-width="3"/>
+          <path d="M21 13L13 20H16V28H26V20H29L21 13Z" fill="#ffffff"/>
         </svg>`,
       );
-      new gmaps.Marker({
-        position: { lat: storeLat, lng: storeLng },
+      customerMarkerRef.current = new gmaps.Marker({
+        position: destLatLng,
         map,
-        title: storeName,
+        title: orderCustomerName,
         icon: {
-          url: `data:image/svg+xml;charset=UTF-8,${storeSvg}`,
-          scaledSize: new gmaps.Size(38, 38),
-          anchor: new gmaps.Point(19, 19),
+          url: `data:image/svg+xml;charset=UTF-8,${customerSvg}`,
+          scaledSize: new gmaps.Size(40, 40),
+          anchor: new gmaps.Point(20, 20),
         },
+        zIndex: 100,
       });
     }
 
-    if (driverGps) {
+    if (storeHasCoords) {
+      const storePos = { lat: storeLat, lng: storeLng };
+      if (storeMarkerRef.current) {
+        storeMarkerRef.current.setPosition(storePos);
+        storeMarkerRef.current.setTitle(storeName);
+      } else {
+        const storeSvg = encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" viewBox="0 0 42 42">
+            <circle cx="21" cy="21" r="17" fill="#1d4ed8" stroke="#ffffff" stroke-width="3"/>
+            <path d="M14 19V27H28V19M12 17L14 13H28L30 17H12Z" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>`,
+        );
+        storeMarkerRef.current = new gmaps.Marker({
+          position: storePos,
+          map,
+          title: storeName,
+          icon: {
+            url: `data:image/svg+xml;charset=UTF-8,${storeSvg}`,
+            scaledSize: new gmaps.Size(38, 38),
+            anchor: new gmaps.Point(19, 19),
+          },
+        });
+      }
+    } else if (storeMarkerRef.current) {
+      storeMarkerRef.current.setMap(null);
+      storeMarkerRef.current = null;
+    }
+
+    if (lastFittedOrderIdRef.current !== orderId) {
+      const { originLat: curOrigLat, originLng: curOrigLng } = latestCoordsRef.current;
+      if (curOrigLat !== null && curOrigLng !== null) {
+        const bounds = new gmaps.LatLngBounds();
+        bounds.extend({ lat: curOrigLat, lng: curOrigLng });
+        bounds.extend(destLatLng);
+        map.fitBounds(bounds, { top: 80, right: 56, bottom: 56, left: 56 });
+      } else {
+        map.setCenter(destLatLng);
+      }
+      lastFittedOrderIdRef.current = orderId;
+    }
+  }, [
+    canRenderSdkRoute,
+    orderId,
+    orderCustomerName,
+    custLat,
+    custLng,
+    storeHasCoords,
+    storeLat,
+    storeLng,
+    storeName,
+  ]);
+
+  // 3. Smoothly move the live driver GPS marker & pan on GPS ticks (never recreates Map)
+  useEffect(() => {
+    if (!canRenderSdkRoute || !mapRef.current || typeof window === "undefined") return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gmaps = (window as any).google?.maps;
+    if (!gmaps) return;
+
+    const map = mapRef.current;
+    if (driverGpsLat === null || driverGpsLng === null) {
+      if (driverMarkerRef.current) {
+        driverMarkerRef.current.setMap(null);
+        driverMarkerRef.current = null;
+      }
+      lastDriverPosRef.current = null;
+      return;
+    }
+
+    const pos = { lat: driverGpsLat, lng: driverGpsLng };
+    const prevPos = lastDriverPosRef.current;
+
+    if (driverMarkerRef.current) {
+      driverMarkerRef.current.setPosition(pos);
+      if (prevPos && haversineMeters(prevPos, pos) >= DRIVER_PAN_MIN_METERS) {
+        map.panTo(pos);
+      }
+    } else {
       const gpsSvg = encodeURIComponent(
         `<svg xmlns="http://www.w3.org/2000/svg" width="38" height="38" viewBox="0 0 38 38">
           <circle cx="19" cy="19" r="14" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
           <circle cx="19" cy="19" r="5" fill="#38bdf8"/>
         </svg>`,
       );
-      new gmaps.Marker({
-        position: driverGps,
+      driverMarkerRef.current = new gmaps.Marker({
+        position: pos,
         map,
         title: "Your Live GPS",
         icon: {
@@ -613,49 +802,67 @@ function DriverRouteMapCanvas({
         },
         zIndex: 999,
       });
+
+      const { custLat: cLat, custLng: cLng, orderId: curOrderId } = latestCoordsRef.current;
+      if (
+        cLat !== null &&
+        cLng !== null &&
+        fittedWithDriverGpsOrderIdRef.current !== curOrderId
+      ) {
+        const bounds = new gmaps.LatLngBounds();
+        bounds.extend(pos);
+        bounds.extend({ lat: cLat, lng: cLng });
+        map.fitBounds(bounds, { top: 80, right: 56, bottom: 56, left: 56 });
+        fittedWithDriverGpsOrderIdRef.current = curOrderId;
+        lastFittedOrderIdRef.current = curOrderId;
+      }
     }
 
-    if (startLatLng) {
-      const bounds = new gmaps.LatLngBounds();
-      bounds.extend(startLatLng);
-      bounds.extend(destLatLng);
-      map.fitBounds(bounds, { top: 80, right: 56, bottom: 56, left: 56 });
+    lastDriverPosRef.current = pos;
+  }, [canRenderSdkRoute, driverGpsLat, driverGpsLng]);
 
-      try {
-        const directionsService = new gmaps.DirectionsService();
-        const directionsRenderer = new gmaps.DirectionsRenderer({
-          map,
-          suppressMarkers: true,
-          polylineOptions: {
-            strokeColor: "#1d4ed8",
-            strokeOpacity: 0.9,
-            strokeWeight: 5,
-          },
-        });
-        directionsService.route(
-          {
-            origin: startLatLng,
-            destination: destLatLng,
-            travelMode: gmaps.TravelMode.DRIVING,
-          },
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (result: any, status: string) => {
-            if (status === "OK" && result) {
-              directionsRenderer.setDirections(result);
-            } else {
-              new gmaps.Polyline({
-                path: [startLatLng, destLatLng],
-                geodesic: true,
-                strokeColor: "#1d4ed8",
-                strokeOpacity: 0.85,
-                strokeWeight: 5,
-                map,
-              });
-            }
-          },
-        );
-      } catch {
-        new gmaps.Polyline({
+  // 4. Throttled Google Directions API routing (recalculates only on new order, >= 100 m movement, or >= 60 s)
+  useEffect(() => {
+    if (!canRenderSdkRoute || !mapRef.current || typeof window === "undefined") return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gmaps = (window as any).google?.maps;
+    if (!gmaps || custLat === null || custLng === null) return;
+
+    const map = mapRef.current;
+    const destLatLng = { lat: custLat, lng: custLng };
+    const startLatLng =
+      originLat !== null && originLng !== null ? { lat: originLat, lng: originLng } : null;
+
+    if (!startLatLng) {
+      fallbackPolylineRef.current?.setMap(null);
+      fallbackPolylineRef.current = null;
+      return;
+    }
+
+    const now = Date.now();
+    const last = lastRouteCalcRef.current;
+    const shouldRecalculate =
+      !last ||
+      last.orderId !== orderId ||
+      haversineMeters(last.dest, destLatLng) >= 25 ||
+      haversineMeters(last.origin, startLatLng) >= DRIVER_ROUTE_RECALC_MIN_METERS ||
+      now - last.timestamp >= DRIVER_ROUTE_RECALC_MIN_MS;
+
+    if (!shouldRecalculate) return;
+
+    lastRouteCalcRef.current = {
+      orderId,
+      origin: startLatLng,
+      dest: destLatLng,
+      timestamp: now,
+    };
+
+    const drawFallbackPolyline = () => {
+      if (fallbackPolylineRef.current) {
+        fallbackPolylineRef.current.setPath([startLatLng, destLatLng]);
+        fallbackPolylineRef.current.setMap(map);
+      } else {
+        fallbackPolylineRef.current = new gmaps.Polyline({
           path: [startLatLng, destLatLng],
           geodesic: true,
           strokeColor: "#1d4ed8",
@@ -664,21 +871,41 @@ function DriverRouteMapCanvas({
           map,
         });
       }
+    };
+
+    const directionsService = directionsServiceRef.current;
+    const directionsRenderer = directionsRendererRef.current;
+    if (!directionsService || !directionsRenderer) {
+      drawFallbackPolyline();
+      return;
     }
-  }, [
-    canRenderSdkRoute,
-    order?.id,
-    order?.customer_name,
-    custLat,
-    custLng,
-    originLat,
-    originLng,
-    storeHasCoords,
-    storeLat,
-    storeLng,
-    storeName,
-    driverGps,
-  ]);
+
+    const reqId = ++routeReqSeqRef.current;
+    try {
+      directionsService.route(
+        {
+          origin: startLatLng,
+          destination: destLatLng,
+          travelMode: gmaps.TravelMode.DRIVING,
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (result: any, status: string) => {
+          if (reqId !== routeReqSeqRef.current || !mapRef.current) return;
+          if (status === "OK" && result) {
+            if (fallbackPolylineRef.current) {
+              fallbackPolylineRef.current.setMap(null);
+              fallbackPolylineRef.current = null;
+            }
+            directionsRenderer.setDirections(result);
+          } else {
+            drawFallbackPolyline();
+          }
+        },
+      );
+    } catch {
+      drawFallbackPolyline();
+    }
+  }, [canRenderSdkRoute, orderId, custLat, custLng, originLat, originLng]);
 
   const fullCustomerAddress = useMemo(() => {
     if (!order) return storeAddress;

@@ -2,6 +2,7 @@
 
 import {
   DEFAULT_BRAND_CONFIG,
+  SettingsToggleRow,
   StickySettingsSaveBar,
   notify,
   useBrandConfig,
@@ -272,15 +273,6 @@ export default function WhiteLabelSettingsPage() {
     data?.default_storefront_url ||
     `https://${primaryDomain}/${prefix}/${slugInput || "store"}`;
 
-  const previewAddress =
-    data?.custom_domain
-      ? `https://${data.custom_domain}`
-      : domainInput.trim()
-        ? `https://${domainInput.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}`
-        : method === "subdomain" && (subdomainInput.trim() || data?.subdomain)
-          ? `https://${(subdomainInput.trim() || data?.subdomain || "").toLowerCase()}.${primaryDomain}`
-          : currentAddressUrl;
-
   const savedBc = data?.brand_config ?? {};
   const prefsDirty =
     shortName.trim() !== String(savedBc.short_name ?? "").trim() ||
@@ -323,21 +315,31 @@ export default function WhiteLabelSettingsPage() {
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-          <div className="xl:col-span-8 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
-            <div className="flex items-center gap-3 py-12 text-sm text-muted">
-              <RefreshCw size={16} className="animate-spin text-accent" />
-              Loading domain configuration...
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
+            <div className="xl:col-span-8 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
+              <div className="flex items-center gap-3 py-12 text-sm text-muted">
+                <RefreshCw size={16} className="animate-spin text-accent" />
+                Loading domain configuration...
+              </div>
+            </div>
+            <div className="space-y-5 xl:col-span-4">
+              <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+                <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
+              </div>
+              <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+                <div className="h-28 animate-pulse rounded-xl bg-surface-muted/60" />
+              </div>
             </div>
           </div>
-          <div className="xl:col-span-4 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
-            <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
-          </div>
+          <div className="h-36 animate-pulse rounded-2xl border border-line bg-surface shadow-2xs" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-          {/* LEFT COLUMN (xl:col-span-8) */}
-          <div className="min-w-0 space-y-6 xl:col-span-8">
+        <div className="space-y-6">
+          {/* BAND 1: Domains (8 cols) + Sticky Reference Rail (4 cols) */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
+            {/* LEFT COLUMN (xl:col-span-8) */}
+            <div className="min-w-0 xl:col-span-8">
             {/* Card 1: Your domains (Exact Reference Images 1–3) */}
             <section className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-5">
               {/* Card Header */}
@@ -750,143 +752,11 @@ export default function WhiteLabelSettingsPage() {
                 </p>
               </div>
             </section>
+            </div>
 
-            {/* Card 2: White-label preferences */}
-            <section className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-5">
-              <div>
-                <h2 className="text-[15.5px] font-semibold text-ink">White-label preferences</h2>
-                <p className="mt-0.5 text-[12.5px] text-muted">
-                  Control attribution and browser tab metadata served on your custom domain.
-                </p>
-              </div>
-
-              <form id="whitelabel-prefs-form" onSubmit={(e) => void savePreferences(e)} className="space-y-4">
-                <div
-                  className={`flex items-center justify-between gap-4 rounded-xl border p-4 transition ${
-                    !poweredByVisible
-                      ? "border-emerald-200 bg-emerald-50/45 dark:border-emerald-800/70 dark:bg-emerald-950/25"
-                      : "border-line bg-bg/40"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-semibold text-ink">
-                        Hide &ldquo;Powered by {brand.short_name}&rdquo; footer badge
-                      </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                          !poweredByVisible
-                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
-                            : "border border-line bg-surface text-muted"
-                        }`}
-                      >
-                        {!poweredByVisible ? "Full white-label" : "Badge shown"}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[12px] text-muted">
-                      Removes platform attribution from your custom-domain storefront footer and customer emails.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={!poweredByVisible}
-                    aria-label={`Hide Powered by ${brand.short_name} footer badge`}
-                    onClick={() => setPoweredByVisible((v) => !v)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                      !poweredByVisible ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block size-4.5 rounded-full bg-white shadow-xs transition-transform ${
-                        !poweredByVisible ? "translate-x-5.5" : "translate-x-1"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                      PWA Home-Screen Short Name (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={shortName}
-                      onChange={(e) => setShortName(e.target.value)}
-                      placeholder={previewStoreName}
-                      className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
-                    />
-                    <p className="mt-1 text-[11.5px] text-muted">
-                      Defaults to your Store Name when left blank.
-                    </p>
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                      Custom Browser Favicon URL (optional)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={faviconUrl}
-                        onChange={(e) => setFaviconUrl(e.target.value)}
-                        placeholder="https://.../favicon.png"
-                        className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
-                      />
-                      {faviconUrl || previewLogo ? (
-                        <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-xl border border-line bg-surface p-1.5">
-                          <img
-                            src={faviconUrl || previewLogo || ""}
-                            alt="Favicon preview"
-                            className="h-full w-full object-contain"
-                          />
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              </form>
-
-              {/* Subtle Bottom Divider Strip: Store Identity Auto-Synced */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line/70 pt-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  {previewLogo ? (
-                    <img
-                      src={previewLogo}
-                      alt={previewStoreName}
-                      className="size-9 shrink-0 rounded-xl border border-line bg-surface p-1 object-contain"
-                    />
-                  ) : (
-                    <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-surface-muted text-xs font-semibold text-ink">
-                      {previewStoreName.slice(0, 2).toUpperCase()}
-                    </span>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-semibold text-ink">
-                      Store Identity Auto-Synced
-                    </div>
-                    <p className="truncate text-[12px] text-muted">
-                      {previewStoreName}
-                      {synced?.support_email ? ` · ${synced.support_email}` : ""} · Logos &amp; invoice footer inherit from Store Settings.
-                    </p>
-                  </div>
-                </div>
-                <Link
-                  href="/settings"
-                  className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12px] font-medium text-ink transition hover:bg-surface-muted"
-                >
-                  <Settings size={13} className="text-muted" />
-                  <span>Edit in Store Settings</span>
-                  <ArrowRight size={12} className="text-muted" />
-                </Link>
-              </div>
-            </section>
-          </div>
-
-          {/* RIGHT STICKY COLUMN (xl:col-span-4) */}
-          <div className="xl:col-span-4">
-            <div className="sticky top-6 space-y-5">
-              {/* Card A: How it works (Exact Reference Images 1–3) */}
+            {/* RIGHT STICKY RAIL (xl:col-span-4) */}
+            <div className="space-y-5 xl:col-span-4 xl:sticky xl:top-20">
+              {/* Card A: How it works */}
               <aside className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-4">
                 <h2 className="text-[15px] font-semibold text-ink">How it works</h2>
                 <ol className="space-y-3.5 text-[12.5px] leading-relaxed text-muted">
@@ -909,82 +779,139 @@ export default function WhiteLabelSettingsPage() {
                 </ol>
               </aside>
 
-              {/* Card B: Live storefront preview */}
+              {/* Card B: Store Identity Auto-Synced */}
               <aside className="rounded-2xl border border-line bg-surface p-5 shadow-2xs space-y-3.5">
-                <div>
-                  <h2 className="text-[14.5px] font-semibold text-ink">Live storefront preview</h2>
-                  <p className="mt-0.5 text-[12px] text-muted">
-                    How shoppers see your address bar, header, and footer.
-                  </p>
-                </div>
-
-                <div className="overflow-hidden rounded-xl border border-line bg-bg">
-                  {/* Browser Chrome */}
-                  <div className="flex items-center gap-2 border-b border-line bg-surface-muted/70 px-3 py-2">
-                    <div className="flex items-center gap-1">
-                      <span className="size-2 rounded-full bg-rose-400/80" />
-                      <span className="size-2 rounded-full bg-amber-400/80" />
-                      <span className="size-2 rounded-full bg-emerald-400/80" />
-                    </div>
-                    <div className="ml-1 flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px]">
-                      <Lock
-                        size={10}
-                        className={data?.verified ? "shrink-0 text-emerald-600" : "shrink-0 text-amber-500"}
-                      />
-                      <span className="truncate font-mono text-ink">{previewAddress}</span>
-                    </div>
-                  </div>
-
-                  {/* Mock Storefront Header */}
-                  <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-3">
-                    <div className="flex min-w-0 items-center gap-2">
-                      {previewLogo ? (
-                        <img
-                          src={previewLogo}
-                          alt={previewStoreName}
-                          className="h-6 max-w-[96px] object-contain"
-                        />
-                      ) : (
-                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-accent text-[11px] font-bold text-accent-ink">
-                          {previewStoreName.slice(0, 1).toUpperCase()}
-                        </span>
-                      )}
-                      <span className="truncate text-[12.5px] font-semibold text-ink">
-                        {shortName.trim() || previewStoreName}
-                      </span>
-                    </div>
-                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
-                      Online Store
+                <div className="flex min-w-0 items-center gap-3">
+                  {previewLogo ? (
+                    <img
+                      src={previewLogo}
+                      alt={previewStoreName}
+                      className="size-10 shrink-0 rounded-xl border border-line bg-surface p-1 object-contain"
+                    />
+                  ) : (
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-surface-muted text-xs font-semibold text-ink">
+                      {previewStoreName.slice(0, 2).toUpperCase()}
                     </span>
-                  </div>
-
-                  {/* Mock Storefront Body */}
-                  <div className="space-y-2 p-3.5">
-                    <div className="flex h-14 items-center justify-center rounded-lg border border-line/70 bg-surface-muted/40 text-[11.5px] font-medium text-ink">
-                      {previewStoreName} Catalog
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {[1, 2, 3].map((n) => (
-                        <div key={n} className="h-10 rounded-lg border border-line bg-surface" />
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Mock Footer */}
-                  <div className="border-t border-line bg-surface px-3.5 py-2 text-center text-[10.5px] text-muted">
-                    © {new Date().getFullYear()} {synced?.legal_name || previewStoreName}
-                    {poweredByVisible ? (
-                      <span className="ml-1.5 text-faint">· Powered by {brand.short_name}</span>
-                    ) : (
-                      <span className="ml-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                        · 100% White-Label
-                      </span>
-                    )}
+                  )}
+                  <div className="min-w-0">
+                    <h2 className="text-[14px] font-semibold text-ink">
+                      Store Identity Auto-Synced
+                    </h2>
+                    <p
+                      className="truncate text-[12px] text-muted"
+                      title={
+                        synced?.support_email
+                          ? `${previewStoreName} · ${synced.support_email}`
+                          : previewStoreName
+                      }
+                    >
+                      {previewStoreName}
+                      {synced?.support_email ? ` · ${synced.support_email}` : ""}
+                    </p>
                   </div>
                 </div>
+
+                <p className="text-[12px] leading-relaxed text-muted">
+                  Logos and invoice footer automatically inherit from Store Settings.
+                </p>
+
+                <Link
+                  href="/settings"
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[12.5px] font-medium text-ink transition hover:bg-surface-muted"
+                >
+                  <Settings size={13} className="text-muted" />
+                  <span>Edit in Store Settings</span>
+                  <ArrowRight size={12} className="text-muted" />
+                </Link>
               </aside>
             </div>
           </div>
+
+          {/* BAND 2: Full-width White-label preferences */}
+          <section className="rounded-2xl border border-line bg-surface p-6 shadow-2xs space-y-5">
+            <div>
+              <h2 className="text-[15.5px] font-semibold text-ink">White-label preferences</h2>
+              <p className="mt-0.5 text-[12.5px] text-muted">
+                Control attribution and browser tab metadata served on your custom domain.
+              </p>
+            </div>
+
+            <form
+              id="whitelabel-prefs-form"
+              onSubmit={(e) => void savePreferences(e)}
+              className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start"
+            >
+              <div className="lg:col-span-5">
+                <SettingsToggleRow
+                  id="whitelabel-hide-powered-by"
+                  title={`Hide \u201cPowered by ${brand.short_name}\u201d footer badge`}
+                  description="Removes platform attribution from your custom-domain storefront footer and customer emails."
+                  checked={!poweredByVisible}
+                  onChange={(hide) => setPoweredByVisible(!hide)}
+                  badge={
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                        !poweredByVisible
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                          : "border border-line bg-surface-muted text-muted"
+                      }`}
+                    >
+                      {!poweredByVisible ? "Full white-label" : "Badge shown"}
+                    </span>
+                  }
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
+                <div>
+                  <label
+                    htmlFor="whitelabel-short-name"
+                    className="mb-1.5 block text-[12.5px] font-medium text-ink"
+                  >
+                    PWA Home-Screen Short Name (optional)
+                  </label>
+                  <input
+                    id="whitelabel-short-name"
+                    type="text"
+                    value={shortName}
+                    onChange={(e) => setShortName(e.target.value)}
+                    placeholder={previewStoreName}
+                    className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
+                  />
+                  <p className="mt-1 text-[11.5px] text-muted">
+                    Defaults to your Store Name when left blank.
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="whitelabel-favicon-url"
+                    className="mb-1.5 block text-[12.5px] font-medium text-ink"
+                  >
+                    Custom Browser Favicon URL (optional)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="whitelabel-favicon-url"
+                      type="text"
+                      value={faviconUrl}
+                      onChange={(e) => setFaviconUrl(e.target.value)}
+                      placeholder="https://.../favicon.png"
+                      className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
+                    />
+                    {faviconUrl || previewLogo ? (
+                      <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-xl border border-line bg-surface p-1.5">
+                        <img
+                          src={faviconUrl || previewLogo || ""}
+                          alt="Favicon preview"
+                          className="h-full w-full object-contain"
+                        />
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            </form>
+          </section>
         </div>
       )}
 

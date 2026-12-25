@@ -40,6 +40,24 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { api, resolveConsolePath } from "../lib/api";
 import { AdminAiWidget } from "./admin-ai-widget";
 
+const DEFAULT_ADMIN_LOGO = "/superadmin/selfx-logo.png";
+
+function normalizeAdminLogoUrl(url: string | null | undefined): string | undefined {
+  const trimmed = url?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("/superadmin/")) return trimmed;
+  if (
+    trimmed.startsWith("/selfx-logo") ||
+    trimmed.startsWith("/logo") ||
+    trimmed.startsWith("/brands") ||
+    trimmed.startsWith("/logos") ||
+    trimmed.startsWith("/favicon")
+  ) {
+    return `/superadmin${trimmed}`;
+  }
+  return trimmed;
+}
+
 const groups: NavGroup[] = [
   { label: "Main", items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true }] },
   {
@@ -64,12 +82,12 @@ const groups: NavGroup[] = [
         children: [
           { href: "/plans", label: "Plans", icon: Layers },
           { href: "/subscriptions", label: "Subscriptions", icon: Receipt },
-          { href: "/payment-links", label: "Payment links", icon: Link2 },
-          { href: "/payments-overview", label: "Payments overview", icon: PieChart },
+          { href: "/payment-links", label: "Payment Links", icon: Link2 },
+          { href: "/payments-overview", label: "Payments Overview", icon: PieChart },
           { href: "/transactions", label: "Transactions", icon: Activity },
-          { href: "/pending-payments", label: "Pending payments", icon: AlertCircle },
+          { href: "/pending-payments", label: "Pending Payments", icon: AlertCircle },
           { href: "/invoices", label: "Invoices", icon: FileText },
-          { href: "/gateways", label: "Payment gateways", icon: CreditCard },
+          { href: "/gateways", label: "Payment Gateways", icon: CreditCard },
         ],
       },
       {
@@ -91,14 +109,14 @@ const groups: NavGroup[] = [
         label: "Monitoring",
         icon: HeartPulse,
         children: [
-          { href: "/health", label: "Logs & system health", icon: HeartPulse },
-          { href: "/impersonation-logs", label: "Impersonation logs", icon: UserCheck },
-          { href: "/backups", label: "Database backups & DR", icon: Database },
-          { href: "/queue-monitoring", label: "Queue & workers", icon: Cpu },
+          { href: "/health", label: "System Health", icon: HeartPulse },
+          { href: "/impersonation-logs", label: "Impersonation Logs", icon: UserCheck },
+          { href: "/backups", label: "Database Backups", icon: Database },
+          { href: "/queue-monitoring", label: "Job Queues", icon: Cpu },
         ],
       },
       { href: "/support", label: "Support Tickets", icon: LifeBuoy },
-      { href: "/how-it-works", label: "How it works", icon: BookOpen },
+      { href: "/how-it-works", label: "How It Works", icon: BookOpen },
     ],
   },
   {
@@ -109,16 +127,16 @@ const groups: NavGroup[] = [
         label: "Settings",
         icon: Settings,
         children: [
-          { href: "/general-settings", label: "General settings", icon: Settings },
+          { href: "/general-settings", label: "General Settings", icon: Settings },
           { href: "/modules", label: "Business Modules", icon: SlidersHorizontal },
-          { href: "/landing-cms", label: "Landing page CMS", icon: Globe },
+          { href: "/landing-cms", label: "Landing Page CMS", icon: Globe },
           { href: "/ai-settings", label: "AI Settings", icon: Cpu },
-          { href: "/push-notifications", label: "Push notifications", icon: Bell },
-          { href: "/google-login", label: "Google login", icon: Shield },
-          { href: "/legal", label: "Legal entity", icon: Landmark },
-          { href: "/mail-settings", label: "Mail settings", icon: Mail },
-          { href: "/sms-settings", label: "SMS settings", icon: MessageSquare },
-          { href: "/whatsapp-settings", label: "WhatsApp settings", icon: MessageSquare },
+          { href: "/push-notifications", label: "Push Notifications", icon: Bell },
+          { href: "/google-login", label: "Google Login", icon: Shield },
+          { href: "/legal", label: "Legal Entity", icon: Landmark },
+          { href: "/mail-settings", label: "Mail Settings", icon: Mail },
+          { href: "/sms-settings", label: "SMS Settings", icon: MessageSquare },
+          { href: "/whatsapp-settings", label: "WhatsApp Settings", icon: MessageSquare },
         ],
       },
       {
@@ -126,9 +144,9 @@ const groups: NavGroup[] = [
         label: "System",
         icon: Download,
         children: [
-          { href: "/apps-updates", label: "Apps & updates", icon: Download },
-          { href: "/license", label: "License & White-Label", icon: KeyRound },
-          { href: "/docs/api", label: "Developer hub", icon: Code2 },
+          { href: "/apps-updates", label: "App Updates", icon: Download },
+          { href: "/license", label: "White-Label License", icon: KeyRound },
+          { href: "/docs/api", label: "Developer Hub", icon: Code2 },
         ],
       },
       {
@@ -149,7 +167,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const brand = useBrandConfig();
   const [userName, setUserName] = useState("Super Admin");
   const [authState, setAuthState] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
-  const [platformLogo, setPlatformLogo] = useState<string>("/superadmin/logo.png");
+  const [platformLogo, setPlatformLogo] = useState<string>(DEFAULT_ADMIN_LOGO);
 
   useEffect(() => {
     initObservability({ app: "admin" });
@@ -160,16 +178,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }, [pathname]);
 
   useEffect(() => {
-    function normalizeLogo(url: string | null) {
-      if (!url) return "/superadmin/logo.png";
-      if (url.startsWith("/logo") || url.startsWith("/brands") || url.startsWith("/logos")) {
-        return `/superadmin${url}`;
-      }
-      return url;
-    }
-
     const stored = window.localStorage.getItem("selfx.logo");
-    if (stored) setPlatformLogo(normalizeLogo(stored));
+    if (stored) setPlatformLogo(normalizeAdminLogoUrl(stored) ?? DEFAULT_ADMIN_LOGO);
 
     // Hydrate persisted platform logo from backend settings so uploads persist across browsers
     api<{ data?: { branding?: { logo_url?: string } } }>("/api/v1/platform/settings")
@@ -177,17 +187,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
         const remoteLogo = res?.data?.branding?.logo_url;
         if (remoteLogo && typeof remoteLogo === "string") {
           window.localStorage.setItem("selfx.logo", remoteLogo);
-          setPlatformLogo(normalizeLogo(remoteLogo));
+          setPlatformLogo(normalizeAdminLogoUrl(remoteLogo) ?? DEFAULT_ADMIN_LOGO);
         }
       })
       .catch(() => {});
 
     function onLogoChange(e: Event) {
       const custom = e as CustomEvent<string>;
-      if (custom.detail) setPlatformLogo(normalizeLogo(custom.detail));
+      if (custom.detail) setPlatformLogo(normalizeAdminLogoUrl(custom.detail) ?? DEFAULT_ADMIN_LOGO);
       else {
         const next = window.localStorage.getItem("selfx.logo");
-        setPlatformLogo(normalizeLogo(next));
+        setPlatformLogo(normalizeAdminLogoUrl(next) ?? DEFAULT_ADMIN_LOGO);
       }
     }
     window.addEventListener("selfx-logo-changed", onLogoChange);
@@ -311,7 +321,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
       showSidebarLogout={true}
       showSidebarClock={false}
       product={brand.short_name || brand.app_name}
-      logoUrl={brand.logo_light_url || platformLogo}
+      logoUrl={normalizeAdminLogoUrl(brand.logo_light_url) || platformLogo}
+      darkLogoUrl={normalizeAdminLogoUrl(brand.logo_dark_url)}
       logoWidthPx={140}
       groups={resolvedGroups}
       renderLink={renderAdminLink}
@@ -323,7 +334,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
       manageLanguagesLabel="Manage languages"
       locationSlot={
         <div className="inline-flex w-full items-center gap-2 rounded-xl border border-accent/20 bg-accent-soft px-3 py-1.5 text-[12.5px] font-semibold text-accent-strong">
-          <Shield size={13} className="shrink-0 text-accent" />
+          <Shield size={13} strokeWidth={1.75} className="shrink-0 text-accent" />
           <span className="truncate">Platform admin</span>
         </div>
       }

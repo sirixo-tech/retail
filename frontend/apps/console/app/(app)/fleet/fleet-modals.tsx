@@ -34,7 +34,7 @@ import {
   WifiOff,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   DetectedTracker,
   FleetDispatchableItem,
@@ -321,8 +321,19 @@ export function VehicleModal({
     [fetchPingStatus],
   );
 
+  const wasOpenRef = useRef(false);
+  const storesRef = useRef(stores);
   useEffect(() => {
-    if (!open) return;
+    storesRef.current = stores;
+  }, [stores]);
+
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setError(null);
     setRevealedToken(null);
     setRevealedSecret(null);
@@ -383,7 +394,7 @@ export function VehicleModal({
       setMaxLoadKg(String(def?.defaultLoadKg ?? 1000));
       setFuelType("diesel");
       setStatus("idle");
-      setHomeStoreId(stores[0]?.id ?? "");
+      setHomeStoreId(storesRef.current[0]?.id ?? "");
       setAssignedDriverId("");
       setRcNumber("");
       setInsuranceExpiresOn("");
@@ -407,7 +418,7 @@ export function VehicleModal({
       setColorTouched(false);
       void loadPairedDevice(null);
     }
-  }, [open, vehicle, stores, fetchDetectedTrackers, loadPairedDevice]);
+  }, [open, vehicle, fetchDetectedTrackers, loadPairedDevice]);
 
   function handleSelectType(nextType: FleetVehicleType) {
     setVehicleType(nextType);
@@ -1540,14 +1551,31 @@ export function CreateTripModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const vehiclesRef = useRef(vehicles);
+  const storesRef = useRef(stores);
+  useEffect(() => {
+    vehiclesRef.current = vehicles;
+  }, [vehicles]);
+  useEffect(() => {
+    storesRef.current = stores;
+  }, [stores]);
+
   const loadDispatchableItems = useCallback(async () => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    const { signal } = controller;
+
     setItemsLoading(true);
     setItemsError(null);
     try {
       const data = await fleetApiRequest<
         | FleetDispatchableItem[]
         | { items?: FleetDispatchableItem[]; orders?: FleetDispatchableItem[]; transfers?: FleetDispatchableItem[] }
-      >("/api/v1/fleet/dispatchable-items");
+      >("/api/v1/fleet/dispatchable-items", { signal });
+      if (signal.aborted) return;
       if (Array.isArray(data)) {
         setItems(data);
       } else if (data && typeof data === "object") {
@@ -1560,14 +1588,25 @@ export function CreateTripModal({
         setItems([]);
       }
     } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setItemsError(err instanceof Error ? err.message : "Failed to load unassigned orders & transfers.");
     } finally {
-      setItemsLoading(false);
+      if (!signal.aborted && activeControllerRef.current === controller) {
+        setItemsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setError(null);
     setSelectedStops([]);
     setCustomStopOpen(false);
@@ -1578,21 +1617,29 @@ export function CreateTripModal({
     setItemSearch("");
     setItemKindFilter("all");
 
+    const currentVehicles = vehiclesRef.current;
+    const currentStores = storesRef.current;
     const preferred =
-      (preselectedVehicleId ? vehicles.find((v) => v.id === preselectedVehicleId) : null) ??
-      vehicles.find((v) => v.status === "idle") ??
-      vehicles[0] ??
+      (preselectedVehicleId ? currentVehicles.find((v) => v.id === preselectedVehicleId) : null) ??
+      currentVehicles.find((v) => v.status === "idle") ??
+      currentVehicles[0] ??
       null;
 
     setVehicleId(preferred?.id ?? "");
     setDriverId(preferred?.assigned_driver_id ?? "");
-    setOriginStoreId(preferred?.home_store_id ?? stores[0]?.id ?? "");
+    setOriginStoreId(preferred?.home_store_id ?? currentStores[0]?.id ?? "");
     setIncludeHubPickup(true);
     setOptimizeRoute(true);
     setStartImmediately(true);
 
     void loadDispatchableItems();
-  }, [open, preselectedVehicleId, vehicles, stores, loadDispatchableItems]);
+  }, [open, preselectedVehicleId, loadDispatchableItems]);
+
+  useEffect(() => {
+    return () => {
+      activeControllerRef.current?.abort();
+    };
+  }, []);
 
   const selectedVehicle = useMemo(
     () => vehicles.find((v) => v.id === vehicleId) ?? null,

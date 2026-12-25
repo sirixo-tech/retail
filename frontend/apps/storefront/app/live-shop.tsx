@@ -305,9 +305,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [filtersModalOpen, setFiltersModalOpen] = useState(false);
   const [activeBannerIdx, setActiveBannerIdx] = useState(0);
   const [dismissedCartBar, setDismissedCartBar] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessageState] = useState<string | null>(null);
+  const [messageTone, setMessageTone] = useState<"error" | "success" | "info" | null>(null);
   const [loading, setLoading] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
+
+  const setMessage = useCallback(
+    (next: string | null, tone: "error" | "success" | "info" | null = null) => {
+      setMessageState(next);
+      setMessageTone(next ? tone : null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!message) return;
@@ -315,7 +324,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setMessage(null);
     }, 4500);
     return () => window.clearTimeout(timer);
-  }, [message]);
+  }, [message, setMessage]);
 
   useEffect(() => {
     try {
@@ -1022,13 +1031,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setLoyaltyProfile(res.profile);
       setLoyaltyBalance(res.profile.points);
       setStorefrontCustomer((prev) => (prev ? { ...prev, loyalty_points: res.profile.points } : prev));
-      setMessage(res.message);
+      setMessage(res.message, "success");
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Could not join the loyalty program right now.");
+      setMessage(err instanceof Error ? err.message : "Could not join the loyalty program right now.", "error");
     } finally {
       setJoiningLoyalty(false);
     }
-  }, [slug, joiningLoyalty, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName]);
+  }, [slug, joiningLoyalty, onlineSettings?.loyalty, onlineSettings?.basics?.storeName, storeName, setMessage]);
 
   const openReturnModalForOrder = useCallback(
     (ord: StorefrontOrderRecord) => {
@@ -1723,7 +1732,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setOrderRatings((curr) => ({ ...curr, [orderNumber]: prevEntry }));
-        setMessage(body?.error?.message || body?.message || "Could not submit your order rating.");
+        setMessage(body?.error?.message || body?.message || "Could not submit your order rating.", "error");
         return;
       }
       const savedFeedback = {
@@ -1749,10 +1758,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             : o,
         ),
       );
-      setMessage("Thank you for rating your order!");
+      setMessage("Thank you for rating your order!", "success");
     } catch {
       setOrderRatings((curr) => ({ ...curr, [orderNumber]: prevEntry }));
-      setMessage("Network error while saving your rating. Please retry.");
+      setMessage("Network error while saving your rating. Please retry.", "error");
     }
   };
 
@@ -1921,7 +1930,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       if (!storeRes.ok) {
         setItems([]);
         setStoreName("");
-        setMessage("This store link is not valid. Use the Store URL saved in Online Store settings.");
+        setMessage(
+          "This store link is not valid. Use the Store URL saved in Online Store settings.",
+          "error",
+        );
         return;
       }
 
@@ -2139,11 +2151,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         });
       }
     } catch {
-      setMessage("Store catalog could not be loaded.");
+      setMessage("Store catalog could not be loaded.", "error");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setMessage]);
 
   // Initial load
   useEffect(() => {
@@ -2187,7 +2199,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const fallbackSlug = activeSlug || listStores[0]?.public_slug || "";
       if (!fallbackSlug) {
         setLoading(false);
-        setMessage("No active online storefront is configured yet.");
+        setMessage("No active online storefront is configured yet.", "error");
         return;
       }
       if (!activeSlug && fallbackSlug) {
@@ -2196,7 +2208,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setSlug(fallbackSlug);
       void loadStoreBySlug(fallbackSlug, "");
     })();
-  }, [loadStoreBySlug, initialSlug]);
+  }, [loadStoreBySlug, initialSlug, setMessage]);
 
   function updateItemQty(itemId: string, nextQty: number) {
     if (nextQty > 0) {
@@ -3253,7 +3265,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const errMsg =
         cartQuoteError ||
         "Unable to verify live cart totals right now. Please retry the price check before checking out.";
-      setMessage(errMsg);
+      setMessage(errMsg, "error");
       setPaymentErrorMsg(errMsg);
       return;
     }
@@ -3264,7 +3276,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         hasDeliverySlotsFlag &&
         !selectedLiveSlotId
       ) {
-        setMessage("All nearby stores are currently closed — please pick a Scheduled Delivery Slot to continue.");
+        setMessage("All nearby stores are currently closed — please pick a Scheduled Delivery Slot to continue.", "info");
         setScheduleOpenTrigger((t) => t + 1);
         return;
       }
@@ -3272,7 +3284,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         cartQuote.unavailable_reason ||
         cartQuote.stock_warnings?.[0] ||
         "Your cart cannot be fulfilled for this delivery address right now.";
-      setMessage(errMsg);
+      setMessage(errMsg, "error");
       setPaymentErrorMsg(errMsg);
       return;
     }
@@ -3405,7 +3417,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         cartQuote.stock_warnings?.[0] ||
         "Your cart cannot be fulfilled for this delivery address right now.";
       setPaymentErrorMsg(errMsg);
-      setMessage(errMsg);
+      setMessage(errMsg, "error");
       return;
     }
     const quoteGiftCardDiscountPaise = effectiveCartQuote?.gift_card_discount_paise ?? 0;
@@ -3952,7 +3964,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       opts?: { token?: string | null; phone?: string | null },
     ) => {
       if (!slug || !orderIdOrNumber) {
-        setMessage("Unable to download tax invoice right now.");
+        setMessage("Unable to download tax invoice right now.", "error");
         return;
       }
       const key = `${orderIdOrNumber}`;
@@ -3964,13 +3976,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         });
         const res = await downloadStorefrontInvoicePdf(url, `Tax-Invoice-${displayNumber || orderIdOrNumber}.pdf`);
         if (!res.ok) {
-          setMessage(res.error || "Could not download tax invoice PDF.");
+          setMessage(res.error || "Could not download tax invoice PDF.", "error");
         }
       } finally {
         setDownloadingInvoiceKey((prev) => (prev === key ? null : prev));
       }
     },
-    [slug, phone],
+    [slug, phone, setMessage],
   );
 
   const cartRecommendationMatch = useMemo(() => {
@@ -4797,47 +4809,64 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       {/* Floating Top-of-Page Notification Popup (Errors, Stock Limits & Status Alerts) */}
       {message && (() => {
         const lowerMsg = message.toLowerCase();
-        const isSuccess =
-          lowerMsg.includes("signed in") ||
-          lowerMsg.includes("updated successfully") ||
-          lowerMsg.includes("reordered") ||
-          lowerMsg.includes("detected accurately") ||
-          lowerMsg.includes("selected for your cart") ||
-          lowerMsg.includes("applied") ||
-          lowerMsg.includes("saved");
-        const isError =
-          !isSuccess &&
-          (lowerMsg.includes("out of stock") ||
-            lowerMsg.includes("only ") ||
-            lowerMsg.includes("failed") ||
-            lowerMsg.includes("could not") ||
-            lowerMsg.includes("not valid") ||
-            lowerMsg.includes("please enter") ||
-            lowerMsg.includes("error") ||
-            lowerMsg.includes("not supported") ||
-            lowerMsg.includes("unavailable") ||
-            lowerMsg.includes("no active") ||
-            lowerMsg.includes("outside") ||
-            lowerMsg.includes("don't deliver") ||
-            lowerMsg.includes("do not deliver") ||
-            lowerMsg.includes("delivery zone"));
+        const inferredError =
+          lowerMsg.includes("not valid") ||
+          lowerMsg.includes("invalid") ||
+          lowerMsg.includes("not found") ||
+          lowerMsg.includes("out of stock") ||
+          lowerMsg.includes("only ") ||
+          lowerMsg.includes("failed") ||
+          lowerMsg.includes("could not") ||
+          lowerMsg.includes("unable to") ||
+          lowerMsg.includes("cannot") ||
+          lowerMsg.includes("please enter") ||
+          lowerMsg.includes("error") ||
+          lowerMsg.includes("not supported") ||
+          lowerMsg.includes("unavailable") ||
+          lowerMsg.includes("no active") ||
+          lowerMsg.includes("outside") ||
+          lowerMsg.includes("don't deliver") ||
+          lowerMsg.includes("do not deliver") ||
+          lowerMsg.includes("delivery zone");
+        const inferredSuccess =
+          !inferredError &&
+          (lowerMsg.includes("signed in") ||
+            lowerMsg.includes("updated successfully") ||
+            lowerMsg.includes("reordered") ||
+            lowerMsg.includes("detected accurately") ||
+            lowerMsg.includes("selected for your cart") ||
+            lowerMsg.includes("thank you") ||
+            lowerMsg.includes("submitted") ||
+            lowerMsg.includes("applied") ||
+            lowerMsg.includes("saved successfully"));
+        const resolvedTone: "error" | "success" | "info" =
+          messageTone ?? (inferredError ? "error" : inferredSuccess ? "success" : "info");
+        const isError = resolvedTone === "error";
+        const isSuccess = resolvedTone === "success";
 
         return (
           <div
-            role="status"
-            aria-live="polite"
+            role={isError ? "alert" : "status"}
+            aria-live={isError ? "assertive" : "polite"}
             className="pointer-events-none fixed inset-x-0 top-4 z-[120] flex justify-center px-4"
           >
             <div
-              className={`pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border px-3.5 py-3 shadow-2xl transition-all duration-200 ${
+              className={`pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border border-l-4 px-3.5 py-3 shadow-2xl transition-all duration-200 ${
                 darkMode
-                  ? "border-[#2A303C] bg-[#171A21] text-[#F3F5F8]"
+                  ? "border-slate-800 bg-slate-900 text-slate-50"
                   : "border-slate-200 bg-white text-slate-900"
+              } ${
+                isError
+                  ? "border-l-rose-600 dark:border-l-rose-500"
+                  : isSuccess
+                    ? "border-l-emerald-700 dark:border-l-emerald-500"
+                    : ""
               }`}
-              style={{
-                borderLeftWidth: "4px",
-                borderLeftColor: isError ? "#e11d48" : isSuccess ? "#15803d" : unifiedPalette.primary,
-              }}
+              style={
+                !isError && !isSuccess
+                  ? { borderLeftColor: unifiedPalette.primary }
+                  : undefined
+              }
             >
               <div
                 className={`flex size-8 shrink-0 items-center justify-center rounded-xl ${

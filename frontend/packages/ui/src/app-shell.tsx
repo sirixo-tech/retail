@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Clock,
+  ExternalLink,
   FileBarChart,
   FileText,
   FolderTree,
@@ -20,7 +21,6 @@ import {
   Mail,
   Menu,
   MessageSquare,
-  Moon,
   Package,
   Palette,
   PanelLeftClose,
@@ -32,7 +32,6 @@ import {
   Settings2,
   ShoppingBag,
   Smartphone,
-  Sun,
   Tags,
   Truck,
   Upload,
@@ -297,6 +296,7 @@ export function AppShell({
   showSidebarClock = true,
   children,
   actions,
+  notificationsSlot,
   onLogout,
   profileHref,
   locationSlot,
@@ -320,6 +320,7 @@ export function AppShell({
   showSidebarClock?: boolean;
   children: ReactNode;
   actions?: ReactNode;
+  notificationsSlot?: ReactNode;
   onLogout?: () => void | Promise<void>;
   profileHref?: string;
   locationSlot?: ReactNode;
@@ -667,20 +668,16 @@ export function AppShell({
     setLogoFailed(false);
   }, [effectiveLogoUrl]);
 
-  const expandedWidthClass = sidebarLayout === "large" ? "w-[276px]" : "w-[244px]";
-  const collapsedWidthClass = sidebarLayout === "large" ? "w-[80px]" : "w-[76px]";
   const gridColsClass = sidebarOpen
     ? sidebarLayout === "large"
-      ? "grid-cols-1 lg:grid-cols-[276px_1fr]"
+      ? "grid-cols-1 lg:grid-cols-[264px_1fr]"
       : "grid-cols-1 lg:grid-cols-[244px_1fr]"
-    : sidebarLayout === "large"
-      ? "grid-cols-1 lg:grid-cols-[80px_1fr]"
-      : "grid-cols-1 lg:grid-cols-[76px_1fr]";
+    : "grid-cols-1 lg:grid-cols-[72px_1fr]";
 
-  const navRowHeight = sidebarLayout === "large" ? "h-10" : "h-8";
+  const navRowHeight = sidebarLayout === "large" ? "h-10" : "h-8.5";
   const navTextSize = sidebarLayout === "large" ? "text-[13.5px]" : "text-[12.5px]";
   const childTextSize = sidebarLayout === "large" ? "text-[13px]" : "text-[12px]";
-  const navIconSize = sidebarLayout === "large" ? 18 : 16;
+  const navIconSize = 17;
 
   return (
     <UnsavedChangesProvider>
@@ -700,13 +697,23 @@ export function AppShell({
       <div className={cn("grid min-h-screen transition-[grid-template-columns] duration-200 ease-in-out", gridColsClass)}>
         <aside
           className={cn(
-            "selfx-sidebar flex flex-col border border-line/90 bg-surface shadow-sm transition-all duration-200 overflow-hidden",
-            "fixed inset-y-2.5 start-2.5 z-50 w-[276px] max-w-[85vw] rounded-2xl shadow-2xl lg:static lg:sticky lg:top-2.5 lg:z-auto lg:m-2.5 lg:h-[calc(100vh-20px)] lg:w-[calc(100%-20px)] lg:max-w-none lg:shadow-sm",
-            mobileNavOpen ? "translate-x-0 opacity-100" : "-translate-x-[120%] opacity-0 pointer-events-none lg:translate-x-0 lg:opacity-100 lg:pointer-events-auto",
+            "selfx-sidebar flex flex-col border-e border-line bg-surface transition-transform duration-200 overflow-hidden",
+            "fixed inset-y-0 start-0 z-50 h-dvh w-[264px] max-w-[85vw] rounded-none shadow-2xl",
+            "lg:sticky lg:top-0 lg:z-auto lg:m-0 lg:h-screen lg:w-full lg:max-w-none lg:shadow-none",
+            mobileNavOpen
+              ? "translate-x-0 opacity-100"
+              : "-translate-x-full rtl:translate-x-full opacity-0 pointer-events-none lg:translate-x-0 lg:rtl:translate-x-0 lg:opacity-100 lg:pointer-events-auto",
           )}
         >
-          <div className="shrink-0 px-3 pt-3 pb-2.5">
-            <div className={cn("flex items-center gap-3", sidebarOpen ? "justify-between" : "flex-col")}>
+          <div className="shrink-0">
+            <div
+              className={cn(
+                "flex border-b border-line/60",
+                sidebarOpen
+                  ? "h-14 items-center justify-between gap-2.5 px-3.5"
+                  : "flex-col items-center gap-2 px-2 py-2.5",
+              )}
+            >
               <div className="flex min-w-0 items-center gap-2.5">
                 {effectiveLogoUrl && !logoFailed ? (
                   renderNavLink({
@@ -720,9 +727,9 @@ export function AppShell({
                           alt={product}
                           onError={() => setLogoFailed(true)}
                           style={{
-                            maxWidth: sidebarOpen ? `${Math.max(104, Math.min(180, logoWidthPx || 136))}px` : "38px",
+                            maxWidth: sidebarOpen ? `${Math.max(104, Math.min(180, logoWidthPx || 136))}px` : "36px",
                           }}
-                          className="h-10 w-auto shrink-0 rounded-lg object-contain"
+                          className="h-9 w-auto shrink-0 rounded-lg object-contain"
                         />
                         {sidebarOpen && showStoreNameWithLogo !== false ? (
                           <span className="selfx-sidebar-brand truncate text-[15.5px] font-semibold tracking-tight text-ink">
@@ -750,23 +757,34 @@ export function AppShell({
                 onClick={() => handleToggleSidebar()}
                 title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
                 aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-                className="selfx-nav-muted inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line text-muted transition-colors hover:bg-bg hover:text-ink"
+                className="selfx-nav-muted inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-ink"
               >
-                {sidebarOpen ? <PanelLeftClose size={15} strokeWidth={1.85} /> : <PanelLeftOpen size={15} strokeWidth={1.85} />}
+                {sidebarOpen ? (
+                  <PanelLeftClose size={16} strokeWidth={1.75} />
+                ) : (
+                  <PanelLeftOpen size={16} strokeWidth={1.75} />
+                )}
               </button>
             </div>
-            {sidebarOpen && locationSlot ? <div className="mt-2.5">{locationSlot}</div> : null}
+            {sidebarOpen && locationSlot ? <div className="px-3 pt-3 pb-1.5">{locationSlot}</div> : null}
           </div>
 
-          <nav className="flex-1 overflow-y-auto px-2.5 pb-3">
+          <nav className="flex-1 overflow-y-auto px-2.5 py-2">
             {groups.map((group, groupIdx) => {
               const groupLabel = tNav(group.label);
               return (
-                <div key={group.label} className={cn(groupIdx > 0 ? "mt-2" : "", "last:mb-0")}>
+                <div key={group.label || `group-${groupIdx}`} className="last:mb-0">
                   {showGroupHeaders && sidebarOpen && group.label ? (
-                    <p className="selfx-nav-muted px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-faint">
+                    <p
+                      className={cn(
+                        "selfx-nav-muted px-3 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted/80",
+                        groupIdx > 0 ? "pt-4" : "pt-1.5",
+                      )}
+                    >
                       {groupLabel}
                     </p>
+                  ) : groupIdx > 0 ? (
+                    <div className="mt-2" />
                   ) : null}
                   <ul className="space-y-0.5">
                     {group.items.map((item) => {
@@ -860,7 +878,7 @@ export function AppShell({
                                   ) : null}
                                   <ChevronDown
                                     size={14}
-                                    strokeWidth={1.85}
+                                    strokeWidth={1.75}
                                     className={cn(
                                       "shrink-0 transition-transform duration-200",
                                       isExpanded ? "rotate-180" : "",
@@ -877,18 +895,18 @@ export function AppShell({
                                 {item.children!.map((child) => {
                                   const isChildCurrent =
                                     pathname === child.href || isChildRouteMatch(pathname, child.href);
-                                  const isExternal = child.href.startsWith("http");
+                                  const isExternal = child.href.startsWith("http") || child.target === "_blank";
                                   const ChildIcon = child.icon ?? childIcon(child.label);
                                   const translatedChildLabel = tNav(child.label);
                                   return (
                                     <li key={child.href + child.label}>
                                       {renderNavLink({
                                         href: child.href,
-                                        target: isExternal || child.target === "_blank" ? "_blank" : undefined,
-                                        rel: isExternal || child.target === "_blank" ? "noopener noreferrer" : undefined,
+                                        target: isExternal ? "_blank" : undefined,
+                                        rel: isExternal ? "noopener noreferrer" : undefined,
                                         className: cn(
                                           "selfx-nav-row relative flex items-center gap-2.5 ps-4 pe-2.5 transition-colors",
-                                          sidebarLayout === "large" ? "h-9.5" : "h-8.5",
+                                          sidebarLayout === "large" ? "h-9" : "h-8.5",
                                           childTextSize,
                                           sidebarLayout === "flat" ? "rounded-md" : "rounded-xl",
                                           isChildCurrent
@@ -903,18 +921,24 @@ export function AppShell({
                                                 className="absolute start-1 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
                                               />
                                             ) : null}
-                                            {isChildCurrent ? (
-                                              <span className="grid size-6 shrink-0 place-items-center rounded-lg bg-accent text-accent-ink shadow-2xs">
-                                                <ChildIcon size={13.5} strokeWidth={2} />
-                                              </span>
-                                            ) : (
-                                              <ChildIcon
-                                                size={15}
-                                                strokeWidth={1.75}
-                                                className="selfx-nav-muted shrink-0 text-ink/60"
-                                              />
-                                            )}
+                                            <ChildIcon
+                                              size={15}
+                                              strokeWidth={1.75}
+                                              className={cn(
+                                                "shrink-0 transition-colors",
+                                                isChildCurrent
+                                                  ? "text-accent"
+                                                  : "selfx-nav-muted text-ink/60",
+                                              )}
+                                            />
                                             <span className="truncate">{translatedChildLabel}</span>
+                                            {isExternal ? (
+                                              <ExternalLink
+                                                size={12}
+                                                strokeWidth={1.75}
+                                                className="ms-auto shrink-0 text-faint"
+                                              />
+                                            ) : null}
                                           </>
                                         ),
                                       })}
@@ -927,12 +951,15 @@ export function AppShell({
                         );
                       }
 
+                      const isDirectExternal = Boolean(
+                        item.external || item.target === "_blank" || item.href.startsWith("http"),
+                      );
                       return (
                         <li key={item.href}>
                           {renderNavLink({
                             href: item.href,
-                            target: item.external || item.target === "_blank" ? "_blank" : undefined,
-                            rel: item.external || item.target === "_blank" ? "noopener noreferrer" : undefined,
+                            target: isDirectExternal ? "_blank" : undefined,
+                            rel: isDirectExternal ? "noopener noreferrer" : undefined,
                             title: !sidebarOpen ? translatedItemLabel : undefined,
                             "aria-label": !sidebarOpen ? translatedItemLabel : undefined,
                             className: cn(
@@ -953,18 +980,28 @@ export function AppShell({
                                     className="absolute start-0.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
                                   />
                                 ) : null}
-                                {directActive ? (
-                                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent text-accent-ink shadow-2xs">
-                                    <Icon size={15} strokeWidth={2} />
-                                  </span>
-                                ) : (
-                                  <Icon
-                                    size={navIconSize}
-                                    strokeWidth={1.75}
-                                    className="selfx-nav-muted shrink-0 text-ink/70"
-                                  />
-                                )}
-                                {sidebarOpen ? <span className="truncate">{translatedItemLabel}</span> : null}
+                                <Icon
+                                  size={navIconSize}
+                                  strokeWidth={1.75}
+                                  className={cn(
+                                    "shrink-0 transition-colors",
+                                    directActive
+                                      ? "text-accent"
+                                      : "selfx-nav-muted text-ink/70",
+                                  )}
+                                />
+                                {sidebarOpen ? (
+                                  <>
+                                    <span className="truncate">{translatedItemLabel}</span>
+                                    {isDirectExternal ? (
+                                      <ExternalLink
+                                        size={12}
+                                        strokeWidth={1.75}
+                                        className="ms-auto shrink-0 text-faint"
+                                      />
+                                    ) : null}
+                                  </>
+                                ) : null}
                               </>
                             ),
                           })}
@@ -977,47 +1014,49 @@ export function AppShell({
             })}
           </nav>
 
-          <div className="shrink-0 p-3 space-y-2 border-t border-line/60">
-            {showSidebarClock ? (
-              sidebarOpen ? (
-                <div className="selfx-sidebar-footer-card rounded-2xl border border-line bg-bg px-3 py-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="flex items-center gap-1.5 text-sm font-semibold tabular-nums">
-                      <span className="size-1.5 rounded-full bg-emerald-500" />
-                      {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
+          {showSidebarClock || (showSidebarLogout && onLogout) ? (
+            <div className="shrink-0 p-3 space-y-2 border-t border-line/60">
+              {showSidebarClock ? (
+                sidebarOpen ? (
+                  <div className="selfx-sidebar-footer-card rounded-2xl border border-line bg-bg px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                        <span className="size-1.5 rounded-full bg-emerald-500" />
+                        {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
+                      </p>
+                      <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-strong">
+                        {now ? gmtLabel(now) : ""}
+                      </span>
+                    </div>
+                    <p className="selfx-nav-muted mt-0.5 truncate ps-3 text-[11px] text-muted">
+                      {now ? Intl.DateTimeFormat().resolvedOptions().timeZone : ""}
                     </p>
-                    <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-strong">
-                      {now ? gmtLabel(now) : ""}
-                    </span>
+                    <p className="selfx-nav-muted mt-1.5 truncate text-[11px] font-medium uppercase tracking-wide text-muted">
+                      {user.name} · {user.role}
+                    </p>
                   </div>
-                  <p className="selfx-nav-muted mt-0.5 truncate ps-3 text-[11px] text-muted">
-                    {now ? Intl.DateTimeFormat().resolvedOptions().timeZone : ""}
+                ) : (
+                  <p className="selfx-nav-label text-center text-[10px] font-semibold leading-tight tabular-nums text-ink">
+                    {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
                   </p>
-                  <p className="selfx-nav-muted mt-1.5 truncate text-[11px] font-medium uppercase tracking-wide text-muted">
-                    {user.name} · {user.role}
-                  </p>
-                </div>
-              ) : (
-                <p className="selfx-nav-label text-center text-[10px] font-semibold leading-tight tabular-nums text-ink">
-                  {now ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}
-                </p>
-              )
-            ) : null}
-            {showSidebarLogout && onLogout ? (
-              <button
-                type="button"
-                onClick={() => void onLogout()}
-                title={!sidebarOpen ? tNav("Log out") : undefined}
-                className={cn(
-                  "selfx-nav-row selfx-nav-label flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-[12.5px] font-medium text-ink/80 transition-colors hover:border-line hover:bg-bg hover:text-ink",
-                  !sidebarOpen && "justify-center px-0",
-                )}
-              >
-                <LogOut size={15} strokeWidth={1.8} className="selfx-nav-muted shrink-0 text-muted" />
-                {sidebarOpen ? <span>{tNav("Log out")}</span> : null}
-              </button>
-            ) : null}
-          </div>
+                )
+              ) : null}
+              {showSidebarLogout && onLogout ? (
+                <button
+                  type="button"
+                  onClick={() => void onLogout()}
+                  title={!sidebarOpen ? tNav("Log out") : undefined}
+                  className={cn(
+                    "selfx-nav-row selfx-nav-label flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-[12.5px] font-medium text-ink/80 transition-colors hover:border-line hover:bg-bg hover:text-ink",
+                    !sidebarOpen && "justify-center px-0",
+                  )}
+                >
+                  <LogOut size={16} strokeWidth={1.75} className="selfx-nav-muted shrink-0 text-muted" />
+                  {sidebarOpen ? <span>{tNav("Log out")}</span> : null}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </aside>
 
         {railFlyout && !sidebarOpen ? (
@@ -1038,14 +1077,14 @@ export function AppShell({
                   .find((item) => item.href === railFlyout.href)
                   ?.children?.map((child) => {
                     const isChildCurrent = pathname === child.href || isChildRouteMatch(pathname, child.href);
-                    const isExternal = child.href.startsWith("http");
+                    const isExternal = child.href.startsWith("http") || child.target === "_blank";
                     const ChildIcon = child.icon ?? childIcon(child.label);
                     return (
                       <li key={child.href + child.label}>
                         {renderNavLink({
                           href: child.href,
-                          target: isExternal || child.target === "_blank" ? "_blank" : undefined,
-                          rel: isExternal || child.target === "_blank" ? "noopener noreferrer" : undefined,
+                          target: isExternal ? "_blank" : undefined,
+                          rel: isExternal ? "noopener noreferrer" : undefined,
                           onClick: () => setRailFlyout(null),
                           className: cn(
                             "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12px]",
@@ -1053,8 +1092,11 @@ export function AppShell({
                           ),
                           children: (
                             <>
-                              <ChildIcon size={15} strokeWidth={1.8} className={isChildCurrent ? "shrink-0 text-accent" : "shrink-0 text-muted"} />
+                              <ChildIcon size={15} strokeWidth={1.75} className={isChildCurrent ? "shrink-0 text-accent" : "shrink-0 text-muted"} />
                               <span className="truncate">{tNav(child.label)}</span>
+                              {isExternal ? (
+                                <ExternalLink size={12} strokeWidth={1.75} className="ms-auto shrink-0 text-faint" />
+                              ) : null}
                             </>
                           ),
                         })}
@@ -1067,7 +1109,7 @@ export function AppShell({
         ) : null}
 
         <div className="min-w-0 flex flex-col">
-          <header className="sticky top-0 z-20 flex h-12 sm:h-13 items-center justify-between gap-2 border-b border-line/60 bg-surface/95 px-3 sm:px-5 backdrop-blur-xs">
+          <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-line bg-surface px-4 sm:px-6">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
@@ -1077,17 +1119,49 @@ export function AppShell({
                 }}
                 aria-label="Open navigation menu"
                 aria-expanded={mobileNavOpen}
-                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-ink transition hover:bg-bg lg:hidden"
+                className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink lg:hidden"
               >
-                {mobileNavOpen ? <X size={16} strokeWidth={2} /> : <Menu size={16} strokeWidth={2} />}
+                {mobileNavOpen ? <X size={20} strokeWidth={1.75} /> : <Menu size={20} strokeWidth={1.75} />}
               </button>
               <span className="truncate text-sm font-bold tracking-tight text-ink lg:hidden">
                 {product}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 ms-auto shrink-0">
+            <div className="ms-auto flex shrink-0 items-center gap-1 sm:gap-2">
               {actions}
+
+              {/* Direct Dark / Light Mode Toggle */}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                aria-label={theme === "dark" ? "Light Mode" : "Dark Mode"}
+                className="group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink"
+              >
+                <Lightbulb
+                  size={19}
+                  strokeWidth={1.75}
+                  className={theme === "dark" ? "text-amber-400" : ""}
+                />
+                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                  {theme === "dark" ? "Light Mode" : "Dark Mode"}
+                </span>
+              </button>
+
+              {/* Appearance / Theme Drawer Trigger */}
+              <button
+                type="button"
+                onClick={() => setSettingsDrawerOpen(true)}
+                title={tNav("Appearance")}
+                aria-label={tNav("Appearance")}
+                className="group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink"
+              >
+                <Palette size={19} strokeWidth={1.75} />
+                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                  {tNav("Appearance")}
+                </span>
+              </button>
 
               {/* Top Header Language Switcher (shows ONLY Super Admin active languages) */}
               {managedLanguages.length > 0 ? (
@@ -1102,14 +1176,10 @@ export function AppShell({
                     aria-label={tNav("Language")}
                     aria-haspopup="menu"
                     aria-expanded={langMenuOpen}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink transition-colors hover:border-accent/40 hover:bg-bg"
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium text-ink/85 transition-colors hover:bg-surface-muted hover:text-ink"
                   >
-                    <span className="text-[14px] leading-none">{activeLangOption?.flag || "🌐"}</span>
+                    <span className="text-[18px] leading-none">{activeLangOption?.flag || "🌐"}</span>
                     <span className="uppercase tracking-wide">{(activeLangOption?.code || lang).slice(0, 5)}</span>
-                    <ChevronDown
-                      size={12}
-                      className={cn("text-muted transition-transform", langMenuOpen ? "rotate-180" : "")}
-                    />
                   </button>
 
                   {langMenuOpen ? (
@@ -1121,11 +1191,11 @@ export function AppShell({
                           setLangSearch("");
                         }}
                       />
-                      <div className="absolute end-0 top-10 z-40 w-72 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
+                      <div className="absolute end-0 top-11 z-40 w-72 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
                         <div className="border-b border-line bg-bg/60 px-3.5 py-3">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <Languages size={15} className="text-accent" />
+                              <Languages size={15} strokeWidth={1.75} className="text-accent" />
                               <span className="text-[13px] font-semibold text-ink">{tNav("Language")}</span>
                             </div>
                             <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-muted tabular-nums">
@@ -1136,6 +1206,7 @@ export function AppShell({
                           <div className="relative mt-2.5">
                             <Search
                               size={13}
+                              strokeWidth={1.75}
                               className="pointer-events-none absolute top-1/2 start-2.5 -translate-y-1/2 text-faint"
                             />
                             <input
@@ -1215,7 +1286,7 @@ export function AppShell({
                               children: (
                                 <>
                                   <span>{manageLanguagesLabel}</span>
-                                  <ArrowRight size={13} />
+                                  <ArrowRight size={13} strokeWidth={1.75} />
                                 </>
                               ),
                             })}
@@ -1227,56 +1298,35 @@ export function AppShell({
                 </div>
               ) : null}
 
-              {/* Settings Drawer Trigger */}
-              <button
-                type="button"
-                onClick={() => setSettingsDrawerOpen(true)}
-                title={tNav("Settings")}
-                aria-label={tNav("Settings")}
-                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
-              >
-                <Palette size={14} strokeWidth={1.9} />
-              </button>
+              {notificationsSlot}
 
-              {/* Direct Dark / Light Icon Switcher */}
-              <button
-                type="button"
-                onClick={toggleTheme}
-                title={theme === "dark" ? "Light Mode" : "Dark Mode"}
-                aria-label={theme === "dark" ? "Light Mode" : "Dark Mode"}
-                className="group relative inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:bg-bg hover:text-ink"
-              >
-                {theme === "dark" ? (
-                  <Lightbulb size={15} strokeWidth={1.9} className="text-amber-400" />
-                ) : (
-                  <Moon size={14} strokeWidth={1.9} />
-                )}
-                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-                  {theme === "dark" ? "Light Mode" : "Dark Mode"}
-                </span>
-              </button>
-
-              <div className="relative ms-1">
+              <div className="relative ms-0.5">
                 <button
                   type="button"
                   onClick={() => {
                     setAccountMenuOpen((open) => !open);
                     setLangMenuOpen(false);
                   }}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 ps-1 pe-2"
+                  className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full ps-1 pe-2 text-ink transition-colors hover:bg-surface-muted"
                   aria-haspopup="menu"
                   aria-expanded={accountMenuOpen}
                 >
-                  <span className="grid size-6 place-items-center rounded-full bg-accent-soft text-[10px] font-semibold text-accent">
-                    {user.name.slice(0, 1).toUpperCase()}
+                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent/15 text-accent ring-2 ring-accent/25">
+                    <UserRound size={16} strokeWidth={1.75} />
                   </span>
-                  <span className="max-w-[120px] truncate text-[12px] font-semibold text-ink">{user.name}</span>
-                  <ChevronDown size={13} className={cn("text-muted transition-transform", accountMenuOpen ? "rotate-180" : "")} />
+                  <span className="hidden max-w-[130px] truncate text-[13.5px] font-medium text-ink sm:inline">
+                    {user.name}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    strokeWidth={1.75}
+                    className={cn("text-muted/80 transition-transform", accountMenuOpen ? "rotate-180" : "")}
+                  />
                 </button>
                 {accountMenuOpen ? (
                   <>
                     <div className="fixed inset-0 z-30" onClick={() => setAccountMenuOpen(false)} />
-                    <div className="absolute end-0 top-10 z-40 w-56 space-y-1 overflow-hidden rounded-2xl border border-line bg-surface p-2 shadow-xl">
+                    <div className="absolute end-0 top-11 z-40 w-56 space-y-1 overflow-hidden rounded-2xl border border-line bg-surface p-2 shadow-xl">
                       {profileHref
                         ? renderNavLink({
                             href: profileHref,
@@ -1284,7 +1334,7 @@ export function AppShell({
                             onClick: () => setAccountMenuOpen(false),
                             children: (
                               <>
-                                <UserRound size={20} className="shrink-0 text-accent" /> {tNav("Profile")}
+                                <UserRound size={18} strokeWidth={1.75} className="shrink-0 text-accent" /> {tNav("Profile")}
                               </>
                             ),
                           })
@@ -1294,7 +1344,7 @@ export function AppShell({
                         onClick={() => void onLogout?.()}
                         className="flex h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-start text-[14px] font-medium text-ink hover:bg-bg"
                       >
-                        <LogOut size={20} className="shrink-0 text-muted" /> {tNav("Log out")}
+                        <LogOut size={18} strokeWidth={1.75} className="shrink-0 text-muted" /> {tNav("Log out")}
                       </button>
                     </div>
                   </>
